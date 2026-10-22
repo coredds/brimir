@@ -189,6 +189,7 @@ bool IsDelayedBranch(OpcodeType op) {
     case OpcodeType::BFS:
     case OpcodeType::JMP:
     case OpcodeType::RTS:
+    case OpcodeType::RTE:
     case OpcodeType::BSR:
     case OpcodeType::BRAF:
     case OpcodeType::BSRF:
@@ -969,6 +970,33 @@ ValueId LowerDelayedBranch(Builder &b, OpcodeType op, uint16_t instr, uint32_t p
         b.AddCycles(2);
         b.SetWb(kWbNone);
         break;
+    // SH2::RTE: both read access-cycle terms, WritebackCycles(15) + 2; then PC = @R15, the delay-slot
+    // setup, SR = @(R15 + 4) & 0x3F3, R15 += 8. No bus-wait check. The reads are in this order.
+    //
+    // Interrupt state. RTE assigns SR.u32 directly: unlike LDC (SetSR) it does not recompute
+    // intrPending and does not clear intrAllow, so WriteSR only writes SR. SetupDelaySlot has
+    // already made pending false, and with m_delaySlot set nothing can make it true again before the
+    // slot ends (RaiseInterrupt and RecalcInterrupts compute !m_delaySlot && ...), so the boundary
+    // check before the slot never takes an interrupt, as in InterpretNext. The slot's EndDelaySlot
+    // (AdvancePC<..., delaySlot = true>) then sets pending = INTC.pending.level > SR.ILevel with the
+    // restored SR, and the block ends: the executor's check before the next instruction takes an
+    // interrupt the restored SR unmasks, with allow as the slot left it (cleared only by an
+    // allow-clearing slot). The slot's callbacks and EndDelaySlot see the restored SR in *ctx.SR
+    // (RunBlock writes it there; x64 stores dirty slots before every callback and EndDelaySlot).
+    case OpcodeType::RTE: {
+        b.SyncCycles();
+        const ValueId sp = b.GetReg(15);
+        const ValueId srAddress = b.Add(sp, b.Const(4));
+        b.AddAccessCycles(sp, 4, false);
+        b.AddAccessCycles(srAddress, 4, false);
+        b.WbStall(RegBit(15));
+        b.AddCycles(2);
+        b.SetupDelaySlot(b.Load(sp, 4, false));
+        b.WriteSR(b.And(b.Load(srAddress, 4, false), b.Const(0x3F3)));
+        b.SetReg(15, b.Add(sp, b.Const(8)));
+        b.SetWb(kWbNone);
+        break;
+    }
     // Calls write PR before the slot runs (the slot may read it). WritebackCycles compares register
     // indices only, so it is evaluated against the old m_wbReg after PR is written.
     case OpcodeType::BSR: {

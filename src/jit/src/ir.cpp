@@ -36,6 +36,7 @@ constexpr OpInfo kOpInfo[] = {
     {"SetIntrAllow", false, 0, false, false},  {"GetDelayTarget", true, 0, false, false},
     {"Mul", true, 2, false, false},            {"MulHiS", true, 2, false, false},
     {"MulHiU", true, 2, false, false},         {"SetSRBits", false, 1, false, false},
+    {"WriteSR", false, 1, false, false},
     {"Div1", true, 2, false, false},           {"MacW", false, 2, false, false},
     {"MacL", false, 2, false, false},          {"AddAccessCyclesRMWByte", false, 1, false, false},
     {"Load", true, 1, true, false},
@@ -269,6 +270,10 @@ void Builder::SetSRBits(ValueId value, uint32_t mask) {
     Inst &inst = Emit(Op::SetSRBits);
     inst.a = value;
     inst.imm = mask;
+}
+
+void Builder::WriteSR(ValueId value) {
+    Sink(Op::WriteSR, value);
 }
 
 ValueId Builder::Div1(ValueId rn, ValueId rm, bool rmIsRn) {

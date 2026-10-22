@@ -100,6 +100,7 @@ ExitInfo RunBlock(const Block &block, ymir::sh2::SH2JitContext &ctx, uint64_t ta
             v[in.dst] = static_cast<uint32_t>((static_cast<uint64_t>(v[in.a]) * static_cast<uint64_t>(v[in.b])) >> 32);
             break;
         case Op::SetSRBits: *ctx.SR = (*ctx.SR & ~in.imm) | (v[in.a] & in.imm); break;
+        case Op::WriteSR: *ctx.SR = v[in.a]; break; // no interrupt recompute (SH2::RTE)
         case Op::Div1: v[in.dst] = Div1Step(v[in.a], v[in.b], in.flag, *ctx.SR); break;
         case Op::MacW:
         case Op::MacL: {

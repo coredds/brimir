@@ -4,6 +4,7 @@
 #include "sh2_test_rig.hpp"
 
 #include <array>
+#include <iterator>
 #include <random>
 #include <string_view>
 
@@ -23,6 +24,7 @@ uint16_t NImm(uint16_t base, uint32_t n, uint32_t imm) {
     return static_cast<uint16_t>(base | (n << 8) | (imm & 0xFF));
 }
 constexpr uint16_t kRts = 0x000B;
+constexpr uint16_t kRte = 0x002B;
 uint16_t MovR(uint32_t n, uint32_t m) { return Nm(0x6003, n, m); }
 uint16_t MovI(uint32_t n, uint32_t imm) { return NImm(0xE000, n, imm); }
 uint16_t Jmp(uint32_t m) { return static_cast<uint16_t>(0x402B | (m << 8)); }
@@ -190,7 +192,7 @@ struct Pools {
 
 } // namespace
 
-FuzzProgram MakeFuzzProgram(uint32_t seed) {
+FuzzProgram MakeFuzzProgram(uint32_t seed, bool withRte) {
     static const Pools pools;
     const auto &nonBranch = pools.nonBranch;
     const auto &singles = pools.singles;
@@ -239,11 +241,12 @@ FuzzProgram MakeFuzzProgram(uint32_t seed) {
             Br kind = Br::None;
             uint16_t word = 0;
             const uint32_t sub = rng();
+            bool rte = false;
             switch (pick) {
             case 12: kind = (sub & 1u) ? Br::Bt : Br::Bf; break;
             case 13: kind = (sub & 1u) ? Br::Bts : Br::Bfs; break;
             case 14: kind = (sub & 1u) ? Br::Bra : Br::Bsr; break;
-            default: // register branches through R12, or RTS
+            default: // register branches through R12, or RTS (or RTE)
                 switch (sub % 3) {
                 case 0:
                     word = absR12 ? Jmp(12) : Braf(12);
@@ -253,13 +256,34 @@ FuzzProgram MakeFuzzProgram(uint32_t seed) {
                     word = absR12 ? Jsr(12) : Bsrf(12);
                     kind = absR12 ? Br::None : Br::Bsrf;
                     break;
-                default: word = kRts; break;
+                default:
+                    // The RTE group needs 4 words plus its slot before the end.
+                    rte = withRte && i + 4 < kLength && (rng() & 1u) != 0;
+                    word = kRts;
+                    break;
                 }
                 break;
             }
-            program.push_back(word);
-            branchKind.push_back(kind);
-            pairSecond.push_back(false);
+            if (rte) {
+                // R15 = a data address register - 8 after the pushes; the stack holds a random
+                // data register as SR (RTE masks it to 0x3F3, like a random LDC SR) and PR, a return
+                // target, as the PC:
+                //   mov Raddr,R15 ; mov.l Rd,@-R15 ; sts.l PR,@-R15 ; rte
+                // One group: no branch lands inside it.
+                static constexpr uint32_t kDataRegs[] = {0, 1, 2, 3, 4, 5, 6, 7, 13, 14};
+                const uint32_t base = 8 + rng() % 4;
+                const uint32_t d = kDataRegs[rng() % std::size(kDataRegs)];
+                const uint16_t words[] = {MovR(15, base), Nm(0x2006, 15, d), Nm(0x4022, 15, 0), kRte};
+                for (size_t k = 0; k < std::size(words); ++k) {
+                    program.push_back(words[k]);
+                    branchKind.push_back(Br::None);
+                    pairSecond.push_back(k > 0);
+                }
+            } else {
+                program.push_back(word);
+                branchKind.push_back(kind);
+                pairSecond.push_back(false);
+            }
             delayed = pick >= 13;
         }
         prevDelayed = delayed;

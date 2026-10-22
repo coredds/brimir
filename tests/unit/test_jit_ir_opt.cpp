@@ -573,6 +573,7 @@ TEST_CASE("IR opt: guarded runs end at exits, syncs and changing ops", "[jit][ir
         {"MacW", [](Builder &b) { b.MacW(b.GetReg(1), b.GetReg(2)); }, true},
         {"MacL", [](Builder &b) { b.MacL(b.GetReg(1), b.GetReg(2)); }, true},
         {"SetSRBits", [](Builder &b) { b.SetSRBits(b.GetReg(1), 0x303); }, true},
+        {"WriteSR", [](Builder &b) { b.WriteSR(b.GetReg(1)); }, true},
         {"SetWb", [](Builder &b) { b.SetWb(3); }, true},
         {"WbStall", [](Builder &b) { b.WbStall(1); }, true}, // unknown value: counts 1
     };

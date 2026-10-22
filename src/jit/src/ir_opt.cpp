@@ -28,7 +28,8 @@ namespace brimir::jit {
 // interrupt entry and Reset. intrAllow: the instruction handlers (ClearIntrAllow / SetIntrAllow),
 // JitSetSR (false), InterpretNext (not in a block) and Reset. The x64 backend's inline
 // SetupDelaySlot/EndDelaySlot store the same values. Div1/MacW/MacL (inline Div1, TrMacW/TrMacL in
-// x64) are pure helpers on their operands, SR and MAC.
+// x64) are pure helpers on their operands, SR and MAC. WriteSR (RTE) writes SR only: SH2::RTE
+// assigns SR.u32 without touching either flag.
 
 namespace {
 

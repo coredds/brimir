@@ -161,6 +161,8 @@ constexpr OpSpec kSpecs[] = {
     {"STS_MACH_M", 0x4002, Fmt::N,  Addr::RnPreDec,  4, true},
     {"STS_MACL_M", 0x4012, Fmt::N,  Addr::RnPreDec,  4, true},
     {"STS_PR_M",   0x4022, Fmt::N,  Addr::RnPreDec,  4, true},
+    // Track F task 3: RTE (a delayed branch through the stack at R15; covered by the RTE test)
+    {"RTE",        0x002B, Fmt::Z,  Addr::None,      0, false},
 };
 // clang-format on
 

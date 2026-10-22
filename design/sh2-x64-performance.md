@@ -1587,8 +1587,12 @@ Method (Track F plan, "Track F progress measurement"): `build-bench`, `--warmup 
 | 2 | Sega Rally Championship (US) | 4.730 | 4.474 (Task 1: 4.564) | **1.057** (1.036) | 7.198 / 7.563 (7.597) | 0 0 0 / 0 | 95.1% / 65.4% |
 | 2 | Street Fighter Zero 3 (JP, 4 MB cart) | 4.505 | 4.006 (Task 1: 4.128) | 1.125 (1.091) | 8.993 / 9.178 (9.159) | 0 0 0 / 0 | 93.7% / 99.7% |
 | 2 | Burning Rangers (US) | 6.362 | 5.841 (Task 1: 5.951) | 1.089 (1.069) | 8.727 / 8.467 (8.635) | 0 0 0 / 0 | 92.2% / 77.7% |
+| 3 | Panzer Dragoon II Zwei (US) | 4.888 | 4.039 (Task 2: 4.068) | 1.210 (1.202) | 6.351 / 5.794 (5.821) | 0 0 0 / 0 | 88.4% / 99.6% |
+| 3 | Sega Rally Championship (US) | 4.610 | 4.460 (Task 2: 4.464) | **1.034** (1.033) | 7.137 / 7.545 (7.539) | 0 0 0 / 0 | 95.1% / 65.4% |
+| 3 | Street Fighter Zero 3 (JP, 4 MB cart) | 4.524 | 3.967 (Task 2: 3.979) | 1.140 (1.137) | 8.967 / 9.154 (9.155) | 0 0 0 / 0 | 93.8% / 99.7% |
+| 3 | Burning Rangers (US) | 6.255 | 5.836 (Task 2: 5.834) | 1.072 (1.072) | 8.597 / 8.452 (8.449) | 0 0 0 / 0 | 92.2% / 77.7% |
 
-From Task 2 on, the value in parentheses is the previous task's executable (Task 1, `8f96e75`), run interleaved in the same rounds (interpreter, previous task, this task), not `7f807b9`.
+From Task 2 on, the value in parentheses is the previous task's executable (Task 1, `8f96e75`; for Task 3, Task 2's `3594712`), run interleaved in the same rounds (interpreter, previous task, this task), not `7f807b9`.
 
 ### Task 1: resume a slice without `Get` (2E F1)
 
@@ -1614,3 +1618,11 @@ The profile's 20-22 ns per chain (`RunEntry` + `StepImpl` tail + `X64Backend::Ru
 The `ExitInfo` copy (32 bytes, two stores) was not changed. The guard object and the counters cost nothing measurable (x64 table-based unwinding makes the guard free on the normal path). Keeping the frame in the backend was slower, probably because generated code then addresses heap memory instead of the hot stack frame. The cost was in the runtime-library calls and the indirect call.
 
 Progress (table above, all four titles, 3 rounds against Task 1's executable): x64 is 0.09-0.12 ms/frame faster on every title (PD2 4.112 against 4.199, Rally 4.474 / 4.564, SFZ3 4.006 / 4.128, BR 5.841 / 5.951). The run ranges do not overlap on PD2, SFZ3 and BR. On Rally they overlap by one round: this task's round 1, 4.600, against Task 1's 4.547-4.656, while each round pair improves. The profile's 0.22-0.39 ms/frame is reached in part. Sega Rally's ratio is now 1.057. `nativeBytesPerBlock` is unchanged within block-mix noise (master PD2 3,324, Rally 2,960, SFZ3 3,082, BR 3,109). The emitter is unchanged; only the frame offset of `out` moved. `Stats` are unchanged. A pinning test (`Executor: stats over a fuzz program are unchanged by the lean entry path`) holds the values recorded before the change. BIOS lockstep 1,200 frames x64 with `--jit-sync-compile` gives identical counters for both executables. Exact: lockstep BIOS 1,200 frames x64 and IR identical.
+
+### Task 3: compile `RTE` (2E F3)
+
+`RTE` is a delayed branch in the front end, lowered like `RTS` plus the two stack reads, the SR write and `R15 += 8` (`frontend.cpp`, `LowerDelayedBranch`). SR is written with a new IR op, `WriteSR` (the whole register, interrupt flags untouched), because `SH2::RTE` assigns `SR.u32` without the recompute `SetSR` (LDC) does; the slot's `EndDelaySlot` recomputes `intrPending` with the restored SR, as `AdvancePC` does in the interpreter. Interrupt entry stays interpreted.
+
+Sega Rally's slave interpreter fallbacks (bench `interpreted`, cumulative over warmup and window, 4,200 frames): 110,244,782 -> 42,281,374 (-67.96M); its `blocksRun` rose by 36.42M (157,265,066 -> 193,680,582), about one `RTE` block per removed `RTE` + slot pair (1.87 interpreted instructions removed per added block run); `chainedBlocks` and `resumes` barely move (+0.14M, +5K). Master and the other titles' counts change little (SFZ3 master -1.83M interpreted).
+
+**Speed: no gain beyond the run-to-run spread** (table above, 3 rounds against Task 2's executable). Sega Rally 4.460 / 4.457 / 4.493 against 4.774 / 4.464 / 4.464 (the 4.774 is one slow base run, its slave 2.509 against 2.160); PD2 -0.03, SFZ3 -0.01, BR 0.00. The profile's 0.15-0.28 ms/frame on Sega Rally is not reached. The counters suggest why (not profiled): the added block runs are not chained into (`chainedBlocks` +0.1%), so each `RTE` block is entered by a lookup and a chain entry, as after an interpreted interrupt entry (the profile's 20-22 ns per chain entry, items 1-2), and that costs about what the two interpreted instructions did. Exact: lockstep BIOS 1,200 frames and the six titles 1,800 frames, x64 and IR, all identical, `compileFallbacks 0`.

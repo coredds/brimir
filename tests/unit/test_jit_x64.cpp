@@ -2469,7 +2469,7 @@ TEST_CASE("Chained run equals stepped run", "[jit][x64]") {
     uint64_t totalNative = 0;
     for (int prog = 0; prog < kPrograms; ++prog) {
         const uint32_t seed = 0xF0220000u + static_cast<uint32_t>(prog);
-        const sh2test::FuzzProgram fuzz = sh2test::MakeFuzzProgram(seed);
+        const sh2test::FuzzProgram fuzz = sh2test::MakeFuzzProgram(seed, true);
         INFO("seed 0x" << std::hex << seed);
         auto ref = std::make_unique<Rig>();
         auto chainRig = std::make_unique<Rig>();
@@ -2553,7 +2553,7 @@ TEST_CASE("Resumed run equals stepped run", "[jit][x64]") {
     uint64_t totalRuns = 0;
     for (int prog = 0; prog < kPrograms; ++prog) {
         const uint32_t seed = 0xF0230000u + static_cast<uint32_t>(prog);
-        const sh2test::FuzzProgram fuzz = sh2test::MakeFuzzProgram(seed);
+        const sh2test::FuzzProgram fuzz = sh2test::MakeFuzzProgram(seed, true);
         INFO("seed 0x" << std::hex << seed);
         auto ref = std::make_unique<Rig>();
         auto resumeRig = std::make_unique<Rig>();

@@ -195,6 +195,7 @@ TEST_CASE("IR names the multiply, SR-bit, DIV1, MAC and RMW-cycle ops", "[jit][i
         {Op::MulHiS, "MulHiS"},
         {Op::MulHiU, "MulHiU"},
         {Op::SetSRBits, "SetSRBits"},
+        {Op::WriteSR, "WriteSR"},
         {Op::Div1, "Div1"},
         {Op::MacW, "MacW"},
         {Op::MacL, "MacL"},

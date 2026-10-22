@@ -40,7 +40,7 @@ namespace brimir::jit {
 // 5. Guarded runs (design/sh2-jit-m2d.md, B1). A guarded run is a maximal sequence of at least 2
 //    cycles-only CheckBoundary ops (rule 2) with only these ops between the first and the last:
 //    ops that cannot change the interrupt state (not in rule 2's changing set: ALU and register
-//    ops, SetSRBits, Div1, MacW, MacL, AddCycles, WbStall, SetWb, ...) and the known refills rule 2
+//    ops, SetSRBits, WriteSR, Div1, MacW, MacL, AddCycles, WbStall, SetWb, ...) and the known refills rule 2
 //    treats as inline; no exit (ExitIf included), no SyncCycles. A GuardRun(maxCycles, checks,
 //    needsInlineRefills) goes right before the first check: maxCycles is the sum of the AddCycles
 //    immediates plus 1 per WbStall from the first check to the last, checks the run length, and

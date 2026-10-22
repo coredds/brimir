@@ -80,7 +80,7 @@ void PokeCode(ymir::Saturn &saturn, uint32_t address, const std::vector<uint16_t
 }
 
 // Installs a master SH-2 workload that mixes compiled code, WRAM traffic and FRT compare-match A
-// interrupts (taken mid-loop, serviced by an interpreted RTE). Called right after Initialize +
+// interrupts (taken mid-loop, serviced by a handler that ends in RTE). Called right after Initialize +
 // PrepareLockstepCore, identically on both cores.
 void InstallFrtWorkload(CoreWrapper &core) {
     ymir::Saturn &saturn = *core.GetSaturn();

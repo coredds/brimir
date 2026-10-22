@@ -352,7 +352,7 @@ TEST_CASE("JIT recompiles a block when its guest code changes", "[jit][diff]") {
 }
 
 TEST_CASE("Unsupported instructions fall back to the interpreter", "[jit][diff]") {
-    // TRAPA is never compiled (milestone 2A leaves TRAPA/RTE/SLEEP to the interpreter).
+    // TRAPA is never compiled (TRAPA and SLEEP stay on the interpreter; RTE is compiled since track F).
     constexpr uint32_t kVbr = 0x06008000;
     constexpr uint32_t kHandler = 0x06009000;
     Pair p;
@@ -500,6 +500,7 @@ TEST_CASE("JIT matches the interpreter on random programs", "[jit][diff][fuzz]")
     uint64_t totalBlocksRun = 0;
     uint64_t totalInterpreted = 0;
     uint64_t totalCompiles = 0;
+    uint32_t programsWithRte = 0; // the generator's RTE groups (track F task 3)
 
     // Third rig: when the x64 backend is available, an x64 executor runs the same program and must
     // match the IR executor (Pair::exec, always BackendKind::Ir here) after every step: same ExitInfo,
@@ -519,8 +520,11 @@ TEST_CASE("JIT matches the interpreter on random programs", "[jit][diff][fuzz]")
             x64Rig = std::make_unique<Rig>();
             x64Exec = std::make_unique<brimir::jit::Executor>(brimir::jit::BackendKind::X64, sh2test::kNativeOnFirstRun);
         }
-        const sh2test::FuzzProgram fuzz = sh2test::MakeFuzzProgram(seed);
+        const sh2test::FuzzProgram fuzz = sh2test::MakeFuzzProgram(seed, true);
         const std::vector<uint16_t> &program = fuzz.words;
+        if (std::find(program.begin(), program.end(), uint16_t{0x002B}) != program.end()) {
+            ++programsWithRte;
+        }
         p.SetBusWaitEvery(fuzz.busWaitEvery);
         p.WriteCode(kCode, program);
         p.Load(fuzz.state);
@@ -581,7 +585,9 @@ TEST_CASE("JIT matches the interpreter on random programs", "[jit][diff][fuzz]")
     // The premise of the test: most steps ran compiled blocks rather than the interpreter.
     // Compile attempts include empty fallback blocks, so totalCompiles is informational only.
     WARN("fuzz coverage: steps=" << totalSteps << " blocksRun=" << totalBlocksRun
-                                 << " interpreted=" << totalInterpreted << " compiles=" << totalCompiles);
+                                 << " interpreted=" << totalInterpreted << " compiles=" << totalCompiles
+                                 << " programsWithRte=" << programsWithRte);
+    CHECK(programsWithRte > 0u);
     if (withX64) {
         WARN("fuzz x64 coverage: blocksRun=" << x64BlocksRun << " nativeBlocksRun=" << x64NativeBlocksRun
                                              << " compileFallbacks=" << x64CompileFallbacks
@@ -1025,6 +1031,130 @@ TEST_CASE("LDC.L SR in a delay slot unmasks a pending interrupt", "[jit][diff][e
     REQUIRE(p.ref->Read32(kIntrStack - 8) == kBranchTarget + 2);
     REQUIRE(p.exec.GetStats().blocksRun > 0);
     REQUIRE(brimir::jit::BuildBlock(p.jit->sh2->GetJitContext(), kCode).guestInstrCount == 2u);
+}
+
+// RTE at the end of an interrupt handler (track F task 3). The interpreter enters a level-10 DIVU
+// interrupt; the handler (mov.l R6,@R7 clears DVCR.OVF; rte; nop) runs compiled. An IRL interrupt at
+// level 5 is pending throughout: masked in the handler (ILevel 10), and after RTE either unmasked by
+// the restored SR (mask 1) or still masked (mask 6). SH2::RTE assigns SR without recomputing
+// intrPending; the slot's PC update does, with the restored SR, so the interpreter takes the IRL right
+// after the slot, before the instruction at the return address. Every cycle target up to 90 also
+// stops inside the entries, between RTE and its slot and after the slot.
+TEST_CASE("RTE returns from an interrupt like the interpreter", "[jit][diff][exact]") {
+    constexpr uint32_t kVbr = 0x06008000;
+    constexpr uint32_t kDivuVector = 0x50;
+    constexpr uint8_t kIrlLevel = 5;
+    constexpr uint32_t kIrlVector = 0x40 + (kIrlLevel >> 1); // auto-vector (ICR.VECMD = 0)
+    constexpr uint32_t kHandler = 0x06009000;
+    constexpr uint32_t kIrlHandler = 0x0600A000;
+    constexpr uint32_t kStack = 0x0600F000;
+    constexpr uint16_t kRte = 0x002B;
+    std::vector<uint32_t> targets;
+    for (uint32_t target = 1; target <= 90; ++target) {
+        targets.push_back(target);
+    }
+    targets.push_back(300);
+    for (const auto kind : sh2test::AvailableBackends()) {
+        for (const bool unmasked : {true, false}) {
+            const uint32_t mainSR = unmasked ? 0x10u : 0x60u; // stacked by the DIVU entry, restored by RTE
+            for (const uint32_t target : targets) {
+                INFO("backend " << static_cast<int>(kind) << " unmasked " << unmasked << " target " << target);
+                Pair p{kind};
+                for (Rig *rig : {p.ref.get(), p.jit.get()}) {
+                    rig->Write32(kVbr + kDivuVector * 4, kHandler);
+                    rig->Write32(kVbr + kIrlVector * 4, kIrlHandler);
+                    rig->WriteCode(kHandler, {MovLS(7, 6), kRte, kNop, static_cast<uint16_t>(kSleep)});
+                    rig->WriteCode(kIrlHandler, {static_cast<uint16_t>(kSleep)});
+                    rig->sh2->CbExtIntr(kIrlLevel, 0);
+                    auto &ctx = rig->sh2->GetJitContext();
+                    ctx.write(ctx.sh2, 0xFFFFFF00, 4, 0);           // DVSR = 0
+                    ctx.write(ctx.sh2, 0xFFFFFF08, 4, 0x2);         // DVCR.OVFIE = 1
+                    ctx.write(ctx.sh2, 0xFFFFFF0C, 4, kDivuVector); // VCRDIV
+                    ctx.write(ctx.sh2, 0xFFFFFEE2, 1, 0xA0);        // IPRA: DIVU level 10
+                    ctx.write(ctx.sh2, 0xFFFFFF04, 4, 1234);        // DVDNT: divide by zero -> overflow raised
+                }
+                // add #1,R3 (x4) ; sleep
+                p.WriteCode(kCode, {AddI(3, 1), AddI(3, 1), AddI(3, 1), AddI(3, 1), static_cast<uint16_t>(kSleep)});
+                auto state = p.ref->BaseState(kCode);
+                state.SR = mainSR;
+                state.VBR = kVbr;
+                state.R[3] = 0;
+                state.R[6] = 0x2;        // DVCR value: OVFIE = 1, OVF = 0
+                state.R[7] = 0xFFFFFF08; // DVCR
+                state.R[15] = kStack;
+                p.Load(state);
+                p.jit->sh2->SetJitExecutor(&p.exec);
+
+                const uint64 refCycles = p.ref->sh2->Advance<false, false>(target);
+                const uint64 jitCycles = p.jit->sh2->Advance<false, false>(target);
+                REQUIRE(jitCycles == refCycles);
+                const std::string diff = sh2test::DiffRigs(*p.ref, *p.jit, true);
+                INFO(diff);
+                REQUIRE(diff.empty());
+                // The next instruction's interrupt decision (not in the save state).
+                REQUIRE(*p.jit->sh2->GetJitContext().intrPending == *p.ref->sh2->GetJitContext().intrPending);
+                REQUIRE(*p.jit->sh2->GetJitContext().intrAllow == *p.ref->sh2->GetJitContext().intrAllow);
+                if (target == 300) {
+                    const auto ref = p.ref->State();
+                    REQUIRE(ref.sleep);
+                    if (unmasked) {
+                        REQUIRE(ref.PC == kIrlHandler);
+                        REQUIRE(ref.R[3] == 0u);                     // nothing at the return address ran
+                        REQUIRE(p.ref->Read32(kStack - 8) == kCode); // IRL stacked PC: the return address
+                        REQUIRE(p.ref->Read32(kStack - 4) == mainSR); // IRL stacked SR: the restored SR
+                    } else {
+                        REQUIRE(ref.PC == kCode + 8);
+                        REQUIRE(ref.R[3] == 4u);
+                        REQUIRE(ref.R[15] == kStack);
+                    }
+                    REQUIRE(p.exec.GetStats().blocksRun > 0);
+                    // mov.l, rte and its slot form one compiled block.
+                    REQUIRE(brimir::jit::BuildBlock(p.jit->sh2->GetJitContext(), kHandler).guestInstrCount == 3u);
+                }
+            }
+        }
+    }
+}
+
+// RTE writes R15 + 8 before its delay slot runs; slots that read and write R15 (track F Review
+// Focus 5), on a 4-byte aligned and a misaligned stack.
+TEST_CASE("RTE with a delay slot that uses R15 matches the interpreter", "[jit][diff]") {
+    constexpr uint16_t kRte = 0x002B;
+    const uint16_t slots[] = {
+        Nm(0x6006, 1, 15),  // mov.l @R15+,R1
+        AddI(15, 4),        // add #4,R15
+        Nm(0x2006, 15, 0),  // mov.l R0,@-R15
+        Nm(0x2006, 15, 15), // mov.l R15,@-R15
+        MovR(15, 1),        // mov R1,R15
+        MovLL(15, 15),      // mov.l @R15,R15
+        Nm(0x4F26, 0, 0),   // lds.l @R15+,PR
+    };
+    for (const auto kind : sh2test::AvailableBackends()) {
+        for (const uint16_t slot : slots) {
+            for (const uint32_t misalign : {0u, 2u, 3u}) {
+                INFO("backend " << static_cast<int>(kind) << " slot " << Hex({slot}) << " misalign " << misalign);
+                Pair p{kind};
+                FillTargetArea(p);
+                const uint32_t sp = 0x0600F000 + misalign;
+                p.Write32(sp, kTarget + 2);
+                p.Write32(sp + 4, 0xFFFFFFFFu); // SR = 0x3F3
+                p.Write32(sp + 8, 0x06040000u);
+                p.WriteCode(kCode, {kRte, slot, static_cast<uint16_t>(kSleep)});
+                auto state = p.ref->BaseState(kCode);
+                state.R[0] = 0x12345678;
+                state.R[1] = 0x06040010;
+                state.R[15] = sp;
+                state.wbReg = 15; // RTE stalls on R15
+                p.Load(state);
+                const auto info = p.Step();
+                CHECK(info.retired == 2);
+                CHECK(p.exec.GetStats().blocksRun == 1);
+                CHECK(p.ref->State().PC == kTarget + 2);
+                CHECK(p.ref->State().SR == 0x3F3u);
+                p.Step(); // SLEEP at the target
+            }
+        }
+    }
 }
 
 // Handler table section 9.7 and section 9.x note 8: lds.l @R1+,PR leaves m_wbReg = PR, so the RTS

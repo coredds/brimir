@@ -237,7 +237,7 @@ private:
     //
     // R0-R15 and SR live in virtual registers inside the block. Lowering is a single pass in op
     // order, so the cache state is known at compile time at every op. Its rules:
-    //   - GetReg/GetSR load a slot on first use; SetReg/SetT/SetSRBits replace its virtual register
+    //   - GetReg/GetSR load a slot on first use; SetReg/SetT/SetSRBits/WriteSR replace its virtual register
     //     (IR values are SSA: a slot's register is never written in place) and mark it dirty.
     //   - Before every trampoline call the dirty slots are stored (callbacks may read them: SR.ILevel
     //     through interrupt recomputation, and the abort and exception paths must leave RunBlock's
@@ -1412,6 +1412,8 @@ private:
             CachedSet(kSlotSR, sr);
             break;
         }
+        // The whole SR, interrupt flags untouched (SH2::RTE); stored with the other dirty slots.
+        case Op::WriteSR: CachedSet(kSlotSR, Use(in.a)); break;
         case Op::AddCycles: AddU32(m_cycles, in.imm); break;
         case Op::WbStall: {
             // wb = *wbReg; if (wb <= 16 && ((imm >> wb) & 1)) cycles += 1
@@ -1622,6 +1624,7 @@ bool CanEmitBlock(const Block &block) {
         case Op::MulHiS:
         case Op::MulHiU:
         case Op::SetSRBits:
+        case Op::WriteSR:
         case Op::AddCycles:
         case Op::WbStall:
         case Op::SetWb:

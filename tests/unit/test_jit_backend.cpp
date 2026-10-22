@@ -548,6 +548,31 @@ TEST_CASE("Backend: SetSRBits changes only the masked bits", "[jit][backend]") {
     CHECK(g.rig->State().SR == 0x0F2u);
 }
 
+// RTE's SR write (frontend.cpp): the whole register, no interrupt recompute, and later SR ops of the
+// block see it (x64: through the register cache).
+TEST_CASE("Backend: WriteSR replaces SR and leaves the interrupt flags", "[jit][backend]") {
+    const BackendKind kind = GENERATE(from_range(sh2test::AvailableBackends()));
+    for (const bool pending : {false, true}) {
+        INFO("pending " << pending);
+        Fixture f;
+        auto s = f.rig->BaseState(kCode);
+        s.SR = 0x0F0; // ILevel 15
+        f.rig->Load(s);
+        auto &ctx = f.rig->sh2->GetJitContext();
+        *ctx.intrPending = pending;
+        *ctx.intrAllow = true;
+        f.b.WriteSR(f.b.Const(0xABCD0302u)); // ILevel 0, M, S; bits outside 0x3F3 too
+        f.b.SetReg(1, f.b.GetSR());
+        f.b.SetT(f.b.Const(1));
+        f.b.Exit(kCode + 2, 1);
+        f.Run(kind);
+        CHECK(f.rig->State().R[1] == 0xABCD0302u);
+        CHECK(f.rig->State().SR == 0xABCD0303u);
+        CHECK(*ctx.intrPending == pending); // not recomputed from the new ILevel
+        CHECK(*ctx.intrAllow);
+    }
+}
+
 TEST_CASE("Backend: Div1 applies Div1Step through the context", "[jit][backend]") {
     const BackendKind kind = GENERATE(from_range(sh2test::AvailableBackends()));
     for (const bool rmIsRn : {false, true}) {

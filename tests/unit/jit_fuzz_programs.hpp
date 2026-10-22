@@ -23,6 +23,8 @@ struct FuzzProgram {
 // Program number `seed` of the random-program fuzz test: straight-line groups of compiled
 // non-branch opcodes, BT/BF, delayed branches (displacement and register forms) and RTS, with
 // every access and branch inside known memory. The same seed always yields the same program.
-FuzzProgram MakeFuzzProgram(uint32_t seed);
+// With `withRte`, some RTS picks become an RTE group that first builds its stack (track F task 3);
+// without it the programs are the ones every seed produced before RTE was compiled.
+FuzzProgram MakeFuzzProgram(uint32_t seed, bool withRte = false);
 
 } // namespace sh2test

@@ -54,9 +54,10 @@ enum class Op : uint8_t {
     MulHiS,                 // high 32 bits of sint64(a) * sint64(b)
     MulHiU,                 // high 32 bits of uint64(a) * uint64(b)
     // Side effects not visible as IR operands (backends caching SR/T/MAC in host registers must
-    // flush/reload around them): SetSRBits writes SR; Div1 reads/writes SR (Q/M/T); MacW/MacL
+    // flush/reload around them): SetSRBits and WriteSR write SR; Div1 reads/writes SR (Q/M/T); MacW/MacL
     // read SR.S and read/write MACH/MACL.
     SetSRBits,              // imm: mask (T/S/Q/M only); SR = (SR & ~mask) | (a & mask)
+    WriteSR,                // SR = a; the interrupt flags are unchanged (RTE's plain assignment; SetSR is LDC's)
     Div1,                   // dst = Div1Step(a = Rn, b = Rm, flag = n == m, SR)
     MacW,                   // MAC = MacWStep(MAC, SR.S, a, b)
     MacL,                   // MAC = MacLStep(MAC, SR.S, a, b)
@@ -186,6 +187,7 @@ public:
     ValueId MulHiS(ValueId a, ValueId b);
     ValueId MulHiU(ValueId a, ValueId b);
     void SetSRBits(ValueId value, uint32_t mask); // mask: T/S/Q/M bits only (0x303)
+    void WriteSR(ValueId value);
     ValueId Div1(ValueId rn, ValueId rm, bool rmIsRn);
     void MacW(ValueId op1, ValueId op2);
     void MacL(ValueId op1, ValueId op2);

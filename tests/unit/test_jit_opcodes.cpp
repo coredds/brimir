@@ -341,6 +341,113 @@ TEST_CASE("Every slot-capable opcode matches the interpreter in a delay slot", "
     }
 }
 
+namespace {
+
+// Writes a longword at `address` & ~3 on both rigs: RAM or the MMIO page's data; nothing in the
+// on-chip area (partition 0b111), whose registers supply their own values.
+void WriteStackWord(Pair &p, uint32_t address, uint32_t value) {
+    if ((address >> 29) == 0b111) {
+        return;
+    }
+    const uint32_t bus = address & 0x07FFFFFFu;
+    if (bus >= 0x2000000u && bus < 0x4000000u) {
+        for (Rig *rig : {p.ref.get(), p.jit.get()}) {
+            uint8_t *d = &rig->mmio.data[address & 0xFFFCu];
+            d[0] = static_cast<uint8_t>(value >> 24);
+            d[1] = static_cast<uint8_t>(value >> 16);
+            d[2] = static_cast<uint8_t>(value >> 8);
+            d[3] = static_cast<uint8_t>(value);
+        }
+        return;
+    }
+    p.ref->Write32(address, value);
+    p.jit->Write32(address, value);
+}
+
+} // namespace
+
+// SH2::RTE with every slot-capable opcode in its delay slot (track F Review Focus 5). The stack (R15)
+// is in cached RAM, cache-through RAM, the rig's MMIO page (a handler page) or the on-chip registers,
+// 4-byte aligned or not; the SR word in memory has bits outside 0x3F3 set. RTE writes R15 + 8 before
+// the slot runs: a slot that addresses through R15 gets the stack at its data address - 8, so it
+// accesses the address Encode chose; other slots write R15 now and then (random register fields).
+TEST_CASE("RTE matches the interpreter with every slot-capable opcode in its delay slot", "[jit][diff][opcodes]") {
+    enum class Stack { CachedRam, ThroughRam, Mmio, OnChip };
+    constexpr uint16_t kRte = 0x002B;
+    constexpr uint32_t kNotAnAddress = 0x5A5A5A5Bu; // no Encode fixup produces it
+    const auto specs = jitspec::CompiledOpcodes();
+    bool rteListed = false;
+    for (const OpSpec &spec : specs) {
+        rteListed = rteListed || (std::string(spec.name) == "RTE" && spec.base == kRte);
+    }
+    REQUIRE(rteListed);
+    for (size_t index = 0; index < specs.size(); ++index) {
+        const OpSpec &spec = specs[index];
+        if (!spec.slotOk) {
+            continue;
+        }
+        Pair p;
+        std::mt19937 rng(0x0DE90000u + static_cast<uint32_t>(index));
+        bool failed = false;
+        for (Stack stack : {Stack::CachedRam, Stack::ThroughRam, Stack::Mmio, Stack::OnChip}) {
+            for (int iter = 0; iter < 8 && !failed; ++iter) {
+                FillLiteralPool(p, rng);
+                FillTargetArea(p);
+                const uint32_t pc = kCode + (rng() & 1u) * 2;
+                const uint32_t target = kTarget + (rng() & 1u) * 2;
+                auto regs = RandomRegs(rng);
+                uint32_t gbr = rng();
+                regs[15] = kNotAnAddress;
+                const uint16_t slot = jitspec::Encode(spec, rng, regs, gbr);
+                const bool slotUsesR15 = regs[15] != kNotAnAddress;
+                const uint32_t misalign = (iter & 1) != 0 ? 1 + rng() % 3 : 0;
+                uint32_t sp = 0;
+                if (slotUsesR15) {
+                    sp = regs[15] - 8;
+                } else {
+                    switch (stack) {
+                    case Stack::CachedRam: sp = 0x06040000u + (rng() & 0xFFF0u); break;
+                    case Stack::ThroughRam: sp = 0x26040000u + (rng() & 0xFFF0u); break;
+                    case Stack::Mmio: sp = jitspec::kMmio + (rng() & 0xFFF0u); break;
+                    case Stack::OnChip: {
+                        // Longword registers at sp and sp + 4: DIVU, DMAC channel 0, BSC.
+                        static constexpr uint32_t kOnChip[] = {0xFFFFFF00u, 0xFFFFFF08u, 0xFFFFFF10u,
+                                                               0xFFFFFF80u, 0xFFFFFF88u, 0xFFFFFFE0u,
+                                                               0xFFFFFFE8u};
+                        sp = kOnChip[rng() % std::size(kOnChip)];
+                        break;
+                    }
+                    }
+                    sp += misalign;
+                }
+                regs[15] = sp;
+                const bool onChip = (sp >> 29) == 0b111;
+                const uint32_t srWord = rng() | 0xC000040Cu; // bits outside 0x3F3 always set
+                WriteStackWord(p, sp, target);
+                WriteStackWord(p, sp + 4, srWord);
+
+                p.WriteCode(kCode, {kNop, kNop});
+                p.WriteCode(pc, {kRte, slot, kSleepOp});
+                p.Load(RandomState(p, rng, pc, regs, gbr));
+
+                INFO(spec.name << " rte/slot " << Hex({kRte, slot}) << " at PC " << std::hex << pc << " R15 " << sp
+                               << " SR word " << srWord << " iter " << std::dec << iter);
+                const uint64_t blocksBefore = p.exec.GetStats().blocksRun;
+                const auto info = p.Step(); // RTE and its slot
+                const bool first = p.lastStepMatched;
+                CHECK(info.retired == 2);
+                CHECK(p.exec.GetStats().blocksRun > blocksBefore); // RTE and its slot compiled together
+                failed = !first || info.retired != 2 || p.exec.GetStats().blocksRun == blocksBefore;
+                if (!onChip && !failed) {
+                    // The return target is SLEEP. On-chip registers return arbitrary targets.
+                    p.Step();
+                    failed = !p.lastStepMatched;
+                }
+            }
+        }
+    }
+}
+
 TEST_CASE("Bus-wait retries match for every word and long access", "[jit][diff][opcodes]") {
     const auto specs = jitspec::CompiledOpcodes();
     for (size_t index = 0; index < specs.size(); ++index) {
