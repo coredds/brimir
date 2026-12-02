@@ -2221,11 +2221,13 @@ FORCE_INLINE uint64 MC68EC000::Instr_DivS(uint16 instr) {
     SR.Z = 0;
     SR.C = 0;
 
-    const sint32 quotient = dividend / divisor;
-    const sint32 remainder = dividend % divisor;
+    // Brimir: divide in 64 bits. 0x80000000 / -1 overflows a 32-bit signed division (it traps on x86) and abs() of the
+    // most negative dividend is undefined. The overflow checks below are unchanged.
+    const sint64 quotient = static_cast<sint64>(dividend) / divisor;
+    const sint64 remainder = static_cast<sint64>(dividend) % divisor;
 
-    const uint32 udividend = static_cast<uint32>(abs(dividend));
-    const uint32 udivisor = static_cast<uint32>(abs(divisor)) << 16u;
+    const uint32 udividend = static_cast<uint32>(std::abs(static_cast<sint64>(dividend)));
+    const uint32 udivisor = static_cast<uint32>(std::abs(static_cast<sint32>(divisor))) << 16u;
 
     if (udividend >= udivisor && divisor != -0x8000) {
         SR.N = 1;
@@ -2237,7 +2239,7 @@ FORCE_INLINE uint64 MC68EC000::Instr_DivS(uint16 instr) {
             SR.N = 1;
         } else {
             regs.D[Dn] = static_cast<uint16>(quotient) | (static_cast<uint16>(remainder) << 16u);
-            SR.N = IsNegative<uint16>(quotient);
+            SR.N = IsNegative<uint16>(static_cast<uint16>(quotient));
         }
     }
 

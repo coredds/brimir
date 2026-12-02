@@ -20,6 +20,7 @@ tests/
     ├── test_cdblock_hle.cpp         # CD block HLE
     ├── test_game_db.cpp             # Game database lookups
     ├── test_hw_backports.cpp        # Ymir hardware-layer backport regressions (SMPC, VDP1, VDP2)
+    ├── test_m68k.cpp                # MC68EC000 sound CPU instructions ([m68k])
     ├── test_vdp_color_calc.cpp      # VDP2 color calculation
     ├── test_vdp_composite.cpp       # VDP2 layer compositing
     ├── test_vdp_savestate.cpp       # VDP2 renderer state across save/load, vertical cell scroll flags
@@ -33,7 +34,8 @@ tests/
     ├── test_bench_stream_hash.cpp   # brimir_bench audio and state stream hashes ([bench])
     ├── test_profiler.cpp            # Profiler
     ├── test_audio_ring_buffer.cpp   # Audio ring buffer
-    ├── test_media_loader.cpp        # CUE/CCD loading, compressed audio tracks, sector alignment
+    ├── test_media_loader.cpp        # CUE/CCD loading, compressed audio tracks, sector alignment,
+    │                                #   track numbers outside 1-99 in every loader ([tracknum])
     ├── test_sram_persistence.cpp    # SRAM buffer handling
     ├── test_memory_components.cpp   # IPL ROM / Work RAM behavior, IPL hash, save state restore
     ├── test_cd_operations.cpp       # CD tray state and save state restore
