@@ -232,13 +232,18 @@ static std::optional<CueSheet> LoadSheet(std::filesystem::path cuePath, CbLoader
 
             ins >> track.number >> track.format;
 
-            if (nextTrackNum == 0) {
-                nextTrackNum = track.number + 1;
-            } else if (track.number < nextTrackNum) {
+            // Brimir: the track number indexes Session::tracks; upstream never range-checked it and never advanced
+            // nextTrackNum, so any number at or above the first track's was accepted.
+            if (track.number < 1 || track.number > 99) {
+                errorMsg(fmt::format("BIN/CUE: Invalid track number {} (line {})", track.number, lineNum));
+                return std::nullopt;
+            }
+            if (track.number < nextTrackNum) {
                 errorMsg(fmt::format("BIN/CUE: Unexpected track order: expected {} but found {} (line {})",
                                      nextTrackNum, track.number, lineNum));
                 return std::nullopt;
             }
+            nextTrackNum = track.number + 1;
 
             debugMsg(fmt::format("BIN/CUE:   Track {:02d} - {}", track.number, track.format));
             if (!track.format.starts_with("MODE") && track.format != "CDG" && track.format != "AUDIO") {

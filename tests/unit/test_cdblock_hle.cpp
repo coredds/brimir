@@ -3,9 +3,12 @@
 #include <ymir/hw/cdblock/cdblock.hpp>
 
 #include <ymir/media/binary_reader/binary_reader_mem.hpp>
+#include <ymir/media/filesystem.hpp>
+#include <ymir/util/data_ops.hpp>
 
 #include <algorithm>
 #include <memory>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -299,6 +302,32 @@ TEST_CASE("HLE partition commands reject partition numbers past the last partiti
     }
 }
 
+TEST_CASE("HLE Get Sector Number rejects partition numbers past the last partition", "[cdblock-hle][brimir]") {
+    // Brimir fix (upstream Ymir has the same code): Get Sector Number had no partition check at all, so any partition
+    // number from kNumPartitions to 0xFF indexed past the partition table.
+    for (const uint8 partition : {static_cast<uint8>(kNumPartitions), static_cast<uint8>(0xFF)}) {
+        CAPTURE(partition);
+        auto cd = std::make_unique<CDBlockFixture>();
+        const auto response = cd->Command(0x5100, 0x0000, static_cast<uint16>(partition << 8u));
+        CHECK((response[0] >> 8) == kStatusReject);
+    }
+}
+
+TEST_CASE("HLE Get Sector Number hides sectors of a get-then-delete transfer only in its partition",
+          "[cdblock-hle][brimir]") {
+    // Brimir fix (upstream Ymir has the same code): the sectors a get-then-delete transfer is taking were subtracted
+    // from the count of whatever partition was asked about, and the 8-bit count wrapped around.
+    auto cd = std::make_unique<CDBlockFixture>();
+    AddBuffer(*cd, 0, 2352, 1, false);
+    AddBuffer(*cd, 0, 2352, 1, false);
+    AddBuffer(*cd, 1, 2352, 1, false);
+    cd->Command(0x6300, 0, 0x0000, 2); // get then delete both sectors of partition 0
+
+    CHECK(cd->Command(0x5100, 0, 0x0000)[3] == 0); // partition 0: both sectors are being taken
+    CHECK(cd->Command(0x5100, 0, 0x0100)[3] == 1); // partition 1: untouched
+    CHECK(cd->Command(0x5100, 0, 0x0200)[3] == 0); // partition 2: empty, not 0 - 2
+}
+
 TEST_CASE("HLE Calculate Actual Size honours the get sector length", "[cdblock-hle][backport]") {
     // Ymir 87897f8f: sizes are clamped to the get length, with Mode 2 Form 2 sectors extended to 2324 bytes.
     auto cd = std::make_unique<CDBlockFixture>();
@@ -479,4 +508,115 @@ TEST_CASE("HLE End Data Transfer count is capped by the transfer length", "[cdbl
     }
     const auto response = cd->Command(0x0600);
     CHECK((((response[0] & 0xFFu) << 16u) | response[1]) == 204u);
+}
+
+namespace {
+
+// Writes an ISO 9660 directory record at the given offset; returns its size.
+size_t WriteDirRecord(std::vector<uint8> &image, size_t offset, uint32 extent, uint32 size, bool dir,
+                      std::string_view id) {
+    const size_t recordSize = (33 + id.size() + 1) & ~size_t{1};
+    uint8 *rec = &image[offset];
+    rec[0] = static_cast<uint8>(recordSize);
+    util::WriteLE<uint32>(&rec[2], extent);
+    util::WriteLE<uint32>(&rec[10], size);
+    rec[25] = dir ? 0x02 : 0x00;
+    rec[32] = static_cast<uint8>(id.size());
+    std::copy(id.begin(), id.end(), &rec[33]);
+    return recordSize;
+}
+
+// A one-track data disc (2048-byte sectors from FAD 150) whose root directory holds a single file, A.BIN.
+media::Disc MakeOneFileDisc() {
+    constexpr uint32 kSectors = 40;
+    std::vector<uint8> image(kSectors * 2048, 0);
+    const auto sector = [&](uint32 lba) { return &image[lba * 2048]; };
+    for (uint32 lba : {16u, 17u}) {
+        uint8 *vd = sector(lba);
+        vd[0] = lba == 16 ? 1 : 255; // primary volume descriptor, then the terminator
+        std::copy_n("CD001", 5, &vd[1]);
+        vd[6] = 1;
+    }
+    util::WriteLE<uint32>(&sector(16)[132], 10); // path table size
+    util::WriteLE<uint32>(&sector(16)[140], 18); // LSB path table at LBA 18
+    uint8 *path = sector(18);
+    path[0] = 1;                           // root: directory ID length 1
+    util::WriteLE<uint32>(&path[2], 19); // extent
+    util::WriteLE<uint16>(&path[6], 1);  // parent
+    size_t offset = 19 * 2048;
+    offset += WriteDirRecord(image, offset, 19, 2048, true, std::string_view("\0", 1));
+    offset += WriteDirRecord(image, offset, 19, 2048, true, std::string_view("\1", 1));
+    WriteDirRecord(image, offset, 24, 3 * 2048, false, "A.BIN;1");
+
+    media::Disc disc{};
+    disc.header.hwID = std::string(media::SaturnHeader::kExpectedHwId);
+    auto &session = disc.sessions.emplace_back();
+    session.numTracks = 1;
+    session.startFrameAddress = 0;
+    session.endFrameAddress = 150 + kSectors - 1;
+    auto &track = session.tracks[0];
+    track.controlADR = 0x41;
+    track.SetSectorSize(2048);
+    track.startFrameAddress = track.index01FrameAddress = 150;
+    track.endFrameAddress = session.endFrameAddress;
+    track.indices = {{150, track.endFrameAddress}};
+    track.binaryReader = std::make_unique<media::MemoryBinaryReader>(std::move(image));
+    return disc;
+}
+
+} // namespace
+
+TEST_CASE("HLE Read File with an offset reads to the end of the file", "[cdblock-hle][brimir]") {
+    // Brimir fix (upstream Ymir has the same code): the offset moves the start of the read into the file, but upstream
+    // also subtracted it from the end, which is an absolute frame address, so the read stopped `offset` sectors short
+    // (and wrapped around for an offset past the file).
+    const uint32 offset = GENERATE(0u, 1u, 2u);
+    CAPTURE(offset);
+    auto cd = std::make_unique<CDBlockFixture>();
+    cd->disc = MakeOneFileDisc(); // A.BIN: 3 sectors
+    REQUIRE(cd->fs.Read(cd->disc));
+    REQUIRE((cd->Command(0x7000, 0, 0x00FF, 0xFFFF)[0] >> 8) != kStatusReject); // change to the root directory
+
+    const auto response = cd->Command(0x7400, static_cast<uint16>(offset), 0x0000, 2); // read A.BIN through filter 0
+    REQUIRE((response[0] >> 8) != kStatusReject);
+    REQUIRE(cd->state.playFile);
+    CHECK(cd->state.playEndPos - cd->state.playStartPos == 3 - offset - 1);
+}
+
+TEST_CASE("HLE Get File Info for all files stays within the transfer buffer", "[cdblock-hle][brimir]") {
+    // Brimir fix (upstream Ymir has the same code): reading all file infos sets up to 254 entries of 6 words, more
+    // than the 1176-word transfer buffer holds. With fewer than two files the entry count also wraps around to 254.
+    // The words past the buffer were written over the transfer state that follows it.
+    auto cd = std::make_unique<CDBlockFixture>();
+    cd->disc = MakeOneFileDisc();
+    REQUIRE(cd->fs.Read(cd->disc));
+    REQUIRE((cd->Command(0x7000, 0, 0x00FF, 0xFFFF)[0] >> 8) != kStatusReject); // change to the root directory
+
+    cd->state.xferSectorEnd = 0x11111111;
+    cd->state.xferGetLength = 0x22222222;
+    cd->state.xferDelStart = 0x33333333;
+    cd->state.xferDelCount = 0x44444444;
+    cd->state.xferSubcodeFrameAddress = 0x55555555;
+    cd->state.xferSubcodeGroup = 0x66666666;
+    cd->block.LoadState(cd->state);
+
+    const auto response = cd->Command(0x7300, 0, 0x00FF, 0xFFFF); // all file infos
+    REQUIRE((response[0] >> 8) != kStatusReject);
+    CHECK(response[1] == 254 * 6); // unchanged: the reported size in words
+
+    CHECK(cd->state.xferSectorEnd == 0x11111111);
+    CHECK(cd->state.xferGetLength == 0x22222222);
+    CHECK(cd->state.xferDelStart == 0x33333333);
+    CHECK(cd->state.xferDelCount == 0x44444444);
+    CHECK(cd->state.xferSubcodeFrameAddress == 0x55555555);
+    CHECK(cd->state.xferSubcodeGroup == 0x66666666);
+
+    // Unchanged: the words that fit come from the buffer, the rest read as 0xFFFF
+    for (uint32 i = 0; i < 254 * 6; ++i) {
+        const uint16 word = cd->bus.Read<uint16>(0x5818000);
+        if (i >= cd->state.xferBuffer.size()) {
+            CAPTURE(i);
+            REQUIRE(word == 0xFFFF);
+        }
+    }
 }

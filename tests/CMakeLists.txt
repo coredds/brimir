@@ -27,6 +27,8 @@ add_executable(brimir_tests
     unit/test_game_db.cpp
     # Ymir hardware-layer backport regressions (SMPC, VDP1, VDP2)
     unit/test_hw_backports.cpp
+    # MC68EC000 sound CPU instructions
+    unit/test_m68k.cpp
     # VDP1 line stepper: clip termination and explicit wrapping
     unit/test_vdp1_line_stepper.cpp
     # Threaded VDP1: the render thread sees the emulator thread's writes in order (matches unthreaded)

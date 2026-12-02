@@ -401,6 +401,16 @@ TEST_CASE("A system built on garbage memory saves the same state after a load",
     x->~Saturn();
 }
 
+TEST_CASE("Loading a state masks the SCU DSP data RAM pointers", "[savestate][fidelity][scu][brimir]") {
+    // Brimir fix (upstream Ymir has the same code): the four CT registers index 64-word data RAM banks, but LoadState
+    // copied them unmasked from the state (8 bits each), so a crafted state read and wrote past the banks.
+    auto saturn = std::make_unique<Saturn>();
+    auto state = Save(*saturn);
+    state->scu.dsp.CT = {0x40, 0x7F, 0xC5, 0xFF};
+    REQUIRE(saturn->LoadState(*state, true));
+    CHECK(Save(*saturn)->scu.dsp.CT == std::array<uint8, 4>{0x00, 0x3F, 0x05, 0x3F});
+}
+
 TEST_CASE("Loading a state restores the SCSP slot modulation inputs", "[savestate][fidelity][scsp][brimir]") {
     // Each slot reads its modulation inputs from the sound stack in pipeline steps 2-2/2-3 and uses them in step 3-2,
     // possibly in a later sample; upstream did not save them, so a run-ahead load kept the values the frame run ahead
@@ -668,6 +678,25 @@ bool EventScheduled(const savestate::SaveState &state, core::UserEventID id) {
 }
 
 } // namespace
+
+TEST_CASE("8-bit CD Block accesses reach no high-level handler after a switch to the low-level CD Block",
+          "[cdblock][lle][brimir]") {
+    // Brimir fix (upstream Ymir has the same code): YGR::MapMemory maps no normal 8-bit handlers, and Bus::Map replaces
+    // only the handlers it is given but always the context, so after a switch from the high-level CD Block the 8-bit
+    // handlers stayed CDBlock's, called with the YGR as their CDBlock. They must be the unhandled-access handlers, as
+    // if the high-level CD Block had never been mapped: reads return 0 and writes change nothing.
+    auto saturn = std::make_unique<Saturn>();
+    saturn->configuration.cdblock.useLLE = true; // hard-resets into low-level mode
+    const auto before = Save(*saturn);
+    for (uint32 base : {0x580'0000u, 0x589'0000u}) {
+        for (uint32 offset = 0; offset < 0x40; ++offset) {
+            CAPTURE(base, offset);
+            CHECK(saturn->mainBus.Read<uint8>(base + offset) == 0);
+            saturn->mainBus.Write<uint8>(base + offset, 0xA5);
+        }
+    }
+    CHECK(brimir::DiffSaveStates(*before, *Save(*saturn)) == "");
+}
 
 // Ymir 1ff3415: a state of the other CD Block mode switched the system with SetCDBlockLLE but left
 // configuration.cdblock.useLLE, and with it the HLE CD Block's and the CD drive's event switches (their useLLE

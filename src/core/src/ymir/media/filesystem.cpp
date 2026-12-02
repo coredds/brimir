@@ -182,7 +182,12 @@ std::string Filesystem::BuildPath(uint16 directoryIndex) const {
     uint32 currDir = directoryIndex;
     fullPath.push_back(currDir);
     while (currDir != 0 && fullPath.size() < 32) {
-        currDir = m_directories[currDir].Parent() - 1; // 1-indexed
+        // Brimir: the parent number comes from the disc's path table; stop at one that names no directory
+        const uint16 parent = m_directories[currDir].Parent(); // 1-indexed
+        if (parent == 0 || parent > m_directories.size()) {
+            break;
+        }
+        currDir = parent - 1;
         if (currDir != 0) {
             fullPath.push_back(currDir);
         }
@@ -404,10 +409,16 @@ bool FilesystemState::ChangeDirectory(uint32 fileID) {
         m_currDirectory = 0;
     } else if (fileID == 0) {
         // Self directory; no change
-    } else if (m_currDirectory != ~0 && fileID == 1) {
+    } else if (HasCurrentDirectory() && fileID == 1) {
         // Go to parent directory
-        m_currDirectory = dirs[m_currDirectory].Parent() - 1;
-    } else if (fileID + m_currFileOffset < dirs[m_currDirectory].GetContents().size()) {
+        // Brimir: the parent number comes from the disc's path table; reject one that names no directory
+        const uint16 parent = dirs[m_currDirectory].Parent();
+        if (parent == 0 || parent > dirs.size()) {
+            return false;
+        }
+        m_currDirectory = parent - 1;
+    } else if (HasCurrentDirectory() && fileID + m_currFileOffset < dirs[m_currDirectory].GetContents().size()) {
+        // Brimir: upstream indexed the directory list with no current directory (~0 after a reset)
         // Go to specified directory
         const auto &mapping = dirs[m_currDirectory].GetDirectoryMappings();
         const uint32 id = fileID + m_currFileOffset;

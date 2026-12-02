@@ -8,6 +8,10 @@
 #include <ymir/media/filesystem.hpp>
 #include <ymir/media/loader/chd_hunk_cache.hpp>
 #include <ymir/media/loader/loader.hpp>
+#include <ymir/media/loader/loader_bin_cue.hpp>
+#include <ymir/media/loader/loader_chd.hpp>
+#include <ymir/media/loader/loader_img_ccd_sub.hpp>
+#include <ymir/media/loader/loader_mdf_mds.hpp>
 #include <ymir/util/data_ops.hpp>
 #include <ymir/util/scope_guard.hpp>
 
@@ -598,4 +602,318 @@ TEST_CASE("Filesystem finds the file at a frame address", "[media][filesystem]")
     // Flip these two CHECKs when the last-sector lookup miss is fixed.
     CHECK(fs.GetPathAtFrameAddress(150 + 26).empty());
     CHECK(fs.GetPathAtFrameAddress(150 + 28).empty());
+}
+
+namespace {
+
+// A one-track data disc whose root directory (LBA 19) holds A.BIN (LBA 24) and the directory SUB (LBA 20), which holds
+// C.BIN (LBA 30). subParent is SUB's parent directory number in the path table (1-based; the root is 1).
+ymir::media::Disc MakeSubdirDisc(uint16_t subParent) {
+    constexpr uint32_t kSectors = 40;
+    std::vector<uint8_t> image(kSectors * 2048, 0);
+    const auto sector = [&](uint32_t lba) { return &image[lba * 2048]; };
+    for (uint32_t lba : {16u, 17u}) {
+        uint8_t *vd = sector(lba);
+        vd[0] = lba == 16 ? 1 : 255;
+        std::copy_n("CD001", 5, &vd[1]);
+        vd[6] = 1;
+    }
+    util::WriteLE<uint32_t>(&sector(16)[132], 22); // path table size: root (10 bytes) and SUB (12 bytes)
+    util::WriteLE<uint32_t>(&sector(16)[140], 18); // LSB path table at LBA 18
+    uint8_t *path = sector(18);
+    path[0] = 1; // root
+    util::WriteLE<uint32_t>(&path[2], 19);
+    util::WriteLE<uint16_t>(&path[6], 1);
+    path += 10;
+    path[0] = 3; // SUB
+    util::WriteLE<uint32_t>(&path[2], 20);
+    util::WriteLE<uint16_t>(&path[6], subParent);
+    std::copy_n("SUB", 3, &path[8]);
+
+    size_t offset = 19 * 2048;
+    offset += WriteDirRecord(image, offset, 19, 2048, true, std::string_view("\0", 1));
+    offset += WriteDirRecord(image, offset, 19, 2048, true, std::string_view("\1", 1));
+    offset += WriteDirRecord(image, offset, 24, 2 * 2048, false, "A.BIN;1");
+    WriteDirRecord(image, offset, 20, 2048, true, "SUB");
+    offset = 20 * 2048;
+    offset += WriteDirRecord(image, offset, 20, 2048, true, std::string_view("\0", 1));
+    offset += WriteDirRecord(image, offset, 19, 2048, true, std::string_view("\1", 1));
+    WriteDirRecord(image, offset, 30, 2 * 2048, false, "C.BIN;1"); // two sectors: the lookup misses a file's last sector
+
+    ymir::media::Disc disc{};
+    disc.header.hwID = std::string(ymir::media::SaturnHeader::kExpectedHwId);
+    auto &session = disc.sessions.emplace_back();
+    session.numTracks = 1;
+    session.endFrameAddress = 150 + kSectors - 1;
+    auto &track = session.tracks[0];
+    track.controlADR = 0x41;
+    track.SetSectorSize(2048);
+    track.startFrameAddress = track.index01FrameAddress = 150;
+    track.endFrameAddress = session.endFrameAddress;
+    track.indices = {{150, track.endFrameAddress}};
+    track.binaryReader = std::make_unique<ymir::media::MemoryBinaryReader>(std::move(image));
+    return disc;
+}
+
+} // namespace
+
+TEST_CASE("Filesystem builds the path of a subdirectory", "[media][filesystem]") {
+    const auto disc = MakeSubdirDisc(1);
+    ymir::media::fs::Filesystem fs{};
+    REQUIRE(fs.Read(disc));
+    CHECK(fs.GetPathAtFrameAddress(150 + 30) == "SUB/C.BIN");
+
+    ymir::media::fs::FilesystemState state{fs};
+    REQUIRE(state.ChangeDirectory(0xFFFFFF));
+    REQUIRE(state.ChangeDirectory(3)); // SUB
+    CHECK(state.GetCurrentPath() == "SUB");
+    REQUIRE(state.ChangeDirectory(1)); // parent
+    CHECK(state.GetCurrentPath() == "/");
+}
+
+TEST_CASE("Filesystem ignores a parent directory number outside the path table", "[media][filesystem][brimir]") {
+    // Brimir fix (upstream Ymir has the same code): parent numbers come from the disc's path table and were used
+    // unchecked; 0 made the parent index 0xFFFFFFFF, and a number past the last directory indexed past the list.
+    const uint16_t parent = GENERATE(uint16_t{0}, uint16_t{3}, uint16_t{0xFFFF});
+    CAPTURE(parent);
+    const auto disc = MakeSubdirDisc(parent);
+    ymir::media::fs::Filesystem fs{};
+    REQUIRE(fs.Read(disc));
+    CHECK(fs.GetPathAtFrameAddress(150 + 30) == "SUB/C.BIN");
+
+    ymir::media::fs::FilesystemState state{fs};
+    REQUIRE(state.ChangeDirectory(0xFFFFFF));
+    REQUIRE(state.ChangeDirectory(3)); // SUB
+    CHECK_FALSE(state.ChangeDirectory(1)); // no valid parent: rejected, and the state is unchanged
+    CHECK(state.GetCurrentPath() == "SUB");
+}
+
+TEST_CASE("Filesystem state rejects entering a directory before one is selected", "[media][filesystem][brimir]") {
+    // Brimir fix (upstream Ymir has the same code): after a reset there is no current directory (~0) until the root is
+    // selected, and ChangeDirectory with a file ID of 2 or more indexed the directory list with it.
+    const auto disc = MakeSubdirDisc(1);
+    ymir::media::fs::Filesystem fs{};
+    REQUIRE(fs.Read(disc));
+    ymir::media::fs::FilesystemState state{fs};
+    REQUIRE_FALSE(state.HasCurrentDirectory());
+    CHECK_FALSE(state.ChangeDirectory(3));
+    CHECK_FALSE(state.HasCurrentDirectory());
+}
+
+// Track numbers read from an image index Session::tracks (99 entries). Every loader must reject a number outside 1-99
+// instead of writing out of bounds. The loaders are called directly: LoadDisc falls through to the next loader when
+// one rejects the file.
+
+namespace {
+
+void WriteZeros(const std::filesystem::path &path, size_t size) {
+    std::ofstream out{path, std::ios::binary};
+    const std::vector<char> zeros(size, 0);
+    out.write(zeros.data(), static_cast<std::streamsize>(zeros.size()));
+}
+
+void WriteBytes(const std::filesystem::path &path, const std::vector<uint8_t> &data) {
+    std::ofstream out{path, std::ios::binary};
+    out.write(reinterpret_cast<const char *>(data.data()), static_cast<std::streamsize>(data.size()));
+}
+
+struct TempDir {
+    std::filesystem::path path = MakeTempDir();
+    ~TempDir() {
+        std::error_code error;
+        std::filesystem::remove_all(path, error);
+    }
+};
+
+bool LoadCue(const TempDir &tmp, std::string_view tracks) {
+    WriteZeros(tmp.path / "data.bin", 4 * 2352);
+    const auto cue = tmp.path / "disc.cue";
+    WriteText(cue, "FILE \"data.bin\" BINARY\n" + std::string(tracks));
+    ymir::media::Disc disc;
+    return ymir::media::loader::bincue::Load(cue, disc, false, SilentCb());
+}
+
+void WriteBE32(std::vector<uint8_t> &data, size_t offset, uint32_t value) {
+    for (int i = 0; i < 4; ++i) {
+        data[offset + i] = static_cast<uint8_t>(value >> (24 - i * 8));
+    }
+}
+
+void WriteBE64(std::vector<uint8_t> &data, size_t offset, uint64_t value) {
+    WriteBE32(data, offset, static_cast<uint32_t>(value >> 32));
+    WriteBE32(data, offset + 4, static_cast<uint32_t>(value));
+}
+
+// Loads an uncompressed one-hunk CHD v5 whose only metadata entry is the given CHT2 track string.
+bool LoadChd(const TempDir &tmp, std::string_view trackMetadata) {
+    constexpr uint32_t kHunkBytes = 2448;
+    std::vector<uint8_t> file(kHunkBytes * 2, 0);
+    std::copy_n("MComprHD", 8, file.begin());
+    WriteBE32(file, 8, 124); // header length
+    WriteBE32(file, 12, 5);  // version; compressors (16-31) are all CHD_CODEC_NONE
+    WriteBE64(file, 32, kHunkBytes); // logical bytes
+    WriteBE64(file, 40, 124);        // map offset; its single entry is 0: hunk 0 reads as zeros
+    WriteBE64(file, 48, 128);        // metadata offset
+    WriteBE32(file, 56, kHunkBytes); // hunk bytes
+    WriteBE32(file, 60, kHunkBytes); // unit bytes
+    std::copy_n("CHT2", 4, file.begin() + 128);
+    WriteBE32(file, 132, (1u << 24) | static_cast<uint32_t>(trackMetadata.size() + 1)); // flags | length (with NUL)
+    WriteBE64(file, 136, 0);                                                             // no next entry
+    std::copy(trackMetadata.begin(), trackMetadata.end(), file.begin() + 144);
+
+    const auto chd = tmp.path / "disc.chd";
+    WriteBytes(chd, file);
+    ymir::media::Disc disc;
+    return ymir::media::loader::chd::Load(chd, disc, false, SilentCb());
+}
+
+std::string ChdTrack(std::string_view number) {
+    return "TRACK:" + std::string(number) +
+           " TYPE:MODE1_RAW SUBTYPE:NONE FRAMES:1 PREGAP:0 PGTYPE:MODE1 PGSUB:RW POSTGAP:0";
+}
+
+// Loads an MDS/MDF pair with one session holding a lead-out block (A2) and one track block.
+bool LoadMds(const TempDir &tmp, uint16_t firstTrack, uint16_t lastTrack, uint8_t trackNum) {
+    constexpr size_t kSessionOffset = 0x58;
+    constexpr size_t kBlocksOffset = kSessionOffset + 0x18;
+    constexpr size_t kFooterOffset = kBlocksOffset + 2 * 0x50;
+    constexpr size_t kNameOffset = kFooterOffset + 0x10;
+    std::vector<uint8_t> mds(kNameOffset + 8, 0);
+    std::copy_n("MEDIA DESCRIPTOR", 16, mds.begin());
+    util::WriteLE<uint16_t>(&mds[0x10], 0x0301); // version
+    util::WriteLE<uint16_t>(&mds[0x14], 1);      // sessions
+    util::WriteLE<uint32_t>(&mds[0x50], kSessionOffset);
+
+    uint8_t *session = &mds[kSessionOffset];
+    util::WriteLE<uint16_t>(&session[0x08], 1); // session number
+    session[0x0A] = 2;                          // blocks
+    util::WriteLE<uint16_t>(&session[0x0C], firstTrack);
+    util::WriteLE<uint16_t>(&session[0x0E], lastTrack);
+    util::WriteLE<uint32_t>(&session[0x14], kBlocksOffset);
+
+    uint8_t *leadOut = &mds[kBlocksOffset];
+    leadOut[0x04] = 0xA2;
+    leadOut[0x0A] = 4; // 00:04:00
+
+    uint8_t *track = &mds[kBlocksOffset + 0x50];
+    track[0x02] = 0x14; // control/ADR, nibbles swapped: a data track
+    track[0x04] = trackNum;
+    util::WriteLE<uint16_t>(&track[0x10], 2352);
+    util::WriteLE<uint32_t>(&track[0x34], kFooterOffset);
+
+    util::WriteLE<uint32_t>(&mds[kFooterOffset], kNameOffset);
+    std::copy_n("*.mdf", 5, mds.begin() + kNameOffset); // "*.mdf" names the MDF next to the MDS
+
+    const auto mdsPath = tmp.path / "disc.mds";
+    WriteBytes(mdsPath, mds);
+    WriteZeros(tmp.path / "disc.mdf", 4 * 2352);
+    ymir::media::Disc disc;
+    return ymir::media::loader::mdfmds::Load(mdsPath, disc, false, SilentCb());
+}
+
+std::string CcdEntry(int index, int session, int point, int pmin, int psec) {
+    return "[Entry " + std::to_string(index) + "]\nSession=" + std::to_string(session) +
+           "\nPoint=" + std::to_string(point) + "\nADR=0x01\nControl=0x04\nPMin=" + std::to_string(pmin) +
+           "\nPSec=" + std::to_string(psec) + "\nPFrame=0\nPLBA=0\n";
+}
+
+// Loads a one-session CCD/IMG pair: points A0/A1 name the first and last track, A2 the lead-out at 00:04:00, and
+// trackPoint is the one track entry (starting at 00:02:00). A non-zero extraSession adds a copy of the track entry
+// for that session.
+bool LoadCcd(const TempDir &tmp, int firstTrack, int lastTrack, int trackPoint, int extraSession = 0) {
+    const auto ccd = tmp.path / "disc.ccd";
+    WriteText(ccd, "[CloneCD]\nVersion=3\n[Disc]\nSessions=1\nDataTracksScrambled=0\n" +
+                       CcdEntry(0, 1, 0xA0, firstTrack, 0) + CcdEntry(1, 1, 0xA1, lastTrack, 0) +
+                       CcdEntry(2, 1, 0xA2, 0, 4) + CcdEntry(3, 1, trackPoint, 0, 2) +
+                       (extraSession != 0 ? CcdEntry(4, extraSession, trackPoint, 0, 2) : std::string{}));
+    WriteZeros(tmp.path / "disc.img", 4 * 2352);
+    ymir::media::Disc disc;
+    return ymir::media::loader::ccd::Load(ccd, disc, false, SilentCb());
+}
+
+} // namespace
+
+TEST_CASE("CUE loader accepts track numbers 1 and 99", "[media][loader][cue][tracknum]") {
+    TempDir tmp;
+    REQUIRE(LoadCue(tmp, "  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n"
+                         "  TRACK 99 AUDIO\n    INDEX 01 00:00:02\n"));
+}
+
+TEST_CASE("CUE loader rejects a track number above 99", "[media][loader][cue][tracknum]") {
+    TempDir tmp;
+    REQUIRE_FALSE(LoadCue(tmp, "  TRACK 100 AUDIO\n    INDEX 01 00:00:00\n"));
+}
+
+TEST_CASE("CUE loader rejects track number 0", "[media][loader][cue][tracknum]") {
+    TempDir tmp;
+    REQUIRE_FALSE(LoadCue(tmp, "  TRACK 00 AUDIO\n    INDEX 01 00:00:00\n"));
+}
+
+TEST_CASE("CUE loader rejects a track number lower than the one before it", "[media][loader][cue][tracknum]") {
+    TempDir tmp;
+    REQUIRE_FALSE(LoadCue(tmp, "  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n"
+                               "  TRACK 03 AUDIO\n    INDEX 01 00:00:01\n"
+                               "  TRACK 02 AUDIO\n    INDEX 01 00:00:02\n"));
+}
+
+TEST_CASE("CHD loader accepts track 1", "[media][loader][chd][tracknum]") {
+    TempDir tmp;
+    REQUIRE(LoadChd(tmp, ChdTrack("1")));
+}
+
+TEST_CASE("CHD loader rejects a track number outside 1-99", "[media][loader][chd][tracknum]") {
+    const std::string number = GENERATE("0", "100", "-1");
+    CAPTURE(number);
+    TempDir tmp;
+    REQUIRE_FALSE(LoadChd(tmp, ChdTrack(number)));
+}
+
+TEST_CASE("CHD loader rejects truncated track metadata", "[media][loader][chd][tracknum]") {
+    const std::string metadata = GENERATE("TRACK:1 TYPE:MODE1_RAW SUBTYPE:NONE FRAM", "TRAC");
+    CAPTURE(metadata);
+    TempDir tmp;
+    REQUIRE_FALSE(LoadChd(tmp, metadata));
+}
+
+TEST_CASE("MDS loader accepts track 1", "[media][loader][mds][tracknum]") {
+    TempDir tmp;
+    REQUIRE(LoadMds(tmp, 1, 1, 1));
+}
+
+TEST_CASE("MDS loader rejects track number 0", "[media][loader][mds][tracknum]") {
+    TempDir tmp;
+    REQUIRE_FALSE(LoadMds(tmp, 0, 1, 0));
+}
+
+TEST_CASE("MDS loader rejects a last track number above 99", "[media][loader][mds][tracknum]") {
+    TempDir tmp;
+    REQUIRE_FALSE(LoadMds(tmp, 1, 200, 1));
+}
+
+TEST_CASE("MDS loader rejects a last track that has no track block", "[media][loader][mds][tracknum]") {
+    TempDir tmp;
+    REQUIRE_FALSE(LoadMds(tmp, 1, 2, 1));
+}
+
+TEST_CASE("CCD loader accepts track 1", "[media][loader][ccd][tracknum]") {
+    TempDir tmp;
+    REQUIRE(LoadCcd(tmp, 1, 1, 1));
+}
+
+TEST_CASE("CCD loader rejects first and last track numbers outside 1-99", "[media][loader][ccd][tracknum]") {
+    TempDir tmp;
+    SECTION("track 0") {
+        REQUIRE_FALSE(LoadCcd(tmp, 0, 1, 1));
+    }
+    SECTION("track 100") {
+        REQUIRE_FALSE(LoadCcd(tmp, 100, 100, 100));
+    }
+    SECTION("first after last") {
+        REQUIRE_FALSE(LoadCcd(tmp, 2, 1, 1));
+    }
+}
+
+TEST_CASE("CCD loader rejects an entry for a session the disc does not have", "[media][loader][ccd][tracknum]") {
+    TempDir tmp;
+    REQUIRE_FALSE(LoadCcd(tmp, 1, 1, 1, 30));
 }

@@ -48,19 +48,11 @@ namespace grp {
 
 } // namespace grp
 
-Saturn::Saturn()
-    : masterSH2(mainBus, true)
-    , slaveSH2(mainBus, false)
-    , SCU(m_scheduler, mainBus)
-    , VDP(m_scheduler, configuration)
-    , SMPC(m_scheduler, smpcOps, configuration.rtc)
-    , SCSP(m_scheduler, configuration.audio)
-    , CDBlock(m_scheduler, m_disc, m_fs, configuration.cdblock)
-    , SH1(SH1Bus)
-    , CDDrive(m_scheduler, m_disc, m_fs, configuration.cdblock) {
-
-    mainBus.MapNormal(
-        0x000'0000, 0x7FF'FFFF, nullptr,
+// Brimir: maps the handlers for unhandled main bus accesses (the constructor's, moved here so that SetCDBlockLLE can
+// restore them over the CD Block's range)
+static void MapUnhandledMainBus(sys::SH2Bus &bus, uint32 start, uint32 end) {
+    bus.MapNormal(
+        start, end, nullptr,
         [](uint32 address, void *) -> uint8 {
             devlog::debug<grp::bus>("Unhandled 8-bit main bus read from {:07X}", address);
             return 0;
@@ -82,6 +74,20 @@ Saturn::Saturn()
         [](uint32 address, uint32 value, void *) {
             devlog::debug<grp::bus>("Unhandled 32-bit main bus write to {:07X} = {:07X}", address, value);
         });
+}
+
+Saturn::Saturn()
+    : masterSH2(mainBus, true)
+    , slaveSH2(mainBus, false)
+    , SCU(m_scheduler, mainBus)
+    , VDP(m_scheduler, configuration)
+    , SMPC(m_scheduler, smpcOps, configuration.rtc)
+    , SCSP(m_scheduler, configuration.audio)
+    , CDBlock(m_scheduler, m_disc, m_fs, configuration.cdblock)
+    , SH1(SH1Bus)
+    , CDDrive(m_scheduler, m_disc, m_fs, configuration.cdblock) {
+
+    MapUnhandledMainBus(mainBus, 0x000'0000, 0x7FF'FFFF); // Brimir: moved into a function
 
     SH1Bus.MapNormal(
         0x000'0000, 0xFFF'FFFF, nullptr,
@@ -862,6 +868,10 @@ void Saturn::UpdateVideoStandard(core::config::sys::VideoStandard videoStandard)
 void Saturn::SetCDBlockLLE(bool enabled) {
     if (m_cdblockLLE != enabled) {
         m_cdblockLLE = enabled;
+        // Brimir: the two CD Blocks map different sets of handlers (YGR has no normal 8-bit ones) and Bus::Map keeps
+        // the handlers it is not given while replacing the context, so the other side's handlers stayed mapped with
+        // this side's object as their context. Start from the unhandled handlers, as at construction.
+        MapUnhandledMainBus(mainBus, 0x580'0000, 0x58F'FFFF);
         if (enabled) {
             YGR.MapMemory(mainBus);
         } else {

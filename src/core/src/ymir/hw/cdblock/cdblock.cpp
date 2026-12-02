@@ -949,7 +949,9 @@ bool CDBlock::SetupFilePlayback(uint32 fileID, uint32 offset, uint8 filterNumber
 
     // Determine starting and ending frame addresses and other parameters for "playback"
     m_playStartPos = fileInfo.frameAddress + offset;
-    m_playEndPos = fileInfo.frameAddress + (fileInfo.fileSize + 2047) / 2048 - offset - 1;
+    // Brimir: the end is the file's last sector whatever the offset (upstream also subtracted the offset here, so the
+    // read stopped `offset` sectors short)
+    m_playEndPos = fileInfo.frameAddress + (fileInfo.fileSize + 2047) / 2048 - 1;
     m_playMaxRepeat = 0;
     m_playFile = true;
 
@@ -1398,8 +1400,12 @@ uint32 CDBlock::SetupFileInfoTransfer(uint32 fileID) {
     m_xferCount = 0;
     m_xferExtraCount = 0;
 
+    // Brimir: up to 254 entries of 6 words are announced, but only 196 fit in the transfer buffer. Upstream wrote the
+    // rest past its end, over the transfer state that follows. The read side already returns 0xFFFF past the buffer,
+    // so stopping here does not change what the guest reads.
+    const uint32 bufferedFileInfos = std::min<uint32>(numFileInfos, m_xferBuffer.size() / 6);
     const uint32 baseFileID = readAll ? 0 : fileID;
-    for (uint32 i = 0; i < numFileInfos; i++) {
+    for (uint32 i = 0; i < bufferedFileInfos; i++) {
         const media::fs::FileInfo &fileInfo = m_fsState.GetFileInfoWithOffset(baseFileID + i);
         m_xferBuffer[i * 6 + 0] = fileInfo.frameAddress >> 16u;
         m_xferBuffer[i * 6 + 1] = fileInfo.frameAddress >> 0u;
@@ -2675,8 +2681,16 @@ void CDBlock::CmdGetSectorNumber() {
     // partition number  <blank>
     // <blank>
     const uint8 partitionNumber = bit::extract<8, 15>(m_CR[2]);
+
+    // Brimir: upstream had no partition check, and subtracted the sectors a get-then-delete transfer is taking from
+    // whichever partition was asked about (wrapping the 8-bit count around for another partition)
+    if (partitionNumber >= kNumPartitions) [[unlikely]] {
+        ReportCDStatus(kStatusReject);
+        SetInterrupt(kHIRQ_CMOK);
+        return;
+    }
     uint8 sectorCount = m_partitionManager.GetBufferCount(partitionNumber);
-    if (m_xferType == TransferType::GetThenDeleteSector) {
+    if (m_xferType == TransferType::GetThenDeleteSector && partitionNumber == m_xferPartition) {
         sectorCount -= m_xferDelCount;
     }
 

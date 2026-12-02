@@ -113,6 +113,20 @@ bool Load(std::filesystem::path ccdPath, Disc &disc, bool preloadToRAM, CbLoader
         return true;
     };
 
+    // Brimir: an entry's session number comes from the file; upstream indexed ccdSessions with it unchecked
+    auto storeTocEntry = [&]() -> bool {
+        if (currTocEntrySession == 0) {
+            return true;
+        }
+        if (currTocEntrySession > ccdSessions.size()) {
+            errorMsg(fmt::format("IMG/CCD: TOC entry for session {} but the disc has {} sessions",
+                                 currTocEntrySession, ccdSessions.size()));
+            return false;
+        }
+        ccdSessions[currTocEntrySession - 1].tocEntries[currTocEntry.point] = currTocEntry;
+        return true;
+    };
+
     // Bail out if the first byte is null or we failed to read the file
     if (in.peek() <= 0) {
         invFmtMsg("IMG/CCD: Not a valid CCD file");
@@ -150,8 +164,8 @@ bool Load(std::filesystem::path ccdPath, Disc &disc, bool preloadToRAM, CbLoader
         // Try reading a section.
         // If not a section, try reading a key=value pair
         if (tryGetSection()) {
-            if (currTocEntrySession != 0) {
-                ccdSessions[currTocEntrySession - 1].tocEntries[currTocEntry.point] = currTocEntry;
+            if (!storeTocEntry()) {
+                return false;
             }
 
             currTocEntry = {};
@@ -230,8 +244,8 @@ bool Load(std::filesystem::path ccdPath, Disc &disc, bool preloadToRAM, CbLoader
     }
 
     // Finish any pending TOC entries
-    if (currTocEntrySession != 0) {
-        ccdSessions[currTocEntrySession - 1].tocEntries[currTocEntry.point] = currTocEntry;
+    if (!storeTocEntry()) {
+        return false;
     }
 
     // Try loading the image file
@@ -283,6 +297,13 @@ bool Load(std::filesystem::path ccdPath, Disc &disc, bool preloadToRAM, CbLoader
 
         const uint32 firstTrackNum = pointA0.min;
         const uint32 lastTrackNum = pointA1.min;
+
+        // Brimir: track numbers index Session::tracks
+        if (firstTrackNum < 1 || lastTrackNum > 99 || firstTrackNum > lastTrackNum) {
+            errorMsg(fmt::format("IMG/CCD: Invalid track range {} to {} in session {}", firstTrackNum, lastTrackNum,
+                                 i));
+            return false;
+        }
 
         session.numTracks = lastTrackNum - firstTrackNum + 1;
         session.firstTrackIndex = firstTrackNum - 1;
