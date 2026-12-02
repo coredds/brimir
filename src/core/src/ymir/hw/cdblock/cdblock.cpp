@@ -1398,8 +1398,12 @@ uint32 CDBlock::SetupFileInfoTransfer(uint32 fileID) {
     m_xferCount = 0;
     m_xferExtraCount = 0;
 
+    // Brimir: up to 254 entries of 6 words are announced, but only 196 fit in the transfer buffer. Upstream wrote the
+    // rest past its end, over the transfer state that follows. The read side already returns 0xFFFF past the buffer,
+    // so stopping here does not change what the guest reads.
+    const uint32 bufferedFileInfos = std::min<uint32>(numFileInfos, m_xferBuffer.size() / 6);
     const uint32 baseFileID = readAll ? 0 : fileID;
-    for (uint32 i = 0; i < numFileInfos; i++) {
+    for (uint32 i = 0; i < bufferedFileInfos; i++) {
         const media::fs::FileInfo &fileInfo = m_fsState.GetFileInfoWithOffset(baseFileID + i);
         m_xferBuffer[i * 6 + 0] = fileInfo.frameAddress >> 16u;
         m_xferBuffer[i * 6 + 1] = fileInfo.frameAddress >> 0u;
