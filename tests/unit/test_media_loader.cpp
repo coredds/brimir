@@ -604,6 +604,102 @@ TEST_CASE("Filesystem finds the file at a frame address", "[media][filesystem]")
     CHECK(fs.GetPathAtFrameAddress(150 + 28).empty());
 }
 
+namespace {
+
+// A one-track data disc whose root directory (LBA 19) holds A.BIN (LBA 24) and the directory SUB (LBA 20), which holds
+// C.BIN (LBA 30). subParent is SUB's parent directory number in the path table (1-based; the root is 1).
+ymir::media::Disc MakeSubdirDisc(uint16_t subParent) {
+    constexpr uint32_t kSectors = 40;
+    std::vector<uint8_t> image(kSectors * 2048, 0);
+    const auto sector = [&](uint32_t lba) { return &image[lba * 2048]; };
+    for (uint32_t lba : {16u, 17u}) {
+        uint8_t *vd = sector(lba);
+        vd[0] = lba == 16 ? 1 : 255;
+        std::copy_n("CD001", 5, &vd[1]);
+        vd[6] = 1;
+    }
+    util::WriteLE<uint32_t>(&sector(16)[132], 22); // path table size: root (10 bytes) and SUB (12 bytes)
+    util::WriteLE<uint32_t>(&sector(16)[140], 18); // LSB path table at LBA 18
+    uint8_t *path = sector(18);
+    path[0] = 1; // root
+    util::WriteLE<uint32_t>(&path[2], 19);
+    util::WriteLE<uint16_t>(&path[6], 1);
+    path += 10;
+    path[0] = 3; // SUB
+    util::WriteLE<uint32_t>(&path[2], 20);
+    util::WriteLE<uint16_t>(&path[6], subParent);
+    std::copy_n("SUB", 3, &path[8]);
+
+    size_t offset = 19 * 2048;
+    offset += WriteDirRecord(image, offset, 19, 2048, true, std::string_view("\0", 1));
+    offset += WriteDirRecord(image, offset, 19, 2048, true, std::string_view("\1", 1));
+    offset += WriteDirRecord(image, offset, 24, 2 * 2048, false, "A.BIN;1");
+    WriteDirRecord(image, offset, 20, 2048, true, "SUB");
+    offset = 20 * 2048;
+    offset += WriteDirRecord(image, offset, 20, 2048, true, std::string_view("\0", 1));
+    offset += WriteDirRecord(image, offset, 19, 2048, true, std::string_view("\1", 1));
+    WriteDirRecord(image, offset, 30, 2 * 2048, false, "C.BIN;1"); // two sectors: the lookup misses a file's last sector
+
+    ymir::media::Disc disc{};
+    disc.header.hwID = std::string(ymir::media::SaturnHeader::kExpectedHwId);
+    auto &session = disc.sessions.emplace_back();
+    session.numTracks = 1;
+    session.endFrameAddress = 150 + kSectors - 1;
+    auto &track = session.tracks[0];
+    track.controlADR = 0x41;
+    track.SetSectorSize(2048);
+    track.startFrameAddress = track.index01FrameAddress = 150;
+    track.endFrameAddress = session.endFrameAddress;
+    track.indices = {{150, track.endFrameAddress}};
+    track.binaryReader = std::make_unique<ymir::media::MemoryBinaryReader>(std::move(image));
+    return disc;
+}
+
+} // namespace
+
+TEST_CASE("Filesystem builds the path of a subdirectory", "[media][filesystem]") {
+    const auto disc = MakeSubdirDisc(1);
+    ymir::media::fs::Filesystem fs{};
+    REQUIRE(fs.Read(disc));
+    CHECK(fs.GetPathAtFrameAddress(150 + 30) == "SUB/C.BIN");
+
+    ymir::media::fs::FilesystemState state{fs};
+    REQUIRE(state.ChangeDirectory(0xFFFFFF));
+    REQUIRE(state.ChangeDirectory(3)); // SUB
+    CHECK(state.GetCurrentPath() == "SUB");
+    REQUIRE(state.ChangeDirectory(1)); // parent
+    CHECK(state.GetCurrentPath() == "/");
+}
+
+TEST_CASE("Filesystem ignores a parent directory number outside the path table", "[media][filesystem][brimir]") {
+    // Brimir fix (upstream Ymir has the same code): parent numbers come from the disc's path table and were used
+    // unchecked; 0 made the parent index 0xFFFFFFFF, and a number past the last directory indexed past the list.
+    const uint16_t parent = GENERATE(uint16_t{0}, uint16_t{3}, uint16_t{0xFFFF});
+    CAPTURE(parent);
+    const auto disc = MakeSubdirDisc(parent);
+    ymir::media::fs::Filesystem fs{};
+    REQUIRE(fs.Read(disc));
+    CHECK(fs.GetPathAtFrameAddress(150 + 30) == "SUB/C.BIN");
+
+    ymir::media::fs::FilesystemState state{fs};
+    REQUIRE(state.ChangeDirectory(0xFFFFFF));
+    REQUIRE(state.ChangeDirectory(3)); // SUB
+    CHECK_FALSE(state.ChangeDirectory(1)); // no valid parent: rejected, and the state is unchanged
+    CHECK(state.GetCurrentPath() == "SUB");
+}
+
+TEST_CASE("Filesystem state rejects entering a directory before one is selected", "[media][filesystem][brimir]") {
+    // Brimir fix (upstream Ymir has the same code): after a reset there is no current directory (~0) until the root is
+    // selected, and ChangeDirectory with a file ID of 2 or more indexed the directory list with it.
+    const auto disc = MakeSubdirDisc(1);
+    ymir::media::fs::Filesystem fs{};
+    REQUIRE(fs.Read(disc));
+    ymir::media::fs::FilesystemState state{fs};
+    REQUIRE_FALSE(state.HasCurrentDirectory());
+    CHECK_FALSE(state.ChangeDirectory(3));
+    CHECK_FALSE(state.HasCurrentDirectory());
+}
+
 // Track numbers read from an image index Session::tracks (99 entries). Every loader must reject a number outside 1-99
 // instead of writing out of bounds. The loaders are called directly: LoadDisc falls through to the next loader when
 // one rejects the file.

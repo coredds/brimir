@@ -317,7 +317,10 @@ void SCUDSP::LoadState(const savestate::SCUDSPState &state) {
     zero = state.zero;
     carry = state.carry;
     overflow = state.overflow;
-    CT.array = state.CT;
+    // Brimir: the CT registers index 64-word data RAM banks; upstream loaded them unmasked
+    for (size_t i = 0; i < CT.array.size(); ++i) {
+        CT.array[i] = state.CT[i] & 0x3F;
+    }
     ALU.u64 = bit::extract<0, 47>(state.ALU);
     AC.u64 = bit::extract<0, 47>(state.AC);
     P.u64 = bit::extract<0, 47>(state.P);

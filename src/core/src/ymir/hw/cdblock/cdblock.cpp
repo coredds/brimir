@@ -949,7 +949,9 @@ bool CDBlock::SetupFilePlayback(uint32 fileID, uint32 offset, uint8 filterNumber
 
     // Determine starting and ending frame addresses and other parameters for "playback"
     m_playStartPos = fileInfo.frameAddress + offset;
-    m_playEndPos = fileInfo.frameAddress + (fileInfo.fileSize + 2047) / 2048 - offset - 1;
+    // Brimir: the end is the file's last sector whatever the offset (upstream also subtracted the offset here, so the
+    // read stopped `offset` sectors short)
+    m_playEndPos = fileInfo.frameAddress + (fileInfo.fileSize + 2047) / 2048 - 1;
     m_playMaxRepeat = 0;
     m_playFile = true;
 
@@ -2679,8 +2681,16 @@ void CDBlock::CmdGetSectorNumber() {
     // partition number  <blank>
     // <blank>
     const uint8 partitionNumber = bit::extract<8, 15>(m_CR[2]);
+
+    // Brimir: upstream had no partition check, and subtracted the sectors a get-then-delete transfer is taking from
+    // whichever partition was asked about (wrapping the 8-bit count around for another partition)
+    if (partitionNumber >= kNumPartitions) [[unlikely]] {
+        ReportCDStatus(kStatusReject);
+        SetInterrupt(kHIRQ_CMOK);
+        return;
+    }
     uint8 sectorCount = m_partitionManager.GetBufferCount(partitionNumber);
-    if (m_xferType == TransferType::GetThenDeleteSector) {
+    if (m_xferType == TransferType::GetThenDeleteSector && partitionNumber == m_xferPartition) {
         sectorCount -= m_xferDelCount;
     }
 

@@ -197,8 +197,11 @@ uint16 BackupMemory::ReadWord(uint32 address) const {
     return 0xFF00u | DataReadByte(address >> 1);
 }
 
+// Brimir: a 32-bit access is the 16-bit accesses at address and address + 2, which reach data bytes (address >> 1) and
+// (address >> 1) + 1. Upstream read byte + 3 into the low half (DataReadWord(+2), its high byte masked by 0xFF00) and
+// wrote the low half to byte + 2.
 uint32 BackupMemory::ReadLong(uint32 address) const {
-    return 0xFF00FF00u | (DataReadByte((address >> 1) + 0) << 16u) | DataReadWord((address >> 1) + 2);
+    return 0xFF00FF00u | (DataReadByte((address >> 1) + 0) << 16u) | DataReadByte((address >> 1) + 1);
 }
 
 void BackupMemory::WriteByte(uint32 address, uint8 value) {
@@ -212,7 +215,7 @@ void BackupMemory::WriteWord(uint32 address, uint16 value) {
 void BackupMemory::WriteLong(uint32 address, uint32 value) {
     // "Byte" is not a typo!
     DataWriteByte((address >> 1) + 0, value >> 16u);
-    DataWriteByte((address >> 1) + 2, value >> 0u);
+    DataWriteByte((address >> 1) + 1, value >> 0u); // Brimir: + 1 (upstream: + 2)
 }
 
 std::vector<uint8> BackupMemory::ReadAll() const {

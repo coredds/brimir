@@ -242,3 +242,26 @@ TEST_CASE("Memory Components - State Consistency", "[memory][savestate]") {
         REQUIRE(saturn->mem.WRAMHigh[200] == 0x34);
     }
 }
+
+TEST_CASE("Backup RAM 32-bit accesses match two 16-bit accesses", "[memory][backup][brimir]") {
+    // Brimir fix (upstream Ymir has the same code): backup RAM data sits on the odd bytes of the bus, so the 16-bit
+    // accesses at A and A+2 reach data bytes A/2 and A/2+1. A 32-bit access read A/2+3 into its low half and wrote
+    // its low half to A/2+2.
+    const auto size = GENERATE(ymir::bup::BackupMemorySize::_256Kbit, ymir::bup::BackupMemorySize::_4Mbit);
+    CAPTURE(static_cast<int>(size));
+    ymir::bup::BackupMemory bup;
+    bup.CreateInMemory(size);
+    constexpr uint32_t kAddress = 0x100;
+
+    for (uint32_t i = 0; i < 8; ++i) {
+        bup.WriteWord(kAddress + i * 2, static_cast<uint16_t>(0x11 * (i + 1)));
+    }
+    CHECK(bup.ReadLong(kAddress) == 0xFF11FF22u);
+    CHECK(bup.ReadLong(kAddress + 4) == 0xFF33FF44u);
+
+    bup.WriteLong(kAddress, 0x12AB34CDu);
+    CHECK(bup.ReadWord(kAddress) == 0xFFABu);
+    CHECK(bup.ReadWord(kAddress + 2) == 0xFFCDu);
+    CHECK(bup.ReadWord(kAddress + 4) == 0xFF33u); // the next long is untouched
+    CHECK(bup.ReadWord(kAddress + 6) == 0xFF44u);
+}

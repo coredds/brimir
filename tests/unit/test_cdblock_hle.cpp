@@ -302,6 +302,32 @@ TEST_CASE("HLE partition commands reject partition numbers past the last partiti
     }
 }
 
+TEST_CASE("HLE Get Sector Number rejects partition numbers past the last partition", "[cdblock-hle][brimir]") {
+    // Brimir fix (upstream Ymir has the same code): Get Sector Number had no partition check at all, so any partition
+    // number from kNumPartitions to 0xFF indexed past the partition table.
+    for (const uint8 partition : {static_cast<uint8>(kNumPartitions), static_cast<uint8>(0xFF)}) {
+        CAPTURE(partition);
+        auto cd = std::make_unique<CDBlockFixture>();
+        const auto response = cd->Command(0x5100, 0x0000, static_cast<uint16>(partition << 8u));
+        CHECK((response[0] >> 8) == kStatusReject);
+    }
+}
+
+TEST_CASE("HLE Get Sector Number hides sectors of a get-then-delete transfer only in its partition",
+          "[cdblock-hle][brimir]") {
+    // Brimir fix (upstream Ymir has the same code): the sectors a get-then-delete transfer is taking were subtracted
+    // from the count of whatever partition was asked about, and the 8-bit count wrapped around.
+    auto cd = std::make_unique<CDBlockFixture>();
+    AddBuffer(*cd, 0, 2352, 1, false);
+    AddBuffer(*cd, 0, 2352, 1, false);
+    AddBuffer(*cd, 1, 2352, 1, false);
+    cd->Command(0x6300, 0, 0x0000, 2); // get then delete both sectors of partition 0
+
+    CHECK(cd->Command(0x5100, 0, 0x0000)[3] == 0); // partition 0: both sectors are being taken
+    CHECK(cd->Command(0x5100, 0, 0x0100)[3] == 1); // partition 1: untouched
+    CHECK(cd->Command(0x5100, 0, 0x0200)[3] == 0); // partition 2: empty, not 0 - 2
+}
+
 TEST_CASE("HLE Calculate Actual Size honours the get sector length", "[cdblock-hle][backport]") {
     // Ymir 87897f8f: sizes are clamped to the get length, with Mode 2 Form 2 sectors extended to 2324 bytes.
     auto cd = std::make_unique<CDBlockFixture>();
@@ -539,6 +565,23 @@ media::Disc MakeOneFileDisc() {
 }
 
 } // namespace
+
+TEST_CASE("HLE Read File with an offset reads to the end of the file", "[cdblock-hle][brimir]") {
+    // Brimir fix (upstream Ymir has the same code): the offset moves the start of the read into the file, but upstream
+    // also subtracted it from the end, which is an absolute frame address, so the read stopped `offset` sectors short
+    // (and wrapped around for an offset past the file).
+    const uint32 offset = GENERATE(0u, 1u, 2u);
+    CAPTURE(offset);
+    auto cd = std::make_unique<CDBlockFixture>();
+    cd->disc = MakeOneFileDisc(); // A.BIN: 3 sectors
+    REQUIRE(cd->fs.Read(cd->disc));
+    REQUIRE((cd->Command(0x7000, 0, 0x00FF, 0xFFFF)[0] >> 8) != kStatusReject); // change to the root directory
+
+    const auto response = cd->Command(0x7400, static_cast<uint16>(offset), 0x0000, 2); // read A.BIN through filter 0
+    REQUIRE((response[0] >> 8) != kStatusReject);
+    REQUIRE(cd->state.playFile);
+    CHECK(cd->state.playEndPos - cd->state.playStartPos == 3 - offset - 1);
+}
 
 TEST_CASE("HLE Get File Info for all files stays within the transfer buffer", "[cdblock-hle][brimir]") {
     // Brimir fix (upstream Ymir has the same code): reading all file infos sets up to 254 entries of 6 words, more
