@@ -558,7 +558,9 @@ bool Load(std::filesystem::path cuePath, Disc &disc, bool preloadToRAM, CbLoader
                         }
 
                         // Parse chunks and look for the "fmt " and "data" chunks only
-                        uint32 chunkOffset = 0xC;
+                        // Brimir: 64-bit, so a huge chunk size moves past the end of the file instead of wrapping the
+                        // offset around (back to the same chunk with a size of 0xFFFFFFF8: loading never ended)
+                        uint64 chunkOffset = 0xC;
                         std::array<uint8, 4> chunkID{};
                         while (true) {
                             if (!readBuf(chunkOffset, chunkID) || !readBuf(chunkOffset + 4ull, buf)) {
@@ -622,7 +624,8 @@ bool Load(std::filesystem::path cuePath, Disc &disc, bool preloadToRAM, CbLoader
 
                                 return;
                             }
-                            chunkOffset += chunkSize + 8ull;
+                            // Brimir: RIFF pads odd-sized chunks with one byte
+                            chunkOffset += chunkSize + 8ull + (chunkSize & 1u);
                         }
                     }();
 

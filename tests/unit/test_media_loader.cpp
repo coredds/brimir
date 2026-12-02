@@ -153,6 +153,70 @@ TEST_CASE("CUE loader pads WAV audio tracks to a multiple of 2352 bytes", "[medi
     REQUIRE(track.binaryReader->Size() == 4704);
 }
 
+namespace {
+
+// Writes a RIFF/WAVE file from the given chunks (ID, declared size, payload); an odd-sized payload gets its pad byte.
+struct WavChunk {
+    std::string id;
+    uint32_t size;
+    std::vector<uint8_t> payload;
+};
+
+void WriteWavChunks(const std::filesystem::path &path, const std::vector<WavChunk> &chunks) {
+    std::vector<uint8_t> body{'W', 'A', 'V', 'E'};
+    for (const auto &chunk : chunks) {
+        body.insert(body.end(), chunk.id.begin(), chunk.id.end());
+        for (int i = 0; i < 4; ++i) {
+            body.push_back(static_cast<uint8_t>(chunk.size >> (i * 8)));
+        }
+        body.insert(body.end(), chunk.payload.begin(), chunk.payload.end());
+        if (chunk.payload.size() % 2 != 0) {
+            body.push_back(0); // RIFF pad byte
+        }
+    }
+    std::vector<uint8_t> file{'R', 'I', 'F', 'F'};
+    for (int i = 0; i < 4; ++i) {
+        file.push_back(static_cast<uint8_t>(body.size() >> (i * 8)));
+    }
+    file.insert(file.end(), body.begin(), body.end());
+    std::ofstream out{path, std::ios::binary};
+    out.write(reinterpret_cast<const char *>(file.data()), static_cast<std::streamsize>(file.size()));
+}
+
+// "fmt " payload: PCM, stereo, 44100 Hz, 16 bits
+std::vector<uint8_t> CDAudioFormat() {
+    return {1, 0, 2, 0, 0x44, 0xAC, 0, 0, 0x10, 0xB1, 2, 0, 4, 0, 16, 0};
+}
+
+bool LoadWaveCue(const std::filesystem::path &dir) {
+    const auto cue = dir / "wave.cue";
+    WriteText(cue, "FILE \"track.wav\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n");
+    ymir::media::Disc disc;
+    return ymir::media::loader::bincue::Load(cue, disc, false, SilentCb());
+}
+
+} // namespace
+
+TEST_CASE("CUE loader skips the pad byte after an odd-sized WAVE chunk", "[media][loader][cue][wave]") {
+    // Brimir fix (upstream Ymir has the same code): RIFF pads a chunk with an odd size to an even length; the parser
+    // ignored the pad byte and read the next chunk one byte early.
+    const auto tmp = MakeTempDir();
+    WriteWavChunks(tmp / "track.wav", {{"LIST", 3, {1, 2, 3}},
+                                       {"fmt ", 16, CDAudioFormat()},
+                                       {"data", 2352, std::vector<uint8_t>(2352, 0x11)}});
+    REQUIRE(LoadWaveCue(tmp));
+}
+
+TEST_CASE("CUE loader rejects a WAVE chunk size that wraps the chunk offset", "[media][loader][cue][wave]") {
+    // Brimir fix (upstream Ymir has the same code): the chunk offset was 32-bit, so a chunk declaring 0xFFFFFFF8 bytes
+    // moved it by 2^32 back to the same chunk, and loading never ended.
+    const auto tmp = MakeTempDir();
+    WriteWavChunks(tmp / "track.wav", {{"JUNK", 0xFFFF'FFF8, {}},
+                                       {"fmt ", 16, CDAudioFormat()},
+                                       {"data", 2352, std::vector<uint8_t>(2352, 0x11)}});
+    REQUIRE_FALSE(LoadWaveCue(tmp));
+}
+
 TEST_CASE("CCD loader rejects a file starting with a null byte", "[media][loader][ccd]") {
     auto tmp = MakeTempDir();
     const auto ccd = tmp / "empty.ccd";

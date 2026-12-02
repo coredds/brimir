@@ -1383,6 +1383,47 @@ TEST_CASE("SCU DMA ignores writes to VDP1 registers", "[scu][vdp][backport]") {
     }
 }
 
+TEST_CASE("SCU 16-bit interrupt status writes clear only bits of their own half", "[scu][brimir]") {
+    // Brimir fix (upstream Ymir has the same code): writing 0 to an IST bit clears it and 1 keeps it, as the 8-bit and
+    // 32-bit handlers do. A 16-bit write ANDed the whole register with the zero-extended value, so a write to either
+    // half cleared all A-Bus interrupt status (bits 16-31), and one to the upper half also ANDed the lower half with it.
+    constexpr uint32 kIST = 0x5FE'00A4;
+    constexpr uint32 kAllSet = 0xFFFF'BFFF;
+    auto saturn = std::make_unique<Saturn>();
+    const auto status = [&] {
+        auto state = std::make_unique<savestate::SaveState>();
+        saturn->SaveState(*state);
+        return state->scu.intrStatus;
+    };
+    const auto setStatus = [&](uint32 value) {
+        auto state = std::make_unique<savestate::SaveState>();
+        saturn->SaveState(*state);
+        state->scu.intrStatus = value;
+        REQUIRE(saturn->LoadState(*state, true));
+        REQUIRE(status() == value);
+    };
+
+    setStatus(kAllSet);
+    saturn->mainBus.Write<uint16>(kIST + 2, 0xFFFE); // lower half: clear bit 0
+    CHECK(status() == (kAllSet & ~0x1u));
+
+    setStatus(kAllSet);
+    saturn->mainBus.Write<uint16>(kIST + 0, 0x7FFF); // upper half: clear bit 31
+    CHECK(status() == (kAllSet & ~0x8000'0000u));
+
+    // The same through the 8-bit handlers, which were already right
+    setStatus(kAllSet);
+    saturn->mainBus.Write<uint8>(kIST + 3, 0xFE);
+    CHECK(status() == (kAllSet & ~0x1u));
+
+    // Debugger pokes set their half and keep the other
+    setStatus(kAllSet);
+    saturn->mainBus.Poke<uint16>(kIST + 2, 0x1234);
+    CHECK(status() == 0xFFFF'1234u);
+    saturn->mainBus.Poke<uint16>(kIST + 0, 0x00F0);
+    CHECK(status() == 0x00F0'1234u);
+}
+
 TEST_CASE("VDP2 registers accept 8-bit reads and writes", "[vdp][vdp2][backport]") {
     // Ymir acde106c, d57f1260
     auto saturn = std::make_unique<Saturn>();

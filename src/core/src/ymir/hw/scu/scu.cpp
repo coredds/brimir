@@ -1994,18 +1994,20 @@ FORCE_INLINE void SCU::WriteRegWord(uint32 address, uint16 value) {
         }
         break;
 
+    // Brimir: each half changes only its own bits, as the 8-bit handlers do. Upstream ANDed (or, poking, assigned) the
+    // whole register with the zero-extended value.
     case 0xA4: // (IST) Interrupt Status (bits 16-31)
         if constexpr (poke) {
-            m_intrStatus.u32 = value;
+            m_intrStatus.u32 = (m_intrStatus.u32 & 0x0000FFFF) | (static_cast<uint32>(value) << 16u);
         } else {
-            m_intrStatus.u32 &= value;
+            m_intrStatus.u32 &= (static_cast<uint32>(value) << 16u) | 0x0000FFFF;
         }
         break;
     case 0xA6: // (IST) Interrupt Status (bits 0-15)
         if constexpr (poke) {
-            m_intrStatus.u32 = value & 0xBFFF;
+            m_intrStatus.u32 = (m_intrStatus.u32 & 0xFFFF0000) | (value & 0xBFFF);
         } else {
-            m_intrStatus.u32 &= value;
+            m_intrStatus.u32 &= value | 0xFFFF0000;
         }
         break;
 
