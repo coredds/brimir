@@ -185,6 +185,15 @@ bool Load(std::filesystem::path mdsPath, Disc &disc, bool preloadToRAM, CbLoader
         debugMsg(fmt::format("MDF/MDS: Session {} - tracks {} to {}", sessionData.sessionNumber, sessionData.firstTrack,
                              sessionData.lastTrack));
 
+        // Brimir: track numbers index Session::tracks and the 99-entry arrays above. Every track block number is
+        // checked against this range below.
+        if (sessionData.firstTrack < 1 || sessionData.lastTrack > 99 ||
+            sessionData.firstTrack > sessionData.lastTrack) {
+            errorMsg(fmt::format("MDF/MDS: Invalid track range {} to {} in session {}", sessionData.firstTrack,
+                                 sessionData.lastTrack, sessionData.sessionNumber));
+            return false;
+        }
+
         auto &session = disc.sessions.emplace_back();
 
         for (int j = 0; j < sessionData.totalBlocks; j++) {
@@ -344,6 +353,12 @@ bool Load(std::filesystem::path mdsPath, Disc &disc, bool preloadToRAM, CbLoader
 
         // Complete last track
         auto &lastTrack = session.tracks[sessionData.lastTrack - 1];
+        // Brimir: the session may name a last track that has no track block
+        if (lastTrack.indices.empty()) {
+            errorMsg(fmt::format("MDF/MDS: Track {} in session {} has no track block", sessionData.lastTrack,
+                                 sessionData.sessionNumber));
+            return false;
+        }
         if (lastTrack.endFrameAddress < lastTrack.startFrameAddress) {
             lastTrack.endFrameAddress = endFrameAddress;
 

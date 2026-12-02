@@ -250,6 +250,10 @@ bool Load(std::filesystem::path chdPath, Disc &disc, bool preloadToRAM, CbLoader
 
                 size_t pos = 0;
                 auto readFixed = [&](std::string_view expected) -> bool {
+                    // Brimir: truncated metadata must not build a view past the end of the buffer
+                    if (expected.size() > metabuf.size() - pos) {
+                        return false;
+                    }
                     std::string_view buf{metabuf.begin() + pos, metabuf.begin() + pos + expected.size()};
                     pos += expected.size();
                     return buf == expected;
@@ -329,6 +333,12 @@ bool Load(std::filesystem::path chdPath, Disc &disc, bool preloadToRAM, CbLoader
                 }
             } else {
                 errorMsg(fmt::format("CHD: Unknown metadata format {}, contents: {}", resulttag, metabuf.data()));
+                return false;
+            }
+
+            // Brimir: the track number indexes Session::tracks
+            if (tracknum < 1 || tracknum > 99) {
+                errorMsg(fmt::format("CHD: Invalid track number {}", tracknum));
                 return false;
             }
 
