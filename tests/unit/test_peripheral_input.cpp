@@ -727,6 +727,28 @@ TEST_CASE("deadzone: zero equals previous mapping; continuous above threshold", 
     }
 }
 
+TEST_CASE("deadzone: 100 % or more centres the stick and releases the trigger", "[peripherals][deadzone]") {
+    // The libretro option stops at 30 %, but InputSettings takes any value. At 100 % the stick's rescaling divided by
+    // zero for any position outside the deadzone, which a diagonal reaches (its distance exceeds the axis range).
+    const unsigned percent = GENERATE(100u, 120u, 1000u);
+    CAPTURE(percent);
+    const InputSettings settings{percent, percent, 100};
+    PortInputState state;
+    for (const int16_t v : {int16_t{-0x8000}, int16_t{-0x4000}, int16_t{0x4000}, int16_t{0x7FFF}}) {
+        CAPTURE(v);
+        InputSnapshot in;
+        in.leftX = v;
+        in.leftY = v; // diagonal
+        in.l2 = 0x7FFF;
+        const auto pad = MapAnalogPad(in, state, settings);
+        CHECK(pad.x == 0x80);
+        CHECK(pad.y == 0x80);
+        CHECK(pad.l == 0x00);
+        CHECK(MapArcadeRacer(in, settings).wheel == 0x7F);
+        CHECK(MapMissionStick(in, state, settings).x1 == 0x7F);
+    }
+}
+
 TEST_CASE("peripherals: Virtua Gun coordinates", "[peripherals]") {
     InputSnapshot in;
     in.gunOffscreen = false;

@@ -21,7 +21,10 @@ static struct ThreadDynamicLink {
         hKernel32 = LoadLibrary("Kernel32.dll");
         if (hKernel32 != NULL) {
             fnSetThreadDescription = (FnSetThreadDescription)GetProcAddress(hKernel32, "SetThreadDescription");
-        } else {
+        }
+        // Brimir: SetThreadDescription only exists from Windows 10 1607; Kernel32 always loads, so upstream called a
+        // null pointer on older versions when the VDP and SCSP threads started
+        if (fnSetThreadDescription == nullptr) {
             fnSetThreadDescription = [](HANDLE, PCWSTR) { return E_NOTIMPL; };
         }
     }
@@ -30,8 +33,8 @@ static struct ThreadDynamicLink {
 
     /// @brief `SetThreadDescription` function type.
     using FnSetThreadDescription = HRESULT(WINAPI *)(HANDLE hThread, PCWSTR lpThreadDescription);
-    /// @brief `SetThreadDescription` function pointer. Will be `nullptr` if not linked.
-    FnSetThreadDescription fnSetThreadDescription;
+    /// @brief `SetThreadDescription` function pointer, or a stub returning `E_NOTIMPL` if not linked.
+    FnSetThreadDescription fnSetThreadDescription = nullptr;
 } g_threadDynamicLink;
 
 } // namespace util::detail

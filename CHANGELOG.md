@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Crashes and memory corruption found by an automated code review** - each fix but the Windows one has a unit test that failed before it; none was seen in a game here. Upstream Ymir has the same code (checked against `1526ade4`); details in `src/core/BRIMIR_FORK.md`.
+  - Disc images: a CUE, CHD, MDS or CCD file with a track number outside 1-99 (or a few related bad values) wrote past the track list while loading; such images are now rejected. A WAVE file in a CUE sheet with a huge chunk size hung loading, and one with an odd-sized chunk (such as a `LIST` chunk) was rejected.
+  - CD block: asking for the file list of a directory with 199 or more entries, or with two files or fewer, wrote past the transfer buffer. Get Sector Number had no partition check. Directory paths with an invalid parent number read past the directory list.
+  - Low-level CD block: after switching to it (every low-level session), 8-bit accesses to its registers still went to the high-level CD block's handlers with the wrong object, which could corrupt memory.
+  - Sound CPU: a 68000 `DIVS` of 0x80000000 by -1 crashed the emulator on x86.
+  - Save states: a crafted state could make the SCU DSP read and write past its data RAM.
+  - Windows 8/8.1 and the first Windows 10 releases: starting the core crashed when it named the VDP and SCSP threads (the fix is a null check for a function those versions lack).
+  - A stick deadzone of 100 % or more (not reachable from the core options, which stop at 30 %) divided by zero.
+- **Behaviour fixes from the same review** - not verified in a game:
+  - Read File with an offset now reads to the end of the file; it stopped as many sectors early as the offset.
+  - 32-bit reads and writes of the internal backup RAM and backup memory cartridges reached the wrong bytes, which could corrupt saves.
+  - 16-bit writes to the SCU interrupt status register cleared every A-Bus interrupt status bit.
+  - Get Sector Number during a get-then-delete transfer reported a wrong count for other partitions.
+
 ## [0.11.1] - 2026-11-27
 
 ### Added

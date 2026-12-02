@@ -124,7 +124,9 @@ Stick StickDeadzone(int32_t x, int32_t y, unsigned percent) {
     constexpr int64_t kRange = 0x8000;
     const int64_t edge = kRange * percent / 100;
     const int64_t r = ISqrt(int64_t{x} * x + int64_t{y} * y);
-    if (r <= edge) {
+    // A deadzone of the whole range (100 % or more; the option stops at 30 %) centres the stick everywhere: a diagonal
+    // reaches past the range, where the rescaling below would divide by zero or a negative width
+    if (r <= edge || edge >= kRange) {
         return {0, 0};
     }
     const int64_t num = (r - edge) * kRange;
