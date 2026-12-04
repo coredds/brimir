@@ -56,6 +56,7 @@ add_executable(brimir_tests
     unit/test_game_start_gate.cpp
     # Widescreen hacks: the table and the guarded applier
     unit/test_widescreen.cpp
+    unit/test_widescreen_core.cpp
     # Controller peripherals: libretro input mappings, device changes, peripheral state in save states
     unit/test_peripheral_input.cpp
     # Audio ring buffer tests

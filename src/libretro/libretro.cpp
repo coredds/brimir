@@ -200,11 +200,12 @@ static void apply_ram_view_writes(void) {
                                   std::span<uint8_t, brimir::RamView::kHalfSize>(high, brimir::RamView::kHalfSize));
 }
 
-// Before a frame, after the frontend's writes: the enabled Action Replay cheats write work RAM.
+// Before a frame, after the frontend's writes: the enabled Action Replay cheats write work RAM, once the BIOS has
+// started the game (a real Action Replay boots the disc without the BIOS boot animation, whose memory codes overwrite).
 static void apply_cheats(void) {
     uint8_t* low = nullptr;
     uint8_t* high = nullptr;
-    if (g_cheats.ActiveCount() == 0 || !work_ram(low, high)) {
+    if (g_cheats.ActiveCount() == 0 || !g_core->CheatsMayApply() || !work_ram(low, high)) {
         return;
     }
     g_cheats.Apply(std::span<uint8_t, brimir::RamView::kHalfSize>(low, brimir::RamView::kHalfSize),

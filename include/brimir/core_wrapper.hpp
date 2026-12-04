@@ -19,8 +19,10 @@
 
 #include "audio_ring_buffer.hpp"
 #include "bios_select.hpp"
+#include "game_start_gate.hpp"
 #include "peripheral_input.hpp"
 #include "profiler.hpp"
+#include "widescreen.hpp"
 
 // Include Saturn headers for test access
 // Note: Only include in test builds to keep libretro API clean
@@ -565,9 +567,32 @@ public:
     /// @brief The rotation the output uses now: the explicit value, or under Auto the loaded ST-V game's (0 without one)
     int GetEffectiveRotation() const;
 
-    /// @brief The display aspect ratio the core reports to the frontend (display only): 4:3 for the picture, and the
-    /// inverse (3:4) while the effective rotation is 90 or 270, whatever set it
+    /// @brief The display aspect ratio the core reports to the frontend (display only): 4:3 for the picture, 16:9
+    /// under AspectRatioMode::Wide or, under Auto, while a widescreen hack is active; the inverse while the effective
+    /// rotation is 90 or 270, whatever set it
     float GetDisplayAspectRatio() const;
+
+    /// @brief The brimir_aspect_ratio option: Auto (16:9 while a widescreen hack is active, else 4:3), Standard (4:3)
+    /// or Wide (16:9, for disc images patched for widescreen)
+    enum class AspectRatioMode { Auto, Standard, Wide };
+    void SetAspectRatioMode(AspectRatioMode mode) { m_aspectRatioMode = mode; }
+
+    /// @brief The brimir_widescreen_hack option (widescreen.hpp). Turning it off puts back the values a verified hack
+    /// replaced.
+    void SetWidescreenHack(bool enabled);
+
+    /// @brief The widescreen hack for the loaded disc (whether or not the option is on), or nullptr
+    const WidescreenHack* GetWidescreenHack() const { return m_widescreenHack; }
+
+    /// @brief The option is on and the loaded disc has a hack
+    bool IsWidescreenHackActive() const { return m_widescreenHackEnabled && m_widescreenHack != nullptr; }
+
+    /// @brief Whether cheats may write work RAM: once the BIOS has started the game on the disc (game_start_gate.hpp);
+    /// always with no disc to boot (the BIOS menu alone, ST-V)
+    bool CheatsMayApply() const { return m_gameStartGate.IsOpen(); }
+
+    /// @brief Test hook: as if the BIOS had (or had not) started the game
+    void SetGameStartedForTesting(bool started) { m_gameStartGate.Restore(started); }
 
     /// @brief Set overscan crop in pixels from each edge
     /// @param horizontal Total horizontal pixels to crop (from both edges)
@@ -681,6 +706,21 @@ private:
     // Screen rotation (TATE mode)
     int m_rotation = 0; // 0, 90, 180, 270: the explicit value, used unless m_rotationAuto
     bool m_rotationAuto = true; // the rotation follows the content (GetEffectiveRotation)
+
+    // Widescreen hacks and the start of the game (cheats and hacks wait for it)
+    AspectRatioMode m_aspectRatioMode = AspectRatioMode::Auto;
+    bool m_widescreenHackEnabled = false;
+    const WidescreenHack* m_widescreenHack = nullptr; // matched to the loaded disc
+    GameStartGate m_gameStartGate;                    // open until a Saturn disc is loaded
+
+    /// @brief Whether the BIOS boots a Saturn disc in this session (a disc loaded, not ST-V)
+    bool BootsSaturnDisc() const;
+    /// @brief Closes the gate until the BIOS starts the disc again (a disc loaded, a reset); opens it otherwise
+    void ArmGameStartGate();
+    /// @brief Matches the hack to the disc now in the drive (content load, disc change); reverts the previous one
+    void UpdateWidescreenHack();
+    void ApplyWidescreenHack();
+    void RevertWidescreenHack();
 
     // Overscan crop in pixels (total from both edges)
     int m_overscanCropH = 0;

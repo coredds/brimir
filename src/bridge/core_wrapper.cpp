@@ -752,6 +752,9 @@ bool CoreWrapper::LoadGame(const char* path, const char* save_directory, const c
         }
         
         m_gameLoaded = true;
+        // Cheats and the widescreen hack wait until the BIOS has started this disc
+        UpdateWidescreenHack();
+        ArmGameStartGate();
         // Mark SRAM as dirty to force refresh after game load
         m_sramCacheDirty = true;
         m_sramFirstLoad = true;  // Reset for .srm loading on next run
@@ -915,6 +918,8 @@ bool CoreWrapper::LoadSTVContent(const stv::DetectResult& detected, const std::f
                        PathToUtf8(choice->path.filename()) + " (" + choice->reason + "), SMPC area code " +
                        std::to_string(areaCode) + " (as MAME sets it for ST-V, whatever the BIOS region)";
     m_gameLoaded = true;
+    UpdateWidescreenHack(); // none for ST-V
+    ArmGameStartGate();     // open: no disc to boot
     return true;
 }
 
@@ -1347,6 +1352,8 @@ void CoreWrapper::UnloadGame() {
     // Eject disc
     m_saturn->EjectDisc();
     m_gameLoaded = false;
+    m_widescreenHack = nullptr;
+    m_gameStartGate.OpenAlways();
     
     // Reset cartridge state: the next content gets its own cartridge (or none)
     if (m_hasCartridge) {
@@ -1705,6 +1712,11 @@ void CoreWrapper::RunFrame() {
             m_stv->IO().UpdateInputs();
         }
 
+        // The widescreen hack, re-applied every frame once the game has started (games reload the code it patches)
+        if (IsWidescreenHackActive() && m_gameStartGate.IsOpen()) {
+            ApplyWidescreenHack();
+        }
+
         // Run one frame of emulation
         // VDP callback will update framebuffer via OnFrameComplete()
         // SCSP callback will update audio buffer via OnAudioSample()
@@ -1712,6 +1724,9 @@ void CoreWrapper::RunFrame() {
             ScopedTimer ymirTimer(m_profiler, "Ymir_RunFrame");
             m_saturn->RunFrame();
         }
+
+        // Whether the BIOS has started the game: sampled where states are saved, between frames
+        m_gameStartGate.Sample(m_saturn->masterSH2.GetProbe().PC());
 
         // Per-frame SH-2 host time, accumulated inside SH2::Advance
         if (m_profiler.IsEnabled()) {
@@ -1748,6 +1763,7 @@ void CoreWrapper::Reset() {
     }
 
     m_saturn->Reset(false); // Soft reset
+    ArmGameStartGate();     // the BIOS boots the disc again, with the game still in work RAM
 }
 
 bool CoreWrapper::LoadIPL(std::span<const uint8_t> data) {
@@ -2013,6 +2029,10 @@ bool CoreWrapper::SaveState(void* data, size_t size) {
         state.brimir.settings.valid = true;
         state.brimir.settings.sh2CacheEmulation = IsSH2CacheEmulationActive();
         state.brimir.settings.scspStepGranularity = static_cast<uint8_t>(m_scspStepGranularity);
+        // Whether the BIOS had started the game, and the Widescreen Hack setting (version 13)
+        state.brimir.bridge.valid = true;
+        state.brimir.bridge.gameStarted = m_gameStartGate.IsOpen();
+        state.brimir.bridge.widescreenHack = m_widescreenHackEnabled;
         // The cartridge image of the state format (savestate_codec.hpp, version 8): SCU::SaveState holds no backup
         // memory, which games write while running (run-ahead and netplay need it), and the ROM is the inserted dump.
         if (auto* bup = m_saturn->GetCartridge().As<ymir::cart::CartType::BackupMemory>()) {
@@ -2380,6 +2400,26 @@ bool CoreWrapper::LoadState(const void* data, size_t size) {
                                           "SCSP step granularity was " + std::to_string(saved.scspStepGranularity) +
                                           " in the saving session, " + std::to_string(m_scspStepGranularity) + " here";
                 }
+            }
+            const bool bridge = state.brimir.valid && state.brimir.bridge.valid;
+            if (BootsSaturnDisc()) {
+                // Whether the BIOS had started the game: as saved, else (states before version 13) from the state
+                bool started = false;
+                if (bridge) {
+                    started = state.brimir.bridge.gameStarted;
+                } else {
+                    static constexpr std::string_view kHwId = "SEGA SEGASATURN ";
+                    const auto& high = m_saturn->mem.WRAMHigh;
+                    const bool ipBinInRam = std::equal(kHwId.begin(), kHwId.end(), high.begin() + 0x2000);
+                    started = GameStartFallbackRule(state.msh2.PC, m_saturn->GetDisc().header.ipSize, ipBinInRam);
+                }
+                m_gameStartGate.Restore(started);
+            }
+            if (bridge && state.brimir.bridge.widescreenHack != m_widescreenHackEnabled) {
+                // A hack writes work RAM: the next frames may differ from the saving session's
+                m_lastStateWarning += std::string(m_lastStateWarning.empty() ? "" : "; ") +
+                                      "Widescreen Hack was " + (state.brimir.bridge.widescreenHack ? "on" : "off") +
+                                      " in the saving session, " + (m_widescreenHackEnabled ? "on" : "off") + " here";
             }
             return true;
         }
@@ -3001,6 +3041,9 @@ void CoreWrapper::ApplyLoadTimeOptions(const char* systemDirectory) {
     if (lle && wasLLE) {
         m_saturn->Reset(true); // the SH-1 starts the newly loaded ROM from its reset vector
     }
+    if (lle || wasLLE) {
+        ArmGameStartGate(); // hard reset: the BIOS boots the disc again
+    }
     m_cdblockLLEActive = lle;
 }
 
@@ -3074,8 +3117,54 @@ int CoreWrapper::GetEffectiveRotation() const {
 }
 
 float CoreWrapper::GetDisplayAspectRatio() const {
+    const bool wide = m_aspectRatioMode == AspectRatioMode::Wide ||
+                      (m_aspectRatioMode == AspectRatioMode::Auto && IsWidescreenHackActive());
+    const float ratio = wide ? 16.0f / 9.0f : 4.0f / 3.0f;
     const int rotation = GetEffectiveRotation();
-    return (rotation == 90 || rotation == 270) ? 3.0f / 4.0f : 4.0f / 3.0f;
+    return (rotation == 90 || rotation == 270) ? 1.0f / ratio : ratio;
+}
+
+bool CoreWrapper::BootsSaturnDisc() const {
+    return m_saturn && !m_stv && m_gameLoaded && !m_saturn->GetDisc().sessions.empty();
+}
+
+void CoreWrapper::ArmGameStartGate() {
+    if (BootsSaturnDisc()) {
+        m_gameStartGate.Arm(m_saturn->GetDisc().header.ipSize);
+    } else {
+        m_gameStartGate.OpenAlways();
+    }
+}
+
+void CoreWrapper::UpdateWidescreenHack() {
+    const WidescreenHack* hack = nullptr;
+    if (BootsSaturnDisc()) {
+        const auto& header = m_saturn->GetDisc().header;
+        hack = FindWidescreenHack(header.productNumber, header.deviceInfo);
+    }
+    if (hack != m_widescreenHack && IsWidescreenHackActive()) {
+        RevertWidescreenHack();
+    }
+    m_widescreenHack = hack;
+}
+
+void CoreWrapper::SetWidescreenHack(bool enabled) {
+    if (!enabled && IsWidescreenHackActive()) {
+        RevertWidescreenHack();
+    }
+    m_widescreenHackEnabled = enabled;
+}
+
+void CoreWrapper::ApplyWidescreenHack() {
+    brimir::ApplyWidescreenHack(*m_widescreenHack, std::span<uint8_t, 0x100000>(m_saturn->mem.WRAMLow),
+                                std::span<uint8_t, 0x100000>(m_saturn->mem.WRAMHigh));
+}
+
+void CoreWrapper::RevertWidescreenHack() {
+    if (m_saturn && m_widescreenHack != nullptr) {
+        brimir::RevertWidescreenHack(*m_widescreenHack, std::span<uint8_t, 0x100000>(m_saturn->mem.WRAMLow),
+                                     std::span<uint8_t, 0x100000>(m_saturn->mem.WRAMHigh));
+    }
 }
 
 void CoreWrapper::SetOverscanCrop(int horizontal, int vertical) {
@@ -3154,6 +3243,7 @@ bool CoreWrapper::SetDiscIndex(unsigned index) {
     if (index >= m_discList.size()) {
         m_saturn->EjectDisc();
         m_currentDiscIndex = m_discList.size();
+        UpdateWidescreenHack();
         return true;
     }
     m_lastError.clear();
@@ -3194,6 +3284,7 @@ bool CoreWrapper::SetDiscIndex(unsigned index) {
     m_saturn->LoadDisc(std::move(disc));
     m_currentDiscIndex = index;
     m_sramCacheDirty = true;
+    UpdateWidescreenHack(); // the hack of the disc now in the drive (a set's discs differ: Last Bronx (Japan))
     return true;
 }
 
