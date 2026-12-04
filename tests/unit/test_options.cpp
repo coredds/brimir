@@ -337,6 +337,8 @@ TEST_CASE("Core options default values match OptionCache defaults", "[options][l
         { "brimir_audio_interpolation",  "linear"   },
         { "brimir_audio_volume",         "100"      },
         { "brimir_rotation",             "auto"     },
+        { "brimir_widescreen_hack",      "disabled" },
+        { "brimir_aspect_ratio",         "auto"     },
         { "brimir_overscan",             "0"        },
         { "brimir_cd_speed",             "2"        },
         { "brimir_sh2_overclock",        "100"      },

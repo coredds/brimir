@@ -132,7 +132,8 @@ const std::array kHacks{
 };
 
 // Work RAM byte for a Saturn address: Low 0x00200000-0x002FFFFF, High 0x06000000-0x07FFFFFF (1 MiB mirrored).
-uint8_t *Locate(uint32_t address, std::span<uint8_t, 0x100000> low, std::span<uint8_t, 0x100000> high) {
+template <typename Byte>
+Byte *Locate(uint32_t address, std::span<Byte, 0x100000> low, std::span<Byte, 0x100000> high) {
     address &= 0x07FF'FFFF;
     if (address >= 0x0020'0000 && address < 0x0030'0000) {
         return &low[address - 0x0020'0000];
@@ -194,8 +195,8 @@ std::span<const WidescreenHack> AllWidescreenHacks() {
 
 // Whether every guarded write reads its original or its value (`patchedOnly`: its value). A single byte is a weak
 // guard (0x00 is everywhere), so a verified hack's writes are checked together.
-bool GuardsHold(const WidescreenHack &hack, std::span<uint8_t, 0x100000> low, std::span<uint8_t, 0x100000> high,
-                bool patchedOnly) {
+static bool GuardsHold(const WidescreenHack &hack, std::span<const uint8_t, 0x100000> low,
+                       std::span<const uint8_t, 0x100000> high, bool patchedOnly) {
     for (const auto &write : hack.writes) {
         if (!write.original) {
             continue;
@@ -210,6 +211,11 @@ bool GuardsHold(const WidescreenHack &hack, std::span<uint8_t, 0x100000> low, st
         }
     }
     return true;
+}
+
+bool WidescreenHackMatches(const WidescreenHack &hack, std::span<const uint8_t, 0x100000> low,
+                           std::span<const uint8_t, 0x100000> high) {
+    return GuardsHold(hack, low, high, false);
 }
 
 void ApplyWidescreenHack(const WidescreenHack &hack, std::span<uint8_t, 0x100000> low,

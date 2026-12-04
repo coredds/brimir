@@ -144,10 +144,11 @@ code of the 192 files parses.
 - The cheats write work RAM once per frame, before the frame runs, including run-ahead's hidden frames, so they stay
   exact with save states, rewind, run-ahead and netplay. Disabling a cheat stops its writes; cheats are not part of
   save states.
-- With a game disc, cheats start once the BIOS has started the game (at the license screen), as with a real Action
-  Replay, which skips the BIOS boot animation: codes written during the animation land in the memory it uses and can
-  stop the boot (Sega Rally Championship's widescreen code does). A reset waits again. Without a disc (the BIOS menu)
-  and for ST-V games they apply from the first frame.
+- With a game disc, Action Replay codes start once the BIOS has started the game (at the license screen), as with a
+  real Action Replay, which skips the BIOS boot animation: codes written during the animation land in the memory it
+  uses and can stop the boot (Sega Rally Championship's widescreen code does). A reset waits again. Without a disc (the
+  BIOS menu) and for ST-V games they apply from the first frame. Cheats RetroArch applies itself (below) are not
+  delayed.
 - Cheats RetroArch applies itself (entries with an address and a value instead of a code, and cheat search results)
   are written by RetroArch between frames, so run-ahead's replayed frames do not see them; Beetle Saturn behaves the
   same.
@@ -176,8 +177,10 @@ on SegaXtreme, made by Esppiral, paul_met and privateye. 36 releases are covered
   Alive, Shining the Holy Ark, ...), and Die Hard Trilogy, whose codes are for two of its three games and would write
   into whichever runs. A disc image patched with those files plays as any other; set Aspect Ratio to `16:9`.
 
-Aspect Ratio (Video Settings): `Auto` (16:9 while the hack applies, else 4:3), `4:3` or `16:9`. Netplay peers need the
-same Widescreen Hack setting; a save state loaded with the other setting logs a warning.
+Aspect Ratio (Video Settings): `Auto` (16:9 while the hack applies: from the start of the game, and for a tested game
+only while its code is the one the hack patches; 4:3 during the BIOS boot and otherwise), `4:3` or `16:9`. Netplay
+peers need the same Widescreen Hack setting; a save state of a game with a hack, loaded with the other setting, logs a
+warning.
 
 ## RetroAchievements
 

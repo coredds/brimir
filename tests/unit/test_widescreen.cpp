@@ -90,6 +90,8 @@ TEST_CASE("Widescreen hacks are found by the disc's product number", "[widescree
     REQUIRE(rallyEU != nullptr);
     CHECK(rallyEU->region == "Europe");
     CHECK_FALSE(rallyEU->verified);
+    // The header's product number field is 10 characters: European Sega discs drop the first dash
+    CHECK(FindWidescreenHack("MK81207-50", "CD-1/1") == rallyEU);
 
     // Last Bronx (Japan): the codes are for the arcade disc only
     const auto *bronx = FindWidescreenHack("GS-9152", "CD-1/2");

@@ -167,6 +167,7 @@ TEST_CASE("Inserting a disc after a reset with no disc waits for the game again"
     Session s("MK-81207");
     REQUIRE(s.core.GetNumDiscs() >= 1);
     REQUIRE(s.core.SetDiscIndex(static_cast<unsigned>(s.core.GetNumDiscs()))); // "No disc"
+    CHECK(s.core.GetWidescreenHack() == nullptr); // follows the disc in the drive
     s.core.Reset();
     CHECK(s.core.CheatsMayApply()); // nothing to boot: the BIOS menu
     REQUIRE(s.core.SetDiscIndex(0));
@@ -188,6 +189,8 @@ TEST_CASE("Display aspect ratio follows the widescreen hack and the Aspect Ratio
         Session s("MK-81207");
         CHECK(s.core.GetDisplayAspectRatio() == kStandard);
         s.core.SetWidescreenHack(true);
+        s.core.SetGameStartedForTesting(true);
+        s.PutRallyOriginals();
         CHECK(s.core.GetDisplayAspectRatio() == kWide); // Auto
         s.core.SetAspectRatioMode(CoreWrapper::AspectRatioMode::Standard);
         CHECK(s.core.GetDisplayAspectRatio() == kStandard);
@@ -202,6 +205,34 @@ TEST_CASE("Display aspect ratio follows the widescreen hack and the Aspect Ratio
         s.core.SetAspectRatioMode(CoreWrapper::AspectRatioMode::Wide);
         CHECK(s.core.GetDisplayAspectRatio() == kWide);
     }
+}
+
+TEST_CASE("Aspect Ratio Auto shows 16:9 only while the game runs the code the hack patches", "[widescreen][core]") {
+    constexpr float kStandard = 4.0f / 3.0f;
+    constexpr float kWide = 16.0f / 9.0f;
+    Session s("MK-81207");
+    s.core.SetWidescreenHack(true);
+    s.PutRallyOriginals();
+    // The BIOS boot (and its license screen) is not the game's picture
+    CHECK(s.core.GetDisplayAspectRatio() == kStandard);
+    s.core.SetGameStartedForTesting(true);
+    CHECK(s.core.GetDisplayAspectRatio() == kWide);
+    s.core.RunFrame(); // patched
+    CHECK(s.core.GetDisplayAspectRatio() == kWide);
+    // A verified hack whose code is not there (another revision): the game draws 4:3
+    std::fill_n(s.High().begin() + 0x1013C, 4, uint8_t{0x77});
+    CHECK(s.core.GetDisplayAspectRatio() == kStandard);
+    // An explicit 16:9 still applies
+    s.core.SetAspectRatioMode(CoreWrapper::AspectRatioMode::Wide);
+    CHECK(s.core.GetDisplayAspectRatio() == kWide);
+}
+
+TEST_CASE("Unverified widescreen hacks show 16:9 once the game runs", "[widescreen][core]") {
+    Session s("MK81207-50"); // Sega Rally Championship (Europe), as the 10-character header field holds it
+    s.core.SetWidescreenHack(true);
+    CHECK(s.core.GetDisplayAspectRatio() == 4.0f / 3.0f);
+    s.core.SetGameStartedForTesting(true);
+    CHECK(s.core.GetDisplayAspectRatio() == 16.0f / 9.0f);
 }
 
 TEST_CASE("A reset makes cheats wait for the game again", "[widescreen][gate][core]") {
@@ -239,6 +270,21 @@ TEST_CASE("A version 12 state rebuilds the game-start gate from the state", "[wi
         REQUIRE(s.core.LoadState(v12.data(), v12.size()));
         CHECK(s.core.CheatsMayApply());
     }
+    SECTION("the master SH-2 in the game's program: started only with IP.BIN in RAM") {
+        static constexpr std::string_view kHwId = "SEGA SEGASATURN ";
+        const auto withIP = RepackAsVersion12(saved, [](ymir::savestate::SaveState &st) {
+            st.msh2.PC = 0x0603912C;
+            std::copy(kHwId.begin(), kHwId.end(), st.system.WRAMHigh.begin() + 0x2000);
+        });
+        REQUIRE(s.core.LoadState(withIP.data(), withIP.size()));
+        CHECK(s.core.CheatsMayApply());
+        const auto withoutIP = RepackAsVersion12(saved, [](ymir::savestate::SaveState &st) {
+            st.msh2.PC = 0x0603912C;
+            std::fill_n(st.system.WRAMHigh.begin() + 0x2000, 16, uint8_t{0});
+        });
+        REQUIRE(s.core.LoadState(withoutIP.data(), withoutIP.size()));
+        CHECK_FALSE(s.core.CheatsMayApply()); // the boot animation runs there before IP.BIN is loaded
+    }
 }
 
 TEST_CASE("Loading a state saved with the other Widescreen Hack setting warns", "[widescreen][core][savestate]") {
@@ -249,4 +295,13 @@ TEST_CASE("Loading a state saved with the other Widescreen Hack setting warns", 
     REQUIRE(s.core.LoadState(saved.data(), saved.size()));
     CHECK(s.core.GetLastStateWarning().find("Widescreen Hack was on in the saving session, off here") !=
           std::string::npos);
+}
+
+TEST_CASE("The Widescreen Hack setting does not matter for a game without a hack", "[widescreen][core][savestate]") {
+    Session s("T-99999");
+    s.core.SetWidescreenHack(true);
+    const auto saved = s.Save();
+    s.core.SetWidescreenHack(false);
+    REQUIRE(s.core.LoadState(saved.data(), saved.size()));
+    CHECK(s.core.GetLastStateWarning().find("Widescreen") == std::string::npos);
 }

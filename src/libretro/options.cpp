@@ -362,12 +362,12 @@ static struct retro_core_option_v2_definition option_defs[] = {
         "brimir_widescreen_hack",
         "Widescreen Hack",
         nullptr,
-        "Anamorphic 16:9 widescreen for the games that have a widescreen code (Sega Rally Championship, "
-        "Panzer Dragoon, Last Bronx, Virtual-On, Quake and about 20 more), from the collection on SegaXtreme by "
-        "Esppiral, paul_met and privateye. The game draws a wider view and the picture is shown at 16:9 (Aspect "
-        "Ratio Auto); 2D screens, menus and videos are stretched. Applies once the game has started. Other games "
-        "are not affected. Codes for Sega Rally Championship, Last Bronx and Panzer Dragoon (USA) were tested here; "
-        "the others are applied as published.",
+        "Anamorphic 16:9 widescreen for the 18 games (36 releases) that have a widescreen code (Sega Rally "
+        "Championship, Panzer Dragoon, Last Bronx, Virtual-On, Quake and 13 more), from the collection on "
+        "SegaXtreme by Esppiral, paul_met and privateye. The game draws a wider view and the picture is shown at "
+        "16:9 (Aspect Ratio Auto); 2D screens, menus and videos are stretched. Applies once the game has started. "
+        "Other games are not affected. Codes for Sega Rally Championship, Last Bronx and Panzer Dragoon (USA) were "
+        "tested here; the others are applied as published.",
         nullptr,
         "video",
         {
