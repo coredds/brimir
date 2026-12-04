@@ -40,9 +40,9 @@ class NullPeripheral;
 class ControlPad;
 class AnalogPad;
 class ArcadeRacerPeripheral;
-class MissionStickPeripheral;
-class VirtuaGunPeripheral;
-class ShuttleMousePeripheral;
+class MissionStick;
+class VirtuaGun;
+class ShuttleMouse;
 
 namespace detail {
 
@@ -78,19 +78,19 @@ namespace detail {
     /// @brief Metadata about the Mission Stick.
     template <>
     struct PeripheralTypeMeta<PeripheralType::MissionStick> {
-        using type = MissionStickPeripheral;
+        using type = MissionStick; // Brimir: the class is MissionStick (upstream: MissionStickPeripheral)
     };
 
     /// @brief Metadata about the Virtua Gun.
     template <>
     struct PeripheralTypeMeta<PeripheralType::VirtuaGun> {
-        using type = VirtuaGunPeripheral;
+        using type = VirtuaGun; // Brimir: the class is VirtuaGun
     };
 
     /// @brief Metadata about the Shuttle Mouse.
     template <>
     struct PeripheralTypeMeta<PeripheralType::ShuttleMouse> {
-        using type = ShuttleMousePeripheral;
+        using type = ShuttleMouse; // Brimir: the class is ShuttleMouse
     };
 
     /// @brief Retrieves the class type of the given `PeripheralType`.

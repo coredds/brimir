@@ -9,6 +9,7 @@
 #include <fmt/std.h>
 #include <fmt/xchar.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <unordered_map>
@@ -371,6 +372,13 @@ bool Load(std::filesystem::path mdsPath, Disc &disc, bool preloadToRAM, CbLoader
         }
         auto &lastIndex = lastTrack.indices.back();
         lastIndex.endFrameAddress = lastTrack.endFrameAddress;
+
+        // Brimir: control/ADR 0 marks no track; a session without a data or audio track has nothing to play
+        if (std::none_of(session.tracks.begin(), session.tracks.end(),
+                         [](const Track &track) { return track.controlADR != 0x00; })) {
+            errorMsg(fmt::format("MDF/MDS: Session {} has no data or audio track", sessionData.sessionNumber));
+            return false;
+        }
 
         // Finish session
         session.numTracks = sessionData.lastTrack - sessionData.firstTrack + 1;

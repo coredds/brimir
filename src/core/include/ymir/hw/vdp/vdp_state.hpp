@@ -710,7 +710,9 @@ struct VDP2State {
                         bgParams.patNameAccess[bank] = true;
                     } else if (timing == CyclePatterns::CharPatNBG0 + nbg) {
                         bgParams.charPatAccess[bank] = true;
-                    } else if (config.relaxedBitmapCPAccessChecks && timing == CyclePatterns::CPU == bgParams.bitmap) {
+                    } else if (config.relaxedBitmapCPAccessChecks && timing == CyclePatterns::CPU && bgParams.bitmap) {
+                        // Brimir: `&&` (upstream: `timing == CPU == bitmap`, `(timing == CPU) == bitmap`, which also
+                        // gave tile layers access in every bank with any slot but a CPU one)
                         // HACK: allow bitmap data access during SH-2 cycles. Fixes flickering FMVs in:
                         // - Shin Kaitei Gunkan
                         // - Lunar - Silver Star Story

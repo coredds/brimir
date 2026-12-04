@@ -211,6 +211,28 @@ TEST_CASE("HLE subcode Q counts down to INDEX 01 then counts up in BCD", "[cdblo
     }
 }
 
+TEST_CASE("HLE subcode in the lead-out reports track AA from the lead-out start", "[cdblock-hle][brimir]") {
+    // Brimir fix (upstream Ymir has the same code): a seek past the end of the disc sets track 0xAA (the lead-out), and
+    // the subcode transfers then read tracks[0xAA - 1] of the 99 tracks (past the array) for the relative time and
+    // reported 0xAA as BCD.
+    auto cd = std::make_unique<CDBlockFixture>();
+    cd->Seek(20000); // past the end (9999): the lead-out starts at 10000
+    REQUIRE(cd->state.status.track == 0xAA);
+    const auto response = cd->Command(0x2000);
+    REQUIRE(response[1] == 5);
+    const auto &q = cd->state.xferBuffer;
+    CHECK(q[1] == 0xAA);
+    CHECK(q[3] == 0); // relative time 00:00:00 at the start of the lead-out
+    CHECK(q[4] == 0);
+    CHECK(q[5] == 0);
+    CHECK(q[7] == 0x02); // 10000 = 02:13:25
+    CHECK(q[8] == 0x13);
+    CHECK(q[9] == 0x25);
+
+    const auto rw = cd->Command(0x2001);
+    CHECK(rw[1] == 12);
+}
+
 TEST_CASE("HLE Play with FAD start and zero end plays to the end of the disc", "[cdblock-hle][backport]") {
     // Ymir f3eb28ff: an end parameter of zero is not a track/FAD type mismatch, it means "to the end of the disc".
     auto cd = std::make_unique<CDBlockFixture>();
@@ -326,6 +348,20 @@ TEST_CASE("HLE Get Sector Number hides sectors of a get-then-delete transfer onl
     CHECK(cd->Command(0x5100, 0, 0x0000)[3] == 0); // partition 0: both sectors are being taken
     CHECK(cd->Command(0x5100, 0, 0x0100)[3] == 1); // partition 1: untouched
     CHECK(cd->Command(0x5100, 0, 0x0200)[3] == 0); // partition 2: empty, not 0 - 2
+}
+
+TEST_CASE("HLE End Data Transfer after a Reset Selector emptied the transfer's partition", "[cdblock-hle][brimir]") {
+    // Brimir fix (upstream Ymir has the same code): Reset Selector clears a partition without ending a get-then-delete
+    // transfer from it; End Data Transfer then deleted the transfer's sectors from the empty partition (an erase past
+    // the end of the deque, and the free buffer count went past the total).
+    auto cd = std::make_unique<CDBlockFixture>();
+    AddBuffer(*cd, 0, 2352, 1, false);
+    AddBuffer(*cd, 0, 2352, 1, false);
+    cd->Command(0x6300, 0, 0x0000, 2); // get then delete both sectors of partition 0
+    cd->Command(0x4800, 0, 0x0000);    // Reset Selector: clear partition 0
+    cd->Command(0x0600);               // End Data Transfer
+    CHECK(cd->Command(0x5000)[1] == 200); // free buffers
+    CHECK(cd->Command(0x5100, 0, 0x0000)[3] == 0);
 }
 
 TEST_CASE("HLE Calculate Actual Size honours the get sector length", "[cdblock-hle][backport]") {

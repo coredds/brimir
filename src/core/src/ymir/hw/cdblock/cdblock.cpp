@@ -1429,6 +1429,13 @@ bool CDBlock::SetupSubcodeTransfer(uint8 type) {
         YMIR_DEV_CHECK();
         return false;
     }
+    // Brimir: 0xAA is the lead-out (a seek past the end of the disc), which has no entry in the track table; upstream
+    // indexed tracks[0xAA - 1] of 99. Anything else outside 1-99 has no subcode either.
+    const bool leadOut = m_status.track == 0xAA;
+    if (!leadOut && (m_status.track < 1 || m_status.track > 99)) {
+        return false;
+    }
+    const auto &session = m_disc.sessions.back();
 
     if (type == 0) {
         devlog::trace<grp::xfer>("Starting subcode Q transfer");
@@ -1440,16 +1447,17 @@ bool CDBlock::SetupSubcodeTransfer(uint8 type) {
         m_xferCount = 0;
         m_xferExtraCount = 0;
 
-        // INDEX 00 counts down to INDEX 01; subsequent indices count up from it.
-        const uint32 relativeFAD = static_cast<uint32>(std::abs(
-            static_cast<sint64>(m_status.frameAddress) -
-            m_disc.sessions.back().tracks[m_status.track - 1].index01FrameAddress));
+        // INDEX 00 counts down to INDEX 01; subsequent indices count up from it. The lead-out counts from its start.
+        const uint32 baseFAD =
+            leadOut ? session.endFrameAddress + 1 : session.tracks[m_status.track - 1].index01FrameAddress;
+        const uint32 relativeFAD =
+            static_cast<uint32>(std::abs(static_cast<sint64>(m_status.frameAddress) - baseFAD));
 
         auto [m, s, f] = FADToMSF(m_status.frameAddress);
         auto [relM, relS, relF] = FADToMSF(relativeFAD);
 
         m_xferBuffer[0] = m_status.controlADR;
-        m_xferBuffer[1] = util::to_bcd(m_status.track);
+        m_xferBuffer[1] = leadOut ? 0xAA : util::to_bcd(m_status.track); // AA is the lead-out's number, not BCD
         m_xferBuffer[2] = util::to_bcd(m_status.index);
         m_xferBuffer[3] = util::to_bcd(relM);
         m_xferBuffer[4] = util::to_bcd(relS);
@@ -1485,7 +1493,7 @@ bool CDBlock::SetupSubcodeTransfer(uint8 type) {
 
         // TODO: read subcode R-W from current sector (24 bytes starting at 2352 + 24*group), & 0x3F all bytes
         // - only works with discs that have 2448 byte sectors
-        if (m_disc.sessions.back().tracks[m_status.track - 1].sectorSize < 2448) {
+        if (leadOut || session.tracks[m_status.track - 1].sectorSize < 2448) {
             m_xferBuffer.fill(0xFF);
         } else {
             devlog::trace<grp::xfer>("Subcode R-W transfer is unimplemented");

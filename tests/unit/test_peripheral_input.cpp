@@ -7,6 +7,8 @@
 #include <brimir/peripheral_input.hpp>
 #include <brimir/savestate_codec.hpp>
 #include <lz4.h>
+#include <ymir/hw/smpc/peripheral/peripheral_impl_mission_stick.hpp>
+#include <ymir/hw/smpc/peripheral/peripheral_impl_shuttle_mouse.hpp>
 #include <ymir/hw/smpc/peripheral/peripheral_impl_virtua_gun.hpp>
 #include <ymir/sys/saturn.hpp>
 
@@ -1139,4 +1141,19 @@ TEST_CASE("peripherals: the Virtua Gun's latched reload is saved", "[peripherals
     REQUIRE(fresh.GetExternalLatchCoordinates(x, y));
     CHECK(x == 0xFFFF); // reloading: no coordinates
     CHECK(y == 0xFFFF);
+}
+
+TEST_CASE("peripherals: As<> casts to each concrete type, also through a const reference", "[peripherals][brimir]") {
+    // Brimir fix (upstream Ymir has the same code): the type map named MissionStickPeripheral, VirtuaGunPeripheral and
+    // ShuttleMousePeripheral, which do not exist, and the const As<> cast the constness away: neither compiled.
+    namespace p = ymir::peripheral;
+    static_assert(std::is_same_v<p::detail::PeripheralType_t<PeripheralType::MissionStick>, p::MissionStick>);
+    static_assert(std::is_same_v<p::detail::PeripheralType_t<PeripheralType::VirtuaGun>, p::VirtuaGun>);
+    static_assert(std::is_same_v<p::detail::PeripheralType_t<PeripheralType::ShuttleMouse>, p::ShuttleMouse>);
+    CoreWrapper core;
+    REQUIRE(core.Initialize());
+    core.SetPeripheral(0, PeripheralKind::MissionStick);
+    const p::BasePeripheral &peripheral = core.GetSaturn()->SMPC.GetPeripheralPort1().GetPeripheral();
+    CHECK(peripheral.As<PeripheralType::MissionStick>() != nullptr);
+    CHECK(peripheral.As<PeripheralType::ShuttleMouse>() == nullptr);
 }

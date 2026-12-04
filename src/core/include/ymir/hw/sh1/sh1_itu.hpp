@@ -465,10 +465,10 @@ struct IntegratedTimerPulseUnit {
             counter = value;
         }
         FORCE_INLINE void WriteTCNTHi(uint8 value) {
-            bit::deposit_into<0, 7>(counter, value);
+            bit::deposit_into<8, 15>(counter, value); // Brimir: the high half (upstream: bits 0-7)
         }
         FORCE_INLINE void WriteTCNTLo(uint8 value) {
-            bit::deposit_into<8, 15>(counter, value);
+            bit::deposit_into<0, 7>(counter, value);
         }
 
         // 10A  R/W  8,16,32  FFFF      GRA0    General register A0
@@ -496,10 +496,10 @@ struct IntegratedTimerPulseUnit {
             GRA = value;
         }
         FORCE_INLINE void WriteGRAHi(uint8 value) {
-            bit::deposit_into<0, 7>(GRA, value);
+            bit::deposit_into<8, 15>(GRA, value); // Brimir: the high half (upstream: bits 0-7)
         }
         FORCE_INLINE void WriteGRALo(uint8 value) {
-            bit::deposit_into<8, 15>(GRA, value);
+            bit::deposit_into<0, 7>(GRA, value);
         }
 
         FORCE_INLINE uint16 ReadGRB() const {
@@ -510,10 +510,10 @@ struct IntegratedTimerPulseUnit {
             GRB = value;
         }
         FORCE_INLINE void WriteGRBHi(uint8 value) {
-            bit::deposit_into<0, 7>(GRB, value);
+            bit::deposit_into<8, 15>(GRB, value); // Brimir: the high half (upstream: bits 0-7)
         }
         FORCE_INLINE void WriteGRBLo(uint8 value) {
-            bit::deposit_into<8, 15>(GRB, value);
+            bit::deposit_into<0, 7>(GRB, value);
         }
 
         // 12C  R/W  8,16,32  FFFF      BRA3    Buffer register A3
@@ -542,10 +542,10 @@ struct IntegratedTimerPulseUnit {
             BRA = value;
         }
         FORCE_INLINE void WriteBRAHi(uint8 value) {
-            bit::deposit_into<0, 7>(BRA, value);
+            bit::deposit_into<8, 15>(BRA, value); // Brimir: the high half (upstream: bits 0-7)
         }
         FORCE_INLINE void WriteBRALo(uint8 value) {
-            bit::deposit_into<8, 15>(BRA, value);
+            bit::deposit_into<0, 7>(BRA, value);
         }
 
         FORCE_INLINE uint16 ReadBRB() const {
@@ -556,10 +556,10 @@ struct IntegratedTimerPulseUnit {
             BRB = value;
         }
         FORCE_INLINE void WriteBRBHi(uint8 value) {
-            bit::deposit_into<0, 7>(BRB, value);
+            bit::deposit_into<8, 15>(BRB, value); // Brimir: the high half (upstream: bits 0-7)
         }
         FORCE_INLINE void WriteBRBLo(uint8 value) {
-            bit::deposit_into<8, 15>(BRB, value);
+            bit::deposit_into<0, 7>(BRB, value);
         }
 
         // Is the timer counting?
