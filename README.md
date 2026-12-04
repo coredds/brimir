@@ -8,12 +8,13 @@ Brimir is a libretro core that wraps Ymir's cycle-accurate hardware layer. It pr
 
 Compatibility: all 46 Saturn titles in the developer's collection (48 discs) work at the level the list states (2026-11-27 sweep; a small collection, not a percentage of the library). See [COMPATIBILITY.md](COMPATIBILITY.md).
 
-## What's New in 0.11.1
+## What's New in 0.12.0
 
-- **Albert Odyssey no longer slows to a crawl** - the developer log is off in release cores; formatting its lines cost time, and Albert Odyssey logs thousands of invalid VDP1 commands per frame (about 4 fps from about frame 2,400 of the scripted run, about 290 fps now). Any game that hit a logged condition benefits.
-- **Three game fixes from upstream Ymir** - Clockwork Knight 2 no longer freezes before its FMVs, Astal's final boss fight no longer loses graphics, and Shining the Holy Ark's Aborigine Forest no longer slows down. They come from upstream Ymir and were not verified in-game here (unit tests and lockstep runs only).
-- **Compatibility list** - all 46 Saturn titles in the developer's collection work at the level [COMPATIBILITY.md](COMPATIBILITY.md) states, with the sweep tooling (`tools/compat_sweep.ps1`) that produced it.
-- Save and state files are unchanged in format from 0.11.0 (Saturn and ST-V), so a 0.11.0 state loads. VDP1 timing for partly off-screen commands and the screen-status read changed, so a game can play out slightly differently from a 0.11.0 state, and netplay peers must use the same Brimir version.
+- **Widescreen Hack** (issue #11) - a Video option, off by default, that turns on anamorphic 16:9 for the 36 releases with a widescreen code from SegaXtreme's "Saturn Widescreen Codes & Patches" (by Esppiral, paul_met and privateye): Sega Rally Championship, Panzer Dragoon, Last Bronx, Virtual-On, Quake, Sega Touring Car Championship, Wipeout XL / 2097 and more. Sega Rally, Last Bronx and Panzer Dragoon (USA) were tested in Brimir; the others are applied as published. See [Widescreen](#widescreen).
+- **Aspect Ratio** option - Auto (16:9 while the Widescreen Hack applies), 4:3, or 16:9 for disc images patched for widescreen.
+- **Cheats wait until the game has started**, as with a real Action Replay: codes applied from the first frame landed in the BIOS boot animation's memory (Sega Rally's widescreen code kept the game from booting).
+- **Fixes from an automated code review** - malformed disc images (bad track numbers, unusual sector sizes, CCD/MDS images with no tracks) no longer crash the core or write past its buffers, and several CD block, sound CPU, save-state and backup-memory bugs are fixed. None was seen in a game here; all but one have a unit test. The relaxed VDP2 access the game database sets for Shin Kaitei Gunkan, Lunar - Silver Star Story and Dark Savior now applies to bitmap layers only, as intended.
+- Save states are format 13 (they record whether the game had started and the Widescreen Hack setting); states from earlier releases still load, Saturn and ST-V. Emulation changed, so netplay peers must use the same Brimir version and the same Widescreen Hack setting.
 
 The history of every release is in [CHANGELOG.md](CHANGELOG.md).
 

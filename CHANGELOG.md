@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-04
+
 ### Added
 - **Widescreen Hack** (issue #11) - a Video option, off by default, that turns on anamorphic 16:9 for the 36 releases
   that have a widescreen code in "Saturn Widescreen Codes & Patches" on SegaXtreme (codes by Esppiral, paul_met and
