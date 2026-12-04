@@ -5,6 +5,7 @@
 #pragma once
 
 #include "libretro.h"
+#include <brimir/core_wrapper.hpp>
 #include <brimir/peripheral_input.hpp>
 #include <string>
 
@@ -22,6 +23,9 @@ brimir::InputSettings brimir_input_settings(const char* analog_deadzone, const c
 
 // The cartridge a brimir_cartridge value chooses (Auto for nullptr or an unknown value).
 brimir::CartridgeChoice brimir_cartridge_choice(const char* value);
+
+// The aspect ratio mode a brimir_aspect_ratio value chooses (Auto for nullptr or an unknown value).
+brimir::CoreWrapper::AspectRatioMode brimir_aspect_ratio_mode(const char* value);
 
 // Last seen values of the two deinterlacing options. Defaults must match options.cpp.
 struct BrimirDeinterlaceOptions {

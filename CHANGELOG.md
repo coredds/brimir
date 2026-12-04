@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Widescreen Hack** (issue #11) - a Video option, off by default, that turns on anamorphic 16:9 for the 36 releases
+  that have a widescreen code in "Saturn Widescreen Codes & Patches" on SegaXtreme (codes by Esppiral, paul_met and
+  privateye): Sega Rally Championship, Panzer Dragoon, Last Bronx, Virtual-On, Quake, Sega Touring Car Championship,
+  Virtua Fighter Kids, Wipeout XL / 2097 and more (README, Widescreen). The picture is shown at 16:9 while a hack
+  applies. Sega Rally Championship, Last Bronx and Panzer Dragoon (USA) were tested in Brimir; their codes write only
+  over the game's own values and are undone when the option is turned off. The others are applied as published.
+- **Aspect Ratio** option (Video): Auto (16:9 while the Widescreen Hack applies), 4:3 or 16:9 (for disc images patched
+  for widescreen).
+- `brimir_bench --widescreen`, and a `game started after frame <k>` line for every run with a disc.
+
+### Changed
+- **Cheats wait until the game has started** - with a game disc, Action Replay codes start applying when the BIOS has
+  started the game (its license screen), as with a real Action Replay. Applied from the first frame, codes landed in
+  the memory of the BIOS boot animation: Sega Rally Championship's widescreen code kept the game from booting. A reset
+  waits again. Without a disc and for ST-V games nothing changes.
+- **Save-state format version 13** - states record whether the game had started and the Widescreen Hack setting.
+  Version 12 and older states still load.
+
 ### Fixed
 - **Crashes and memory corruption found by an automated code review** - each fix but the Windows one has a unit test that failed before it; none was seen in a game here. Upstream Ymir has the same code (checked against `1526ade4`); details in `src/core/BRIMIR_FORK.md`.
   - Disc images: a CUE, CHD, MDS or CCD file with a track number outside 1-99 (or a few related bad values) wrote past the track list while loading; such images are now rejected. A WAVE file in a CUE sheet with a huge chunk size hung loading, and one with an odd-sized chunk (such as a `LIST` chunk) was rejected.

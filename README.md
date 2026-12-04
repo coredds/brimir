@@ -58,6 +58,8 @@ The history of every release is in [CHANGELOG.md](CHANGELOG.md).
 - **Post-Processing**:
   - Configurable overscan cropping (horizontal and vertical)
   - Screen rotation (TATE) for vertical games: Auto follows the game (vertical ST-V games are turned upright, Saturn games are not rotated), or a fixed 90°, 180° or 270°
+  - Widescreen Hack: anamorphic 16:9 for the games that have a widescreen code (see [Widescreen](#widescreen)), and an
+    Aspect Ratio option for disc images patched for widescreen
 
 ### Integration
 - Libretro API v2 with live-updatable core options
@@ -142,11 +144,40 @@ code of the 192 files parses.
 - The cheats write work RAM once per frame, before the frame runs, including run-ahead's hidden frames, so they stay
   exact with save states, rewind, run-ahead and netplay. Disabling a cheat stops its writes; cheats are not part of
   save states.
+- With a game disc, cheats start once the BIOS has started the game (at the license screen), as with a real Action
+  Replay, which skips the BIOS boot animation: codes written during the animation land in the memory it uses and can
+  stop the boot (Sega Rally Championship's widescreen code does). A reset waits again. Without a disc (the BIOS menu)
+  and for ST-V games they apply from the first frame.
 - Cheats RetroArch applies itself (entries with an address and a value instead of a code, and cheat search results)
   are written by RetroArch between frames, so run-ahead's replayed frames do not see them; Beetle Saturn behaves the
   same.
 - With SH-2 Cache Emulation on, a CPU may keep using a value it already holds in its cache for a moment after a cheat
   changed it in RAM.
+
+## Widescreen
+
+Video Settings > Widescreen Hack (off by default) turns on anamorphic 16:9 for the games that have a widescreen code:
+the game draws a wider view into its usual picture, and the core shows it at 16:9 (Aspect Ratio `Auto`). The codes
+come from [Saturn Widescreen Codes & Patches](https://segaxtreme.net/threads/saturn-widescreen-codes-patches.34544/)
+on SegaXtreme, made by Esppiral, paul_met and privateye. 36 releases are covered (by disc product number):
+
+- Cyber Troopers Virtual-On (Japan, USA, Europe), D-Xhird (Japan), Duke Nukem 3D (Europe), Dungeon Master Nexus
+  (Japan), Elan Doree (Japan), Exhumed / Powerslave / Seireki 1999 (Europe, USA, Japan), Formula Karts (Europe), Jung
+  Rhythm (Japan), Last Bronx (Japan arcade disc, USA, Europe), Pandemonium! / Magical Hoppers (USA, Europe, Japan),
+  Panzer Dragoon (Japan, USA, Europe), Quake (USA, Europe), Sega Rally Championship (Japan, USA, Europe), Sega Touring
+  Car Championship (Japan, USA, Europe), Virtua Fighter 2 (USA), Virtua Fighter Kids (Japan Java Tea Original, USA,
+  Europe), Wipeout XL / 2097 (Japan, Europe), Zero Divide (Japan).
+- Tested in Brimir: Sega Rally Championship, Last Bronx and Panzer Dragoon (USA). Their codes write only over the
+  values the game has there, and turning the option off puts those back. The others are applied as published; turning
+  the option off stops them, and what they changed stays until the game loads that code again.
+- The hack applies once the game has started (see [Cheats](#cheats)) and only to the games above; others keep 4:3.
+- 2D screens, menus, text and videos are stretched to 16:9 too. Some codes widen only gameplay.
+- Not included: games that only have patched game files in the thread (Fighters Megamix, Panzer Dragoon Saga, Dead or
+  Alive, Shining the Holy Ark, ...), and Die Hard Trilogy, whose codes are for two of its three games and would write
+  into whichever runs. A disc image patched with those files plays as any other; set Aspect Ratio to `16:9`.
+
+Aspect Ratio (Video Settings): `Auto` (16:9 while the hack applies, else 4:3), `4:3` or `16:9`. Netplay peers need the
+same Widescreen Hack setting; a save state loaded with the other setting logs a warning.
 
 ## RetroAchievements
 

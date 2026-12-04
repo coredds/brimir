@@ -222,6 +222,49 @@ TEST_CASE("controllers: deadzone and mouse sensitivity option values and labels"
     CHECK(none.mouseSensitivity == 100);
 }
 
+TEST_CASE("widescreen: Widescreen Hack and Aspect Ratio options", "[options][libretro][widescreen]") {
+    const struct retro_core_options_v2* options = brimir_get_core_options_v2();
+    REQUIRE(options != nullptr);
+    const auto find = [&](const char* key) -> const retro_core_option_v2_definition* {
+        for (int i = 0; options->definitions[i].key != nullptr; ++i) {
+            if (std::strcmp(options->definitions[i].key, key) == 0) {
+                return &options->definitions[i];
+            }
+        }
+        return nullptr;
+    };
+    const auto values = [](const retro_core_option_v2_definition* option) {
+        std::vector<std::string> out;
+        for (int i = 0; option->values[i].value != nullptr; ++i) {
+            out.emplace_back(option->values[i].value);
+        }
+        return out;
+    };
+
+    const auto* hack = find("brimir_widescreen_hack");
+    REQUIRE(hack != nullptr);
+    CHECK(std::strcmp(hack->desc, "Widescreen Hack") == 0);
+    CHECK(std::strcmp(hack->category_key, "video") == 0);
+    CHECK(std::strcmp(hack->default_value, "disabled") == 0);
+    CHECK(values(hack) == std::vector<std::string>{"disabled", "enabled"});
+    REQUIRE(hack->info != nullptr);
+    CHECK(std::strstr(hack->info, "SegaXtreme") != nullptr);
+
+    const auto* aspect = find("brimir_aspect_ratio");
+    REQUIRE(aspect != nullptr);
+    CHECK(std::strcmp(aspect->desc, "Aspect Ratio") == 0);
+    CHECK(std::strcmp(aspect->category_key, "video") == 0);
+    CHECK(std::strcmp(aspect->default_value, "auto") == 0);
+    CHECK(values(aspect) == std::vector<std::string>{"auto", "4:3", "16:9"});
+
+    using Mode = brimir::CoreWrapper::AspectRatioMode;
+    CHECK(brimir_aspect_ratio_mode("auto") == Mode::Auto);
+    CHECK(brimir_aspect_ratio_mode("4:3") == Mode::Standard);
+    CHECK(brimir_aspect_ratio_mode("16:9") == Mode::Wide);
+    CHECK(brimir_aspect_ratio_mode("bogus") == Mode::Auto);
+    CHECK(brimir_aspect_ratio_mode(nullptr) == Mode::Auto);
+}
+
 TEST_CASE("accuracy: core option values and labels", "[options][libretro][accuracy]") {
     const struct retro_core_options_v2* options = brimir_get_core_options_v2();
     REQUIRE(options != nullptr);

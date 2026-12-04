@@ -278,6 +278,14 @@ Used by the performance harness (`tools/perf/`, `prove.ps1`) to prove a change l
 The lines are printed after the `frame` lines, outside the timed region; none of the three can be combined with
 `--lockstep` or `--dump-at` (`--fixed-rtc` only not with `--lockstep`).
 
+### Widescreen hack and game start
+
+- `--widescreen`: the Widescreen Hack core option on (`brimir_widescreen_hack`, `include/brimir/widescreen.hpp`);
+  prints `widescreen: <title> (<region>), tested|untested`, or `widescreen: no hack for this disc`.
+- With a disc, every run prints `game started after frame <k>` once the BIOS has started the game (the master SH-2 ran
+  IP.BIN's code at the end of frame k, `include/brimir/game_start_gate.hpp`): cheats and the widescreen hack apply
+  from frame k + 1 on. From a `--state` saved after that point the line is not printed (the gate is in the state).
+
 ### Compatibility sweep (screenshots, input script, summary)
 
 For running many games unattended (`tools/bench_sweep.hpp`). Frame numbers count from 0 over all frames run, warmup
