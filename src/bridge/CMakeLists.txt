@@ -3,6 +3,7 @@
 add_library(brimir_bridge OBJECT
     bios_select.cpp
     cheat_engine.cpp
+    game_start_gate.cpp
     core_wrapper.cpp
     lockstep.cpp
     peripheral_input.cpp
