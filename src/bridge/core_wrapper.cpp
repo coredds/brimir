@@ -2156,7 +2156,8 @@ bool CoreWrapper::LoadState(const void* data, size_t size) {
             if (version < kOldestLoadableSaveStateVersion || version > kSaveStateVersion) {
                 return false;
             }
-            // An ST-V state (current format only) carries the cabinet's block after the Saturn payload. The session
+            // An ST-V state (format 12, the first with ST-V games, or later) carries the cabinet's block after the
+            // Saturn payload. The session
             // decides what to expect, never the bytes. The block's size is its version's (stv_state.hpp): read from
             // the trailer once the payload is decompressed.
             const bool stvSession = m_stv != nullptr;
@@ -2165,8 +2166,8 @@ bool CoreWrapper::LoadState(const void* data, size_t size) {
                                   (stvSession ? stv::STVStateTailSize() : 0)) {
                 return false;
             }
-            if (stvSession && version != kSaveStateVersion) {
-                m_lastStateError = "ST-V states are saved in the current state format only";
+            if (stvSession && version < 12) {
+                m_lastStateError = "the state is older than the first ST-V state format (12)";
                 return false;
             }
             if (stvSession && payloadSize < stv::STVStateTailSize(stv::kSTVStateOldestVersion)) {

@@ -26,7 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the memory of the BIOS boot animation: Sega Rally Championship's widescreen code kept the game from booting. A reset
   waits again. Without a disc and for ST-V games nothing changes.
 - **Save-state format version 13** - states record whether the game had started and the Widescreen Hack setting.
-  Version 12 and older states still load.
+  Version 12 and older states still load, Saturn and ST-V (0.10 and 0.11 ST-V states are version 12).
 
 ### Fixed
 - **Crashes and memory corruption found by an automated code review** - each fix but the Windows one has a unit test that failed before it; none was seen in a game here. Upstream Ymir has the same code (checked against `1526ade4`); details in `src/core/BRIMIR_FORK.md`.

@@ -202,6 +202,14 @@ std::vector<uint8_t> EncodedVersion1(const stv::STVStateBlock &block) {
     return out;
 }
 
+// The Saturn part of a payload as format 12 wrote it: the Brimir extension (its last member) without version 13's
+// bridge state
+std::vector<uint8_t> SaturnPartAsVersion12(const std::vector<uint8_t> &payload) {
+    const size_t saturn = payload.size() - stv::STVStateTailSize();
+    const size_t dropped = sizeof(ymir::savestate::BrimirSaveState) - ymir::savestate::kBrimirSaveStateV12Size;
+    return std::vector<uint8_t>(payload.begin(), payload.begin() + static_cast<std::ptrdiff_t>(saturn - dropped));
+}
+
 uint8_t PortC(CoreWrapper &core) {
     return core.GetSTVIOBoardForTesting()->ReadIOGAByte(0x400004);
 }
@@ -588,11 +596,11 @@ TEST_CASE("stv state: a Brimir 0.10.0 state (block version 1) loads for a plain 
         const uint64_t count = core.GetSaturn()->GetSchedulerCount();
         const std::vector<uint8_t> payload = Payload(Save(core));
 
-        // the same payload with the block as 0.10.0 wrote it
-        std::vector<uint8_t> old(payload.begin(), payload.end() - static_cast<std::ptrdiff_t>(stv::STVStateTailSize()));
+        // the same state as 0.10.0 wrote it: format 12 (no bridge state) with the version 1 block
+        std::vector<uint8_t> old = SaturnPartAsVersion12(payload);
         const std::vector<uint8_t> v1 = EncodedVersion1(saved);
         old.insert(old.end(), v1.begin(), v1.end());
-        const std::vector<uint8_t> state = Frame(old);
+        const std::vector<uint8_t> state = Frame(old, 12);
 
         core.SetSTVInput(0, {});
         for (int i = 0; i < 3; i++) {
@@ -619,6 +627,33 @@ TEST_CASE("stv state: a Brimir 0.10.0 state (block version 1) loads for a plain 
         CHECK_FALSE(fresh.LoadState(futureState.data(), futureState.size()));
         CHECK(fresh.GetLastStateError().find("version 3") != std::string::npos);
     }
+}
+
+TEST_CASE("stv state: a Brimir 0.11 state (format 12, block version 2) loads", "[stv]") {
+    // Every ST-V state before 0.12.0 is format 12; 0.12.0's format 13 only adds the bridge state at the end of the
+    // Saturn part, which the codec reads as absent from a format 12 payload.
+    Session session("brimir_stv_state_v12", "bakubaku");
+    CoreWrapper core;
+    REQUIRE(core.Initialize());
+    REQUIRE(session.Load(core));
+    Quiet(core);
+    for (int i = 0; i < 4; i++) {
+        core.RunFrame();
+    }
+    const stv::STVStateBlock saved = Capture(core);
+    const uint64_t count = core.GetSaturn()->GetSchedulerCount();
+    const std::vector<uint8_t> payload = Payload(Save(core));
+    std::vector<uint8_t> old = SaturnPartAsVersion12(payload);
+    old.insert(old.end(), payload.end() - static_cast<std::ptrdiff_t>(stv::STVStateTailSize()), payload.end());
+    const std::vector<uint8_t> state = Frame(old, 12);
+
+    core.RunFrame();
+    REQUIRE(core.LoadState(state.data(), state.size()));
+    CHECK(core.GetLastStateError().empty());
+    CHECK(Encoded(Capture(core)) == Encoded(saved));
+    CHECK(core.GetSaturn()->GetSchedulerCount() == count);
+    // A Saturn state cannot pass for one: format 11 had no ST-V states
+    CHECK_FALSE(core.LoadState(Frame(old, 11).data(), Frame(old, 11).size()));
 }
 
 TEST_CASE("stv state: loading a state the cartridge slot keeps the ST-V cartridge", "[stv]") {
