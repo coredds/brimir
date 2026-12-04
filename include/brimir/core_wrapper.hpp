@@ -117,8 +117,10 @@ public:
     /// states load without them. Version 12 adds the BIOS settings (SMPC SMEM and STE,
     /// BrimirSaveState::SMPCSettings), applied for the session on load; version 11 states keep the session's. It also
     /// adds the Shuttle Mouse movement built up per port and the report of a read in progress
-    /// (BrimirSaveState::Mouse); older states load with none built up.
-    static constexpr uint32_t kSaveStateVersion = 12;
+    /// (BrimirSaveState::Mouse); older states load with none built up. Version 13 adds whether the BIOS had started
+    /// the game (cheats and widescreen hacks wait for it) and the Widescreen Hack setting (BrimirSaveState::Bridge);
+    /// version 12 states rebuild the first from the state (GameStartFallbackRule) and have nothing to compare.
+    static constexpr uint32_t kSaveStateVersion = 13;
 
     /// @brief Oldest BRI2 version LoadState accepts
     static constexpr uint32_t kOldestLoadableSaveStateVersion = 4;
