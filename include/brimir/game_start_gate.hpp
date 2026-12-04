@@ -43,8 +43,10 @@ private:
 };
 
 // For save states that do not carry the gate (from versions before it): open when the PC is in IP.BIN's code, or when
-// IP.BIN is in RAM and the PC is in the game's area (High Work RAM above IP.BIN, or Low Work RAM). A state saved
-// during the boot animation of a soft reset (the previous IP.BIN still in RAM) opens it too early.
+// IP.BIN is in RAM and the PC is in the game's area (High Work RAM above IP.BIN, or Low Work RAM). The boot animation
+// also runs in that area, so a state saved during the animation with an IP.BIN in RAM opens it too early: one saved
+// after a soft reset (the previous IP.BIN still there), or late in the first boot (the BIOS loads IP.BIN while the
+// animation still plays, about 70 frames before it ends on the US BIOS).
 bool GameStartFallbackRule(uint32_t masterPC, uint32_t ipSize, bool ipBinInRam);
 
 } // namespace brimir

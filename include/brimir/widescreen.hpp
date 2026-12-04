@@ -27,8 +27,9 @@ struct WidescreenWrite {
     std::optional<uint16_t> original; // verified hacks: the value the game has there
 };
 
-// An Action Replay "D" code: the hack applies while the 16-bit word at `address` equals `value`. As on the cartridge,
-// it gates every write of the hack.
+// An Action Replay "D" code: the hack applies while the 16-bit word at `address` equals `value`. It gates every write
+// of the hack, by choice: the safer reading of codes written for one list (Brimir's cheat engine, for codes users
+// type, gates only the next sub-code). Every conditional hack in the table has one condition.
 struct WidescreenCondition {
     uint32_t address;
     uint16_t value;
@@ -52,12 +53,18 @@ const WidescreenHack *FindWidescreenHack(std::string_view productNumber, std::st
 
 std::span<const WidescreenHack> AllWidescreenHacks();
 
-// Writes the hack into work RAM (Low: 0x00200000, High: 0x06000000, 1 MiB each).
+// Whether work RAM holds the game's code at a verified hack's writes (each the original or the hack's value); always
+// true for an unverified hack, which has nothing to compare.
+bool WidescreenHackMatches(const WidescreenHack &hack, std::span<const uint8_t, 0x100000> low,
+                           std::span<const uint8_t, 0x100000> high);
+
+// Writes the hack into work RAM (Low: 0x00200000, High: 0x06000000, 1 MiB each). A verified hack applies only where
+// WidescreenHackMatches.
 void ApplyWidescreenHack(const WidescreenHack &hack, std::span<uint8_t, 0x100000> low,
                          std::span<uint8_t, 0x100000> high);
 
-// Puts the originals back where a verified hack's writes are in place; unverified writes stay until the game reloads
-// that memory.
+// Puts the originals back when all of a verified hack's writes are in place; unverified writes stay until the game
+// reloads that memory.
 void RevertWidescreenHack(const WidescreenHack &hack, std::span<uint8_t, 0x100000> low,
                           std::span<uint8_t, 0x100000> high);
 

@@ -1878,12 +1878,6 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game) {
             brimir_log(RETRO_LOG_INFO, "%s", g_core->GetSTVLoadDescription().c_str());
         }
         log_backup_ram_save_error();
-        if (const brimir::WidescreenHack* hack = g_core->GetWidescreenHack()) {
-            brimir_log(RETRO_LOG_INFO, "Widescreen Hack: %.*s (%.*s), %s; %s (codes by Esppiral, paul_met and privateye)",
-                       static_cast<int>(hack->title.size()), hack->title.data(), static_cast<int>(hack->region.size()),
-                       hack->region.data(), hack->verified ? "tested in Brimir" : "applied as published",
-                       g_core->IsWidescreenHackActive() ? "on" : "off (core option)");
-        }
         brimir_log(RETRO_LOG_INFO, "Cartridge: %s", g_core->GetCartridgeDescription().c_str());
         if (const std::string& cartMessage = g_core->GetLastCartridgeMessage(); !cartMessage.empty()) {
             brimir_log(RETRO_LOG_WARN, "Cartridge: %s", cartMessage.c_str());
@@ -1930,6 +1924,14 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game) {
     g_loadingContent = true;
 #endif
     apply_core_options(true);
+
+    // The disc's widescreen hack, with the option as just applied
+    if (const brimir::WidescreenHack* hack = g_core->GetWidescreenHack()) {
+        brimir_log(RETRO_LOG_INFO, "Widescreen Hack: %.*s (%.*s), %s; %s (codes by Esppiral, paul_met and privateye)",
+                   static_cast<int>(hack->title.size()), hack->title.data(), static_cast<int>(hack->region.size()),
+                   hack->region.data(), hack->verified ? "tested in Brimir" : "applied as published",
+                   g_core->IsWidescreenHackActive() ? "on" : "off (core option)");
+    }
 
     // A vertical ST-V game under an explicit Screen Rotation that does not turn it upright: say how to fix it, once
     if (environ_cb) {

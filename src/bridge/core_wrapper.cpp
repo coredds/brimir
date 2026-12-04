@@ -2416,7 +2416,7 @@ bool CoreWrapper::LoadState(const void* data, size_t size) {
                 }
                 m_gameStartGate.Restore(started);
             }
-            if (bridge && state.brimir.bridge.widescreenHack != m_widescreenHackEnabled) {
+            if (bridge && m_widescreenHack != nullptr && state.brimir.bridge.widescreenHack != m_widescreenHackEnabled) {
                 // A hack writes work RAM: the next frames may differ from the saving session's
                 m_lastStateWarning += std::string(m_lastStateWarning.empty() ? "" : "; ") +
                                       "Widescreen Hack was " + (state.brimir.bridge.widescreenHack ? "on" : "off") +
@@ -3118,8 +3118,14 @@ int CoreWrapper::GetEffectiveRotation() const {
 }
 
 float CoreWrapper::GetDisplayAspectRatio() const {
+    // Auto: 16:9 once the game runs the code the hack patches (not during the BIOS boot, not for another revision of a
+    // verified game)
+    const bool hackShown = IsWidescreenHackActive() && m_gameStartGate.IsOpen() &&
+                           WidescreenHackMatches(*m_widescreenHack,
+                                                 std::span<const uint8_t, 0x100000>(m_saturn->mem.WRAMLow),
+                                                 std::span<const uint8_t, 0x100000>(m_saturn->mem.WRAMHigh));
     const bool wide = m_aspectRatioMode == AspectRatioMode::Wide ||
-                      (m_aspectRatioMode == AspectRatioMode::Auto && IsWidescreenHackActive());
+                      (m_aspectRatioMode == AspectRatioMode::Auto && hackShown);
     const float ratio = wide ? 16.0f / 9.0f : 4.0f / 3.0f;
     const int rotation = GetEffectiveRotation();
     return (rotation == 90 || rotation == 270) ? 1.0f / ratio : ratio;
