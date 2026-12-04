@@ -54,6 +54,8 @@ add_executable(brimir_tests
     unit/test_cheat_engine.cpp
     # Cheats and widescreen hacks wait until the BIOS has started the game
     unit/test_game_start_gate.cpp
+    # Widescreen hacks: the table and the guarded applier
+    unit/test_widescreen.cpp
     # Controller peripherals: libretro input mappings, device changes, peripheral state in save states
     unit/test_peripheral_input.cpp
     # Audio ring buffer tests
