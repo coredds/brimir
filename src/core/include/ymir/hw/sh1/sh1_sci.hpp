@@ -124,6 +124,7 @@ struct SerialCommunicationInterface {
 
             txEmpty = true;
             rxFull = false;
+            overrunError = false; // Brimir: upstream never reset (or initialized) ORER
             framingError = false;
             parityError = false;
             txEnd = true;

@@ -1424,6 +1424,28 @@ TEST_CASE("SCU 16-bit interrupt status writes clear only bits of their own half"
     CHECK(status() == 0x00F0'1234u);
 }
 
+TEST_CASE("VDP2 relaxed bitmap access applies to bitmap layers in CPU slots only", "[vdp][vdp2][brimir]") {
+    // Brimir fix (upstream Ymir has the same code): `timing == CPU == bitmap` parsed as `(timing == CPU) == bitmap`, so
+    // with the game database's relaxed checks (Shin Kaitei Gunkan, Lunar, Dark Savior) a tile layer got character
+    // pattern access in every bank with any slot but a CPU one, its own or not.
+    const bool bitmap = GENERATE(false, true);
+    const uint16 bankA1 = GENERATE(uint16{0xFFFF}, uint16{0xEFFF}); // no access / a CPU slot in T0
+    CAPTURE(bitmap, bankA1);
+    auto state = std::make_unique<vdp::VDPState>();
+    state->VDP2WriteReg<false>(0x00E, 0x0100); // RAMCTL: VRAM A partitioned into A0 and A1
+    state->VDP2WriteReg<false>(0x010, 0x04FF); // CYCA0L: T0 NBG0 pattern name, T1 NBG0 character pattern
+    state->VDP2WriteReg<false>(0x012, 0xFFFF);
+    state->VDP2WriteReg<false>(0x014, bankA1); // CYCA1L
+    state->VDP2WriteReg<false>(0x016, 0xFFFF);
+    state->VDP2WriteReg<false>(0x020, 0x0001);                         // BGON: NBG0
+    state->VDP2WriteReg<false>(0x028, bitmap ? 0x0002 : 0x0000);       // CHCTLA: NBG0 bitmap or tiles, 16 colours
+    state->regs2.accessPatternsDirty = true;
+    state->state2.CalcAccessPatterns(state->regs2, vdp::config::VDP2AccessPatternsConfig{true});
+    const auto &nbg0 = state->regs2.bgParams[1];
+    CHECK(nbg0.charPatAccess[0]); // its own slot
+    CHECK(nbg0.charPatAccess[1] == (bitmap && bankA1 == 0xEFFF));
+}
+
 TEST_CASE("VDP2 registers accept 8-bit reads and writes", "[vdp][vdp2][backport]") {
     // Ymir acde106c, d57f1260
     auto saturn = std::make_unique<Saturn>();

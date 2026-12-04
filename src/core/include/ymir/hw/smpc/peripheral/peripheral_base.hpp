@@ -38,7 +38,7 @@ public:
     template <PeripheralType type>
     FORCE_INLINE const typename detail::PeripheralType_t<type> *As() const {
         if (m_type == type) {
-            return static_cast<detail::PeripheralType_t<type> *>(this);
+            return static_cast<const detail::PeripheralType_t<type> *>(this); // Brimir: const (upstream cast it away)
         } else {
             return nullptr;
         }

@@ -837,7 +837,7 @@ std::string ChdTrack(std::string_view number) {
 }
 
 // Loads an MDS/MDF pair with one session holding a lead-out block (A2) and one track block.
-bool LoadMds(const TempDir &tmp, uint16_t firstTrack, uint16_t lastTrack, uint8_t trackNum) {
+bool LoadMds(const TempDir &tmp, uint16_t firstTrack, uint16_t lastTrack, uint8_t trackNum, uint8_t controlADR = 0x14) {
     constexpr size_t kSessionOffset = 0x58;
     constexpr size_t kBlocksOffset = kSessionOffset + 0x18;
     constexpr size_t kFooterOffset = kBlocksOffset + 2 * 0x50;
@@ -860,7 +860,7 @@ bool LoadMds(const TempDir &tmp, uint16_t firstTrack, uint16_t lastTrack, uint8_
     leadOut[0x0A] = 4; // 00:04:00
 
     uint8_t *track = &mds[kBlocksOffset + 0x50];
-    track[0x02] = 0x14; // control/ADR, nibbles swapped: a data track
+    track[0x02] = controlADR; // control/ADR, nibbles swapped: 0x14 is a data track
     track[0x04] = trackNum;
     util::WriteLE<uint16_t>(&track[0x10], 2352);
     util::WriteLE<uint32_t>(&track[0x34], kFooterOffset);
@@ -875,20 +875,20 @@ bool LoadMds(const TempDir &tmp, uint16_t firstTrack, uint16_t lastTrack, uint8_
     return ymir::media::loader::mdfmds::Load(mdsPath, disc, false, SilentCb());
 }
 
-std::string CcdEntry(int index, int session, int point, int pmin, int psec) {
+std::string CcdEntry(int index, int session, int point, int pmin, int psec, int control = 4, int adr = 1) {
     return "[Entry " + std::to_string(index) + "]\nSession=" + std::to_string(session) +
-           "\nPoint=" + std::to_string(point) + "\nADR=0x01\nControl=0x04\nPMin=" + std::to_string(pmin) +
+           "\nPoint=" + std::to_string(point) + "\nADR=" + std::to_string(adr) + "\nControl=" + std::to_string(control) + "\nPMin=" + std::to_string(pmin) +
            "\nPSec=" + std::to_string(psec) + "\nPFrame=0\nPLBA=0\n";
 }
 
 // Loads a one-session CCD/IMG pair: points A0/A1 name the first and last track, A2 the lead-out at 00:04:00, and
 // trackPoint is the one track entry (starting at 00:02:00). A non-zero extraSession adds a copy of the track entry
 // for that session.
-bool LoadCcd(const TempDir &tmp, int firstTrack, int lastTrack, int trackPoint, int extraSession = 0) {
+bool LoadCcd(const TempDir &tmp, int firstTrack, int lastTrack, int trackPoint, int extraSession = 0, int trackControl = 4, int trackADR = 1) {
     const auto ccd = tmp.path / "disc.ccd";
     WriteText(ccd, "[CloneCD]\nVersion=3\n[Disc]\nSessions=1\nDataTracksScrambled=0\n" +
                        CcdEntry(0, 1, 0xA0, firstTrack, 0) + CcdEntry(1, 1, 0xA1, lastTrack, 0) +
-                       CcdEntry(2, 1, 0xA2, 0, 4) + CcdEntry(3, 1, trackPoint, 0, 2) +
+                       CcdEntry(2, 1, 0xA2, 0, 4) + CcdEntry(3, 1, trackPoint, 0, 2, trackControl, trackADR) +
                        (extraSession != 0 ? CcdEntry(4, extraSession, trackPoint, 0, 2) : std::string{}));
     WriteZeros(tmp.path / "disc.img", 4 * 2352);
     ymir::media::Disc disc;
@@ -974,6 +974,61 @@ TEST_CASE("CCD loader rejects first and last track numbers outside 1-99", "[medi
     }
     SECTION("first after last") {
         REQUIRE_FALSE(LoadCcd(tmp, 2, 1, 1));
+    }
+}
+
+TEST_CASE("Reading a sector of an unsupported size stays within the sector buffer", "[media][disc]") {
+    // Brimir fix (upstream Ymir has the same code): the data is placed after the parts the track lacks (sync bytes,
+    // header), so sizes between the supported ones (2337-2339, 2341-2351, from a CUE's MODE1/<n> or an MDS) wrote up
+    // to 15 bytes past the 2352-byte buffer.
+    const uint32_t size = GENERATE(2337u, 2339u, 2341u, 2351u);
+    CAPTURE(size);
+    ymir::media::Track track;
+    track.controlADR = 0x41;
+    track.SetSectorSize(size);
+    track.startFrameAddress = 150;
+    track.endFrameAddress = 151;
+    track.binaryReader = std::make_unique<ymir::media::MemoryBinaryReader>(std::vector<uint8_t>(2 * size, 0x11));
+    std::array<uint8_t, 2352 + 16> buf{};
+    std::fill(buf.begin() + 2352, buf.end(), uint8_t{0xAA});
+    CHECK_FALSE(track.ReadSector(150, std::span<uint8_t, 2352>(buf.data(), 2352)));
+    CHECK(std::all_of(buf.begin() + 2352, buf.end(), [](uint8_t b) { return b == 0xAA; }));
+}
+
+TEST_CASE("Reading a sector of each supported size", "[media][disc]") {
+    const uint32_t size = GENERATE(2048u, 2324u, 2336u, 2340u, 2352u);
+    CAPTURE(size);
+    ymir::media::Track track;
+    track.controlADR = 0x41;
+    track.SetSectorSize(size);
+    track.startFrameAddress = 150;
+    track.endFrameAddress = 151;
+    track.binaryReader = std::make_unique<ymir::media::MemoryBinaryReader>(std::vector<uint8_t>(2 * size, 0x11));
+    std::array<uint8_t, 2352> buf{};
+    CHECK(track.ReadSector(150, buf));
+}
+
+TEST_CASE("A session with no tracks builds an empty table of contents", "[media][disc]") {
+    // Brimir fix (upstream Ymir has the same code): with no track, BuildTOC read tracks[0xFFFFFFFF] for the lead-in
+    // entries A0, A1 and A2
+    ymir::media::Session session;
+    session.BuildTOC();
+    CHECK(session.toc[99] == 0xFFFFFFFF);
+    CHECK(session.toc[100] == 0xFFFFFFFF);
+    CHECK(session.toc[101] == 0xFFFFFFFF);
+    CHECK(session.leadInTOCCount == 0);
+}
+
+TEST_CASE("CCD and MDS loaders reject a disc with no data or audio track", "[media][loader][tracknum]") {
+    // Control/ADR 0 marks no track: a session of them has nothing to play
+    TempDir tmp;
+    SECTION("CCD") {
+        REQUIRE(LoadCcd(tmp, 1, 1, 1));
+        CHECK_FALSE(LoadCcd(tmp, 1, 1, 1, 0, 0, 0));
+    }
+    SECTION("MDS") {
+        REQUIRE(LoadMds(tmp, 1, 1, 1));
+        CHECK_FALSE(LoadMds(tmp, 1, 1, 1, 0x00));
     }
 }
 

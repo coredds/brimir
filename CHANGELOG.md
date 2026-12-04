@@ -37,11 +37,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Save states: a crafted state could make the SCU DSP read and write past its data RAM.
   - Windows 8/8.1 and the first Windows 10 releases: starting the core crashed when it named the VDP and SCSP threads (the fix is a null check for a function those versions lack).
   - A stick deadzone of 100 % or more (not reachable from the core options, which stop at 30 %) divided by zero.
+  - CD block: ending a get-then-delete transfer after Reset Selector had emptied its partition corrupted memory;
+    asking for the subcode after a seek past the end of the disc read past the track list.
+  - Disc images: a CCD or MDS image with no data or audio track crashed the core; a sector size between the supported
+    ones (a CUE `MODE1/2345` track, say) wrote past the sector buffer on every read.
+  - Save states: one with a zero timing factor or a repeated scheduler event is refused.
+  - Low-level CD block: the SH-1's serial overrun flag started undefined and survived resets; its timer registers
+    took 8-bit writes in the wrong half.
 - **Behaviour fixes from the same review** - not verified in a game:
   - Read File with an offset now reads to the end of the file; it stopped as many sectors early as the offset.
   - 32-bit reads and writes of the internal backup RAM and backup memory cartridges reached the wrong bytes, which could corrupt saves.
   - 16-bit writes to the SCU interrupt status register cleared every A-Bus interrupt status bit.
   - Get Sector Number during a get-then-delete transfer reported a wrong count for other partitions.
+  - Shin Kaitei Gunkan, Lunar - Silver Star Story and Dark Savior (game database: relaxed VDP2 bitmap access): tile
+    layers also got VRAM access they should not have; the relaxed access now applies to bitmap layers only, as
+    intended. Lunar renders its intro and menus identically.
 
 ## [0.11.1] - 2026-11-27
 

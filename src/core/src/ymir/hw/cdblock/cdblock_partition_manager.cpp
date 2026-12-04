@@ -89,6 +89,11 @@ uint32 CDBlock::PartitionManager::DeleteSectors(uint8 partitionIndex, uint16 sec
 
     auto &partition = m_partitions[partitionIndex];
     const uint32 totalSectors = partition.size();
+    // Brimir: Reset Selector can empty the partition of a get-then-delete transfer before End Data Transfer deletes
+    // its sectors; upstream then erased past the end of the empty deque
+    if (totalSectors == 0) {
+        return 0;
+    }
     uint16 start, end;
     if (sectorPos == 0xFFFF) {
         start = totalSectors - 1;

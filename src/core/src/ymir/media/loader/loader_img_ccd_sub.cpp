@@ -368,6 +368,13 @@ bool Load(std::filesystem::path ccdPath, Disc &disc, bool preloadToRAM, CbLoader
 
         lastTrack.binaryReader = std::make_unique<SharedSubviewBinaryReader>(imgFile, fileOffset, fileSize);
 
+        // Brimir: control/ADR 0 marks no track; a session without a data or audio track has nothing to play
+        if (std::none_of(session.tracks.begin(), session.tracks.end(),
+                         [](const Track &track) { return track.controlADR != 0x00; })) {
+            errorMsg(fmt::format("IMG/CCD: Session {} has no data or audio track", i));
+            return false;
+        }
+
         // Finish session
         session.BuildTOC();
     }

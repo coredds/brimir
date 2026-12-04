@@ -9,6 +9,7 @@
 #ifdef BRIMIR_VULKAN
 #include <gpu/vdp/vulkan_vdp_renderer.hpp>
 #endif
+#include <ymir/hw/sh1/sh1_itu.hpp>
 #include <ymir/hw/sh1/sh1_sci.hpp>
 #include <ymir/hw/vdp/renderer/vdp_renderer_sw.hpp>
 #include <ymir/savestate/savestate.hpp>
@@ -738,4 +739,59 @@ TEST_CASE("A state of the other CD Block mode switches the CD Block events with 
         CHECK(EventScheduled(*loaded, core::events::CDBlockLLEDriveState));
         CHECK_FALSE(EventScheduled(*loaded, core::events::CDBlockDriveState));
     }
+}
+
+TEST_CASE("SH-1 serial channels start and reset with no overrun error", "[sh1][cdblock][brimir]") {
+    // Brimir fix (upstream Ymir has the same code): Channel::Reset sets every SSR flag but ORER, so a new channel
+    // reported whatever its memory held (and saved it in states), and a reset kept an overrun the guest left set.
+    // SSR resets to 0x84 (TDRE and TEND).
+    using Channel = sh1::SerialCommunicationInterface::Channel;
+    alignas(Channel) unsigned char storage[sizeof(Channel)];
+    std::memset(storage, 0xFF, sizeof(storage));
+    auto *channel = new (storage) Channel();
+    CHECK(channel->ReadSSR<true>() == 0x84);
+    channel->WriteSSR<true>(0x20); // the overrun flag set
+    REQUIRE((channel->ReadSSR<true>() & 0x20) != 0);
+    channel->Reset();
+    CHECK(channel->ReadSSR<true>() == 0x84);
+    channel->~Channel();
+}
+
+TEST_CASE("SH-1 timer registers take 8-bit writes in the right half", "[sh1][cdblock][brimir]") {
+    // Brimir fix (upstream Ymir has the same code): the SH-1 is big-endian, so the byte at a register's address is its
+    // high half (as the bus's 8-bit reads return it), but the 8-bit writes put it in the low half and the next byte in
+    // the high half, swapping TCNT, GRA, GRB, BRA and BRB when written a byte at a time.
+    sh1::IntegratedTimerPulseUnit::Timer timer{};
+    timer.WriteTCNTHi(0x12);
+    timer.WriteTCNTLo(0x34);
+    CHECK(timer.ReadTCNT() == 0x1234);
+    timer.WriteGRAHi(0x56);
+    timer.WriteGRALo(0x78);
+    CHECK(timer.ReadGRA() == 0x5678);
+    timer.WriteGRBHi(0x9A);
+    timer.WriteGRBLo(0xBC);
+    CHECK(timer.ReadGRB() == 0x9ABC);
+    timer.WriteBRAHi(0xDE);
+    timer.WriteBRALo(0xF0);
+    CHECK(timer.ReadBRA() == 0xDEF0);
+    timer.WriteBRBHi(0x13);
+    timer.WriteBRBLo(0x57);
+    CHECK(timer.ReadBRB() == 0x1357);
+}
+
+TEST_CASE("A state with a zero scheduler count factor or a repeated event is refused", "[savestate][brimir]") {
+    // Brimir fix (upstream Ymir has the same code): Scheduler::ValidateState checked only the event IDs. A zero
+    // numerator or denominator divided by zero when the schedule was computed; a repeated ID left an event stale.
+    auto saturn = std::make_unique<Saturn>();
+    const auto saved = Save(*saturn);
+    const auto refused = [&](auto &&patch) {
+        auto state = std::make_unique<savestate::SaveState>(*saved);
+        patch(*state);
+        return !saturn->LoadState(*state, true);
+    };
+    CHECK(refused([](savestate::SaveState &s) { s.scheduler.events[0].countNumerator = 0; }));
+    CHECK(refused([](savestate::SaveState &s) { s.scheduler.events[0].countDenominator = 0; }));
+    CHECK(refused([](savestate::SaveState &s) { s.scheduler.events[1].id = s.scheduler.events[0].id; }));
+    // Control: the state as saved loads
+    REQUIRE(saturn->LoadState(*saved, true));
 }

@@ -126,6 +126,10 @@ struct Track {
 
         // Try to read raw sector data based on specifications
         const uint32 outputSize = std::min(sectorSize, 2352u);
+        if (writeOffset + outputSize > 2352) [[unlikely]] {
+            // Brimir: a size between the supported ones (2337-2339, 2341-2351); upstream wrote past the buffer
+            return false;
+        }
         const uint32 sectorOffset = (frameAddress - startFrameAddress) * unitSize;
         const std::span<uint8> output{outBuf.begin() + writeOffset, outputSize};
         const uintmax_t readSize = binaryReader->Read(sectorOffset, outputSize, output);
@@ -331,6 +335,10 @@ struct Session {
         // Stored in lead-in area of the disc
 
         leadInTOCCount = 0;
+        if (firstTrackNum == 0) {
+            // Brimir: no track at all; upstream read tracks[firstTrackNum - 1] (index 0xFFFFFFFF) below
+            return;
+        }
 
         // Point A0 - first data track
         {

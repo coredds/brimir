@@ -259,6 +259,16 @@ public:
             if (eventIndex == kInvalidEvent) {
                 return false;
             }
+            // Brimir: the count factors are divisors, and each event must appear once (a repeated ID leaves another
+            // event as it was)
+            if (state.events[i].countNumerator == 0 || state.events[i].countDenominator == 0) {
+                return false;
+            }
+            for (size_t j = 0; j < i; j++) {
+                if (state.events[j].id == state.events[i].id) {
+                    return false;
+                }
+            }
         }
         return true;
     }
