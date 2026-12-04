@@ -70,6 +70,7 @@ struct Args {
     brimir_tools::InputScript inputScript;
     std::string sweepSummary;  // --sweep-summary <file>: JSON summary of the run
     bool fixedRtc = false;     // --fixed-rtc: process on UTC; without --state, RTC on the virtual clock at the lockstep date
+    bool widescreen = false;   // --widescreen: the Widescreen Hack option on (brimir_widescreen_hack)
     bool backendGiven = false; // --jit-backend given explicitly
     brimir::jit::BackendKind backend = brimir::jit::DefaultBackend();
     bool framesGiven = false; // --frames/--warmup given explicitly (rejected with --lockstep)
@@ -158,6 +159,9 @@ void PrintUsage(std::FILE* out) {
         "                (which always does this). Also runs the process on UTC (with or without --state), so\n"
         "                the RTC timestamp and the date the guest reads do not depend on the host's time zone:\n"
         "                runs on different hosts and architectures produce the same states.\n"
+        "  --widescreen  turn the Widescreen Hack option on (brimir_widescreen_hack) and print the disc's hack.\n"
+        "                Every run with a disc prints 'game started after frame <k>' when the BIOS starts the\n"
+        "                game (cheats and widescreen hacks apply from the next frame on).\n"
         "  --screenshot-every N <dir>\n"
         "                after every Nth frame (frame k = k + 1 frames run, counted from 0 including the warmup:\n"
         "                k = N-1, 2N-1, ...), write the output frame as RetroArch would show it (after the core's\n"
@@ -238,6 +242,10 @@ ParseResult ParseArgs(int argc, char** argv, Args& args) {
         }
         if (opt == "--fixed-rtc") {
             args.fixedRtc = true;
+            continue;
+        }
+        if (opt == "--widescreen") {
+            args.widescreen = true;
             continue;
         }
         if (opt == "--save-state-every") { // two values: N and the directory
@@ -950,6 +958,16 @@ int Run(const Args& args, const std::filesystem::path& saveDir, const std::files
         std::fprintf(stderr, "Failed to fix the RTC date\n");
         return 2;
     }
+    if (args.widescreen) {
+        core.SetWidescreenHack(true);
+        if (const brimir::WidescreenHack* hack = core.GetWidescreenHack()) {
+            std::printf("widescreen: %.*s (%.*s), %s\n", static_cast<int>(hack->title.size()), hack->title.data(),
+                        static_cast<int>(hack->region.size()), hack->region.data(),
+                        hack->verified ? "tested" : "untested");
+        } else {
+            std::printf("widescreen: no hack for this disc\n");
+        }
+    }
     TraceSession trace; // destroyed before core
     if (!trace.Open(core, args)) {
         return 2;
@@ -961,7 +979,11 @@ int Run(const Args& args, const std::filesystem::path& saveDir, const std::files
         if (!args.inputScript.empty()) {
             core.SetControllerState(0, brimir_tools::JoypadAt(args.inputScript, frame));
         }
+        const bool started = core.CheatsMayApply();
         core.RunFrame();
+        if (!started && core.CheatsMayApply()) {
+            std::printf("game started after frame %d\n", frame);
+        }
     };
 
     std::vector<int16_t> audioChunk(2048 * 2);

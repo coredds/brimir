@@ -531,7 +531,7 @@ TEST_CASE("BRI2 state with a version before 4 is rejected", "[core][savestate][u
     const size_t savedSize = 16 + static_cast<size_t>(compressedSize);
 
     STATIC_REQUIRE(CoreWrapper::kOldestLoadableSaveStateVersion == 4);
-    STATIC_REQUIRE(CoreWrapper::kSaveStateVersion == 12);
+    STATIC_REQUIRE(CoreWrapper::kSaveStateVersion == 13);
 
     for (const uint32_t version : {0u, 1u, 2u, 3u, CoreWrapper::kSaveStateVersion + 1}) {
         CAPTURE(version);
@@ -574,7 +574,8 @@ TEST_CASE("Version 4, 5 and 6 states (without all of the Brimir extension) still
     // peripherals' state of version 9, which ends before the Virtua Gun jitter of version 10, which ends before the
     // settings of version 11. Version 12's BIOS settings took version 11's tail padding: same size, so a version 12
     // payload under a version 11 header loads as version 11 (its BIOS settings cleared) until the extension grows.
-    for (const uint32_t version : {7u, 8u, 9u, 10u, 11u}) {
+    // Version 12 ends before version 13's bridge state.
+    for (const uint32_t version : {7u, 8u, 9u, 10u, 11u, 12u}) {
         CAPTURE(version);
         const auto buf = RepackStateAs(saved, version);
         REQUIRE(core.LoadState(buf.data(), buf.size()));
@@ -652,6 +653,10 @@ std::vector<uint8_t> RepackState(const std::vector<uint8_t>& saved, uint32_t ver
         // Version 11 holds the version 11 struct (the BIOS settings took its tail padding).
         payload.resize(payload.size() - sizeof(ymir::savestate::BrimirSaveState) +
                        ymir::savestate::kBrimirSaveStateV11Size);
+    } else if (version == 12) {
+        // Version 12 ends before the bridge state.
+        payload.resize(payload.size() - sizeof(ymir::savestate::BrimirSaveState) +
+                       ymir::savestate::kBrimirSaveStateV12Size);
     }
 
     std::vector<uint8_t> buf(16 + LZ4_compressBound(static_cast<int>(payload.size())));
@@ -675,6 +680,31 @@ std::vector<uint8_t> RepackStateAs(const std::vector<uint8_t>& saved, uint32_t v
 }
 
 } // namespace
+
+TEST_CASE("Save state codec keeps the bridge's game-start and widescreen state", "[core][savestate][unit][brimir]") {
+    CoreWrapper core;
+    REQUIRE(core.Initialize());
+    std::vector<uint8_t> saved(core.GetStateSize());
+    REQUIRE(core.SaveState(saved.data(), saved.size()));
+    const auto buf = RepackState(saved, CoreWrapper::kSaveStateVersion, [](ymir::savestate::SaveState& s) {
+        s.brimir.bridge.valid = true;
+        s.brimir.bridge.gameStarted = true;
+        s.brimir.bridge.widescreenHack = true;
+    });
+    uint32_t payloadSize = 0;
+    uint32_t compressedSize = 0;
+    std::memcpy(&payloadSize, buf.data() + 8, 4);
+    std::memcpy(&compressedSize, buf.data() + 12, 4);
+    std::vector<uint8_t> payload(payloadSize);
+    REQUIRE(LZ4_decompress_safe(reinterpret_cast<const char*>(buf.data() + 16), reinterpret_cast<char*>(payload.data()),
+                                static_cast<int>(compressedSize), static_cast<int>(payload.size())) ==
+            static_cast<int>(payload.size()));
+    auto decoded = std::make_unique<ymir::savestate::SaveState>();
+    REQUIRE(DecodeSaveState(payload, *decoded));
+    CHECK(decoded->brimir.bridge.valid);
+    CHECK(decoded->brimir.bridge.gameStarted);
+    CHECK(decoded->brimir.bridge.widescreenHack);
+}
 
 TEST_CASE("mouse: states before version 12 load with no movement built up", "[core][savestate][unit][mouse]") {
     CoreWrapper core;
@@ -1193,6 +1223,24 @@ TEST_CASE("Save-state payload decoder rejects truncated and malformed payloads",
             CHECK(decoded->brimir.mouse.ports[1].accumX == 0);
             // ... and a version 12 payload under a version 11 header is longer than version 11: refused
             REQUIRE_FALSE(DecodeSaveState(payload, *decoded, 11));
+        }
+        {
+            using Br = B::Bridge;
+            REQUIRE_FALSE(DecodeSaveState(patched(offsetof(B, bridge) + offsetof(Br, valid), &two, 1), *decoded));
+            REQUIRE_FALSE(DecodeSaveState(patched(offsetof(B, bridge) + offsetof(Br, gameStarted), &two, 1), *decoded));
+            REQUIRE_FALSE(
+                DecodeSaveState(patched(offsetof(B, bridge) + offsetof(Br, widescreenHack), &two, 1), *decoded));
+            // Bridge-written: a state the core saved alone has none
+            REQUIRE(DecodeSaveState(patched(offsetof(B, bridge) + offsetof(Br, valid), &zero, 1), *decoded));
+            // Version 12 ends before it: cleared, not checked
+            const size_t v12 = ext + ymir::savestate::kBrimirSaveStateV12Size;
+            const auto bad = patched(offsetof(B, bridge) + offsetof(Br, gameStarted), &two, 1);
+            REQUIRE(DecodeSaveState(std::span<const uint8_t>(bad.data(), v12), *decoded, 12));
+            CHECK_FALSE(decoded->brimir.bridge.valid);
+            CHECK_FALSE(decoded->brimir.bridge.gameStarted);
+            CHECK(decoded->brimir.mouse.valid); // what version 12 has is still read
+            // ... and a version 13 payload under a version 12 header is longer than version 12: refused
+            REQUIRE_FALSE(DecodeSaveState(payload, *decoded, 12));
         }
         // Without the extension (versions 4 and 5) the same bytes are not read.
         REQUIRE(DecodeSaveState(std::span<const uint8_t>(payload.data(), ext), *decoded, 5));

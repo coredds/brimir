@@ -200,11 +200,12 @@ static void apply_ram_view_writes(void) {
                                   std::span<uint8_t, brimir::RamView::kHalfSize>(high, brimir::RamView::kHalfSize));
 }
 
-// Before a frame, after the frontend's writes: the enabled Action Replay cheats write work RAM.
+// Before a frame, after the frontend's writes: the enabled Action Replay cheats write work RAM, once the BIOS has
+// started the game (a real Action Replay boots the disc without the BIOS boot animation, whose memory codes overwrite).
 static void apply_cheats(void) {
     uint8_t* low = nullptr;
     uint8_t* high = nullptr;
-    if (g_cheats.ActiveCount() == 0 || !work_ram(low, high)) {
+    if (g_cheats.ActiveCount() == 0 || !g_core->CheatsMayApply() || !work_ram(low, high)) {
         return;
     }
     g_cheats.Apply(std::span<uint8_t, brimir::RamView::kHalfSize>(low, brimir::RamView::kHalfSize),
@@ -306,6 +307,9 @@ struct OptionCache {
     BrimirDeinterlaceOptions deinterlace;
     std::string audio_volume = "100";
     std::string rotation = "auto";
+    // Live: the next frame (the hack) and the next shown frame (the aspect ratio).
+    std::string widescreen_hack = "disabled";
+    std::string aspect_ratio = "auto";
     std::string overscan = "0";
     std::string profiling = "disabled";
     std::string cd_preload = "enabled";
@@ -441,6 +445,8 @@ static void apply_core_options(bool force) {
             g_core->SetRotation(atoi(v));
         }
     });
+    apply("brimir_widescreen_hack",         g_options.widescreen_hack,  [](const char* v){ g_core->SetWidescreenHack(strcmp(v, "enabled") == 0); });
+    apply("brimir_aspect_ratio",            g_options.aspect_ratio,     [](const char* v){ g_core->SetAspectRatioMode(brimir_aspect_ratio_mode(v)); });
     apply("brimir_overscan",                g_options.overscan,         [](const char* v){
         int overscan = atoi(v);
         g_core->SetOverscanCrop(overscan * 16, overscan * 16);
@@ -1872,6 +1878,12 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game) {
             brimir_log(RETRO_LOG_INFO, "%s", g_core->GetSTVLoadDescription().c_str());
         }
         log_backup_ram_save_error();
+        if (const brimir::WidescreenHack* hack = g_core->GetWidescreenHack()) {
+            brimir_log(RETRO_LOG_INFO, "Widescreen Hack: %.*s (%.*s), %s; %s (codes by Esppiral, paul_met and privateye)",
+                       static_cast<int>(hack->title.size()), hack->title.data(), static_cast<int>(hack->region.size()),
+                       hack->region.data(), hack->verified ? "tested in Brimir" : "applied as published",
+                       g_core->IsWidescreenHackActive() ? "on" : "off (core option)");
+        }
         brimir_log(RETRO_LOG_INFO, "Cartridge: %s", g_core->GetCartridgeDescription().c_str());
         if (const std::string& cartMessage = g_core->GetLastCartridgeMessage(); !cartMessage.empty()) {
             brimir_log(RETRO_LOG_WARN, "Cartridge: %s", cartMessage.c_str());

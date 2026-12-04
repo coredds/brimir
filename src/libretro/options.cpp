@@ -359,6 +359,41 @@ static struct retro_core_option_v2_definition option_defs[] = {
         "auto"
     },
     {
+        "brimir_widescreen_hack",
+        "Widescreen Hack",
+        nullptr,
+        "Anamorphic 16:9 widescreen for the games that have a widescreen code (Sega Rally Championship, "
+        "Panzer Dragoon, Last Bronx, Virtual-On, Quake and about 20 more), from the collection on SegaXtreme by "
+        "Esppiral, paul_met and privateye. The game draws a wider view and the picture is shown at 16:9 (Aspect "
+        "Ratio Auto); 2D screens, menus and videos are stretched. Applies once the game has started. Other games "
+        "are not affected. Codes for Sega Rally Championship, Last Bronx and Panzer Dragoon (USA) were tested here; "
+        "the others are applied as published.",
+        nullptr,
+        "video",
+        {
+            { "disabled", "Disabled" },
+            { "enabled", "Enabled" },
+            { nullptr, nullptr }
+        },
+        "disabled"
+    },
+    {
+        "brimir_aspect_ratio",
+        "Aspect Ratio",
+        nullptr,
+        "Aspect ratio of the picture. Auto: 16:9 while the Widescreen Hack applies to the game, 4:3 otherwise. "
+        "16:9 is for disc images patched for widescreen.",
+        nullptr,
+        "video",
+        {
+            { "auto", "Auto" },
+            { "4:3", "4:3" },
+            { "16:9", "16:9" },
+            { nullptr, nullptr }
+        },
+        "auto"
+    },
+    {
         "brimir_overscan",
         "Overscan Crop",
         nullptr,
@@ -617,6 +652,17 @@ const char* brimir_rotation_hint(const char* rotationOption, bool stv, int gameR
     }
     return "Vertical game: set Screen Rotation to Auto (Quick Menu > Core Options > Video Settings) to show it upright";
 }
+brimir::CoreWrapper::AspectRatioMode brimir_aspect_ratio_mode(const char* value) {
+    using Mode = brimir::CoreWrapper::AspectRatioMode;
+    if (value != nullptr && std::strcmp(value, "4:3") == 0) {
+        return Mode::Standard;
+    }
+    if (value != nullptr && std::strcmp(value, "16:9") == 0) {
+        return Mode::Wide;
+    }
+    return Mode::Auto;
+}
+
 brimir::CartridgeChoice brimir_cartridge_choice(const char* value) {
     using brimir::CartridgeChoice;
     static const struct {

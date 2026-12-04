@@ -52,6 +52,11 @@ add_executable(brimir_tests
     unit/test_ram_view.cpp
     # Action Replay cheats (retro_cheat_set); [.cheat-db] sweeps RetroArch's Saturn .cht files in $BRIMIR_CHT_DIR
     unit/test_cheat_engine.cpp
+    # Cheats and widescreen hacks wait until the BIOS has started the game
+    unit/test_game_start_gate.cpp
+    # Widescreen hacks: the table and the guarded applier
+    unit/test_widescreen.cpp
+    unit/test_widescreen_core.cpp
     # Controller peripherals: libretro input mappings, device changes, peripheral state in save states
     unit/test_peripheral_input.cpp
     # Audio ring buffer tests

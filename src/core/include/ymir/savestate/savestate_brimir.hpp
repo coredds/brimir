@@ -140,6 +140,18 @@ struct BrimirSaveState {
         };
         std::array<Port, 2> ports;
     } mouse;
+
+    // From version 13 on (version 12 ends before this member): written and read by the bridge (CoreWrapper), not by
+    // the core. `valid` is false in states saved by the core alone and in older states.
+    struct Bridge {
+        bool valid;
+        // Whether the BIOS had started the game (brimir/game_start_gate.hpp): cheats and widescreen hacks apply from
+        // then on, so a state loaded during the BIOS boot must not let them write.
+        bool gameStarted;
+        // The session's Widescreen Hack option: a hack writes work RAM, so a state loaded into a session with the
+        // other setting may run differently (warned about, like the settings above).
+        bool widescreenHack;
+    } bridge;
 };
 
 // Bytes of the extension in a version 6 payload (before scspSlots), on every supported ABI.
@@ -157,5 +169,8 @@ inline constexpr size_t kBrimirSaveStateV10Size = 819408;
 // Bytes of the extension in a version 11 payload (the whole version 11 struct; smpcSettings took its tail padding), on
 // every supported ABI.
 inline constexpr size_t kBrimirSaveStateV11Size = 819424;
+
+// Bytes of the extension in a version 12 payload (before bridge), on every supported ABI.
+inline constexpr size_t kBrimirSaveStateV12Size = 819456;
 
 } // namespace ymir::savestate
