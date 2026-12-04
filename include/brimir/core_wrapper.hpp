@@ -712,6 +712,7 @@ private:
     bool m_widescreenHackEnabled = false;
     const WidescreenHack* m_widescreenHack = nullptr; // matched to the loaded disc
     GameStartGate m_gameStartGate;                    // open until a Saturn disc is loaded
+    bool m_gameStartArmedForDisc = false;             // last armed with a disc to boot (else open: nothing to boot)
 
     /// @brief Whether the BIOS boots a Saturn disc in this session (a disc loaded, not ST-V)
     bool BootsSaturnDisc() const;

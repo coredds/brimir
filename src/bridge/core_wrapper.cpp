@@ -1354,6 +1354,7 @@ void CoreWrapper::UnloadGame() {
     m_gameLoaded = false;
     m_widescreenHack = nullptr;
     m_gameStartGate.OpenAlways();
+    m_gameStartArmedForDisc = false;
     
     // Reset cartridge state: the next content gets its own cartridge (or none)
     if (m_hasCartridge) {
@@ -3129,7 +3130,8 @@ bool CoreWrapper::BootsSaturnDisc() const {
 }
 
 void CoreWrapper::ArmGameStartGate() {
-    if (BootsSaturnDisc()) {
+    m_gameStartArmedForDisc = BootsSaturnDisc();
+    if (m_gameStartArmedForDisc) {
         m_gameStartGate.Arm(m_saturn->GetDisc().header.ipSize);
     } else {
         m_gameStartGate.OpenAlways();
@@ -3161,7 +3163,9 @@ void CoreWrapper::ApplyWidescreenHack() {
 }
 
 void CoreWrapper::RevertWidescreenHack() {
-    if (m_saturn && m_widescreenHack != nullptr) {
+    // Only while the game runs: before it starts (after a reset, another disc) that memory is the BIOS's or another
+    // program's
+    if (m_saturn && m_widescreenHack != nullptr && m_gameStartGate.IsOpen()) {
         brimir::RevertWidescreenHack(*m_widescreenHack, std::span<uint8_t, 0x100000>(m_saturn->mem.WRAMLow),
                                      std::span<uint8_t, 0x100000>(m_saturn->mem.WRAMHigh));
     }
@@ -3285,6 +3289,9 @@ bool CoreWrapper::SetDiscIndex(unsigned index) {
     m_currentDiscIndex = index;
     m_sramCacheDirty = true;
     UpdateWidescreenHack(); // the hack of the disc now in the drive (a set's discs differ: Last Bronx (Japan))
+    if (!m_gameStartArmedForDisc) {
+        ArmGameStartGate(); // reset with no disc (the BIOS menu): the BIOS boots this one
+    }
     return true;
 }
 

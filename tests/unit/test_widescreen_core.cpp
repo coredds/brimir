@@ -148,6 +148,32 @@ TEST_CASE("Turning the widescreen hack off puts the game's values back", "[wides
     CHECK(s.RallyLong() == 0x00011000);
 }
 
+TEST_CASE("Turning the widescreen hack off before the game has started writes nothing", "[widescreen][gate][core]") {
+    // After a reset the BIOS boot animation uses that memory again: the hack's values there are not the hack's
+    Session s("MK-81207");
+    s.core.SetWidescreenHack(true);
+    s.core.SetGameStartedForTesting(true);
+    s.PutRallyOriginals();
+    s.core.RunFrame();
+    REQUIRE(s.RallyLong() == 0x0000CC00);
+    s.core.Reset();
+    s.PutRallyOriginals(); // what the animation holds there, written as the hack's own values
+    std::copy_n(std::array<uint8_t, 4>{0x00, 0x00, 0xCC, 0x00}.begin(), 4, s.High().begin() + 0x1013C);
+    s.core.SetWidescreenHack(false);
+    CHECK(s.RallyLong() == 0x0000CC00);
+}
+
+TEST_CASE("Inserting a disc after a reset with no disc waits for the game again", "[widescreen][gate][core]") {
+    Session s("MK-81207");
+    REQUIRE(s.core.GetNumDiscs() >= 1);
+    REQUIRE(s.core.SetDiscIndex(static_cast<unsigned>(s.core.GetNumDiscs()))); // "No disc"
+    s.core.Reset();
+    CHECK(s.core.CheatsMayApply()); // nothing to boot: the BIOS menu
+    REQUIRE(s.core.SetDiscIndex(0));
+    CHECK_FALSE(s.core.CheatsMayApply()); // the BIOS boots the disc
+    CHECK(s.core.GetWidescreenHack() != nullptr);
+}
+
 TEST_CASE("A disc with no widescreen hack is left alone", "[widescreen][core]") {
     Session s("T-99999");
     CHECK(s.core.GetWidescreenHack() == nullptr);

@@ -93,7 +93,9 @@ const std::array kHacks{
     WidescreenHack{"GS-9099", "", "Cyber Troopers Virtual-On", "Japan", false, kNone, kVirtualOnJ},
     WidescreenHack{"MK-81042", "", "Cyber Troopers Virtual-On", "USA", false, kNone, kVirtualOnU},
     WidescreenHack{"MK-81042-50", "", "Cyber Troopers Virtual-On", "Europe", false, kNone, kVirtualOnE},
+    // The redump list gives the same disc image under both serials
     WidescreenHack{"610-6605", "", "D-Xhird", "Japan", false, C{0x060FFD00, 0x1B1A}, kDXhirdJ},
+    WidescreenHack{"T-10307G", "", "D-Xhird", "Japan", false, C{0x060FFD00, 0x1B1A}, kDXhirdJ},
     WidescreenHack{"MK-81071-50", "", "Duke Nukem 3D", "Europe", false, C{0x06009C38, 0xFFFF}, kDukeE},
     WidescreenHack{"T-9111G", "", "Dungeon Master Nexus", "Japan", false, kNone, kDungeonMasterJ},
     WidescreenHack{"T-38202G", "", "Elan Doree: Legend of Dragoon", "Japan", false, kNone, kElanDoreeJ},
@@ -190,6 +192,26 @@ std::span<const WidescreenHack> AllWidescreenHacks() {
     return kHacks;
 }
 
+// Whether every guarded write reads its original or its value (`patchedOnly`: its value). A single byte is a weak
+// guard (0x00 is everywhere), so a verified hack's writes are checked together.
+bool GuardsHold(const WidescreenHack &hack, std::span<uint8_t, 0x100000> low, std::span<uint8_t, 0x100000> high,
+                bool patchedOnly) {
+    for (const auto &write : hack.writes) {
+        if (!write.original) {
+            continue;
+        }
+        const uint8_t *p = Locate(write.address, low, high);
+        if (p == nullptr) {
+            return false;
+        }
+        const uint16_t current = Read(p, write.size);
+        if (current != write.value && (patchedOnly || current != *write.original)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void ApplyWidescreenHack(const WidescreenHack &hack, std::span<uint8_t, 0x100000> low,
                          std::span<uint8_t, 0x100000> high) {
     if (hack.condition) {
@@ -198,23 +220,24 @@ void ApplyWidescreenHack(const WidescreenHack &hack, std::span<uint8_t, 0x100000
             return;
         }
     }
+    if (!GuardsHold(hack, low, high, false)) {
+        return; // not the game's code (another revision, another program there)
+    }
     for (const auto &write : hack.writes) {
-        uint8_t *p = Locate(write.address, low, high);
-        if (p == nullptr) {
-            continue;
+        if (uint8_t *p = Locate(write.address, low, high)) {
+            Write(p, write.size, write.value);
         }
-        if (write.original && Read(p, write.size) != *write.original) {
-            continue; // not the game's code, or already patched
-        }
-        Write(p, write.size, write.value);
     }
 }
 
 void RevertWidescreenHack(const WidescreenHack &hack, std::span<uint8_t, 0x100000> low,
                           std::span<uint8_t, 0x100000> high) {
+    if (!GuardsHold(hack, low, high, true)) {
+        return; // the hack is not in place
+    }
     for (const auto &write : hack.writes) {
         uint8_t *p = Locate(write.address, low, high);
-        if (p != nullptr && write.original && Read(p, write.size) == write.value) {
+        if (p != nullptr && write.original) {
             Write(p, write.size, *write.original);
         }
     }

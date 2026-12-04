@@ -125,6 +125,46 @@ TEST_CASE("Verified widescreen hacks write only over the game's original values"
     }
 }
 
+TEST_CASE("A verified widescreen hack applies only where all of its originals are", "[widescreen]") {
+    // Each byte alone is a weak guard: Last Bronx (USA) replaces a 0x00 at 0x0601C512, which zeroed memory has. The
+    // hack's guarded writes are checked together: each must hold its original or its value.
+    const auto *bronx = FindWidescreenHack("MK-81078", "");
+    REQUIRE(bronx != nullptr);
+    WorkRam ram;
+    ApplyWidescreenHack(*bronx, ram.Low(), ram.High());
+    CHECK(std::all_of(ram.high.begin(), ram.high.end(), [](uint8_t b) { return b == 0; }));
+
+    // With the game's code: applied
+    ram.At(0x060158EE) = 0xA3;
+    ram.At(0x0601C511) = 0x48;
+    ApplyWidescreenHack(*bronx, ram.Low(), ram.High());
+    CHECK(ram.At(0x060158EE) == 0x7A);
+    CHECK(ram.At(0x0601C511) == 0x00);
+    CHECK(ram.At(0x0601C512) == 0x02);
+}
+
+TEST_CASE("A verified widescreen hack is reverted only where all of its writes are in place", "[widescreen]") {
+    // Sega Rally Championship (USA) writes 0x00 at 0x0601013D: a 0x00 there alone is not the hack
+    const auto *rally = FindWidescreenHack("MK-81207", "");
+    REQUIRE(rally != nullptr);
+    WorkRam ram;
+    const std::array<uint8_t, 4> other{0x00, 0x00, 0x55, 0x00};
+    std::copy(other.begin(), other.end(), &ram.At(0x0601013C));
+    RevertWidescreenHack(*rally, ram.Low(), ram.High());
+    CHECK(ram.Word(0x0601013C) == 0x0000);
+    CHECK(ram.Word(0x0601013E) == 0x5500);
+}
+
+TEST_CASE("D-Xhird is found by both of its serials", "[widescreen]") {
+    // Redump lists the same disc image under 610-6605 and T-10307G
+    const auto *a = FindWidescreenHack("610-6605", "");
+    const auto *b = FindWidescreenHack("T-10307G", "");
+    REQUIRE(a != nullptr);
+    REQUIRE(b != nullptr);
+    CHECK(a->title == "D-Xhird");
+    CHECK(b->title == "D-Xhird");
+}
+
 TEST_CASE("Unverified widescreen hacks write unconditionally and are not reverted", "[widescreen]") {
     const std::array<WidescreenWrite, 3> writes{{
         {0x06001000, 2, 0x1234, std::nullopt},
