@@ -9,7 +9,7 @@
     #ifndef NOMINMAX
         #define NOMINMAX
     #endif
-    #include <Windows.h>
+    #include <windows.h> // Brimir: lowercase, as MinGW installs it (upstream: Windows.h; a Linux cross-compile fails)
 #elif defined(__APPLE__)
     #include <mach-o/dyld.h>
     #include <pthread.h>

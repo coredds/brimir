@@ -1,4 +1,5 @@
-cmake_minimum_required(VERSION 3.28)
+# 3.25 is the oldest that builds the core (libretro's Linux arm64 image has 3.25.2); policies as of 3.28
+cmake_minimum_required(VERSION 3.25...3.28)
 
 # Project information
 project(Brimir
@@ -245,6 +246,13 @@ elseif(WIN32)
     set_target_properties(brimir_libretro PROPERTIES
         OUTPUT_NAME "brimir_libretro"
         SUFFIX ".dll"
+        PREFIX ""
+    )
+elseif(APPLE)
+    # RetroArch for macOS lists cores by their .dylib extension
+    set_target_properties(brimir_libretro PROPERTIES
+        OUTPUT_NAME "brimir_libretro"
+        SUFFIX ".dylib"
         PREFIX ""
     )
 else()

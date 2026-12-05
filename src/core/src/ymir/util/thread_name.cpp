@@ -8,7 +8,7 @@
     #ifndef NOMINMAX
         #define NOMINMAX
     #endif
-    #include <Windows.h>
+    #include <windows.h> // Brimir: lowercase, as MinGW installs it (upstream: Windows.h; a Linux cross-compile fails)
 
 // Dynamically link to SetThreadDescription
 namespace util::detail {

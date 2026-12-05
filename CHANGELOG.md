@@ -25,7 +25,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Core info file** - adds `corename = "Brimir"` and uses libretro's system ID for the Saturn (`sega_saturn`), for
   libretro's core info repository.
 
+- **CMake 3.25 or later** builds the core (it was 3.28; libretro's Linux arm64 image has 3.25.2). With CMake 3.28 or
+  later nothing changes.
+
 ### Fixed
+- **macOS: the core is `brimir_libretro.dylib`** - 0.12.0 and earlier named it `brimir_libretro.so`, and RetroArch for
+  macOS lists cores by their `.dylib` extension, so it likely did not show the core. Not tested on a Mac.
+- **Windows cross-compiles** - four Ymir files included `<Windows.h>`, which a MinGW cross-compiler on Linux (libretro's
+  buildbot) does not have; they include `<windows.h>`.
 - **Core info file: BIOS checksums** - the notes gave `sega_101.bin` the MD5 of `sega_100a.bin`, and `sega_100.bin` one
   that matches neither file; they now give the MD5s of `sega_101.bin` (JP v1.01), `sega_100.bin` (JP v1.00) and
   `mpr-17933.bin` (US/EU), as Beetle Saturn's info file does. `tests/fixtures/README.md` had the same checksums and
