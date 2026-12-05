@@ -26,13 +26,47 @@ template <uint32 start, uint32 end>
     return address >= start && address <= end;
 }
 
+namespace detail {
+
+// Brimir: the access the endian helpers below make. GCC and Clang optimize on the strict-aliasing rule, so they copy
+// with memcpy (one load or store): upstream dereferenced the cast pointer, undefined behaviour that GCC 16 with LTO
+// miscompiled (libretro's MinGW build booted some games late). MSVC does not optimize on that rule and its memcpy
+// here cost about 3 % per frame, so it keeps the plain access.
+#if defined(__GNUC__) || defined(__clang__)
+inline constexpr bool kAccessThroughMemcpy = true;
+#else
+inline constexpr bool kAccessThroughMemcpy = false;
+#endif
+
+template <std::integral T>
+[[nodiscard]] FORCE_INLINE T LoadRaw(const void *data) {
+    if constexpr (kAccessThroughMemcpy) {
+        T value;
+        std::memcpy(&value, data, sizeof(T));
+        return value;
+    } else {
+        return *static_cast<const T *>(data);
+    }
+}
+
+template <std::integral T>
+FORCE_INLINE void StoreRaw(void *data, T value) {
+    if constexpr (kAccessThroughMemcpy) {
+        std::memcpy(data, &value, sizeof(T));
+    } else {
+        *static_cast<T *>(data) = value;
+    }
+}
+
+} // namespace detail
+
 /// @brief Reads a big-endian integer from the given pointer.
 /// @tparam T the integer type
 /// @param[in] data the pointer to the data to read
 /// @return the value at `data` reinterpreted as a big-endian integer of type `T`
 template <std::integral T>
 [[nodiscard]] FORCE_INLINE T ReadBE(const void *data) {
-    T value = *static_cast<const T *>(data);
+    T value = detail::LoadRaw<T>(data);
     if constexpr (std::endian::native == std::endian::little) {
         value = bit::byte_swap(value);
     }
@@ -48,7 +82,7 @@ FORCE_INLINE void WriteBE(void *data, T value) {
     if constexpr (std::endian::native == std::endian::little) {
         value = bit::byte_swap(value);
     }
-    *static_cast<T *>(data) = value;
+    detail::StoreRaw<T>(data, value);
 }
 
 /// @brief Reads a little-endian integer from the given pointer.
@@ -57,7 +91,7 @@ FORCE_INLINE void WriteBE(void *data, T value) {
 /// @return the value at `data` reinterpreted as a little-endian integer of type `T`
 template <std::integral T>
 [[nodiscard]] FORCE_INLINE T ReadLE(const void *data) {
-    T value = *static_cast<const T *>(data);
+    T value = detail::LoadRaw<T>(data);
     if constexpr (std::endian::native == std::endian::big) {
         value = bit::byte_swap(value);
     }
@@ -73,7 +107,7 @@ FORCE_INLINE void WriteLE(void *data, T value) {
     if constexpr (std::endian::native == std::endian::big) {
         value = bit::byte_swap(value);
     }
-    *static_cast<T *>(data) = value;
+    detail::StoreRaw<T>(data, value);
 }
 
 /// @brief Reads a native-endian integer from the given pointer.
@@ -82,7 +116,7 @@ FORCE_INLINE void WriteLE(void *data, T value) {
 /// @return the value at `data` reinterpreted as a native-endian integer of type `T`
 template <std::integral T>
 [[nodiscard]] FORCE_INLINE T ReadNE(const void *data) {
-    const T value = *static_cast<const T *>(data);
+    const T value = detail::LoadRaw<T>(data);
     return value;
 }
 
@@ -92,7 +126,7 @@ template <std::integral T>
 /// @param[in] value the value to write at `data` in native-endian order
 template <std::integral T>
 FORCE_INLINE void WriteNE(void *data, T value) {
-    *static_cast<T *>(data) = value;
+    detail::StoreRaw<T>(data, value);
 }
 
 /// @brief Converts a decimal string into an integer.

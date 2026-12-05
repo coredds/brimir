@@ -12,6 +12,7 @@
 #include <ymir/util/unreachable.hpp>
 
 #include <algorithm>
+#include <cstring>
 #include <cassert>
 #include <limits>
 #include <thread> // Brimir: hardware_concurrency (deinterlacer hand-off)
@@ -3328,7 +3329,8 @@ FORCE_INLINE static bool AllZeroU8(std::span<const uint8> values) {
 #elif defined(__clang__) || defined(__GNUC__)
     // 16 at a time
     for (; values.size() >= sizeof(__int128); values = values.subspan(sizeof(__int128))) {
-        const __int128 &vec16 = *reinterpret_cast<const __int128 *>(values.data());
+        __int128 vec16; // Brimir: memcpy (upstream: a __int128 reference to the bytes, a strict-aliasing violation)
+        std::memcpy(&vec16, values.data(), sizeof(vec16));
 
         if (vec16 != __int128(0)) {
             return false;
@@ -3338,7 +3340,8 @@ FORCE_INLINE static bool AllZeroU8(std::span<const uint8> values) {
 
     // 8 at a time
     for (; values.size() >= sizeof(uint64); values = values.subspan(sizeof(uint64))) {
-        const uint64 &vec8 = *reinterpret_cast<const uint64 *>(values.data());
+        uint64 vec8; // Brimir: memcpy (upstream: a uint64 reference to the bytes, a strict-aliasing violation)
+        std::memcpy(&vec8, values.data(), sizeof(vec8));
 
         if (vec8 != 0ull) {
             return false;
@@ -3347,7 +3350,8 @@ FORCE_INLINE static bool AllZeroU8(std::span<const uint8> values) {
 
     // 4 at a time
     for (; values.size() >= sizeof(uint32); values = values.subspan(sizeof(uint32))) {
-        const uint32 &vec4 = *reinterpret_cast<const uint32 *>(values.data());
+        uint32 vec4; // Brimir: memcpy (upstream: a uint32 reference to the bytes, a strict-aliasing violation)
+        std::memcpy(&vec4, values.data(), sizeof(vec4));
 
         if (vec4 != 0u) {
             return false;
@@ -3418,7 +3422,8 @@ FORCE_INLINE static bool AllBool(std::span<const bool> values) {
 #elif defined(__clang__) || defined(__GNUC__)
     // 16 at a time
     for (; values.size() >= sizeof(__int128); values = values.subspan(sizeof(__int128))) {
-        const __int128 &vec16 = *reinterpret_cast<const __int128 *>(values.data());
+        __int128 vec16; // Brimir: memcpy (upstream: a __int128 reference to the bytes, a strict-aliasing violation)
+        std::memcpy(&vec16, values.data(), sizeof(vec16));
 
         if (vec16 != __int128((__int128(0x01'01'01'01'01'01'01'01) << 64) | 0x01'01'01'01'01'01'01'01)) {
             return false;
@@ -3428,7 +3433,8 @@ FORCE_INLINE static bool AllBool(std::span<const bool> values) {
 
     // 8 at a time
     for (; values.size() >= sizeof(uint64); values = values.subspan(sizeof(uint64))) {
-        const uint64 &vec8 = *reinterpret_cast<const uint64 *>(values.data());
+        uint64 vec8; // Brimir: memcpy (upstream: a uint64 reference to the bytes, a strict-aliasing violation)
+        std::memcpy(&vec8, values.data(), sizeof(vec8));
 
         if (vec8 != 0x01'01'01'01'01'01'01'01) {
             return false;
@@ -3437,7 +3443,8 @@ FORCE_INLINE static bool AllBool(std::span<const bool> values) {
 
     // 4 at a time
     for (; values.size() >= sizeof(uint32); values = values.subspan(sizeof(uint32))) {
-        const uint32 &vec4 = *reinterpret_cast<const uint32 *>(values.data());
+        uint32 vec4; // Brimir: memcpy (upstream: a uint32 reference to the bytes, a strict-aliasing violation)
+        std::memcpy(&vec4, values.data(), sizeof(vec4));
 
         if (vec4 != 0x01'01'01'01) {
             return false;
@@ -3507,7 +3514,8 @@ FORCE_INLINE static bool AnyBool(std::span<const bool> values) {
 #elif defined(__clang__) || defined(__GNUC__)
     // 16 at a time
     for (; values.size() >= sizeof(__int128); values = values.subspan(sizeof(__int128))) {
-        const __int128 &vec16 = *reinterpret_cast<const __int128 *>(values.data());
+        __int128 vec16; // Brimir: memcpy (upstream: a __int128 reference to the bytes, a strict-aliasing violation)
+        std::memcpy(&vec16, values.data(), sizeof(vec16));
 
         if (vec16) {
             return true;
@@ -3517,7 +3525,8 @@ FORCE_INLINE static bool AnyBool(std::span<const bool> values) {
 
     // 8 at a time
     for (; values.size() >= sizeof(uint64); values = values.subspan(sizeof(uint64))) {
-        const uint64 &vec8 = *reinterpret_cast<const uint64 *>(values.data());
+        uint64 vec8; // Brimir: memcpy (upstream: a uint64 reference to the bytes, a strict-aliasing violation)
+        std::memcpy(&vec8, values.data(), sizeof(vec8));
 
         if (vec8) {
             return true;
@@ -3526,7 +3535,8 @@ FORCE_INLINE static bool AnyBool(std::span<const bool> values) {
 
     // 4 at a time
     for (; values.size() >= sizeof(uint32); values = values.subspan(sizeof(uint32))) {
-        const uint32 &vec4 = *reinterpret_cast<const uint32 *>(values.data());
+        uint32 vec4; // Brimir: memcpy (upstream: a uint32 reference to the bytes, a strict-aliasing violation)
+        std::memcpy(&vec4, values.data(), sizeof(vec4));
 
         if (vec4) {
             return true;

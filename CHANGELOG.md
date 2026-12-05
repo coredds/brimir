@@ -29,6 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **macOS: the libretro API is the only export**, as on Linux and Android (0.12.0 exported about 2,600 symbols).
 
 ### Fixed
+- **Windows builds made with MinGW and LTO (libretro's buildbot) booted some games late** - Sega Rally Championship
+  (USA) and Daytona USA Ultimate stayed on a black screen for about 9 seconds before the BIOS animation. Ymir's
+  memory access helpers broke C++'s aliasing rules, which GCC 16's link-time optimization took advantage of; with GCC
+  and Clang they now copy with `memcpy` (MSVC, which does not optimize on those rules, keeps its faster access). The
+  MinGW core now renders 3,000 frames of Sega Rally identically to the MSVC core, and speed is unchanged. Brimir's own
+  releases (MSVC on Windows, GCC 14 on Linux) were not affected.
 - **macOS: the core is `brimir_libretro.dylib`** - 0.12.0 and earlier named it `brimir_libretro.so`, and RetroArch for
   macOS lists cores by their `.dylib` extension, so it likely did not show the core. Not tested on a Mac.
 - **Windows cross-compiles** - four Ymir files included `<Windows.h>`, which a MinGW cross-compiler on Linux (libretro's
