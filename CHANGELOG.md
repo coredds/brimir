@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **libretro buildbot jobs** - `.gitlab-ci.yml` builds the core on libretro's GitLab (git.libretro.com) for Windows
+  x64 (MinGW GCC 16), Linux x64 and arm64 (GCC 14), macOS arm64 and Android arm64-v8a, with libretro's CMake
+  templates; it is ready for libretro to mirror the repository. `.github/workflows/libretro-buildbot.yml` runs those
+  jobs from that file in libretro's build images and checks each core (`tools/libretro-ci/README.md`). The MinGW
+  core renders 3,000 frames of Sega Rally Championship identically to the MSVC core, and the MinGW test suite passes.
+
+### Changed
+- **Linux: the core needs only the system's C library** - the C++ and GCC runtimes are linked in and the libretro
+  API is the only export, as on Android. The core no longer needs a libstdc++ as new as its compiler's (0.12.0 needed
+  GCC 13's), and the copies of zlib, zstd and the other libraries inside it can no longer be swapped for the
+  frontend's. Built on libretro's Ubuntu 18.04 image, it loads on systems with glibc 2.27 or later.
+- **Windows (MinGW builds)**: the C++ runtime is linked in, so the DLL needs no MinGW runtime DLLs.
+
 ## [0.12.0] - 2026-12-04
 
 ### Added

@@ -4060,6 +4060,11 @@ TEST_CASE("android-paths: SetDiscIndex with an unreadable disc path fails with a
         path = OverlongPath(scratch.root);
     }
 #endif
+    // Catch2 runs the case again after a section skips, to look for others: with no other section (Windows) that run
+    // gets here with no path. MinGW's libstdc++ reports a junction loop as existing, without an error.
+    if (path.empty()) {
+        SKIP("cannot create a link loop here");
+    }
     // The precondition: the check itself fails (a not-found answer would be the old, harmless path)
     std::error_code ec;
     (void)std::filesystem::exists(path, ec);

@@ -206,11 +206,26 @@ if(BRIMIR_VULKAN)
 endif()
 
 # Platform-specific link dependencies
+# The libretro API's symbols (retro_*), the only ones the Android and Linux cores export
+set(brimir_exports ${CMAKE_CURRENT_SOURCE_DIR}/src/libretro/libretro_exports.map)
 if(ANDROID)
     # Bionic has the pthread functions in libc (the NDK ships no libpthread).
     target_link_libraries(brimir_libretro PRIVATE dl)
 elseif(UNIX)
     target_link_libraries(brimir_libretro PRIVATE pthread dl)
+    if(NOT APPLE)
+        # Linux: the libretro API is the only export (as on Android: a vendored library's symbols, zlib's say, would
+        # otherwise bind to the frontend's copy), and the C++ and GCC runtimes are linked in, so the core needs only
+        # the glibc of the system it was built on, not the libstdc++ of its compiler (libretro's buildbot builds Linux
+        # cores with a newer GCC on an older distribution).
+        set_property(TARGET brimir_libretro APPEND PROPERTY LINK_DEPENDS ${brimir_exports})
+        target_link_options(brimir_libretro PRIVATE -static-libgcc -static-libstdc++ -Wl,--no-undefined
+                            -Wl,--exclude-libs,ALL -Wl,--version-script=${brimir_exports})
+    endif()
+elseif(MINGW)
+    # The C++ and GCC runtimes and winpthreads linked in: the core imports only system DLLs, as the MSVC build does
+    # (libretro's buildbot builds Windows cores with MinGW; a MinGW toolchain may default to its runtime DLLs).
+    target_link_options(brimir_libretro PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 
 # Set output name
@@ -218,15 +233,14 @@ if(ANDROID)
     # RetroArch for Android names its cores <name>_libretro_android.so. Segments aligned for 16 KB page devices. No
     # symbol of the static libraries (vendored, C++ runtime) is re-exported; the version script also hides what hidden
     # visibility cannot (libc++ marks its templates' typeinfo default, e.g. std::function's).
-    set(brimir_android_exports ${CMAKE_CURRENT_SOURCE_DIR}/src/libretro/android_exports.map)
     set_target_properties(brimir_libretro PROPERTIES
         OUTPUT_NAME "brimir_libretro_android"
         SUFFIX ".so"
         PREFIX ""
-        LINK_DEPENDS ${brimir_android_exports}
+        LINK_DEPENDS ${brimir_exports}
     )
     target_link_options(brimir_libretro PRIVATE -Wl,-z,max-page-size=16384 -Wl,--no-undefined -Wl,--exclude-libs,ALL
-                        -Wl,--version-script=${brimir_android_exports})
+                        -Wl,--version-script=${brimir_exports})
 elseif(WIN32)
     set_target_properties(brimir_libretro PROPERTIES
         OUTPUT_NAME "brimir_libretro"

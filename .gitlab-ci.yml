@@ -1,0 +1,74 @@
+# DESCRIPTION: GitLab CI/CD for libretro's buildbot (git.libretro.com; not for GitLab.com).
+#
+# The jobs extend libretro's templates (https://git.libretro.com/libretro-infrastructure/ci-templates), which run
+# `cmake` and `cmake --build --target brimir_libretro` and take the core from $BUILD_DIR/$EXTRA_PATH. Brimir puts DLLs
+# in bin/ and shared libraries in lib/. .github/workflows/libretro-buildbot.yml runs these same jobs in libretro's
+# images, from this file, on GitHub.
+
+.core-defs:
+  variables:
+    CORENAME: brimir
+    CORE_ARGS: -DBRIMIR_LTO=ON
+    EXTRA_PATH: lib
+
+include:
+  # Windows
+  - project: 'libretro-infrastructure/ci-templates'
+    file: '/windows-cmake-mingw.yml'
+  # Linux
+  - project: 'libretro-infrastructure/ci-templates'
+    file: '/linux-cmake.yml'
+  # macOS arm64
+  - project: 'libretro-infrastructure/ci-templates'
+    file: '/osx-cmake-arm64.yml'
+  # Android
+  - project: 'libretro-infrastructure/ci-templates'
+    file: '/android-cmake.yml'
+
+stages:
+  - build-prepare
+  - build-shared
+
+# Windows 64-bit (MXE, GCC 16; the core links the C++ runtime statically)
+libretro-build-windows-x64:
+  extends:
+    - .libretro-windows-cmake-x86_64
+    - .core-defs
+  variables:
+    EXTRA_PATH: bin
+
+# Linux 64-bit: GCC 14 on the Ubuntu 18.04 image, as Brimir's own Linux releases use GCC 14. The core links the C++
+# runtime statically, so it needs only that image's glibc.
+libretro-build-linux-x64:
+  extends:
+    - .libretro-linux-cmake-x86_64
+    - .core-defs
+  image: $CI_SERVER_HOST:5050/libretro-infrastructure/libretro-build-amd64-ubuntu:backports
+  variables:
+    CC: /usr/bin/gcc-14
+    CXX: /usr/bin/g++-14
+
+# Linux ARM 64-bit (Ubuntu 24.04 image, GCC 14)
+libretro-build-linux-aarch64:
+  extends:
+    - .libretro-linux-cmake-aarch64
+    - .core-defs
+  variables:
+    CC: /usr/bin/gcc-14
+    CXX: /usr/bin/g++-14
+
+# macOS arm64 (macOS 14 or later, as Brimir's own releases)
+libretro-build-osx-arm64:
+  extends:
+    - .libretro-osx-cmake-arm64
+    - .core-defs
+  variables:
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+
+# Android ARMv8a (API level 26, as Brimir's own releases)
+android-arm64-v8a:
+  extends:
+    - .libretro-android-cmake-arm64-v8a
+    - .core-defs
+  variables:
+    API_LEVEL: 26
