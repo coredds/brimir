@@ -8,7 +8,7 @@
         #define WIN32_LEAN_AND_MEAN
     #endif
 
-    #include <Windows.h>
+    #include <windows.h> // Brimir: lowercase, as MinGW installs it (upstream: Windows.h; a Linux cross-compile fails)
 #elif defined(__linux__)
     #include <cassert>
     #include <cerrno>

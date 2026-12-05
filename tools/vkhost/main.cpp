@@ -1163,6 +1163,8 @@ int main(int argc, char** argv) {
     if (args.config.corePath.empty()) {
 #ifdef _WIN32
         const char* coreName = "brimir_libretro.dll";
+#elif defined(__APPLE__)
+        const char* coreName = "brimir_libretro.dylib";
 #else
         const char* coreName = "brimir_libretro.so";
 #endif

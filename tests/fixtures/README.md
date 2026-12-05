@@ -8,27 +8,23 @@ This directory is for test assets that cannot be distributed with the repository
 
 Place Saturn BIOS files here for local testing. These files are **NOT included** in the repository and must be obtained legally.
 
-#### US BIOS
-- **Filename**: `sega_101.bin`
+#### US / European BIOS
+- **Filename**: `mpr-17933.bin`
 - **Size**: 524,288 bytes (512 KB)
-- **MD5**: `f273555d7d91e8a5a6bfd9bcf066331c`
-- **Region**: North America / US
-
-#### European BIOS
-- **Filename**: `sega_100.bin`
-- **Size**: 524,288 bytes (512 KB)
-- **MD5**: `2aba43c2f1526c5e898dfe1cafbfc53a`
-- **Region**: Europe / PAL
+- **MD5**: `3240872c70984b6cbfda1586cab68dbe`
+- **Region**: North America and Europe (also found as `Sega Saturn BIOS (EUR).bin`)
 
 #### Japanese BIOS (v1.01 - Recommended)
-- **Filename**: `Sega Saturn BIOS v1.01 (JAP).bin`
+- **Filename**: `sega_101.bin` or `Sega Saturn BIOS v1.01 (JAP).bin`
 - **Size**: 524,288 bytes (512 KB)
+- **MD5**: `85ec9ca47d8f6807718151cbcca8b964`
 - **Region**: Japan
 - **Note**: Preferred Japanese BIOS for best compatibility
 
 #### Japanese BIOS (v1.00 - Alternative)
-- **Filename**: `Sega Saturn BIOS v1.00 (JAP).bin`
+- **Filename**: `sega_100.bin` or `Sega Saturn BIOS v1.00 (JAP).bin`
 - **Size**: 524,288 bytes (512 KB)
+- **MD5**: `af5828fdff51384f99b3c4926be27762`
 - **Region**: Japan
 
 **⚠️ WARNING**: Do NOT use `sega1003.bin` (Japanese v1.003) - this version is not supported due to compatibility issues with the emulator core.
@@ -44,10 +40,9 @@ You can also place test disc images here:
 ```
 tests/fixtures/
 ├── README.md                              (this file)
-├── sega_101.bin                           (US BIOS - provide yourself)
-├── sega_100.bin                           (EU BIOS - provide yourself)
-├── Sega Saturn BIOS v1.01 (JAP).bin      (JP BIOS - provide yourself)
-├── Sega Saturn BIOS v1.00 (JAP).bin      (JP BIOS alt - provide yourself)
+├── mpr-17933.bin                          (US/EU BIOS - provide yourself)
+├── sega_101.bin                           (JP BIOS v1.01 - provide yourself)
+├── sega_100.bin                           (JP BIOS v1.00 - provide yourself)
 └── games/                                 (optional test games)
     ├── test_game.cue
     └── test_game.bin

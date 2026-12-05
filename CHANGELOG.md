@@ -9,6 +9,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **libretro buildbot jobs** - `.gitlab-ci.yml` builds the core on libretro's GitLab (git.libretro.com) for Windows
+  x64 (MinGW GCC 16), Linux x64 and arm64 (GCC 14), macOS arm64 and Android arm64-v8a, with libretro's CMake
+  templates; it is ready for libretro to mirror the repository. `.github/workflows/libretro-buildbot.yml` runs those
+  jobs from that file in libretro's build images and checks each core (`tools/libretro-ci/README.md`). The MinGW
+  core renders 3,000 frames of Sega Rally Championship identically to the MSVC core, and the MinGW test suite passes.
+
+### Changed
+- **Linux: the core needs only the system's C library** - the C++ and GCC runtimes are linked in and the libretro
+  API is the only export, as on Android. The core no longer needs a libstdc++ as new as its compiler's (0.12.0 needed
+  GCC 13's), and the copies of zlib, zstd and the other libraries inside it can no longer be swapped for the
+  frontend's. Built on libretro's Ubuntu 18.04 image, it loads on systems with glibc 2.27 or later.
+- **Windows (MinGW builds)**: the C++ runtime is linked in, so the DLL needs no MinGW runtime DLLs.
+- **Core info file** - adds `corename = "Brimir"` and uses libretro's system ID for the Saturn (`sega_saturn`), for
+  libretro's core info repository.
+
+- **CMake 3.25 or later** builds the core (it was 3.28; checked with 3.25.2). With CMake 3.28 or later nothing changes.
+- **macOS: the libretro API is the only export**, as on Linux and Android (0.12.0 exported about 2,600 symbols).
+
+### Fixed
+- **Windows builds made with MinGW and LTO (libretro's buildbot) booted some games late** - Sega Rally Championship
+  (USA) and Daytona USA Ultimate stayed on a black screen for about 9 seconds before the BIOS animation. Ymir's
+  memory access helpers broke C++'s aliasing rules, which GCC 16's link-time optimization took advantage of; with GCC
+  and Clang they now copy with `memcpy` (MSVC, which does not optimize on those rules, keeps its faster access). The
+  MinGW core now renders 3,000 frames of Sega Rally identically to the MSVC core, and speed is unchanged. Brimir's own
+  releases (MSVC on Windows, GCC 14 on Linux) were not affected.
+- **macOS: the core is `brimir_libretro.dylib`** - 0.12.0 and earlier named it `brimir_libretro.so`, and RetroArch for
+  macOS lists cores by their `.dylib` extension, so it likely did not show the core. Not tested on a Mac.
+- **Windows cross-compiles** - four Ymir files included `<Windows.h>`, which a MinGW cross-compiler on Linux (libretro's
+  buildbot) does not have; they include `<windows.h>`.
+- **Core info file: BIOS checksums** - the notes gave `sega_101.bin` the MD5 of `sega_100a.bin`, and `sega_100.bin` one
+  that matches neither file; they now give the MD5s of `sega_101.bin` (JP v1.01), `sega_100.bin` (JP v1.00) and
+  `mpr-17933.bin` (US/EU), as Beetle Saturn's info file does. `tests/fixtures/README.md` had the same checksums and
+  called the two Japanese BIOS files US and European.
+
 ## [0.12.0] - 2026-12-04
 
 ### Added

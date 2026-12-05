@@ -1,0 +1,137 @@
+name: libretro buildbot
+
+# Runs the jobs of .gitlab-ci.yml the way libretro's GitLab (git.libretro.com) runs them, in libretro's own build
+# images where they are on Docker Hub (tools/libretro-ci/README.md): the job's commands come from .gitlab-ci.yml and
+# libretro's ci-templates (tools/libretro-ci/gitlab_job.py), so this checks what the buildbot will build.
+on:
+  push:
+    paths:
+      - '.gitlab-ci.yml'
+      - '.github/workflows/libretro-buildbot.yml'
+      - 'tools/libretro-ci/**'
+      - '**/CMakeLists.txt'
+      - 'cmake/**'
+      - 'src/libretro/libretro_exports.map'
+  pull_request:
+    paths:
+      - '.gitlab-ci.yml'
+      - '.github/workflows/libretro-buildbot.yml'
+      - 'tools/libretro-ci/**'
+      - '**/CMakeLists.txt'
+      - 'cmake/**'
+      - 'src/libretro/libretro_exports.map'
+  # Weekly: libretro's images and templates change without Brimir changing
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: libretro-buildbot-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  build:
+    name: ${{ matrix.job }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # git.libretro.com:5050/libretro-infrastructure/libretro-build-mxe-win-cross-cores:gcc16, which libretro also
+          # pushes to Docker Hub under this name
+          - job: libretro-build-windows-x64
+            runner: ubuntu-24.04
+            image: reallibretroretroarch/libretro-build-mxe-win64-cross:gcc16
+            check: windows
+          # libretro-build-amd64-ubuntu:backports is not on Docker Hub: its toolchain, built here
+          - job: libretro-build-linux-x64
+            runner: ubuntu-24.04
+            dockerfile: tools/libretro-ci/backports.Dockerfile
+            check: linux
+          # The Docker Hub copy of libretro-build-aarch64-ubuntu:latest is older than the image libretro builds with
+          # (CMake 3.25, no GCC 14): the current image's toolchain, built here
+          - job: libretro-build-linux-aarch64
+            runner: ubuntu-24.04-arm
+            dockerfile: tools/libretro-ci/aarch64.Dockerfile
+            check: linux
+          - job: android-arm64-v8a
+            runner: ubuntu-24.04
+            image: reallibretroretroarch/libretro-build-android:latest
+            check: android
+          # libretro's macOS jobs run on its own Apple Silicon machines (no image): a GitHub macOS runner here
+          - job: libretro-build-osx-arm64
+            runner: macos-15
+            check: macos
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: The job's script, from .gitlab-ci.yml and libretro's templates
+        run: |
+          python -m pip install --quiet pyyaml
+          python tools/libretro-ci/gitlab_job.py .gitlab-ci.yml "${{ matrix.job }}" "$RUNNER_TEMP/job"
+          echo "----- job.sh"
+          cat "$RUNNER_TEMP/job/job.sh"
+          echo "----- after.sh"
+          cat "$RUNNER_TEMP/job/after.sh"
+
+      # The templates build with -j $(($(nproc)/5)), sized for libretro's runners; on a GitHub runner that is 0 (an
+      # error for make). This nproc reports five times the cores, so the jobs use them all.
+      - name: nproc for the templates
+        run: |
+          mkdir -p "$RUNNER_TEMP/shim"
+          n=$(getconf _NPROCESSORS_ONLN)
+          printf '#!/bin/sh\necho %s\n' $((n * 5)) > "$RUNNER_TEMP/shim/nproc"
+          chmod +x "$RUNNER_TEMP/shim/nproc"
+
+      - name: Image
+        if: matrix.image || matrix.dockerfile
+        run: |
+          if [ -n "${{ matrix.dockerfile }}" ]; then
+            docker build -t brimir-libretro-ci -f "${{ matrix.dockerfile }}" tools/libretro-ci
+            echo "IMG=brimir-libretro-ci" >> "$GITHUB_ENV"
+          else
+            docker pull "${{ matrix.image }}"
+            echo "IMG=${{ matrix.image }}" >> "$GITHUB_ENV"
+          fi
+          . "$RUNNER_TEMP/job/job.env"
+          echo "GitLab image: $IMAGE"
+
+      - name: Build (in the image)
+        if: matrix.image || matrix.dockerfile
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src -v "$RUNNER_TEMP/job:/job:ro" -v "$RUNNER_TEMP/shim:/shim:ro" "$IMG" \
+            bash -c 'export PATH=/shim:$PATH; bash /job/job.sh && { bash /job/after.sh || echo "after_script failed (GitLab ignores that)"; }'
+
+      - name: Build (on the runner)
+        if: ${{ !matrix.image && !matrix.dockerfile }}
+        run: |
+          export PATH="$RUNNER_TEMP/shim:$PATH"
+          bash "$RUNNER_TEMP/job/job.sh"
+          bash "$RUNNER_TEMP/job/after.sh" || echo "after_script failed (GitLab ignores that)"
+
+      - name: Check the core
+        run: |
+          . "$RUNNER_TEMP/job/job.env"
+          for artifact in $ARTIFACTS; do
+            bash tools/libretro-ci/check_core.sh "$artifact" "${{ matrix.check }}"
+          done
+
+      - name: Upload the core
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.job }}
+          path: |
+            brimir_libretro*.dll
+            brimir_libretro*.so
+            brimir_libretro*.dylib
+          if-no-files-found: error

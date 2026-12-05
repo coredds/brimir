@@ -128,7 +128,7 @@ and debug info go. The unstripped input is not changed; keep it for symbolicatin
   logs print the NDK path and version (`Android NDK: ...`).
 
 The Android build compiles every target with hidden visibility and links the core with `-Wl,--exclude-libs,ALL` and the
-version script `src/libretro/android_exports.map` (`retro_*` only; libc++ marks some of its typeinfo default, which hidden
+version script `src/libretro/libretro_exports.map` (`retro_*` only; libc++ marks some of its typeinfo default, which hidden
 visibility alone does not hide). This is safe for RetroArch's run-ahead second instance, which loads the core twice into
 one process: each copy keeps its own static C++ runtime and its own globals (no symbol of one copy can bind to the other,
 which the hidden exports make more certain, not less), and the hardware-context claim that makes the second copy decline

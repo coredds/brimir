@@ -1,4 +1,5 @@
-cmake_minimum_required(VERSION 3.28)
+# 3.25 is the oldest that builds the core (checked with 3.25.2); policies as of 3.28
+cmake_minimum_required(VERSION 3.25...3.28)
 
 # Project information
 project(Brimir
@@ -206,11 +207,29 @@ if(BRIMIR_VULKAN)
 endif()
 
 # Platform-specific link dependencies
+# The libretro API's symbols (retro_*), the only ones the Android, Linux and macOS cores export
+set(brimir_exports ${CMAKE_CURRENT_SOURCE_DIR}/src/libretro/libretro_exports.map)
 if(ANDROID)
     # Bionic has the pthread functions in libc (the NDK ships no libpthread).
     target_link_libraries(brimir_libretro PRIVATE dl)
 elseif(UNIX)
     target_link_libraries(brimir_libretro PRIVATE pthread dl)
+    if(APPLE)
+        # The libretro API is the only export, as on Linux and Android
+        target_link_options(brimir_libretro PRIVATE "LINKER:-exported_symbol,_retro_*")
+    else()
+        # Linux: the libretro API is the only export (as on Android: a vendored library's symbols, zlib's say, would
+        # otherwise bind to the frontend's copy), and the C++ and GCC runtimes are linked in, so the core needs only
+        # the glibc of the system it was built on, not the libstdc++ of its compiler (libretro's buildbot builds Linux
+        # cores with a newer GCC on an older distribution).
+        set_property(TARGET brimir_libretro APPEND PROPERTY LINK_DEPENDS ${brimir_exports})
+        target_link_options(brimir_libretro PRIVATE -static-libgcc -static-libstdc++ -Wl,--no-undefined
+                            -Wl,--exclude-libs,ALL -Wl,--version-script=${brimir_exports})
+    endif()
+elseif(MINGW)
+    # The C++ and GCC runtimes and winpthreads linked in: the core imports only Windows DLLs (libretro's buildbot builds
+    # Windows cores with MinGW; a MinGW toolchain may default to its runtime DLLs).
+    target_link_options(brimir_libretro PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 
 # Set output name
@@ -218,19 +237,25 @@ if(ANDROID)
     # RetroArch for Android names its cores <name>_libretro_android.so. Segments aligned for 16 KB page devices. No
     # symbol of the static libraries (vendored, C++ runtime) is re-exported; the version script also hides what hidden
     # visibility cannot (libc++ marks its templates' typeinfo default, e.g. std::function's).
-    set(brimir_android_exports ${CMAKE_CURRENT_SOURCE_DIR}/src/libretro/android_exports.map)
     set_target_properties(brimir_libretro PROPERTIES
         OUTPUT_NAME "brimir_libretro_android"
         SUFFIX ".so"
         PREFIX ""
-        LINK_DEPENDS ${brimir_android_exports}
+        LINK_DEPENDS ${brimir_exports}
     )
     target_link_options(brimir_libretro PRIVATE -Wl,-z,max-page-size=16384 -Wl,--no-undefined -Wl,--exclude-libs,ALL
-                        -Wl,--version-script=${brimir_android_exports})
+                        -Wl,--version-script=${brimir_exports})
 elseif(WIN32)
     set_target_properties(brimir_libretro PROPERTIES
         OUTPUT_NAME "brimir_libretro"
         SUFFIX ".dll"
+        PREFIX ""
+    )
+elseif(APPLE)
+    # RetroArch for macOS lists cores by their .dylib extension
+    set_target_properties(brimir_libretro PROPERTIES
+        OUTPUT_NAME "brimir_libretro"
+        SUFFIX ".dylib"
         PREFIX ""
     )
 else()
