@@ -25,8 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Core info file** - adds `corename = "Brimir"` and uses libretro's system ID for the Saturn (`sega_saturn`), for
   libretro's core info repository.
 
-- **CMake 3.25 or later** builds the core (it was 3.28; libretro's Linux arm64 image has 3.25.2). With CMake 3.28 or
-  later nothing changes.
+- **CMake 3.25 or later** builds the core (it was 3.28; checked with 3.25.2). With CMake 3.28 or later nothing changes.
+- **macOS: the libretro API is the only export**, as on Linux and Android (0.12.0 exported about 2,600 symbols).
 
 ### Fixed
 - **macOS: the core is `brimir_libretro.dylib`** - 0.12.0 and earlier named it `brimir_libretro.so`, and RetroArch for

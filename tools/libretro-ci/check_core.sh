@@ -25,11 +25,11 @@ compare_exports() {
     local actual=$1
     if [ "$actual" != "$EXPECTED" ]; then
         local extra missing
-        extra=$(comm -13 <(echo "$EXPECTED") <(echo "$actual"))
-        missing=$(comm -23 <(echo "$EXPECTED") <(echo "$actual"))
-        fail "exports differ from tools/android/libretro_exports.txt: $(echo -n "$extra" | grep -c '^') extra" \
-            "($(echo "$extra" | head -5 | tr '\n' ' ')...), $(echo -n "$missing" | grep -c '^') missing" \
-            "($(echo "$missing" | head -5 | tr '\n' ' '))"
+        extra=$(LC_ALL=C comm -13 <(echo "$EXPECTED") <(echo "$actual"))
+        missing=$(LC_ALL=C comm -23 <(echo "$EXPECTED") <(echo "$actual"))
+        fail "exports differ from tools/android/libretro_exports.txt: $(grep -c . <<< "$extra") extra" \
+            "($(head -5 <<< "$extra" | tr '\n' ' ')...), $(grep -c . <<< "$missing") missing" \
+            "($(head -5 <<< "$missing" | tr '\n' ' '))"
     fi
 }
 
@@ -78,7 +78,9 @@ windows)
         t && /\]/ { print $NF }' | LC_ALL=C sort -u)"
     ;;
 macos)
-    libs=$(otool -L "$CORE" | tail -n +2 | awk '{ print $1 }')
+    # otool -L lists the dylib's own install name (LC_ID_DYLIB) first: not a dependency
+    id=$(otool -D "$CORE" | tail -n +2)
+    libs=$(otool -L "$CORE" | tail -n +2 | awk '{ print $1 }' | grep -vxF "${id:-//}" || true)
     echo "  links: $(echo $libs)"
     for lib in $libs; do
         case "$lib" in

@@ -54,9 +54,11 @@ jobs:
             runner: ubuntu-24.04
             dockerfile: tools/libretro-ci/backports.Dockerfile
             check: linux
+          # The Docker Hub copy of libretro-build-aarch64-ubuntu:latest is older than the image libretro builds with
+          # (CMake 3.25, no GCC 14): the current image's toolchain, built here
           - job: libretro-build-linux-aarch64
             runner: ubuntu-24.04-arm
-            image: reallibretroretroarch/libretro-build-aarch64-ubuntu:latest
+            dockerfile: tools/libretro-ci/aarch64.Dockerfile
             check: linux
           - job: android-arm64-v8a
             runner: ubuntu-24.04
