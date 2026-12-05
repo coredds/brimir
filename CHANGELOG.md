@@ -22,6 +22,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   GCC 13's), and the copies of zlib, zstd and the other libraries inside it can no longer be swapped for the
   frontend's. Built on libretro's Ubuntu 18.04 image, it loads on systems with glibc 2.27 or later.
 - **Windows (MinGW builds)**: the C++ runtime is linked in, so the DLL needs no MinGW runtime DLLs.
+- **Core info file** - adds `corename = "Brimir"` and uses libretro's system ID for the Saturn (`sega_saturn`), for
+  libretro's core info repository.
+
+### Fixed
+- **Core info file: BIOS checksums** - the notes gave `sega_101.bin` the MD5 of `sega_100a.bin`, and `sega_100.bin` one
+  that matches neither file; they now give the MD5s of `sega_101.bin` (JP v1.01), `sega_100.bin` (JP v1.00) and
+  `mpr-17933.bin` (US/EU), as Beetle Saturn's info file does. `tests/fixtures/README.md` had the same checksums and
+  called the two Japanese BIOS files US and European.
 
 ## [0.12.0] - 2026-12-04
 
