@@ -42,6 +42,7 @@ then run `/tmp/job/job.sh` and `/tmp/job/after.sh` in the job's image from the r
 1. The jobs pass on GitHub (above).
 2. Ask libretro (their Discord, #programming or #infrastructure) to mirror the repository on git.libretro.com. Once
    it is mirrored every push builds, and the cores appear on buildbot.libretro.com and in the Online Updater.
-3. Send `resources/info/brimir_libretro.info` to
-   [libretro-core-info](https://github.com/libretro/libretro-core-info) as a pull request: RetroArch only offers a
-   core for content when it has the core's info file.
+3. Send `resources/info/brimir_libretro.info` to `dist/info/` in
+   [libretro-super](https://github.com/libretro/libretro-super) as a pull request (done: libretro-super#2245). RetroArch
+   only offers a core for content when it has the core's info file. libretro-core-info no longer takes pull requests:
+   its `make update` copies libretro-super's `dist/info`.
