@@ -3275,3 +3275,34 @@ TEST_CASE("SCSP loses no samples when the step granularity changes while running
     CHECK(switching >= steady);
     CHECK(switching < steady + 70); // under one sample per switch
 }
+
+namespace {
+
+constexpr uint32 kSMPCIREG0 = 0x010'0001;
+constexpr uint32 kSMPCOREG0 = 0x010'0021;
+
+} // namespace
+
+TEST_CASE("SMPC answers an optimized INTBACK peripheral request in the optimized window", "[smpc][backport]") {
+    // Ymir 87997587 (NHL 98's controls; Zoku Hatsukoi Monogatari boots, c2e3eabc): with the acquisition time
+    // optimization (OPE = 0), a peripheral-only INTBACK issued outside the optimized response window (about 1 ms before
+    // VBlank IN) is answered there, not at once; SF stays set until then.
+    auto saturn = std::make_unique<Saturn>();
+    ParkMasterSH2(*saturn);
+    saturn->mainBus.Write<uint16>(kVDP2TVMD, 0x8000); // display on: VBlank follows the beam
+    REQUIRE(RunUntil(*saturn, kTwoFrames, [&] { return TVSTATVBlankStored(*saturn); }));
+    REQUIRE(RunUntil(*saturn, kTwoFrames, [&] { return !TVSTATVBlankStored(*saturn); })); // top of the display
+
+    saturn->mainBus.Write<uint8>(kSMPCIREG0 + 0, 0x00); // no status
+    saturn->mainBus.Write<uint8>(kSMPCIREG0 + 2, 0x08); // peripheral data, OPE = 0 (optimize), port modes 15-byte
+    saturn->mainBus.Write<uint8>(kSMPCIREG0 + 4, 0xF0);
+    saturn->mainBus.Write<uint8>(kSMPCSF, 0x01);
+    saturn->mainBus.Write<uint8>(kSMPCCOMREG, 0x10); // INTBACK
+
+    RunUntil(*saturn, 20000, [] { return false; });
+    CHECK((saturn->mainBus.Peek<uint8>(kSMPCSF) & 1) == 1); // still busy: not answered at once
+
+    REQUIRE(RunUntil(*saturn, kTwoFrames, [&] { return TVSTATVBlankStored(*saturn); }));
+    CHECK((saturn->mainBus.Peek<uint8>(kSMPCSF) & 1) == 0); // answered before VBlank IN
+    CHECK(saturn->mainBus.Peek<uint8>(kSMPCOREG0) == 0xF0); // port 1 status: nothing connected
+}
