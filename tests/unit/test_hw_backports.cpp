@@ -3249,3 +3249,29 @@ TEST_CASE("VDP1 distorted quad and line timing is limited to the system clipping
     checkClose(VDP1DrawCycles({clip, VertexCommand(0x0006, {0, 50, 159, 50, 0, 0, 0, 0})}),
                VDP1DrawCycles({clip, VertexCommand(0x0006, {-3000, 50, 3000, 50, 0, 0, 0, 0})}));
 }
+
+TEST_CASE("SCSP loses no samples when the step granularity changes while running", "[scsp][backport]") {
+    // Ymir d632ccdb: once the slot counter is aligned for a coarser step, the new step runs at once instead of a full
+    // step later, which left the SCSP behind by a few slots per switch (2292 samples against 2299 over this run).
+    // Switching is not exact either way: the SCSP now ends a few slots ahead per switch (2318 here), under a sample
+    // per switch; the step granularity only changes when the option does.
+    auto samplesOver = [](bool switching) {
+        auto saturn = std::make_unique<Saturn>();
+        ParkMasterSH2(*saturn);
+        uint64 samples = 0;
+        saturn->SCSP.SetSampleCallback({&samples, [](sint16, sint16, void *ctx) { ++*static_cast<uint64 *>(ctx); }});
+        constexpr uint32 kSteps[] = {0, 3, 5, 1, 0, 4, 2};
+        for (int i = 0; i < 70; ++i) {
+            if (switching) {
+                saturn->SCSP.SetStepGranularity(kSteps[i % 7]);
+            }
+            RunUntil(*saturn, 20000, [] { return false; });
+        }
+        return samples;
+    };
+    const uint64 steady = samplesOver(false);
+    REQUIRE(steady > 0);
+    const uint64 switching = samplesOver(true);
+    CHECK(switching >= steady);
+    CHECK(switching < steady + 70); // under one sample per switch
+}

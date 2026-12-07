@@ -767,7 +767,7 @@ Brimir-side notes:
   reads report VBLANK = 1 while DISP = 0, as CPU reads do: the test `VDP2 TVSTAT.VBLANK reads 1 while TVMD.DISP is 0`
   (written for `71f2968d`, see the previous section) changes for it. Older states load as before (their TVSTAT went
   through `WriteTVSTAT` already; their HCNT now loads as saved).
-- `d632ccdb` is on the non-threaded path Brimir runs: SCSP Step Granularity is a live core option.
+- `d632ccdb` is on the non-threaded path Brimir runs: SCSP Step Granularity is a live core option. Measured here: over 70 switches the old code left the SCSP 7 samples behind (2292 against 2299), the new one 19 ahead (2318). Neither is exact (the step switches are a few slots off either way), but a switch moves the sound by well under a sample, and the granularity only changes when the option does. Taken verbatim, to stay with upstream.
 
 | Upstream hash | Date | Subject | Decision | Reason | Brimir commit |
 |---|---|---|---|---|---|
