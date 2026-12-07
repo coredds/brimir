@@ -225,9 +225,14 @@ void SMPC::SaveBrimirState(savestate::BrimirSaveState &ext) const {
     ext.smpcSettings.SMEM = SMEM;
     ext.smpcSettings.STE = m_STE;
     ext.smpcSettings.valid = true;
+    // Ymir 87997587's state (upstream: SMPCSaveState::intback.inOptimizedWindow); Saturn::SaveState sets timing.valid
+    ext.timing.intbackInOptimizedWindow = m_intbackInOptimizedWindow;
 }
 
 void SMPC::LoadBrimirState(const savestate::BrimirSaveState &ext) {
+    if (ext.timing.valid) {
+        m_intbackInOptimizedWindow = ext.timing.intbackInOptimizedWindow; // else LoadState's default
+    }
     if (ext.smpcSettings.valid) {
         // Not persisted here: the frontend's settings change only when the guest writes them (SETSMEM)
         SMEM = ext.smpcSettings.SMEM;
@@ -293,6 +298,7 @@ void SMPC::LoadState(const savestate::SMPCSaveState &state) {
     m_intbackReport = state.intback.report;
     m_intbackReportOffset = state.intback.reportOffset;
     m_intbackInProgress = state.intback.inProgress;
+    m_intbackInOptimizedWindow = false; // Brimir: from the extension (LoadBrimirState) when the state has it
 
     m_busValue = state.busValue;
     m_resetDisable = state.resetDisable;

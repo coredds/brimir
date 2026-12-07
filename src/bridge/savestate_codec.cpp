@@ -30,7 +30,11 @@ using ymir::savestate::SMPCSaveState;
 // CoreWrapper::kSaveStateVersion.
 static_assert(sizeof(void*) != 8 || sizeof(SCUSaveState) == 2496, "SCUSaveState changed: update the serializer");
 static_assert(sizeof(void*) != 8 || sizeof(SMPCSaveState) == 144, "SMPCSaveState changed: update the serializer");
-static_assert(sizeof(ymir::savestate::BrimirSaveState) == 819472,
+static_assert(sizeof(ymir::savestate::BrimirSaveState) == 819504,
+              "BrimirSaveState changed: bump CoreWrapper::kSaveStateVersion and convert older states");
+// Version 14's timing starts in version 13's tail padding (zeroed when a version 13 payload is read).
+static_assert(offsetof(ymir::savestate::BrimirSaveState, timing) == 819464 &&
+                  sizeof(ymir::savestate::BrimirSaveState::Timing) == 32,
               "BrimirSaveState changed: bump CoreWrapper::kSaveStateVersion and convert older states");
 // Version 13's bridge state follows version 12's whole struct.
 static_assert(offsetof(ymir::savestate::BrimirSaveState, bridge) == ymir::savestate::kBrimirSaveStateV12Size &&
@@ -48,6 +52,8 @@ static_assert(sizeof(ymir::savestate::BrimirSaveState) > ymir::savestate::kBrimi
               "a version 12 payload must not fit a version 11 header");
 static_assert(sizeof(ymir::savestate::BrimirSaveState) > ymir::savestate::kBrimirSaveStateV12Size,
               "a version 13 payload must not fit a version 12 header");
+static_assert(sizeof(ymir::savestate::BrimirSaveState) > ymir::savestate::kBrimirSaveStateV13Size,
+              "a version 14 payload must not fit a version 13 header");
 
 // Counts bytes (out == nullptr) or writes them.
 class Writer {
@@ -230,7 +236,7 @@ void VisitSMPC(Archive& ar, State& smpc) {
 // 7 and 8 only the first kBrimirSaveStateV8Size bytes (no peripherals), version 9 the first kBrimirSaveStateV9Size
 // bytes (no virtuaGun), version 10 the first kBrimirSaveStateV10Size bytes (no settings), version 11 the first
 // kBrimirSaveStateV11Size bytes (padding where smpcSettings is, and no mouse), version 12 the first
-// kBrimirSaveStateV12Size bytes (no bridge).
+// kBrimirSaveStateV12Size bytes (no bridge), version 13 the first kBrimirSaveStateV13Size bytes (no timing).
 template <typename Archive, typename State>
 void Visit(Archive& ar, State& s, uint32_t version = kSaveStatePayloadVersion) {
     auto& [scheduler, system, msh2, ssh2, scu, smpc, vdp, scsp, cdblockLLE, cdblock, sh1, ygr, cddrive, cdblockDRAM,
@@ -254,8 +260,12 @@ void Visit(Archive& ar, State& s, uint32_t version = kSaveStatePayloadVersion) {
     ar.Raw(ssh2SpilloverCycles);
     ar.Raw(sh1SpilloverCycles);
     ar.Raw(sh1FracCycles);
-    if (version >= 13) {
+    if (version >= 14) {
         ar.Raw(brimir);
+    } else if (version == 13) {
+        if constexpr (std::is_same_v<Archive, Reader>) {
+            ar.RawPrefix(brimir, ymir::savestate::kBrimirSaveStateV13Size);
+        }
     } else if (version == 12) {
         if constexpr (std::is_same_v<Archive, Reader>) {
             ar.RawPrefix(brimir, ymir::savestate::kBrimirSaveStateV12Size);
@@ -379,6 +389,12 @@ bool ValidBrimirExtension(const ymir::savestate::BrimirSaveState &ext, uint32_t 
             return false;
         }
     }
+    if (version >= 14) {
+        const auto &t = ext.timing;
+        if (byte(t.valid) > 1 || byte(t.intbackInOptimizedWindow) > 1 || byte(t.msh2StallPending) > 1) {
+            return false;
+        }
+    }
     return ext.scsp.dspProgramLength <= 128;
 }
 
@@ -454,6 +470,12 @@ bool DecodeSaveState(std::span<const uint8_t> payload, SaveState& state, uint32_
         using ymir::savestate::BrimirSaveState;
         constexpr size_t from = offsetof(BrimirSaveState, bridge);
         static_assert(from == ymir::savestate::kBrimirSaveStateV12Size);
+        std::memset(reinterpret_cast<uint8_t*>(&state.brimir) + from, 0, sizeof(BrimirSaveState) - from);
+    } else if (version == 13) {
+        // timing: valid false (Saturn::LoadState gives the defaults); it starts in version 13's tail padding
+        using ymir::savestate::BrimirSaveState;
+        constexpr size_t from = offsetof(BrimirSaveState, timing);
+        static_assert(from < ymir::savestate::kBrimirSaveStateV13Size);
         std::memset(reinterpret_cast<uint8_t*>(&state.brimir) + from, 0, sizeof(BrimirSaveState) - from);
     }
     if (!reader.Done()) {

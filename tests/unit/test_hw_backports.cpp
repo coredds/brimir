@@ -3313,8 +3313,8 @@ namespace {
 
 // The master SH-2's MINIT writes in one frame (Saturn::RunFrame, which applies the bus hogging stall) from a loop
 // `mov.w r0,@r1 ; bra loop ; nop` with r1 = MINIT, on a disc with the given product number; the slave SH-2 is parked.
-// Returns the writes and the frame's cycles per loop iteration.
-std::pair<uint64, double> MINITWritesInAFrame(const char *productNumber, bool sh2Cache) {
+// MINITWritesInAFrame's system, before its frame.
+std::unique_ptr<Saturn> MINITLoopSystem(const char *productNumber, bool sh2Cache) {
     auto saturn = std::make_unique<Saturn>();
     media::Disc disc;
     disc.header.productNumber = productNumber;
@@ -3328,6 +3328,12 @@ std::pair<uint64, double> MINITWritesInAFrame(const char *productNumber, bool sh
     saturn->mainBus.Write<uint16>(kLoop + 4, 0x0009); // nop
     saturn->masterSH2.GetProbe().PC() = kLoop;
     saturn->masterSH2.GetProbe().R(1) = 0x2100'0000; // MINIT: the slave SH-2's FRT input capture
+    return saturn;
+}
+
+// Returns the writes and the frame's cycles per loop iteration.
+std::pair<uint64, double> MINITWritesInAFrame(const char *productNumber, bool sh2Cache) {
+    auto saturn = MINITLoopSystem(productNumber, sh2Cache);
     const uint64 start = saturn->GetSchedulerCount();
     saturn->RunFrame();
     const uint64 writes = saturn->slaveSH2.GetInputCaptureCount();
@@ -3355,4 +3361,40 @@ TEST_CASE("Flagged games stall the master SH-2 once when it first signals the sl
         CHECK(stall > expected - 2 * cycles);
         CHECK(stall < expected + 2 * cycles);
     }
+}
+
+TEST_CASE("The master SH-2 stall and the FRT input captures survive a save state", "[sh2][savestate][brimir]") {
+    // Save-state format 14 keeps Ymir fc419829's state in the Brimir extension (BrimirSaveState::Timing): a state saved
+    // before a flagged game's master SH-2 first signals the slave continues like the run that never stopped.
+    auto first = MINITLoopSystem("T-27804G", false);
+    auto saved = std::make_unique<savestate::SaveState>();
+    first->SaveState(*saved);
+    REQUIRE(saved->brimir.timing.valid);
+    CHECK(saved->brimir.timing.msh2StallPending);
+    first->RunFrame();
+    const uint64 uninterrupted = first->slaveSH2.GetInputCaptureCount();
+
+    // Another flagged system that has already stalled and counted captures loads it: same frame
+    auto other = MINITLoopSystem("T-27804G", false);
+    other->RunFrame();
+    REQUIRE(other->LoadState(*saved, true));
+    CHECK(other->slaveSH2.GetInputCaptureCount() == 0);
+    other->RunFrame();
+    CHECK(other->slaveSH2.GetInputCaptureCount() == uninterrupted);
+
+    // A state without it (format 13): no captures counted, and with the slave SH-2 already started no stall
+    auto unflagged = MINITLoopSystem("T-99999G", false);
+    unflagged->RunFrame();
+    saved->brimir.timing = {};
+    auto old = MINITLoopSystem("T-27804G", false);
+    old->RunFrame();
+    REQUIRE(old->LoadState(*saved, true));
+    CHECK(old->slaveSH2.GetInputCaptureCount() == 0);
+    old->RunFrame();
+    CHECK(old->slaveSH2.GetInputCaptureCount() == unflagged->slaveSH2.GetInputCaptureCount());
+
+    // A stall longer than Run ever starts is refused
+    first->SaveState(*saved);
+    saved->brimir.timing.msh2StallCycles = 3001;
+    CHECK_FALSE(other->LoadState(*saved, true));
 }

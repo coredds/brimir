@@ -410,6 +410,11 @@ void Saturn::SaveState(savestate::SaveState &state) const {
     VDP.SaveBrimirState(state.brimir);
     SCSP.SaveBrimirState(state.brimir);
     SMPC.SaveBrimirState(state.brimir);
+    // Ymir fc419829's state (upstream: SH2SaveState::FRT::inputCaptureCount, SaveState::msh2Stall*)
+    state.brimir.timing.msh2StallPending = m_msh2StallPending;
+    state.brimir.timing.msh2StallCycles = m_msh2StallCycles;
+    state.brimir.timing.frtInputCaptureCount = {masterSH2.GetInputCaptureCount(), slaveSH2.GetInputCaptureCount()};
+    state.brimir.timing.valid = true;
     {
         // The internal backup RAM's data bytes (ReadAll is const; the accessor is not)
         auto &bup = const_cast<sys::SystemMemory &>(mem).GetInternalBackupRAM();
@@ -427,6 +432,11 @@ void Saturn::SaveState(savestate::SaveState &state) const {
 
 bool Saturn::LoadState(const savestate::SaveState &state, bool skipROMChecks) {
     if (!m_scheduler.ValidateState(state.scheduler)) {
+        return false;
+    }
+    // Brimir: a master SH-2 stall never starts longer than the longest one Run gives
+    if (state.brimir.valid && state.brimir.timing.valid &&
+        state.brimir.timing.msh2StallCycles > static_config::msh2_stall_cycles_cached) {
         return false;
     }
     if (!m_system.ValidateState(state.system)) {
@@ -484,6 +494,21 @@ bool Saturn::LoadState(const savestate::SaveState &state, bool skipROMChecks) {
     m_ssh2SpilloverCycles = state.ssh2SpilloverCycles;
     masterSH2.LoadState(state.msh2);
     slaveSH2.LoadState(state.ssh2);
+    // Brimir: Ymir fc419829's state, from the extension. Older states: no input captures counted, no stall under way,
+    // and in a flagged game the stall still armed if the state's slave SH-2 had not started (as after a media change)
+    {
+        const auto &timing = state.brimir.timing;
+        const bool hasTiming = state.brimir.valid && timing.valid;
+        masterSH2.SetInputCaptureCount(hasTiming ? timing.frtInputCaptureCount[0] : 0);
+        slaveSH2.SetInputCaptureCount(hasTiming ? timing.frtInputCaptureCount[1] : 0);
+        if (m_busHoggingHack) {
+            m_msh2StallPending = hasTiming ? timing.msh2StallPending : !slaveSH2Enabled;
+            m_msh2StallCycles = hasTiming ? timing.msh2StallCycles : 0;
+        } else {
+            m_msh2StallPending = false;
+            m_msh2StallCycles = 0;
+        }
+    }
     SCU.LoadState(state.scu);
     SMPC.LoadState(state.smpc);
     if (state.brimir.valid) {

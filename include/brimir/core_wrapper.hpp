@@ -122,7 +122,10 @@ public:
     /// (BrimirSaveState::Mouse); older states load with none built up. Version 13 adds whether the BIOS had started
     /// the game (cheats and widescreen hacks wait for it) and the Widescreen Hack setting (BrimirSaveState::Bridge);
     /// version 12 states rebuild the first from the state (GameStartFallbackRule) and have nothing to compare.
-    static constexpr uint32_t kSaveStateVersion = 13;
+    /// Version 14 adds state from the 2026-12 upstream Ymir sync (BrimirSaveState::Timing: the SMPC's optimized INTBACK
+    /// window, the SH-2 FRT input capture counts and the master SH-2 stall of StallMSH2OnSSH2Start games); version 13
+    /// states load with the defaults Saturn::LoadState gives.
+    static constexpr uint32_t kSaveStateVersion = 14;
 
     /// @brief Oldest BRI2 version LoadState accepts
     static constexpr uint32_t kOldestLoadableSaveStateVersion = 4;
