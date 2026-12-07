@@ -401,7 +401,7 @@ frame the core outputs.
 
 | Flag | Meaning |
 | --- | --- |
-| `--core <library>` | core to load (default: `brimir_libretro.dll` next to the executable, or `brimir_libretro.so` next to it or in `../lib`) |
+| `--core <library>` | core to load (default: `brimir_libretro.dll` next to the executable, or `brimir_libretro.so` (`brimir_libretro.dylib` on macOS) next to it or in `../lib`) |
 | `--bios <file>` | BIOS image. It is copied into the system directory under its own file name (the core searches that directory) and selected with the `brimir_bios` option, so other BIOS files in the directory are ignored |
 | `--game <file>` | content (`cue`, `chd`, `ccd`, `mds`, `iso`, `m3u`). Omit it to run the BIOS menu on its own |
 | `--system-dir <dir>` | system directory; default is a fresh temporary one. As for `brimir_bench`, a game needs a configured `brimir_saturn_rtc_<jp\|us_eu>.smpc` in it, and the BIOS is copied into it, so use a scratch copy. One of `--bios` and `--system-dir` is required |

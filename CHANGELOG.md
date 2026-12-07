@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-07
+
 ### Added
 - **libretro buildbot jobs** - `.gitlab-ci.yml` builds the core on libretro's GitLab (git.libretro.com) for Windows
   x64 (MinGW GCC 16), Linux x64 and arm64 (GCC 14), macOS arm64 and Android arm64-v8a, with libretro's CMake

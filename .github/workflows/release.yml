@@ -286,15 +286,15 @@ jobs:
 
             ### ${{ github.ref_name }}
 
-            **Widescreen Hack (new, issue #11)** - Video Settings > Widescreen Hack (off by default) turns on anamorphic 16:9 for the 36 releases that have a widescreen code in "Saturn Widescreen Codes & Patches" on SegaXtreme (codes by Esppiral, paul_met and privateye): Sega Rally Championship, Panzer Dragoon, Last Bronx, Cyber Troopers Virtual-On, Quake, Sega Touring Car Championship, Virtua Fighter Kids, Wipeout XL / 2097 and more. Sega Rally Championship, Last Bronx and Panzer Dragoon (USA) were tested in Brimir; the others are applied as published. 2D screens, menus and videos are stretched too. The list is in the README (Widescreen).
+            **Windows: no Visual C++ Redistributable needed** - the core now carries its own C and C++ runtime, so it loads on a PC without the Visual C++ 2015-2022 Redistributable. 0.12.0 failed to load there.
 
-            **Aspect Ratio option (new)** - Auto (16:9 while the Widescreen Hack applies, 4:3 otherwise), 4:3, or 16:9 for disc images patched for widescreen.
+            **Linux: runs on older distributions** - the x64 core needs glibc 2.27 or later (Ubuntu 18.04, Debian 10), the arm64 core glibc 2.28 or later (Raspberry Pi OS, Debian 11). 0.12.0 needed glibc 2.38, so it did not load on Debian 12 or Raspberry Pi OS.
 
-            **Cheats wait until the game has started (changed)** - with a game disc, Action Replay codes start applying when the BIOS has started the game, as with a real Action Replay. Codes applied from the first frame landed in the BIOS boot animation's memory: Sega Rally Championship's widescreen code kept the game from booting.
+            **macOS: the core is now `brimir_libretro.dylib`** - the name RetroArch for macOS looks for. 0.12.0 shipped `brimir_libretro.so`, which likely did not show up in RetroArch; delete it from your cores folder. Not tested on a Mac yet: reports are welcome.
 
-            **Fixes from an automated code review** - malformed disc images (track numbers outside 1-99, unusual sector sizes, CCD or MDS images with no tracks, huge WAVE chunks) no longer crash the core, write past its buffers or hang loading; CD block commands that could corrupt memory, a sound CPU division that crashed on x86, 32-bit backup memory accesses that reached the wrong bytes, and a crash on Windows 8/8.1 are fixed. None was seen in a game here, and all but the Windows fix have a unit test. The relaxed VDP2 access the game database sets for Shin Kaitei Gunkan, Lunar - Silver Star Story and Dark Savior now applies to bitmap layers only, as intended (Lunar's intro and menus render identically).
+            **Ready for libretro's buildbot** - the repository now builds with libretro's CI templates for Windows, Linux, macOS and Android. Getting Brimir into RetroArch's Online Updater is up to libretro. Along the way, a memory-access bug that one compiler (MinGW GCC 16 with link-time optimization) turned into late boots in Sega Rally and Daytona USA Ultimate was fixed; Brimir's own releases were not affected. The core info file's BIOS checksums are also corrected.
 
-            **Saves and save states** - save states are now format 13 (they record whether the game had started and the Widescreen Hack setting). States from earlier releases still load, Saturn and ST-V; in-game saves are unchanged. Emulation changed, so a game can play out slightly differently from an older state. Netplay peers must use the same Brimir version and the same Widescreen Hack setting.
+            **Saves and save states** - unchanged from 0.12.0. Netplay peers should still use the same Brimir version.
 
             Put the ST-V BIOS (`epr-20091.ic8` Japan, `epr-17952a.ic8` USA, `epr-17954a.ic8` Europe, or MAME's other names) in RetroArch's system folder; no Saturn BIOS is needed. Select is the coin, L3 Service, R3 Test. A `.zip` is read only as an ST-V ROM set: a Saturn disc image inside a `.zip` or `.7z` does not load (extract it and load the `.cue`, or convert it to CHD). The unstripped Android core for crash reports is `brimir-${{ github.ref_name }}-android-arm64-symbols.zip`.
 
