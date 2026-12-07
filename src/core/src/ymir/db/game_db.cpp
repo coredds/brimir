@@ -45,7 +45,7 @@ static const std::unordered_map<std::string_view, GameInfo> kGameInfosByCode = {
     {"T-1515G",    {.flags = Cart_DRAM8Mbit | ForceSH2Cache}}, // Waku Waku 7 (Japan)
 
     // FastBusTimings and FastMC68EC000 should be removed when overall timings are improved.
-    {"T-1245G", {.flags = Cart_DRAM32Mbit}}, // Dungeons and Dragons Collection (Japan)
+    {"T-1245G", {.flags = Cart_DRAM32Mbit | SlowVDP1}}, // Dungeons and Dragons Collection (Japan) -- occasionally glitched sprites [SlowVDP1]
     {"T-1248G", {.flags = Cart_DRAM32Mbit}}, // Final Fight Revenge (Japan)
     {"T-1238G", {.flags = Cart_DRAM32Mbit}}, // Marvel Super Heroes vs. Street Fighter (Japan)
     {"T-1230G", {.flags = Cart_DRAM32Mbit}}, // Pocket Fighter (Japan)
@@ -80,8 +80,10 @@ static const std::unordered_map<std::string_view, GameInfo> kGameInfosByCode = {
 
     // These need improved SH-2, bus, and other timings
     //{"GS-9172",    {.flags = ForceSH2Cache}}, // Chisato Moritaka - Watarase Bashi & Lala Sunshine (Japan) (Disc 1) -- crash at startup
-    {"GS-9184",    {.flags = ForceSH2Cache}}, // Dragon Force II (Japan) (Rev A) -- black screen (jump to 0) when entering 100 vs 100 battle
+    {"T-16103H",   {.flags = ForceSH2Cache}}, // Die Hard Trilogy (Europe, USA) -- black screen at startup
+    {"GS-9123",    {.flags = ForceSH2Cache}}, // Die Hard Trilogy (Japan) -- black screen at startup
     {"T-4503G",    {.flags = ForceSH2Cache}}, // Dino Island (Japan) -- glitched palette due to SCU DMA parameters being overwritten before starting transfer of palette data
+    {"GS-9184",    {.flags = ForceSH2Cache}}, // Dragon Force II (Japan) (Rev A) -- black screen (jump to 0) when entering 100 vs 100 battle
     {"T-23402G",   {.flags = ForceSH2Cache}}, // Hissatsu! (Japan) -- crash at startup
     //{"T-6002G",    {.flags = ForceSH2Cache}}, // Metal Fighter Miku (Japan) -- black screen after start menu
     //{"T-5013H",    {.flags = ForceSH2Cache}}, // Soviet Strike (Europe, France, Germany, USA) -- flickering VDP1 graphics
