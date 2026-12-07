@@ -1,9 +1,15 @@
 # 3.25 is the oldest that builds the core (checked with 3.25.2); policies as of 3.28
 cmake_minimum_required(VERSION 3.25...3.28)
 
+# MSVC: the C and C++ runtimes linked in (/MT), so the core needs no Visual C++ Redistributable on the player's PC (the
+# MinGW, Linux and Android cores link theirs in too). The policy default also covers vendored projects whose
+# cmake_minimum_required predates CMP0091: every object of the DLL must use the same runtime.
+set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 # Project information
 project(Brimir
-    VERSION 0.12.0
+    VERSION 0.12.1
     DESCRIPTION "Sega Saturn emulation libretro core"
     LANGUAGES CXX C
 )
@@ -121,10 +127,10 @@ include(cmake/YmirDeps.cmake)
 # Set Brimir core version variables
 set(Brimir_VERSION_MAJOR 0)
 set(Brimir_VERSION_MINOR 12)
-set(Brimir_VERSION_PATCH 0)
+set(Brimir_VERSION_PATCH 1)
 set(Brimir_VERSION_PRERELEASE "")
 set(Brimir_VERSION_BUILD "")
-set(Brimir_VERSION "0.12.0")
+set(Brimir_VERSION "0.12.1")
 set(Brimir_DEV_BUILD OFF)
 # The core's developer log, printed to stdout (RetroArch's log does not capture it, and formatting it costs time: Albert Odyssey
 # fell to 4 fps on thousands of logged invalid VDP1 commands per frame). Off by default; on in test builds, so

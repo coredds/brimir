@@ -8,13 +8,13 @@ Brimir is a libretro core that wraps Ymir's cycle-accurate hardware layer. It pr
 
 Compatibility: all 46 Saturn titles in the developer's collection (48 discs) work at the level the list states (2026-11-27 sweep; a small collection, not a percentage of the library). See [COMPATIBILITY.md](COMPATIBILITY.md).
 
-## What's New in 0.12.0
+## What's New in 0.12.1
 
-- **Widescreen Hack** (issue #11) - a Video option, off by default, that turns on anamorphic 16:9 for the 36 releases with a widescreen code from SegaXtreme's "Saturn Widescreen Codes & Patches" (by Esppiral, paul_met and privateye): Sega Rally Championship, Panzer Dragoon, Last Bronx, Virtual-On, Quake, Sega Touring Car Championship, Wipeout XL / 2097 and more. Sega Rally, Last Bronx and Panzer Dragoon (USA) were tested in Brimir; the others are applied as published. See [Widescreen](#widescreen).
-- **Aspect Ratio** option - Auto (16:9 while the Widescreen Hack applies), 4:3, or 16:9 for disc images patched for widescreen.
-- **Cheats wait until the game has started**, as with a real Action Replay: codes applied from the first frame landed in the BIOS boot animation's memory (Sega Rally's widescreen code kept the game from booting).
-- **Fixes from an automated code review** - malformed disc images (bad track numbers, unusual sector sizes, CCD/MDS images with no tracks) no longer crash the core or write past its buffers, and several CD block, sound CPU, save-state and backup-memory bugs are fixed. None was seen in a game here; all but one have a unit test. The relaxed VDP2 access the game database sets for Shin Kaitei Gunkan, Lunar - Silver Star Story and Dark Savior now applies to bitmap layers only, as intended.
-- Save states are format 13 (they record whether the game had started and the Widescreen Hack setting); states from earlier releases still load, Saturn and ST-V. Emulation changed, so netplay peers must use the same Brimir version and the same Widescreen Hack setting.
+- **Windows: no Visual C++ Redistributable needed** - the core now carries its own C and C++ runtime, so it loads on a PC without the Visual C++ 2015-2022 Redistributable (0.12.0 failed to load there).
+- **Linux: runs on older distributions** - the x64 core needs glibc 2.27 or later (Ubuntu 18.04, Debian 10), the arm64 core glibc 2.28 or later (Raspberry Pi OS, Debian 11). 0.12.0 needed glibc 2.38, so it did not load on Debian 12 or Raspberry Pi OS.
+- **macOS: the core is now `brimir_libretro.dylib`**, the name RetroArch for macOS looks for; 0.12.0's `brimir_libretro.so` likely did not show up in RetroArch. Delete the old `.so` from your cores folder. Not tested on a Mac yet: reports are welcome.
+- **Ready for libretro's buildbot** - the repository builds with libretro's CI templates on every platform it releases for; getting it into RetroArch's Online Updater is up to libretro. Along the way, a memory-access bug that one compiler (MinGW GCC 16 with link-time optimization) turned into late boots was fixed; Brimir's own releases were not affected.
+- Save states and saves are unchanged from 0.12.0. Netplay peers should still use the same Brimir version.
 
 The history of every release is in [CHANGELOG.md](CHANGELOG.md).
 
@@ -486,8 +486,8 @@ x86_64 emulator only (Baku Baku Animal), not on a phone.
 ## Build Requirements
 
 - Release targets: Windows x64, Linux x64/ARM64, macOS ARM64 and Android arm64 (built with the Android NDK; see `tools/android/README.md`)
-- C++20 compiler: release CI uses MSVC 2022+, GCC 14, or Apple Clang on macOS 15 (macOS builds target macOS 14 and later)
-- CMake 3.28+
+- C++20 compiler: release CI uses MSVC 2022+ (C and C++ runtimes linked in: no Visual C++ Redistributable needed), GCC 14 against an old glibc (Linux x64 on Ubuntu 18.04, glibc 2.27; arm64 in manylinux_2_28, glibc 2.28; the C++ runtime linked in), or Apple Clang on macOS 15 (macOS builds target macOS 14 and later)
+- CMake 3.25+
 
 ## Building
 

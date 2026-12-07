@@ -26,6 +26,14 @@ jobs:
       - name: Build
         run: cmake --build build --config Release --target brimir_libretro --parallel
 
+      # The C and C++ runtimes are linked in (CMakeLists.txt, CMAKE_MSVC_RUNTIME_LIBRARY): no Visual C++ Redistributable
+      - name: Check the core's imports
+        shell: pwsh
+        run: |
+          $deps = dumpbin /dependents build/bin/brimir_libretro.dll | Select-String '^\s+[\w.-]+\.dll$' | ForEach-Object { $_.Line.Trim() }
+          $deps
+          if ($deps | Where-Object { $_ -match '^(msvcp|vcruntime|concrt|api-ms-win-crt-)' }) { throw "the core imports the Visual C++ runtime" }
+
       - name: Prepare artifact
         shell: bash
         run: |
@@ -40,77 +48,59 @@ jobs:
           name: brimir-windows-x64
           path: artifact/
 
-  build-linux-x64:
-    runs-on: ubuntu-24.04
+  # The Linux cores are built against an old glibc, with GCC 14 and the C++ runtime linked in: x64 in the toolchain of
+  # libretro's Ubuntu 18.04 buildbot image (tools/libretro-ci/backports.Dockerfile; glibc 2.27, Ubuntu 18.04 and
+  # Debian 10 or later), arm64 natively in manylinux_2_28 (AlmaLinux 8, gcc-toolset-14; glibc 2.28, so Raspberry Pi OS
+  # and Debian 11 or later; Ubuntu 18.04's GCC 14 packages are not built for arm64). 0.12.0 needed glibc 2.38.
+  build-linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+            dockerfile: tools/libretro-ci/backports.Dockerfile
+            cc: gcc-14
+            cxx: g++-14
+            max_glibc: '2.27'
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            image: quay.io/pypa/manylinux_2_28_aarch64
+            cc: gcc
+            cxx: g++
+            max_glibc: '2.28'
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install dependencies
+      - name: Toolchain image
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build
-
-      - name: Configure CMake
-        run: |
-          cmake -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_CXX_COMPILER=g++-14 \
-            -DCMAKE_C_COMPILER=gcc-14 \
-            -DBRIMIR_LTO=ON
+          if [ -n "${{ matrix.dockerfile }}" ]; then
+            docker build -t brimir-linux-build -f "${{ matrix.dockerfile }}" tools/libretro-ci
+          else
+            docker pull "${{ matrix.image }}"
+            docker tag "${{ matrix.image }}" brimir-linux-build
+          fi
 
       - name: Build
-        run: cmake --build build --config Release --target brimir_libretro --parallel $(nproc)
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src brimir-linux-build bash -c \
+            '${{ matrix.cxx }} --version | head -1 && cmake --version | head -1 && cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=${{ matrix.cc }} -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} -DBRIMIR_LTO=ON && cmake --build build --target brimir_libretro --parallel $(nproc)'
+      - name: Check the core
+        run: MAX_GLIBC=${{ matrix.max_glibc }} bash tools/libretro-ci/check_core.sh build/lib/brimir_libretro.so linux
 
       - name: Prepare artifact
         run: |
           mkdir -p artifact
-          find build -name "brimir_libretro.so" -exec cp {} artifact/ \;
+          cp build/lib/brimir_libretro.so artifact/
           cp resources/info/brimir_libretro.info artifact/
           cp LICENSE THIRD_PARTY_NOTICES.txt artifact/
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: brimir-linux-x64
+          name: brimir-linux-${{ matrix.arch }}
           path: artifact/
-
-  build-linux-arm64:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install ARM64 cross-compilation tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build \
-            gcc-14-aarch64-linux-gnu g++-14-aarch64-linux-gnu
-
-      - name: Configure CMake
-        run: |
-          cmake -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_SYSTEM_NAME=Linux \
-            -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
-            -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc-14 \
-            -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++-14 \
-            -DBRIMIR_LTO=ON
-
-      - name: Build
-        run: cmake --build build --config Release --target brimir_libretro --parallel $(nproc)
-
-      - name: Prepare artifact
-        run: |
-          mkdir -p artifact
-          find build -name "brimir_libretro.so" -exec cp {} artifact/ \;
-          cp resources/info/brimir_libretro.info artifact/
-          cp LICENSE THIRD_PARTY_NOTICES.txt artifact/
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: brimir-linux-arm64
-          path: artifact/
-
   build-macos-arm64:
     # macos-14 is retired on 2026-11-02 (deprecated since 2026-07-06, with brownouts that
     # leave jobs queued or failing). The core keeps targeting macOS 14, as releases did when
@@ -220,7 +210,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [build-windows, build-linux-x64, build-linux-arm64, build-macos-arm64, build-android-arm64]
+    needs: [build-windows, build-linux, build-macos-arm64, build-android-arm64]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
@@ -296,15 +286,15 @@ jobs:
 
             ### ${{ github.ref_name }}
 
-            **Widescreen Hack (new, issue #11)** - Video Settings > Widescreen Hack (off by default) turns on anamorphic 16:9 for the 36 releases that have a widescreen code in "Saturn Widescreen Codes & Patches" on SegaXtreme (codes by Esppiral, paul_met and privateye): Sega Rally Championship, Panzer Dragoon, Last Bronx, Cyber Troopers Virtual-On, Quake, Sega Touring Car Championship, Virtua Fighter Kids, Wipeout XL / 2097 and more. Sega Rally Championship, Last Bronx and Panzer Dragoon (USA) were tested in Brimir; the others are applied as published. 2D screens, menus and videos are stretched too. The list is in the README (Widescreen).
+            **Windows: no Visual C++ Redistributable needed** - the core now carries its own C and C++ runtime, so it loads on a PC without the Visual C++ 2015-2022 Redistributable. 0.12.0 failed to load there.
 
-            **Aspect Ratio option (new)** - Auto (16:9 while the Widescreen Hack applies, 4:3 otherwise), 4:3, or 16:9 for disc images patched for widescreen.
+            **Linux: runs on older distributions** - the x64 core needs glibc 2.27 or later (Ubuntu 18.04, Debian 10), the arm64 core glibc 2.28 or later (Raspberry Pi OS, Debian 11). 0.12.0 needed glibc 2.38, so it did not load on Debian 12 or Raspberry Pi OS.
 
-            **Cheats wait until the game has started (changed)** - with a game disc, Action Replay codes start applying when the BIOS has started the game, as with a real Action Replay. Codes applied from the first frame landed in the BIOS boot animation's memory: Sega Rally Championship's widescreen code kept the game from booting.
+            **macOS: the core is now `brimir_libretro.dylib`** - the name RetroArch for macOS looks for. 0.12.0 shipped `brimir_libretro.so`, which likely did not show up in RetroArch; delete it from your cores folder. Not tested on a Mac yet: reports are welcome.
 
-            **Fixes from an automated code review** - malformed disc images (track numbers outside 1-99, unusual sector sizes, CCD or MDS images with no tracks, huge WAVE chunks) no longer crash the core, write past its buffers or hang loading; CD block commands that could corrupt memory, a sound CPU division that crashed on x86, 32-bit backup memory accesses that reached the wrong bytes, and a crash on Windows 8/8.1 are fixed. None was seen in a game here, and all but the Windows fix have a unit test. The relaxed VDP2 access the game database sets for Shin Kaitei Gunkan, Lunar - Silver Star Story and Dark Savior now applies to bitmap layers only, as intended (Lunar's intro and menus render identically).
+            **Ready for libretro's buildbot** - the repository now builds with libretro's CI templates for Windows, Linux, macOS and Android. Getting Brimir into RetroArch's Online Updater is up to libretro. Along the way, a memory-access bug that one compiler (MinGW GCC 16 with link-time optimization) turned into late boots in Sega Rally and Daytona USA Ultimate was fixed; Brimir's own releases were not affected. The core info file's BIOS checksums are also corrected.
 
-            **Saves and save states** - save states are now format 13 (they record whether the game had started and the Widescreen Hack setting). States from earlier releases still load, Saturn and ST-V; in-game saves are unchanged. Emulation changed, so a game can play out slightly differently from an older state. Netplay peers must use the same Brimir version and the same Widescreen Hack setting.
+            **Saves and save states** - unchanged from 0.12.0. Netplay peers should still use the same Brimir version.
 
             Put the ST-V BIOS (`epr-20091.ic8` Japan, `epr-17952a.ic8` USA, `epr-17954a.ic8` Europe, or MAME's other names) in RetroArch's system folder; no Saturn BIOS is needed. Select is the coin, L3 Service, R3 Test. A `.zip` is read only as an ST-V ROM set: a Saturn disc image inside a `.zip` or `.7z` does not load (extract it and load the `.cue`, or convert it to CHD). The unstripped Android core for crash reports is `brimir-${{ github.ref_name }}-android-arm64-symbols.zip`.
 

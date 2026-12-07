@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-07
+
 ### Added
 - **libretro buildbot jobs** - `.gitlab-ci.yml` builds the core on libretro's GitLab (git.libretro.com) for Windows
   x64 (MinGW GCC 16), Linux x64 and arm64 (GCC 14), macOS arm64 and Android arm64-v8a, with libretro's CMake
@@ -20,11 +22,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Linux: the core needs only the system's C library** - the C++ and GCC runtimes are linked in and the libretro
   API is the only export, as on Android. The core no longer needs a libstdc++ as new as its compiler's (0.12.0 needed
   GCC 13's), and the copies of zlib, zstd and the other libraries inside it can no longer be swapped for the
-  frontend's. Built on libretro's Ubuntu 18.04 image, it loads on systems with glibc 2.27 or later.
-- **Windows (MinGW builds)**: the C++ runtime is linked in, so the DLL needs no MinGW runtime DLLs.
+  frontend's. Brimir's Linux releases are built against an old glibc: the x64 core loads on glibc 2.27 or later
+  (Ubuntu 18.04, Debian 10), the arm64 core on glibc 2.28 or later (Raspberry Pi OS and Debian 11 or later). 0.12.0
+  needed glibc 2.38 (Ubuntu 23.10; not Debian 12 or Raspberry Pi OS).
+- **Windows: no Visual C++ Redistributable needed** - the C and C++ runtimes are linked into the DLL, which now imports
+  only Windows system DLLs (0.12.0 needed the Visual C++ 2015-2022 Redistributable and failed to load without it).
+  Same frames and speed. MinGW builds also link their runtime in.
 - **Core info file** - adds `corename = "Brimir"` and uses libretro's system ID for the Saturn (`sega_saturn`), for
   libretro's core info repository.
-
 - **CMake 3.25 or later** builds the core (it was 3.28; checked with 3.25.2). With CMake 3.28 or later nothing changes.
 - **macOS: the libretro API is the only export**, as on Linux and Android (0.12.0 exported about 2,600 symbols).
 
