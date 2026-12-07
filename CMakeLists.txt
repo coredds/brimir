@@ -1,6 +1,12 @@
 # 3.25 is the oldest that builds the core (checked with 3.25.2); policies as of 3.28
 cmake_minimum_required(VERSION 3.25...3.28)
 
+# MSVC: the C and C++ runtimes linked in (/MT), so the core needs no Visual C++ Redistributable on the player's PC (the
+# MinGW, Linux and Android cores link theirs in too). The policy default also covers vendored projects whose
+# cmake_minimum_required predates CMP0091: every object of the DLL must use the same runtime.
+set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 # Project information
 project(Brimir
     VERSION 0.12.0

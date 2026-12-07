@@ -5,7 +5,8 @@
 #
 # linux, android: DT_NEEDED names only system libraries (no libstdc++, libgcc_s or libc++_shared: the runtimes are
 #   linked in), the exported functions are exactly tools/android/libretro_exports.txt, and (linux) the newest glibc
-#   symbol version it needs is printed. android: every PT_LOAD segment is aligned for 16 KB pages.
+#   symbol version it needs is printed (with MAX_GLIBC=2.27 in the environment, a newer one fails). android: every
+#   PT_LOAD segment is aligned for 16 KB pages.
 # windows: the DLL imports only Windows DLLs (no libstdc++-6, libgcc_s or libwinpthread) and exports exactly the list.
 # macos: links only system libraries and needs macOS 14.0 or earlier (LC_BUILD_VERSION minos).
 # Exit 0 and "check_core: ok" when all hold, else exit 1 with one "FAIL: <reason>" line per failed check.
@@ -56,6 +57,12 @@ linux | android)
     if [ "$PLATFORM" = linux ]; then
         glibc=$(readelf --dyn-syms -W "$CORE" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)*' | sort -t_ -k2 -V -u | tail -1)
         echo "  newest glibc symbol version: ${glibc:-none}"
+        if [ -n "${MAX_GLIBC:-}" ] && [ -n "$glibc" ]; then
+            needed=${glibc#GLIBC_}
+            if [ "$(printf '%s\n%s\n' "$needed" "$MAX_GLIBC" | sort -V | tail -1)" != "$MAX_GLIBC" ]; then
+                fail "needs glibc $needed, newer than MAX_GLIBC $MAX_GLIBC"
+            fi
+        fi
     else
         while read -r align; do
             [ $((align)) -ge $((0x4000)) ] || fail "a PT_LOAD segment is aligned to $align (16 KB pages need 0x4000)"

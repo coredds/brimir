@@ -26,6 +26,14 @@ jobs:
       - name: Build
         run: cmake --build build --config Release --target brimir_libretro --parallel
 
+      # The C and C++ runtimes are linked in (CMakeLists.txt, CMAKE_MSVC_RUNTIME_LIBRARY): no Visual C++ Redistributable
+      - name: Check the core's imports
+        shell: pwsh
+        run: |
+          $deps = dumpbin /dependents build/bin/brimir_libretro.dll | Select-String '^\s+[\w.-]+\.dll$' | ForEach-Object { $_.Line.Trim() }
+          $deps
+          if ($deps | Where-Object { $_ -match '^(msvcp|vcruntime|concrt|api-ms-win-crt-)' }) { throw "the core imports the Visual C++ runtime" }
+
       - name: Prepare artifact
         shell: bash
         run: |
@@ -40,77 +48,45 @@ jobs:
           name: brimir-windows-x64
           path: artifact/
 
-  build-linux-x64:
-    runs-on: ubuntu-24.04
+  # Both Linux cores are built in the toolchain of libretro's Ubuntu 18.04 buildbot image
+  # (tools/libretro-ci/backports.Dockerfile; GCC 14, the C++ runtime linked in), so they need glibc 2.27 or later
+  # (Ubuntu 18.04, Debian 10) instead of the runner's. arm64 builds natively on an arm64 runner.
+  build-linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build
-
-      - name: Configure CMake
-        run: |
-          cmake -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_CXX_COMPILER=g++-14 \
-            -DCMAKE_C_COMPILER=gcc-14 \
-            -DBRIMIR_LTO=ON
+      - name: Toolchain image (Ubuntu 18.04, GCC 14)
+        run: docker build -t brimir-bionic -f tools/libretro-ci/backports.Dockerfile tools/libretro-ci
 
       - name: Build
-        run: cmake --build build --config Release --target brimir_libretro --parallel $(nproc)
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src brimir-bionic bash -c \
+            'cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 -DBRIMIR_LTO=ON && cmake --build build --target brimir_libretro --parallel $(nproc)'
+
+      - name: Check the core
+        run: MAX_GLIBC=2.27 bash tools/libretro-ci/check_core.sh build/lib/brimir_libretro.so linux
 
       - name: Prepare artifact
         run: |
           mkdir -p artifact
-          find build -name "brimir_libretro.so" -exec cp {} artifact/ \;
+          cp build/lib/brimir_libretro.so artifact/
           cp resources/info/brimir_libretro.info artifact/
           cp LICENSE THIRD_PARTY_NOTICES.txt artifact/
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: brimir-linux-x64
+          name: brimir-linux-${{ matrix.arch }}
           path: artifact/
-
-  build-linux-arm64:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install ARM64 cross-compilation tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build \
-            gcc-14-aarch64-linux-gnu g++-14-aarch64-linux-gnu
-
-      - name: Configure CMake
-        run: |
-          cmake -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_SYSTEM_NAME=Linux \
-            -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
-            -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc-14 \
-            -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++-14 \
-            -DBRIMIR_LTO=ON
-
-      - name: Build
-        run: cmake --build build --config Release --target brimir_libretro --parallel $(nproc)
-
-      - name: Prepare artifact
-        run: |
-          mkdir -p artifact
-          find build -name "brimir_libretro.so" -exec cp {} artifact/ \;
-          cp resources/info/brimir_libretro.info artifact/
-          cp LICENSE THIRD_PARTY_NOTICES.txt artifact/
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: brimir-linux-arm64
-          path: artifact/
-
   build-macos-arm64:
     # macos-14 is retired on 2026-11-02 (deprecated since 2026-07-06, with brownouts that
     # leave jobs queued or failing). The core keeps targeting macOS 14, as releases did when
@@ -220,7 +196,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [build-windows, build-linux-x64, build-linux-arm64, build-macos-arm64, build-android-arm64]
+    needs: [build-windows, build-linux, build-macos-arm64, build-android-arm64]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
