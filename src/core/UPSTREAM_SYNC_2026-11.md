@@ -743,8 +743,8 @@ before the change. The takes are not landed yet: the Brimir commit column is fil
 
 | Decision | Commits |
 |---|---|
-| take | 11 |
-| already | 0 |
+| take | 10 |
+| already | 1 |
 | ours-better | 0 |
 | skip | 10 |
 | **total** | **21** |
@@ -762,11 +762,12 @@ Brimir-side notes:
   (`savestate_codec.cpp`), so the five values go at the end of the Brimir extension in a format 14 instead of
   upstream's structs. A format 13 or older state loads them as false/0, except that a flagged game's
   `msh2StallPending` is set when the state's slave SH-2 has not started yet (the stall still happens).
-- `8d1ce0b5` fixes two save/load mismatches Brimir has too: HCNT was saved raw and loaded through `WriteHCNT` (shifted
-  and masked), TVSTAT saved through the read path (ODD inverted while interlaced) and loaded raw. It also makes peek
-  reads report VBLANK = 1 while DISP = 0, as CPU reads do: the test `VDP2 TVSTAT.VBLANK reads 1 while TVMD.DISP is 0`
-  (written for `71f2968d`, see the previous section) changes for it. Older states load as before (their TVSTAT went
-  through `WriteTVSTAT` already; their HCNT now loads as saved).
+- `8d1ce0b5` fixes two save/load mismatches that Brimir fixed itself on 2026-11-05 (`BRIMIR_FORK.md`, "Save-state
+  fidelity, TVSTAT" and "HCNT"): Brimir keeps storing TVSTAT as the CPU reads it and undoes the ODD inversion on load,
+  and loads HCNT as saved; upstream stores TVSTAT raw instead, which would change what Brimir's older states hold. Its
+  other change, peeks reporting VBLANK = 1 while DISP = 0, only serves Ymir's debugger and would break Brimir's states:
+  `VDPState::SaveState` stores TVSTAT through that peek, so the stored VBLANK bit would become 1 while DISP = 0. Not
+  taken; a round trip (TVSTAT and HCNT in an interlaced mode come back as saved) passed on Brimir's code before deciding.
 - `d632ccdb` is on the non-threaded path Brimir runs: SCSP Step Granularity is a live core option. Measured here: over 70 switches the old code left the SCSP 7 samples behind (2292 against 2299), the new one 19 ahead (2318). Neither is exact (the step switches are a few slots off either way), but a switch moves the sound by well under a sample, and the granularity only changes when the option does. Taken verbatim, to stay with upstream.
 
 | Upstream hash | Date | Subject | Decision | Reason | Brimir commit |
@@ -779,7 +780,7 @@ Brimir-side notes:
 | `166a7fd` | 2026-12-04 | docs: Document NHL 98 INTBACK usage | skip | dev notes; its one core line (INTBACK devlog at trace level) is reverted by `54fdd268` | |
 | `229a3ea` | 2026-12-04 | fix(gamedb): Slow down VDP1 execution speed in Dungeons and Dragons Collection to glitched sprites | take (gamedb) | `SlowVDP1` exists here. Verbatim. | |
 | `198f3bf` | 2026-12-04 | fix(VDP1): Don't introduce drawing cycle penalty when interrupting a drawing in progress | take (vdp1) | Dark Seed II. Verbatim. | |
-| `8d1ce0b` | 2026-12-04 | fix(VDP2): Fix inconsistent TVSTAT and HCNT register handling in save states | take (vdp2) | Brimir has both mismatches (notes). | |
+| `8d1ce0b` | 2026-12-04 | fix(VDP2): Fix inconsistent TVSTAT and HCNT register handling in save states | already | Brimir fixed both mismatches on 2026-11-05 in its own form; the peek change is not taken (it would change what Brimir saves; notes). | |
 | `d632ccd` | 2026-12-04 | fix(SCSP): Fix samples being skipped when toggling debug mode or switching step granularity | take (scsp) | non-threaded path; the granularity is a live option here. Verbatim. | |
 | `b4c97a2` | 2026-12-04 | fix(SCSP): Synchronize SCSP thread when receiving CDDA samples and toggling the M68K CPU | skip | threaded SCSP only; Brimir runs the SCSP on the emulation thread, and its threaded implementation is an older one | |
 | `b40659e` | 2026-12-04 | fix(SCSP): Catch up samples before memory and register writes in threaded implementation | skip | threaded SCSP only (as `b4c97a23`); does not apply to Brimir's older thread loop | |
