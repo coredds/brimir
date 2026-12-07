@@ -414,6 +414,16 @@ public:
         return m_debugSuspend;
     }
 
+    // Returns the FRT input captures trigger count.
+    uint64 GetInputCaptureCount() const {
+        return FRT.inputCaptureCount;
+    }
+
+    // Brimir: sets it, for save states (the count is in the Brimir extension: SH2SaveState is a raw struct here)
+    void SetInputCaptureCount(uint64 count) {
+        FRT.inputCaptureCount = count;
+    }
+
     class Probe {
     public:
         Probe(SH2 &sh2);

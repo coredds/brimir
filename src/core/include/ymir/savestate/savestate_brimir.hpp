@@ -152,6 +152,18 @@ struct BrimirSaveState {
         // other setting may run differently (warned about, like the settings above).
         bool widescreenHack;
     } bridge;
+
+    // From version 14 on (version 13 ends before this member): state upstream Ymir keeps in SMPCSaveState, SH2SaveState
+    // and SaveState (the 2026-12 sync: Ymir 87997587, fc419829), here because Brimir's codec stores those structs raw.
+    // Written and read by the core. `valid` is false in older states, which load with the defaults Saturn::LoadState
+    // gives.
+    struct Timing {
+        bool valid;
+        bool intbackInOptimizedWindow; // SMPC: in the optimized INTBACK response window
+        bool msh2StallPending;         // StallMSH2OnSSH2Start: stall the master SH-2 when the slave SH-2 is next signaled
+        uint64 msh2StallCycles;        // ... and the cycles left of the stall
+        std::array<uint64, 2> frtInputCaptureCount; // FRT input captures of the master and slave SH-2
+    } timing;
 };
 
 // Bytes of the extension in a version 6 payload (before scspSlots), on every supported ABI.
@@ -172,5 +184,9 @@ inline constexpr size_t kBrimirSaveStateV11Size = 819424;
 
 // Bytes of the extension in a version 12 payload (before bridge), on every supported ABI.
 inline constexpr size_t kBrimirSaveStateV12Size = 819456;
+
+// Bytes of the extension in a version 13 payload (the whole version 13 struct; timing starts in its tail padding), on
+// every supported ABI.
+inline constexpr size_t kBrimirSaveStateV13Size = 819472;
 
 } // namespace ymir::savestate

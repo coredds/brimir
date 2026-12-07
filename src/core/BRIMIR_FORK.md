@@ -212,6 +212,21 @@ with `libs/ymir-core` at `ff935379`).
   Baroque (2026-11-27 compatibility sweep; upstream: 100+ games); and `02d295a7` (the per-command VDP1 cost log line,
   `devlog::trace`; the debug block it removes was never taken). Both verbatim. Newest taken commit `02d295a7`; triaged
   up to `1526ade4`, so the next sync starts after it.
+- Follow-up range `1526ade4..2f2f1ef5` (2026-12-07; section "Range 1526ade4..2f2f1ef5, 2026-12-07" of
+  `UPSTREAM_SYNC_2026-11.md`): 21 commits, 10 take, 1 already, 10 skip (docs, Ymir's SDL3 app and D3D12 renderer,
+  threaded SCSP, a devlog level change and its revert). Taken: `fc419829` and `0159aa26` (the StallMSH2OnSSH2Start
+  game database flag: the master SH-2 stalls 2000 cycles, 3000 with cache emulation, after it first signals the slave;
+  27 Japanese releases past a black screen at startup), `87997587` (optimized INTBACK peripheral reports wait for the
+  optimized response window: NHL 98, Zoku Hatsukoi Monogatari), `c5008bcb` and `9f5dc718` (CD block HLE Busy on Play
+  Disc and Initialize CD System, not End Data Transfer), `198f3bfd` (no VDP1 drawing penalty when re-triggered while
+  drawing: Dark Seed II), `724e803e`, `24192d9c` and `229a3eab` (game database: Die Hard Trilogy, Dungeons and Dragons
+  Collection), `d632ccdb` (SCSP step granularity switches). All verbatim but for their state: upstream adds it to
+  SMPCSaveState, SH2SaveState and SaveState, raw structs in Brimir's codec, so it is in the Brimir extension
+  (`BrimirSaveState::Timing`, save-state format 14; `SH2::SetInputCaptureCount` is Brimir's, for that).
+  `8d1ce0b5` (TVSTAT and HCNT in save states) is already here in Brimir's form (rows dated 2026-11-05); its peek
+  change is not taken (`VDPState::SaveState` stores TVSTAT through the peek). Verified: a unit test per take (each
+  failed before), the full suite. Newest taken commit `0159aa26`; triaged up to `2f2f1ef5`, so the next sync starts
+  after it.
 
 ## Brimir changes
 
@@ -323,7 +338,7 @@ whose CD block read FIFO cursors are out of range, which upstream's `CDBlock::Va
 
 ## Upstream SH-2 ports
 
-Fork base: upstream Ymir `02d295a7` (2026-11-26; range triaged up to `1526ade4`, the next sync starts after it), the
+Fork base: upstream Ymir `0159aa26` (2026-12-05; range triaged up to `2f2f1ef5`, the next sync starts after it; see the follow-up range of 2026-12-07 in the "2026-11 upstream sync" section). Before it: `02d295a7` (2026-11-26; triaged up to `1526ade4`), the
 second follow-up of the 2026-11 upstream sync (`783035ee..1526ade4`, 2026-11-27; see the "2026-11 upstream sync"
 section above and `UPSTREAM_SYNC_2026-11.md`). Before it: `783035ee` (2026-11-26, `ff935379..783035ee`), and
 `ff935379` (2026-11-07), the

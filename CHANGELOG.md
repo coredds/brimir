@@ -9,6 +9,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Game fixes from upstream Ymir** (by StrikerX3; Ymir `87997587` to `0159aa26`, synced 2026-12-07). Upstream's
+  reports; none of these games was tried here (they are not in the developer's collection):
+  - 27 Japanese releases that stayed on a black screen at startup boot: Yuukyuu Gensoukyoku, its 2nd Album, Ensemble,
+    Ensemble 2 and demo, Yuukyuu no Kobako Official Collection, Another Memories, Device Reign, Eternal Melody, Game de
+    Seishun, Ginga Eiyuu Densetsu Plus, Highschool Terra Story, Ishin no Arashi, Kamen Rider - Sakusen File 1,
+    Murakoshi Seikai no Bakuchou Nihon Rettou, Photo Genic, Roommate - Ryouko in Summer Vacation, SD Gundam G Century
+    S, Shutsudou! Miniskirt Police, Super Tempo, Tennis Arena, Tilk - Aoi Umi kara Kita Shoujo, Zero4 Champ DooZy-J
+    Type-R, and the Machi, Magical Drop III and Ninja Jajamaru-kun demos (also on Flash SegaSaturn Vol. 17). The game
+    database flags them: their master CPU now waits briefly when it first starts the second CPU, as the real bus does.
+  - Die Hard Trilogy (Japan, Europe, USA) boots (SH-2 cache emulation forced for it).
+  - NHL 98 responds to the controls, and Zoku Hatsukoi Monogatari boots: controller reads asked for "as late as
+    possible" are now answered just before the vertical blank.
+  - Dark Seed II's sprites (VDP1 drawing restarted while it draws no longer adds a delay) and Dungeons and Dragons
+    Collection's occasionally glitched sprites (the game database slows its VDP1).
+  - The CD block reports Busy after Play Disc and Initialize CD System, and no longer after End Data Transfer.
+- **SCSP Step Granularity** - changing it during play no longer holds the sound processor back by a few slots per
+  change (upstream's fix; well under a sample either way).
+
+### Changed
+- **Save-state format 14** - states also record the controller read window and the CPU wait above. States from
+  0.12.1 and earlier still load (Saturn and ST-V); 0.12.1 cannot load format 14 states. Emulation changed (CD block
+  and controller timings), so a game can play out differently from an older state, and netplay peers must use the
+  same Brimir version.
+
 ## [0.12.1] - 2026-12-07
 
 ### Added

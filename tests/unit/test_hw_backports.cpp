@@ -1,9 +1,11 @@
 #include "catch_amalgamated.hpp"
 
+#include <ymir/db/game_db.hpp>
 #include <ymir/hw/scsp/scsp_slot.hpp>
 #include <ymir/hw/vdp/renderer/common/vdp1_clip.hpp>
 #include <ymir/hw/vdp/renderer/common/vdp1_steppers.hpp>
 #include <ymir/hw/vdp/renderer/vdp_renderer_sw.hpp>
+#include <ymir/media/disc.hpp>
 #include <ymir/savestate/savestate.hpp>
 #include <ymir/sys/saturn.hpp>
 #include <ymir/util/data_ops.hpp>
@@ -3150,6 +3152,45 @@ TEST_CASE("VDP1 timing uses the clipping area of the command stream, whatever th
     CHECK(VDP1DrawCycles(list, useNull) == VDP1DrawCycles(list, unthreaded));
 }
 
+TEST_CASE("VDP1 drawing restarted while drawing adds no outside-display penalty", "[vdp][vdp1][backport]") {
+    // Ymir 198f3bfd (Dark Seed II re-triggers drawing constantly): a PTMR draw trigger outside the active display adds
+    // a 25000 cycle penalty only when the VDP1 was not already drawing, and a new frame clears what is left of one.
+    const std::vector<VDP1CommandWords> list{SystemClipCommand(159, 99), NormalSpriteCommand(20, 100)};
+    // Cycles from the last of `triggers` draw triggers (1000 cycles apart) to EDSR.CEF, starting at the beginning of
+    // a vertical blank
+    auto drawFromVBlank = [&](int triggers) -> uint64 {
+        auto saturn = std::make_unique<Saturn>();
+        ParkMasterSH2(*saturn);
+        uint32 address = kVDP1VRAM;
+        for (const auto &cmd : list) {
+            for (size_t i = 0; i < cmd.size(); ++i) {
+                saturn->mainBus.Write<uint16>(address + i * 2, cmd[i]);
+            }
+            address += 0x20;
+        }
+        saturn->mainBus.Write<uint16>(address, 0x8000); // end
+        REQUIRE(RunUntil(*saturn, kTwoFrames, [&] { return !TVSTATVBlankStored(*saturn); }));
+        REQUIRE(RunUntil(*saturn, kTwoFrames, [&] { return TVSTATVBlankStored(*saturn); }));
+        uint64 start = 0;
+        for (int i = 0; i < triggers; ++i) {
+            if (i > 0) {
+                RunUntil(*saturn, 1000, [] { return false; });
+                REQUIRE((saturn->mainBus.Peek<uint16>(kVDP1EDSR) & 2) == 0); // still drawing
+            }
+            start = saturn->GetSchedulerCount();
+            saturn->mainBus.Write<uint16>(kVDP1PTMR, 0x0001);
+        }
+        REQUIRE(RunUntil(*saturn, kTwoFrames, [&] { return (saturn->mainBus.Peek<uint16>(kVDP1EDSR) & 2) != 0; }));
+        return saturn->GetSchedulerCount() - start;
+    };
+    const uint64 once = drawFromVBlank(1);
+    const uint64 restarted = drawFromVBlank(2);
+    CAPTURE(once, restarted);
+    // The restarted draw pays no penalty of its own and the first one's is cleared, so it ends sooner than the single
+    // draw (which pays it); before the fix the penalties added up and it ended later (15444 against 10194 cycles)
+    CHECK(restarted < once);
+}
+
 TEST_CASE("VDP1 timing clipping area follows save states and hard resets", "[vdp][vdp1][brimir]") {
     const std::vector<VDP1CommandWords> big{NormalSpriteCommand(63, 255)};
     const std::vector<VDP1CommandWords> small{NormalSpriteCommand(20, 100)};
@@ -3209,4 +3250,151 @@ TEST_CASE("VDP1 distorted quad and line timing is limited to the system clipping
 
     checkClose(VDP1DrawCycles({clip, VertexCommand(0x0006, {0, 50, 159, 50, 0, 0, 0, 0})}),
                VDP1DrawCycles({clip, VertexCommand(0x0006, {-3000, 50, 3000, 50, 0, 0, 0, 0})}));
+}
+
+TEST_CASE("SCSP loses no samples when the step granularity changes while running", "[scsp][backport]") {
+    // Ymir d632ccdb: once the slot counter is aligned for a coarser step, the new step runs at once instead of a full
+    // step later, which left the SCSP behind by a few slots per switch (2292 samples against 2299 over this run).
+    // Switching is not exact either way: the SCSP now ends a few slots ahead per switch (2318 here), under a sample
+    // per switch; the step granularity only changes when the option does.
+    auto samplesOver = [](bool switching) {
+        auto saturn = std::make_unique<Saturn>();
+        ParkMasterSH2(*saturn);
+        uint64 samples = 0;
+        saturn->SCSP.SetSampleCallback({&samples, [](sint16, sint16, void *ctx) { ++*static_cast<uint64 *>(ctx); }});
+        constexpr uint32 kSteps[] = {0, 3, 5, 1, 0, 4, 2};
+        for (int i = 0; i < 70; ++i) {
+            if (switching) {
+                saturn->SCSP.SetStepGranularity(kSteps[i % 7]);
+            }
+            RunUntil(*saturn, 20000, [] { return false; });
+        }
+        return samples;
+    };
+    const uint64 steady = samplesOver(false);
+    REQUIRE(steady > 0);
+    const uint64 switching = samplesOver(true);
+    CHECK(switching >= steady);
+    CHECK(switching < steady + 70); // under one sample per switch
+}
+
+namespace {
+
+constexpr uint32 kSMPCIREG0 = 0x010'0001;
+constexpr uint32 kSMPCOREG0 = 0x010'0021;
+
+} // namespace
+
+TEST_CASE("SMPC answers an optimized INTBACK peripheral request in the optimized window", "[smpc][backport]") {
+    // Ymir 87997587 (NHL 98's controls; Zoku Hatsukoi Monogatari boots, c2e3eabc): with the acquisition time
+    // optimization (OPE = 0), a peripheral-only INTBACK issued outside the optimized response window (about 1 ms before
+    // VBlank IN) is answered there, not at once; SF stays set until then.
+    auto saturn = std::make_unique<Saturn>();
+    ParkMasterSH2(*saturn);
+    saturn->mainBus.Write<uint16>(kVDP2TVMD, 0x8000); // display on: VBlank follows the beam
+    REQUIRE(RunUntil(*saturn, kTwoFrames, [&] { return TVSTATVBlankStored(*saturn); }));
+    REQUIRE(RunUntil(*saturn, kTwoFrames, [&] { return !TVSTATVBlankStored(*saturn); })); // top of the display
+
+    saturn->mainBus.Write<uint8>(kSMPCIREG0 + 0, 0x00); // no status
+    saturn->mainBus.Write<uint8>(kSMPCIREG0 + 2, 0x08); // peripheral data, OPE = 0 (optimize), port modes 15-byte
+    saturn->mainBus.Write<uint8>(kSMPCIREG0 + 4, 0xF0);
+    saturn->mainBus.Write<uint8>(kSMPCSF, 0x01);
+    saturn->mainBus.Write<uint8>(kSMPCCOMREG, 0x10); // INTBACK
+
+    RunUntil(*saturn, 20000, [] { return false; });
+    CHECK((saturn->mainBus.Peek<uint8>(kSMPCSF) & 1) == 1); // still busy: not answered at once
+
+    REQUIRE(RunUntil(*saturn, kTwoFrames, [&] { return TVSTATVBlankStored(*saturn); }));
+    CHECK((saturn->mainBus.Peek<uint8>(kSMPCSF) & 1) == 0); // answered before VBlank IN
+    CHECK(saturn->mainBus.Peek<uint8>(kSMPCOREG0) == 0xF0); // port 1 status: nothing connected
+}
+
+namespace {
+
+// The master SH-2's MINIT writes in one frame (Saturn::RunFrame, which applies the bus hogging stall) from a loop
+// `mov.w r0,@r1 ; bra loop ; nop` with r1 = MINIT, on a disc with the given product number; the slave SH-2 is parked.
+// MINITWritesInAFrame's system, before its frame.
+std::unique_ptr<Saturn> MINITLoopSystem(const char *productNumber, bool sh2Cache) {
+    auto saturn = std::make_unique<Saturn>();
+    media::Disc disc;
+    disc.header.productNumber = productNumber;
+    saturn->LoadDisc(std::move(disc));
+    saturn->EnableSH2CacheEmulation(sh2Cache);
+    saturn->slaveSH2Enabled = true;
+    ParkSlaveSH2(*saturn);
+    constexpr uint32 kLoop = 0x0600'5000;
+    saturn->mainBus.Write<uint16>(kLoop + 0, 0x2101); // mov.w r0,@r1
+    saturn->mainBus.Write<uint16>(kLoop + 2, 0xAFFD); // bra kLoop
+    saturn->mainBus.Write<uint16>(kLoop + 4, 0x0009); // nop
+    saturn->masterSH2.GetProbe().PC() = kLoop;
+    saturn->masterSH2.GetProbe().R(1) = 0x2100'0000; // MINIT: the slave SH-2's FRT input capture
+    return saturn;
+}
+
+// Returns the writes and the frame's cycles per loop iteration.
+std::pair<uint64, double> MINITWritesInAFrame(const char *productNumber, bool sh2Cache) {
+    auto saturn = MINITLoopSystem(productNumber, sh2Cache);
+    const uint64 start = saturn->GetSchedulerCount();
+    saturn->RunFrame();
+    const uint64 writes = saturn->slaveSH2.GetInputCaptureCount();
+    return {writes, static_cast<double>(saturn->GetSchedulerCount() - start) / static_cast<double>(writes)};
+}
+
+} // namespace
+
+TEST_CASE("Flagged games stall the master SH-2 once when it first signals the slave", "[sh2][game-db][backport]") {
+    // Ymir fc419829 (27 releases past a black screen at startup: Yuukyuu Gensoukyoku, Device Reign, Photo Genic, ...)
+    // and 0159aa26 (3000 cycles with SH-2 cache emulation, several Yuukyuu games): with StallMSH2OnSSH2Start, the
+    // master SH-2 stops for 2000 cycles after the write that first signals the slave SH-2 (an FRT input capture).
+    const auto *info = db::GetGameInfo("T-27804G", {}); // Yuukyuu Gensoukyoku (Japan)
+    REQUIRE(info != nullptr);
+    CHECK(info->flags == db::GameInfo::Flags::StallMSH2OnSSH2Start);
+
+    for (const bool cache : {false, true}) {
+        INFO("SH-2 cache emulation " << cache);
+        const auto [plain, cycles] = MINITWritesInAFrame("T-99999G", cache);
+        const auto [flagged, flaggedCycles] = MINITWritesInAFrame("T-27804G", cache);
+        REQUIRE(plain > 100);
+        const double stall = static_cast<double>(plain - flagged) * cycles;
+        CAPTURE(plain, flagged, cycles, stall);
+        const double expected = cache ? 3000.0 : 2000.0;
+        CHECK(stall > expected - 2 * cycles);
+        CHECK(stall < expected + 2 * cycles);
+    }
+}
+
+TEST_CASE("The master SH-2 stall and the FRT input captures survive a save state", "[sh2][savestate][brimir]") {
+    // Save-state format 14 keeps Ymir fc419829's state in the Brimir extension (BrimirSaveState::Timing): a state saved
+    // before a flagged game's master SH-2 first signals the slave continues like the run that never stopped.
+    auto first = MINITLoopSystem("T-27804G", false);
+    auto saved = std::make_unique<savestate::SaveState>();
+    first->SaveState(*saved);
+    REQUIRE(saved->brimir.timing.valid);
+    CHECK(saved->brimir.timing.msh2StallPending);
+    first->RunFrame();
+    const uint64 uninterrupted = first->slaveSH2.GetInputCaptureCount();
+
+    // Another flagged system that has already stalled and counted captures loads it: same frame
+    auto other = MINITLoopSystem("T-27804G", false);
+    other->RunFrame();
+    REQUIRE(other->LoadState(*saved, true));
+    CHECK(other->slaveSH2.GetInputCaptureCount() == 0);
+    other->RunFrame();
+    CHECK(other->slaveSH2.GetInputCaptureCount() == uninterrupted);
+
+    // A state without it (format 13): no captures counted, and with the slave SH-2 already started no stall
+    auto unflagged = MINITLoopSystem("T-99999G", false);
+    unflagged->RunFrame();
+    saved->brimir.timing = {};
+    auto old = MINITLoopSystem("T-27804G", false);
+    old->RunFrame();
+    REQUIRE(old->LoadState(*saved, true));
+    CHECK(old->slaveSH2.GetInputCaptureCount() == 0);
+    old->RunFrame();
+    CHECK(old->slaveSH2.GetInputCaptureCount() == unflagged->slaveSH2.GetInputCaptureCount());
+
+    // A stall longer than Run ever starts is refused
+    first->SaveState(*saved);
+    saved->brimir.timing.msh2StallCycles = 3001;
+    CHECK_FALSE(other->LoadState(*saved, true));
 }

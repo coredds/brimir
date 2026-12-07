@@ -15,6 +15,10 @@ namespace static_config {
     // Maximizes component synchronization at a massive cost to performance.
     static constexpr bool max_timing_granularity = false;
 
+    // Number of cycles to stall the MSH2 for when signaling the SSH2 via MINIT writes.
+    static constexpr uint64 msh2_stall_cycles_uncached = 2000;
+    static constexpr uint64 msh2_stall_cycles_cached = 3000;
+
 } // namespace static_config
 
 namespace grp {
@@ -188,6 +192,8 @@ void Saturn::Reset(bool hard) {
     m_ssh2SpilloverCycles = 0;
     m_sh1SpilloverCycles = 0;
     m_sh1FracCycles = 0;
+    m_msh2StallPending = false;
+    m_msh2StallCycles = 0;
 
     SCU.Reset(hard);
     VDP.Reset(hard);
@@ -270,6 +276,7 @@ void Saturn::LoadDisc(media::Disc &&disc) {
     auto hasFlag = [&](db::GameInfo::Flags flag) { return info && BitmaskEnum(info->flags).AnyOf(flag); };
     ConfigureAccessCycles(hasFlag(db::GameInfo::Flags::FastBusTimings));
     ForceSH2CacheEmulation(hasFlag(db::GameInfo::Flags::ForceSH2Cache));
+    m_msh2StallPending = m_busHoggingHack = hasFlag(db::GameInfo::Flags::StallMSH2OnSSH2Start);
     SCSP.SetCPUClockShift(hasFlag(db::GameInfo::Flags::FastMC68EC000) ? 1 : 0);
     VDP.SetStallVDP1OnVRAMWrites(hasFlag(db::GameInfo::Flags::StallVDP1OnVRAMWrites));
     VDP.SetSlowVDP1(hasFlag(db::GameInfo::Flags::SlowVDP1));
@@ -403,6 +410,11 @@ void Saturn::SaveState(savestate::SaveState &state) const {
     VDP.SaveBrimirState(state.brimir);
     SCSP.SaveBrimirState(state.brimir);
     SMPC.SaveBrimirState(state.brimir);
+    // Ymir fc419829's state (upstream: SH2SaveState::FRT::inputCaptureCount, SaveState::msh2Stall*)
+    state.brimir.timing.msh2StallPending = m_msh2StallPending;
+    state.brimir.timing.msh2StallCycles = m_msh2StallCycles;
+    state.brimir.timing.frtInputCaptureCount = {masterSH2.GetInputCaptureCount(), slaveSH2.GetInputCaptureCount()};
+    state.brimir.timing.valid = true;
     {
         // The internal backup RAM's data bytes (ReadAll is const; the accessor is not)
         auto &bup = const_cast<sys::SystemMemory &>(mem).GetInternalBackupRAM();
@@ -420,6 +432,11 @@ void Saturn::SaveState(savestate::SaveState &state) const {
 
 bool Saturn::LoadState(const savestate::SaveState &state, bool skipROMChecks) {
     if (!m_scheduler.ValidateState(state.scheduler)) {
+        return false;
+    }
+    // Brimir: a master SH-2 stall never starts longer than the longest one Run gives
+    if (state.brimir.valid && state.brimir.timing.valid &&
+        state.brimir.timing.msh2StallCycles > static_config::msh2_stall_cycles_cached) {
         return false;
     }
     if (!m_system.ValidateState(state.system)) {
@@ -477,6 +494,21 @@ bool Saturn::LoadState(const savestate::SaveState &state, bool skipROMChecks) {
     m_ssh2SpilloverCycles = state.ssh2SpilloverCycles;
     masterSH2.LoadState(state.msh2);
     slaveSH2.LoadState(state.ssh2);
+    // Brimir: Ymir fc419829's state, from the extension. Older states: no input captures counted, no stall under way,
+    // and in a flagged game the stall still armed if the state's slave SH-2 had not started (as after a media change)
+    {
+        const auto &timing = state.brimir.timing;
+        const bool hasTiming = state.brimir.valid && timing.valid;
+        masterSH2.SetInputCaptureCount(hasTiming ? timing.frtInputCaptureCount[0] : 0);
+        slaveSH2.SetInputCaptureCount(hasTiming ? timing.frtInputCaptureCount[1] : 0);
+        if (m_busHoggingHack) {
+            m_msh2StallPending = hasTiming ? timing.msh2StallPending : !slaveSH2Enabled;
+            m_msh2StallCycles = hasTiming ? timing.msh2StallCycles : 0;
+        } else {
+            m_msh2StallPending = false;
+            m_msh2StallCycles = 0;
+        }
+    }
     SCU.LoadState(state.scu);
     SMPC.LoadState(state.smpc);
     if (state.brimir.valid) {
@@ -575,7 +607,23 @@ bool Saturn::Run() {
             do {
                 const uint64 prevExecCycles = execCycles;
                 const uint64 targetCycles = std::min(execCycles + kSH2SyncMaxStep, cycles);
-                execCycles = masterSH2.Advance<debug, enableSH2Cache>(targetCycles, execCycles);
+                if (m_msh2StallCycles > 0) [[unlikely]] {
+                    // Stall master SH-2
+                    const uint64 stall = std::min(m_msh2StallCycles, targetCycles - execCycles);
+                    execCycles += stall;
+                    m_msh2StallCycles -= stall;
+                } else if (m_msh2StallPending) [[unlikely]] {
+                    // Prepare to stall master SH-2 if the slave SH-2 was signaled
+                    const uint64 inputCaptureCount = slaveSH2.GetInputCaptureCount();
+                    execCycles = masterSH2.Advance<debug, enableSH2Cache>(targetCycles, execCycles);
+                    if (slaveSH2.GetInputCaptureCount() != inputCaptureCount) {
+                        m_msh2StallPending = false;
+                        m_msh2StallCycles = enableSH2Cache ? static_config::msh2_stall_cycles_cached
+                                                           : static_config::msh2_stall_cycles_uncached;
+                    }
+                } else {
+                    execCycles = masterSH2.Advance<debug, enableSH2Cache>(targetCycles, execCycles);
+                }
                 slaveCycles = slaveSH2.Advance<debug, enableSH2Cache>(execCycles, slaveCycles);
                 SCU.Advance<debug>(execCycles - prevExecCycles);
                 if constexpr (debug) {
@@ -900,6 +948,7 @@ void Saturn::SMPCOperations::EnableAndResetSlaveSH2() {
     if (!m_saturn.slaveSH2Enabled) {
         m_saturn.slaveSH2Enabled = true;
         m_saturn.slaveSH2.Reset(true);
+        m_saturn.m_msh2StallPending = m_saturn.m_busHoggingHack;
     }
 }
 

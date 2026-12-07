@@ -733,3 +733,63 @@ Brimir-side notes:
 | `71f2968` | 2026-11-26 | fix(VDP2): Read TVSTAT.VBLANK as 1 when TVMD.DISP=0 instead of changing the bit directly | take (vdp2) | replaces `fd3e4398`: reads of TVSTAT return VBLANK = 1 while DISP = 0, the stored bit is left alone (fixes Taroumaru and Baroque here, 100+ games upstream; keeps the Clockwork Knight 2 fix). Verbatim. | `0c05550` |
 | `02d295a` | 2026-11-26 | chore: Remove debug code | take (other) | the debug block it removes was never taken; what remains is the per-command `devlog::trace` cost line, added. | `b45c7fe` |
 | `1526ade` | 2026-11-26 | fix(vdp-d3d12): Sync NBG2-3 vertical scroll base offset properly at the start of the frame | skip | Ymir GPU renderer (`vdp_renderer_hw_d3d12.cpp`, out of scope) | |
+
+## Range 1526ade4..2f2f1ef5, 2026-12-07
+
+Every upstream non-merge commit after `1526ade4` up to `2f2f1ef5` (`main`, 2026-12-07): 21 commits, of which 17 touch
+`libs/ymir-core` (the other four are docs or Ymir's SDL3 app). Same decision rules and columns as the tables above.
+Triaged 2026-12-07 against Brimir `a3a1093` (0.12.1); every take was checked to find Brimir's code as upstream's was
+before the change. The takes landed on 2026-12-07 (Brimir commit column); the save-state part is format 14 (`b27eed5`).
+
+| Decision | Commits |
+|---|---|
+| take | 10 |
+| already | 1 |
+| ours-better | 0 |
+| skip | 10 |
+| **total** | **21** |
+
+What this means for games (upstream's reports; none verified here yet): 27 Japanese releases that stay on a black
+screen at startup boot (Yuukyuu Gensoukyoku and its sequels, Device Reign, Photo Genic, SD Gundam G Century S, ...,
+`fc419829`/`0159aa26`); Die Hard Trilogy boots (`724e803e`, `24192d9c`); NHL 98's controls and Zoku Hatsukoi
+Monogatari's boot (`87997587`, `c2e3eabc`); Dark Seed II's sprites (`198f3bfd`); Dungeons and Dragons Collection's
+glitched sprites (`229a3eab`).
+
+Brimir-side notes:
+
+- Save states: `87997587` (SMPC `intback.inOptimizedWindow`) and `fc419829` (FRT `inputCaptureCount` for both SH-2s,
+  `msh2StallPending`, `msh2StallCycles`) add state. Brimir stores `SH2SaveState` and `SMPCSaveState` as raw structs
+  (`savestate_codec.cpp`), so the five values go at the end of the Brimir extension in a format 14 instead of
+  upstream's structs. A format 13 or older state loads them as false/0, except that a flagged game's
+  `msh2StallPending` is set when the state's slave SH-2 has not started yet (the stall still happens).
+- `8d1ce0b5` fixes two save/load mismatches that Brimir fixed itself on 2026-11-05 (`BRIMIR_FORK.md`, "Save-state
+  fidelity, TVSTAT" and "HCNT"): Brimir keeps storing TVSTAT as the CPU reads it and undoes the ODD inversion on load,
+  and loads HCNT as saved; upstream stores TVSTAT raw instead, which would change what Brimir's older states hold. Its
+  other change, peeks reporting VBLANK = 1 while DISP = 0, only serves Ymir's debugger and would break Brimir's states:
+  `VDPState::SaveState` stores TVSTAT through that peek, so the stored VBLANK bit would become 1 while DISP = 0. Not
+  taken; a round trip (TVSTAT and HCNT in an interlaced mode come back as saved) passed on Brimir's code before deciding.
+- `d632ccdb` is on the non-threaded path Brimir runs: SCSP Step Granularity is a live core option. Measured here: over 70 switches the old code left the SCSP 7 samples behind (2292 against 2299), the new one 19 ahead (2318). Neither is exact (the step switches are a few slots off either way), but a switch moves the sound by well under a sample, and the granularity only changes when the option does. Taken verbatim, to stay with upstream.
+
+| Upstream hash | Date | Subject | Decision | Reason | Brimir commit |
+|---|---|---|---|---|---|
+| `8799758` | 2026-12-03 | fix(SMPC): Delay INTBACK peripheral reports with acquisition timing optimization flag to the optimized response window | take (smpc) | NHL 98 input, Zoku Hatsukoi Monogatari boot (`c2e3eabc`). State: `inOptimizedWindow` in the Brimir extension (notes). | `19b78d2`, `b27eed5` |
+| `c5008bc` | 2026-12-03 | fix(cdblock-hle): Trigger Busy state on Play Disc but not End Data Transfer | take (cdblock) | Brimir has the pre-change code. Verbatim. | `05257e0` |
+| `fc41982` | 2026-12-04 | fix(gamedb): Introduce game-specific flag to stall the MSH2 when the SSH2 is signaled | take (sh2) | 27 releases past a black screen; only flagged games stall. State in the Brimir extension (notes). | `f18bdd7`, `b27eed5` |
+| `923d636` | 2026-12-04 | docs: Update save state version for 0.4.2 in CHANGELOG | skip | upstream CHANGELOG only | |
+| `a4ba0ec` | 2026-12-04 | docs: Fix SH-2 bus hogging dev notes title | skip | upstream dev notes only | |
+| `166a7fd` | 2026-12-04 | docs: Document NHL 98 INTBACK usage | skip | dev notes; its one core line (INTBACK devlog at trace level) is reverted by `54fdd268` | |
+| `229a3ea` | 2026-12-04 | fix(gamedb): Slow down VDP1 execution speed in Dungeons and Dragons Collection to glitched sprites | take (gamedb) | `SlowVDP1` exists here. Verbatim. | `1a2578e` |
+| `198f3bf` | 2026-12-04 | fix(VDP1): Don't introduce drawing cycle penalty when interrupting a drawing in progress | take (vdp1) | Dark Seed II. Verbatim. | `f3faa4a` |
+| `8d1ce0b` | 2026-12-04 | fix(VDP2): Fix inconsistent TVSTAT and HCNT register handling in save states | already | Brimir fixed both mismatches on 2026-11-05 in its own form; the peek change is not taken (it would change what Brimir saves; notes). | |
+| `d632ccd` | 2026-12-04 | fix(SCSP): Fix samples being skipped when toggling debug mode or switching step granularity | take (scsp) | non-threaded path; the granularity is a live option here. Verbatim. | `59bc452` |
+| `b4c97a2` | 2026-12-04 | fix(SCSP): Synchronize SCSP thread when receiving CDDA samples and toggling the M68K CPU | skip | threaded SCSP only; Brimir runs the SCSP on the emulation thread, and its threaded implementation is an older one | |
+| `b40659e` | 2026-12-04 | fix(SCSP): Catch up samples before memory and register writes in threaded implementation | skip | threaded SCSP only (as `b4c97a23`); does not apply to Brimir's older thread loop | |
+| `9f5dc71` | 2026-12-04 | fix(cdblock-hle): Trigger Busy state on Initialize CD System | take (cdblock) | Brimir has the pre-change code (the TODO). Verbatim. | `05257e0` |
+| `724e803` | 2026-12-04 | fix(gamedb): Force-enable SH-2 cache emulation for Die Hard Trilogy (Japan) to fix no-boot regression | take (gamedb) | Verbatim. | `1a2578e` |
+| `c2e3eab` | 2026-12-04 | docs: Zoku Hatsukoi Monogatari now boots with the INTBACK fix | skip | upstream CHANGELOG only (the fix is `87997587`) | |
+| `24192d9` | 2026-12-04 | fix(gamedb): Force-enable SH-2 cache emulation for Die Hard Trilogy (EU/USA) to fix no-boot regression | take (gamedb) | Verbatim. | `1a2578e` |
+| `246faeb` | 2026-12-04 | fix(vdp2-hw): Tweak coordinate for top-left character when there's a CP delay | skip | Ymir's D3D12 shader; Brimir's Vulkan NBG fetch (`cs_vdp2_nbg_fetch.hlsl`) is its own and has no such line; it is checked against the software renderer in character pattern delay scenes | |
+| `54fdd26` | 2026-12-04 | chore(debug): Revert INTBACK devlogs to default level | skip | undoes `166a7fd1`'s core line, never taken | |
+| `d9d9da2` | 2026-12-04 | fix(vdp1-d3d12): Fix off-by-one error in VDP1 erase Y coordinate | skip | Ymir's D3D12 renderer; upstream's software renderer keeps `VRes >> scaleV`, as do Brimir's software and Vulkan VDP1 (checked identical by the GPU scene tests) | |
+| `0159aa2` | 2026-12-05 | fix(SH2): Increase MSH2 stall cycles when SH2 cache is emulated | take (sh2) | follow-up of `fc419829` (several Yuukyuu games with cache emulation). Verbatim. | `f18bdd7` |
+| `2f2f1ef` | 2026-12-07 | fix(debug): Fix assertion errors on SCU DSP view | skip | Ymir's SDL3 app | |
