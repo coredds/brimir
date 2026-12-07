@@ -48,9 +48,10 @@ jobs:
           name: brimir-windows-x64
           path: artifact/
 
-  # Both Linux cores are built in the toolchain of libretro's Ubuntu 18.04 buildbot image
-  # (tools/libretro-ci/backports.Dockerfile; GCC 14, the C++ runtime linked in), so they need glibc 2.27 or later
-  # (Ubuntu 18.04, Debian 10) instead of the runner's. arm64 builds natively on an arm64 runner.
+  # The Linux cores are built against an old glibc, with GCC 14 and the C++ runtime linked in: x64 in the toolchain of
+  # libretro's Ubuntu 18.04 buildbot image (tools/libretro-ci/backports.Dockerfile; glibc 2.27, Ubuntu 18.04 and
+  # Debian 10 or later), arm64 natively in manylinux_2_28 (AlmaLinux 8, gcc-toolset-14; glibc 2.28, so Raspberry Pi OS
+  # and Debian 11 or later; Ubuntu 18.04's GCC 14 packages are not built for arm64). 0.12.0 needed glibc 2.38.
   build-linux:
     strategy:
       fail-fast: false
@@ -58,22 +59,35 @@ jobs:
         include:
           - arch: x64
             runner: ubuntu-24.04
+            dockerfile: tools/libretro-ci/backports.Dockerfile
+            cc: gcc-14
+            cxx: g++-14
+            max_glibc: '2.27'
           - arch: arm64
             runner: ubuntu-24.04-arm
+            image: quay.io/pypa/manylinux_2_28_aarch64
+            cc: gcc
+            cxx: g++
+            max_glibc: '2.28'
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Toolchain image (Ubuntu 18.04, GCC 14)
-        run: docker build -t brimir-bionic -f tools/libretro-ci/backports.Dockerfile tools/libretro-ci
+      - name: Toolchain image
+        run: |
+          if [ -n "${{ matrix.dockerfile }}" ]; then
+            docker build -t brimir-linux-build -f "${{ matrix.dockerfile }}" tools/libretro-ci
+          else
+            docker pull "${{ matrix.image }}"
+            docker tag "${{ matrix.image }}" brimir-linux-build
+          fi
 
       - name: Build
         run: |
-          docker run --rm -v "$PWD:/src" -w /src brimir-bionic bash -c \
-            'cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 -DBRIMIR_LTO=ON && cmake --build build --target brimir_libretro --parallel $(nproc)'
-
+          docker run --rm -v "$PWD:/src" -w /src brimir-linux-build bash -c \
+            '${{ matrix.cxx }} --version | head -1 && cmake --version | head -1 && cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=${{ matrix.cc }} -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} -DBRIMIR_LTO=ON && cmake --build build --target brimir_libretro --parallel $(nproc)'
       - name: Check the core
-        run: MAX_GLIBC=2.27 bash tools/libretro-ci/check_core.sh build/lib/brimir_libretro.so linux
+        run: MAX_GLIBC=${{ matrix.max_glibc }} bash tools/libretro-ci/check_core.sh build/lib/brimir_libretro.so linux
 
       - name: Prepare artifact
         run: |
