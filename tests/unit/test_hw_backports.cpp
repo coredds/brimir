@@ -3150,6 +3150,45 @@ TEST_CASE("VDP1 timing uses the clipping area of the command stream, whatever th
     CHECK(VDP1DrawCycles(list, useNull) == VDP1DrawCycles(list, unthreaded));
 }
 
+TEST_CASE("VDP1 drawing restarted while drawing adds no outside-display penalty", "[vdp][vdp1][backport]") {
+    // Ymir 198f3bfd (Dark Seed II re-triggers drawing constantly): a PTMR draw trigger outside the active display adds
+    // a 25000 cycle penalty only when the VDP1 was not already drawing, and a new frame clears what is left of one.
+    const std::vector<VDP1CommandWords> list{SystemClipCommand(159, 99), NormalSpriteCommand(20, 100)};
+    // Cycles from the last of `triggers` draw triggers (1000 cycles apart) to EDSR.CEF, starting at the beginning of
+    // a vertical blank
+    auto drawFromVBlank = [&](int triggers) -> uint64 {
+        auto saturn = std::make_unique<Saturn>();
+        ParkMasterSH2(*saturn);
+        uint32 address = kVDP1VRAM;
+        for (const auto &cmd : list) {
+            for (size_t i = 0; i < cmd.size(); ++i) {
+                saturn->mainBus.Write<uint16>(address + i * 2, cmd[i]);
+            }
+            address += 0x20;
+        }
+        saturn->mainBus.Write<uint16>(address, 0x8000); // end
+        REQUIRE(RunUntil(*saturn, kTwoFrames, [&] { return !TVSTATVBlankStored(*saturn); }));
+        REQUIRE(RunUntil(*saturn, kTwoFrames, [&] { return TVSTATVBlankStored(*saturn); }));
+        uint64 start = 0;
+        for (int i = 0; i < triggers; ++i) {
+            if (i > 0) {
+                RunUntil(*saturn, 1000, [] { return false; });
+                REQUIRE((saturn->mainBus.Peek<uint16>(kVDP1EDSR) & 2) == 0); // still drawing
+            }
+            start = saturn->GetSchedulerCount();
+            saturn->mainBus.Write<uint16>(kVDP1PTMR, 0x0001);
+        }
+        REQUIRE(RunUntil(*saturn, kTwoFrames, [&] { return (saturn->mainBus.Peek<uint16>(kVDP1EDSR) & 2) != 0; }));
+        return saturn->GetSchedulerCount() - start;
+    };
+    const uint64 once = drawFromVBlank(1);
+    const uint64 restarted = drawFromVBlank(2);
+    CAPTURE(once, restarted);
+    // The restarted draw pays no penalty of its own and the first one's is cleared, so it ends sooner than the single
+    // draw (which pays it); before the fix the penalties added up and it ended later (15444 against 10194 cycles)
+    CHECK(restarted < once);
+}
+
 TEST_CASE("VDP1 timing clipping area follows save states and hard resets", "[vdp][vdp1][brimir]") {
     const std::vector<VDP1CommandWords> big{NormalSpriteCommand(63, 255)};
     const std::vector<VDP1CommandWords> small{NormalSpriteCommand(20, 100)};
