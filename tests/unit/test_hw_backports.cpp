@@ -1,9 +1,11 @@
 #include "catch_amalgamated.hpp"
 
+#include <ymir/db/game_db.hpp>
 #include <ymir/hw/scsp/scsp_slot.hpp>
 #include <ymir/hw/vdp/renderer/common/vdp1_clip.hpp>
 #include <ymir/hw/vdp/renderer/common/vdp1_steppers.hpp>
 #include <ymir/hw/vdp/renderer/vdp_renderer_sw.hpp>
+#include <ymir/media/disc.hpp>
 #include <ymir/savestate/savestate.hpp>
 #include <ymir/sys/saturn.hpp>
 #include <ymir/util/data_ops.hpp>
@@ -3305,4 +3307,52 @@ TEST_CASE("SMPC answers an optimized INTBACK peripheral request in the optimized
     REQUIRE(RunUntil(*saturn, kTwoFrames, [&] { return TVSTATVBlankStored(*saturn); }));
     CHECK((saturn->mainBus.Peek<uint8>(kSMPCSF) & 1) == 0); // answered before VBlank IN
     CHECK(saturn->mainBus.Peek<uint8>(kSMPCOREG0) == 0xF0); // port 1 status: nothing connected
+}
+
+namespace {
+
+// The master SH-2's MINIT writes in one frame (Saturn::RunFrame, which applies the bus hogging stall) from a loop
+// `mov.w r0,@r1 ; bra loop ; nop` with r1 = MINIT, on a disc with the given product number; the slave SH-2 is parked.
+// Returns the writes and the frame's cycles per loop iteration.
+std::pair<uint64, double> MINITWritesInAFrame(const char *productNumber, bool sh2Cache) {
+    auto saturn = std::make_unique<Saturn>();
+    media::Disc disc;
+    disc.header.productNumber = productNumber;
+    saturn->LoadDisc(std::move(disc));
+    saturn->EnableSH2CacheEmulation(sh2Cache);
+    saturn->slaveSH2Enabled = true;
+    ParkSlaveSH2(*saturn);
+    constexpr uint32 kLoop = 0x0600'5000;
+    saturn->mainBus.Write<uint16>(kLoop + 0, 0x2101); // mov.w r0,@r1
+    saturn->mainBus.Write<uint16>(kLoop + 2, 0xAFFD); // bra kLoop
+    saturn->mainBus.Write<uint16>(kLoop + 4, 0x0009); // nop
+    saturn->masterSH2.GetProbe().PC() = kLoop;
+    saturn->masterSH2.GetProbe().R(1) = 0x2100'0000; // MINIT: the slave SH-2's FRT input capture
+    const uint64 start = saturn->GetSchedulerCount();
+    saturn->RunFrame();
+    const uint64 writes = saturn->slaveSH2.GetInputCaptureCount();
+    return {writes, static_cast<double>(saturn->GetSchedulerCount() - start) / static_cast<double>(writes)};
+}
+
+} // namespace
+
+TEST_CASE("Flagged games stall the master SH-2 once when it first signals the slave", "[sh2][game-db][backport]") {
+    // Ymir fc419829 (27 releases past a black screen at startup: Yuukyuu Gensoukyoku, Device Reign, Photo Genic, ...)
+    // and 0159aa26 (3000 cycles with SH-2 cache emulation, several Yuukyuu games): with StallMSH2OnSSH2Start, the
+    // master SH-2 stops for 2000 cycles after the write that first signals the slave SH-2 (an FRT input capture).
+    const auto *info = db::GetGameInfo("T-27804G", {}); // Yuukyuu Gensoukyoku (Japan)
+    REQUIRE(info != nullptr);
+    CHECK(info->flags == db::GameInfo::Flags::StallMSH2OnSSH2Start);
+
+    for (const bool cache : {false, true}) {
+        INFO("SH-2 cache emulation " << cache);
+        const auto [plain, cycles] = MINITWritesInAFrame("T-99999G", cache);
+        const auto [flagged, flaggedCycles] = MINITWritesInAFrame("T-27804G", cache);
+        REQUIRE(plain > 100);
+        const double stall = static_cast<double>(plain - flagged) * cycles;
+        CAPTURE(plain, flagged, cycles, stall);
+        const double expected = cache ? 3000.0 : 2000.0;
+        CHECK(stall > expected - 2 * cycles);
+        CHECK(stall < expected + 2 * cycles);
+    }
 }
