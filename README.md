@@ -8,13 +8,12 @@ Brimir is a libretro core that wraps Ymir's cycle-accurate hardware layer. It pr
 
 Compatibility: all 46 Saturn titles in the developer's collection (48 discs) work at the level the list states (2026-11-27 sweep; a small collection, not a percentage of the library). See [COMPATIBILITY.md](COMPATIBILITY.md).
 
-## What's New in 0.12.1
+## What's New in 0.13.0
 
-- **Windows: no Visual C++ Redistributable needed** - the core now carries its own C and C++ runtime, so it loads on a PC without the Visual C++ 2015-2022 Redistributable (0.12.0 failed to load there).
-- **Linux: runs on older distributions** - the x64 core needs glibc 2.27 or later (Ubuntu 18.04, Debian 10), the arm64 core glibc 2.28 or later (Raspberry Pi OS, Debian 11). 0.12.0 needed glibc 2.38, so it did not load on Debian 12 or Raspberry Pi OS.
-- **macOS: the core is now `brimir_libretro.dylib`**, the name RetroArch for macOS looks for; 0.12.0's `brimir_libretro.so` likely did not show up in RetroArch. Delete the old `.so` from your cores folder. Not tested on a Mac yet: reports are welcome.
-- **Ready for libretro's buildbot** - the repository builds with libretro's CI templates on every platform it releases for; getting it into RetroArch's Online Updater is up to libretro. Along the way, a memory-access bug that one compiler (MinGW GCC 16 with link-time optimization) turned into late boots was fixed; Brimir's own releases were not affected.
-- Save states and saves are unchanged from 0.12.0. Netplay peers should still use the same Brimir version.
+- **27 Japanese releases boot** instead of staying on a black screen at startup: Yuukyuu Gensoukyoku and its sequels, Device Reign, Photo Genic, SD Gundam G Century S, Super Tempo, Tennis Arena and more (upstream Ymir's fix; the list is in [CHANGELOG.md](CHANGELOG.md)).
+- **Die Hard Trilogy boots**; **NHL 98** responds to the controls and **Zoku Hatsukoi Monogatari** boots; sprite fixes for **Dark Seed II** and **Dungeons and Dragons Collection**. From upstream Ymir; none of these games was tried here.
+- No regressions found: the 46 titles of the compatibility list play as in 0.12.1 (3-minute run of each; frames shift slightly with the new CD block and controller timings).
+- Save states are format 14: states from earlier releases still load, Saturn and ST-V; 0.12.1 cannot load 0.13.0 states. Netplay peers must use the same Brimir version.
 
 The history of every release is in [CHANGELOG.md](CHANGELOG.md).
 

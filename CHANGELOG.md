@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-07
+
 ### Fixed
 - **Game fixes from upstream Ymir** (by StrikerX3; Ymir `87997587` to `0159aa26`, synced 2026-12-07). Upstream's
   reports; none of these games was tried here (they are not in the developer's collection):
