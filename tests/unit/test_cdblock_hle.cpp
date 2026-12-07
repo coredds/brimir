@@ -416,12 +416,35 @@ TEST_CASE("HLE Busy status returns to Pause once the delay elapses", "[cdblock-h
     CHECK(((response[0] >> 8) & 0x0F) == kStatusCodePause);
 }
 
-TEST_CASE("HLE End Data Transfer reports Busy", "[cdblock-hle][backport]") {
-    // Ymir 07de41e8: End Data Transfer starts a one tick Busy period.
+TEST_CASE("HLE End Data Transfer does not report Busy", "[cdblock-hle][backport]") {
+    // Ymir c5008bcb (replacing 07de41e8's one tick Busy period): End Data Transfer leaves the status alone.
     auto cd = std::make_unique<CDBlockFixture>();
+    cd->Seek(800);
     const auto response = cd->Command(0x0600);
+    CHECK(((response[0] >> 8) & 0x0F) == kStatusCodePause);
+    CHECK(cd->state.busyDelay == 0);
+}
+
+TEST_CASE("HLE Play Disc reports Busy first", "[cdblock-hle][backport]") {
+    // Ymir c5008bcb: an accepted Play Disc starts a three tick Busy period over the Seek status.
+    auto cd = std::make_unique<CDBlockFixture>();
+    cd->Seek(800);
+    cd->Command(0x1080, 225, 0x0000, 0x0000);
+    CHECK(cd->state.status.statusCode == kStatusCodeSeek);
+    CHECK(cd->state.busyDelay == 3);
+    const auto response = cd->Command(0x0000);
     CHECK(((response[0] >> 8) & 0x0F) == kStatusCodeBusy);
-    CHECK(cd->state.busyDelay == 1);
+}
+
+TEST_CASE("HLE Initialize CD System reports Busy first", "[cdblock-hle][backport]") {
+    // Ymir 9f5dc718: with a disc in the drive, Initialize CD System reports Busy for three ticks before Pause.
+    auto cd = std::make_unique<CDBlockFixture>();
+    cd->Seek(800);
+    cd->Command(0x0400);
+    CHECK(cd->state.status.statusCode == kStatusCodePause);
+    CHECK(cd->state.busyDelay == 3);
+    const auto response = cd->Command(0x0000);
+    CHECK(((response[0] >> 8) & 0x0F) == kStatusCodeBusy);
 }
 
 TEST_CASE("HLE busy delay survives a save state", "[cdblock-hle][backport]") {
