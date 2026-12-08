@@ -155,6 +155,15 @@ struct HostConfig {
     // index, id) only, so the hidden and the shown frame of an iteration (--rollback, --runahead) get the same input as
     // the plain run's frame of that index; 0: no input (every input_state call returns 0)
     uint32_t inputPattern = 0;
+    // --press F BUTTON HOLD: port 1's RetroPad BUTTON (a RETRO_DEVICE_ID_JOYPAD_* id) held for frames F .. F+HOLD-1,
+    // counting warmup frames from 0, as --input-pattern counts them (repeatable; not with --input-pattern). For input lag
+    // measurements: a run with the press against one without, the first frame that differs.
+    struct Press {
+        int frame = 0;
+        unsigned id = 0;
+        int hold = 1;
+    };
+    std::vector<Press> presses;
     // --input-offset N: frame i reads the scripted input of frame N + i (a run continuing from another run's state
     // saved after frame N - 1, as a second instance in netplay)
     int inputOffset = 0;

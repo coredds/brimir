@@ -184,6 +184,8 @@ void PrintUsage(std::FILE* out) {
         "  --dump-ram-at F ADDR LEN  after frame F (counting warmup frames from 0) print LEN bytes of work RAM from the\n"
         "                Saturn address ADDR (0x00200000-0x002FFFFF or 0x06000000-0x060FFFFF) in Saturn byte order, read\n"
         "                through RETRO_MEMORY_SYSTEM_RAM: 'ram frame F 0xADDR: xx xx ...' (repeatable)\n"
+        "  --press F BUTTON HOLD  test only: port 1's RetroPad BUTTON held for frames F .. F+HOLD-1 (counting warmup\n"
+        "                frames from 0; repeatable; not with --input-pattern): compare with a run without it for input lag\n"
         "  --cheat CODE  after loading the content, retro_cheat_set(i, true, CODE) for the i-th --cheat (after one\n"
         "                retro_cheat_reset), as RetroArch applies a cheat file: an Action Replay code such as\n"
         "                1601dba40900 or D6033C60+270F+16033C60+0001 (repeatable)\n"
@@ -442,6 +444,38 @@ ParseResult ParseArgs(int argc, char** argv, CliArgs& args) {
                 return ParseResult::Error;
             }
             (ramDump ? args.config.ramDumps : dump ? args.config.viewDumps : args.config.viewWrites).push_back(access);
+            i += 3;
+            continue;
+        }
+        if (opt == "--press") { // three values
+            static const struct {
+                const char* name;
+                unsigned id;
+            } kButtons[] = {
+                {"b", RETRO_DEVICE_ID_JOYPAD_B},         {"y", RETRO_DEVICE_ID_JOYPAD_Y},
+                {"select", RETRO_DEVICE_ID_JOYPAD_SELECT}, {"start", RETRO_DEVICE_ID_JOYPAD_START},
+                {"up", RETRO_DEVICE_ID_JOYPAD_UP},       {"down", RETRO_DEVICE_ID_JOYPAD_DOWN},
+                {"left", RETRO_DEVICE_ID_JOYPAD_LEFT},   {"right", RETRO_DEVICE_ID_JOYPAD_RIGHT},
+                {"a", RETRO_DEVICE_ID_JOYPAD_A},         {"x", RETRO_DEVICE_ID_JOYPAD_X},
+                {"l", RETRO_DEVICE_ID_JOYPAD_L},         {"r", RETRO_DEVICE_ID_JOYPAD_R},
+                {"l2", RETRO_DEVICE_ID_JOYPAD_L2},       {"r2", RETRO_DEVICE_ID_JOYPAD_R2},
+            };
+            vkhost::HostConfig::Press press;
+            bool ok = i + 3 < argc && ParseInt(argv[i + 1], press.frame) && press.frame >= 0 &&
+                      ParseInt(argv[i + 3], press.hold) && press.hold >= 1;
+            bool named = false;
+            for (const auto& button : kButtons) {
+                if (ok && std::strcmp(argv[i + 2], button.name) == 0) {
+                    press.id = button.id;
+                    named = true;
+                }
+            }
+            if (!ok || !named) {
+                std::fprintf(stderr, "--press needs a frame number, a RetroPad button (b y select start up down left right a x l "
+                                     "r l2 r2) and a hold of 1 or more frames\n");
+                return ParseResult::Error;
+            }
+            args.config.presses.push_back(press);
             i += 3;
             continue;
         }

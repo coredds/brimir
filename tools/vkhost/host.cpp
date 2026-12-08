@@ -49,6 +49,19 @@ LibretroHost* g_hosts[kMaxHosts] = {};
 uint32_t g_inputSeed = 0;
 int g_inputOffset = 0;
 int g_inputFrame = 0;
+// --press: port 1's RetroPad buttons held at given frames
+std::vector<HostConfig::Press> g_presses;
+
+// The --press buttons held at the current input frame, as a RetroPad bitmask
+int16_t PressedMask() {
+    uint32_t mask = 0;
+    for (const auto& press : g_presses) {
+        if (g_inputFrame >= press.frame && g_inputFrame < press.frame + press.hold) {
+            mask |= 1u << press.id;
+        }
+    }
+    return static_cast<int16_t>(mask);
+}
 
 uint64_t SplitMix(uint64_t x) {
     x += 0x9E3779B97F4A7C15ull;
@@ -483,6 +496,7 @@ bool LibretroHost::Load(const HostConfig& config, const std::string& systemDir, 
         std::fprintf(stderr, "vkhost: port %u device %u\n", port, device);
     }
     g_inputSeed = config.inputPattern;
+    g_presses = config.presses;
     g_inputOffset = config.inputOffset;
     // RetroArch applies the cheats after the content (and the video driver) is up: a reset, then every cheat.
     if (!config.cheats.empty()) {
@@ -995,7 +1009,14 @@ size_t RETRO_CALLCONV LibretroHost::AudioBatchThunk(const int16_t*, size_t frame
 void RETRO_CALLCONV LibretroHost::InputPollThunk() {}
 
 int16_t RETRO_CALLCONV LibretroHost::InputStateThunk(unsigned port, unsigned device, unsigned index, unsigned id) {
-    return g_inputSeed != 0 ? ScriptedInput(port, device, index, id) : 0;
+    if (g_inputSeed != 0) {
+        return ScriptedInput(port, device, index, id);
+    }
+    if (!g_presses.empty() && port == 0 && (device & RETRO_DEVICE_MASK) == RETRO_DEVICE_JOYPAD) {
+        const int16_t mask = PressedMask();
+        return id == RETRO_DEVICE_ID_JOYPAD_MASK ? mask : static_cast<int16_t>((mask >> id) & 1);
+    }
+    return 0;
 }
 
 void LibretroHost::SetInputFrame(int frame) {
