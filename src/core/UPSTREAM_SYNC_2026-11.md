@@ -768,6 +768,7 @@ Brimir-side notes:
   other change, peeks reporting VBLANK = 1 while DISP = 0, only serves Ymir's debugger and would break Brimir's states:
   `VDPState::SaveState` stores TVSTAT through that peek, so the stored VBLANK bit would become 1 while DISP = 0. Not
   taken; a round trip (TVSTAT and HCNT in an interlaced mode come back as saved) passed on Brimir's code before deciding.
+- `724e803e`, `24192d9c` (Die Hard Trilogy, SH-2 cache emulation forced): checked on 2026-12-08 with Die Hard Trilogy (USA): 0.12.1 already booted it to the title, game select and the attract demos (the regression was upstream's), and the entry makes it about 35 % slower (attract demo, 10.0 against 7.4 ms per frame, still well under a frame on the developer's PC). Kept anyway, to stay in line with Ymir: cache emulation is the more accurate mode.
 - `d632ccdb` is on the non-threaded path Brimir runs: SCSP Step Granularity is a live core option. Measured here: over 70 switches the old code left the SCSP 7 samples behind (2292 against 2299), the new one 19 ahead (2318). Neither is exact (the step switches are a few slots off either way), but a switch moves the sound by well under a sample, and the granularity only changes when the option does. Taken verbatim, to stay with upstream.
 
 | Upstream hash | Date | Subject | Decision | Reason | Brimir commit |
