@@ -2749,6 +2749,11 @@ void CoreWrapper::SetPeripheralInput(unsigned port, const InputSnapshot& input) 
 // frame's mapped report when it is the peripheral the report was mapped for. The Shuttle Mouse asks once per read
 // (ShuttleMouse::TakeReport), which takes the movement built up since its previous read.
 void CoreWrapper::HandPeripheralReport(unsigned port, ymir::peripheral::PeripheralReport& report) {
+    // The frame's first controller read takes the frame's input (ArmInputPull), for both ports, before this report
+    if (m_inputPull != nullptr) {
+        const InputPull pull = std::exchange(m_inputPull, nullptr);
+        pull(m_inputPullContext);
+    }
     if (report.type != m_portReport[port].type) {
         return;
     }

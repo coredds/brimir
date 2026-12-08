@@ -273,6 +273,19 @@ public:
     /// (AdvancePortInput) and the report its peripheral reads during the frame is mapped (peripheral_input.hpp).
     void SetPeripheralInput(unsigned port, const InputSnapshot& input);
 
+    /// @brief Takes the frame's input when the game first reads a controller instead of before the frame
+    /// (brimir_input_read_timing): armed before RunFrame, pull runs once, at the frame's first controller read (INTBACK
+    /// or a port register access), before that read's report is built; it calls SetPeripheralInput for the ports.
+    /// Disarmed by the read or by DisarmInputPull.
+    using InputPull = void (*)(void* context);
+    void ArmInputPull(InputPull pull, void* context) {
+        m_inputPull = pull;
+        m_inputPullContext = context;
+    }
+    /// @brief Disarms the input pull; true if it was still armed (the game read no controller: the caller takes the
+    /// frame's input itself)
+    bool DisarmInputPull() { return std::exchange(m_inputPull, nullptr) != nullptr; }
+
     /// @brief ST-V sessions: a player's (0 or 1) controls for the next frame (stv_input.hpp: MapSTVInput of the RetroPad).
     /// RunFrame hands them to the I/O board once per emulated frame. Does nothing without an ST-V game loaded.
     void SetSTVInput(unsigned player, const stv::STVInputFrame& input);
@@ -743,6 +756,9 @@ private:
     std::array<PeripheralKind, 2> m_portKind{PeripheralKind::ControlPad, PeripheralKind::ControlPad};
     std::array<PortInputState, 2> m_portInput{};
     std::array<ymir::peripheral::PeripheralReport, 2> m_portReport{};
+    // ArmInputPull's pull, until the frame's first controller read
+    InputPull m_inputPull = nullptr;
+    void* m_inputPullContext = nullptr;
     InputSettings m_inputSettings{};
 
     /// @brief Connects m_portKind[port] to the Saturn's port and resets its input to released controls

@@ -1157,3 +1157,79 @@ TEST_CASE("peripherals: As<> casts to each concrete type, also through a const r
     CHECK(peripheral.As<PeripheralType::MissionStick>() != nullptr);
     CHECK(peripheral.As<PeripheralType::ShuttleMouse>() == nullptr);
 }
+
+namespace {
+
+// An input pull as the libretro layer arms it: counts its calls and gives the port the input it was told to
+struct TestPull {
+    CoreWrapper* core = nullptr;
+    unsigned port = 0;
+    InputSnapshot input;
+    int calls = 0;
+    static void Run(void* context) {
+        auto& pull = *static_cast<TestPull*>(context);
+        ++pull.calls;
+        pull.core->SetPeripheralInput(pull.port, pull.input);
+    }
+};
+
+// One read of port 1's Control Pad through the core, as INTBACK reads it
+std::array<uint8_t, 2> ReadPort1Pad(CoreWrapper& core) {
+    auto& peripheral = core.GetSaturn()->SMPC.GetPeripheralPort1().GetPeripheral();
+    peripheral.UpdateInputs();
+    std::array<uint8_t, 2> report{};
+    peripheral.Read(report);
+    return report;
+}
+
+} // namespace
+
+TEST_CASE("input read timing: an armed pull runs once, at the frame's first controller read", "[peripherals][input-timing]") {
+    // brimir_input_read_timing = game_read (libretro.cpp): the frame's input is taken when the game first reads a
+    // controller. The pull runs before the report is built, so that read already sees it.
+    CoreWrapper core;
+    REQUIRE(core.Initialize());
+    core.SetPeripheral(0, PeripheralKind::ShuttleMouse);
+    TestPull pull{&core, 0, Mouse(10, -7)};
+    core.ArmInputPull(&TestPull::Run, &pull);
+    CHECK(pull.calls == 0);
+    auto r = ReadPort1Mouse(core);
+    CHECK(pull.calls == 1);
+    CHECK(r.x == 10);
+    CHECK(r.y == 7);
+    // A second read in the same frame: no second pull, and the movement is not given twice
+    r = ReadPort1Mouse(core);
+    CHECK(pull.calls == 1);
+    CHECK(r.x == 0);
+    CHECK_FALSE(core.DisarmInputPull()); // it ran
+    // Not armed: a read pulls nothing
+    ReadPort1Mouse(core);
+    CHECK(pull.calls == 1);
+}
+
+TEST_CASE("input read timing: a frame without a controller read leaves the pull to the caller", "[peripherals][input-timing]") {
+    // The libretro layer then pulls after the frame: the frontend's input_poll is called once per retro_run, and the
+    // per-frame input state (mouse movement, analog mode) still advances once per frame.
+    CoreWrapper core;
+    REQUIRE(core.Initialize());
+    TestPull pull{&core, 0, Pad(0)};
+    core.ArmInputPull(&TestPull::Run, &pull);
+    CHECK(core.DisarmInputPull());
+    CHECK(pull.calls == 0);
+    CHECK_FALSE(core.DisarmInputPull());
+}
+
+TEST_CASE("input read timing: the game reads the same report either way", "[peripherals][input-timing]") {
+    for (const uint16_t joypad : {uint16_t{0}, uint16_t{0x0101}, uint16_t{0x0FFF}}) {
+        INFO(joypad);
+        CoreWrapper before;
+        REQUIRE(before.Initialize());
+        before.SetPeripheralInput(0, Pad(joypad)); // brimir_input_read_timing = frame_start
+        CoreWrapper atRead;
+        REQUIRE(atRead.Initialize());
+        TestPull pull{&atRead, 0, Pad(joypad)};
+        atRead.ArmInputPull(&TestPull::Run, &pull);
+        CHECK(ReadPort1Pad(atRead) == ReadPort1Pad(before));
+        CHECK(pull.calls == 1);
+    }
+}

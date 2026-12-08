@@ -49,6 +49,23 @@ LibretroHost* g_hosts[kMaxHosts] = {};
 uint32_t g_inputSeed = 0;
 int g_inputOffset = 0;
 int g_inputFrame = 0;
+// The libretro input contract (retro_run: input_poll at least once; Brimir: exactly once, and input only inside
+// retro_run) and when in the run the core first asks for input (brimir_input_read_timing), over all instances
+struct InputCallStats {
+    bool inRun = false;
+    int pollsThisRun = 0;
+    bool stateThisRun = false;
+    std::chrono::steady_clock::time_point runStart;
+    uint64_t runs = 0;
+    uint64_t runsWithState = 0;
+    uint64_t outsideRun = 0;
+    int minPolls = INT32_MAX;
+    int maxPolls = 0;
+    double firstStateSum = 0.0;
+    double firstStateMax = 0.0;
+    double runSum = 0.0;
+} g_inputCalls;
+
 // --press: port 1's RetroPad buttons held at given frames
 std::vector<HostConfig::Press> g_presses;
 
@@ -571,6 +588,20 @@ void LibretroHost::Autosave(int frame) {
 }
 
 void LibretroHost::Unload() {
+    if (m_api && m_contentLoaded && g_inputCalls.runs != 0) {
+        const auto& s = g_inputCalls;
+        std::fflush(stdout); // the frame lines first: a caller may read both streams as one
+        std::fprintf(stderr,
+                     "vkhost: input: %llu runs, input_poll %d..%d per run, %llu input calls outside retro_run; first input "
+                     "request %.3f ms mean (max %.3f) after retro_run started, in %llu runs (a run takes %.3f ms mean)\n",
+                     static_cast<unsigned long long>(s.runs), s.minPolls, s.maxPolls,
+                     static_cast<unsigned long long>(s.outsideRun),
+                     s.runsWithState != 0 ? s.firstStateSum / static_cast<double>(s.runsWithState) : 0.0, s.firstStateMax,
+                     static_cast<unsigned long long>(s.runsWithState), s.runSum / static_cast<double>(s.runs));
+        if (s.outsideRun != 0) {
+            Problem("the core called input_poll or input_state outside retro_run");
+        }
+    }
     if (m_api) {
         if (m_contentLoaded && !m_srmPath.empty()) {
             // RetroArch saves the .srm before it deinitialises the core and the video driver (RARCH_CTL_MAIN_DEINIT:
@@ -667,7 +698,21 @@ bool LibretroHost::RunFrame(FrameSink* sink) {
         m_vulkan->ArmAllocFailure(m_frameIndex);
         m_vulkan->BeginRun();
     }
+    g_inputCalls.inRun = true;
+    g_inputCalls.pollsThisRun = 0;
+    g_inputCalls.stateThisRun = false;
+    g_inputCalls.runStart = std::chrono::steady_clock::now();
     m_api->run();
+    g_inputCalls.runSum +=
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - g_inputCalls.runStart).count();
+    g_inputCalls.inRun = false;
+    ++g_inputCalls.runs;
+    g_inputCalls.minPolls = std::min(g_inputCalls.minPolls, g_inputCalls.pollsThisRun);
+    g_inputCalls.maxPolls = std::max(g_inputCalls.maxPolls, g_inputCalls.pollsThisRun);
+    if (g_inputCalls.pollsThisRun != 1) {
+        Problem("the core called input_poll " + std::to_string(g_inputCalls.pollsThisRun) +
+                " times in a retro_run (libretro: at least once; Brimir: exactly once)");
+    }
     if (m_vulkan) {
         m_vulkan->EndRun();
     }
@@ -1006,9 +1051,22 @@ size_t RETRO_CALLCONV LibretroHost::AudioBatchThunk(const int16_t*, size_t frame
     return frames;
 }
 
-void RETRO_CALLCONV LibretroHost::InputPollThunk() {}
+void RETRO_CALLCONV LibretroHost::InputPollThunk() {
+    g_inputCalls.outsideRun += g_inputCalls.inRun ? 0 : 1;
+    ++g_inputCalls.pollsThisRun;
+}
 
 int16_t RETRO_CALLCONV LibretroHost::InputStateThunk(unsigned port, unsigned device, unsigned index, unsigned id) {
+    if (!g_inputCalls.inRun) {
+        ++g_inputCalls.outsideRun;
+    } else if (!g_inputCalls.stateThisRun) {
+        g_inputCalls.stateThisRun = true;
+        const double ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - g_inputCalls.runStart).count();
+        g_inputCalls.firstStateSum += ms;
+        g_inputCalls.firstStateMax = std::max(g_inputCalls.firstStateMax, ms);
+        ++g_inputCalls.runsWithState;
+    }
     if (g_inputSeed != 0) {
         return ScriptedInput(port, device, index, id);
     }

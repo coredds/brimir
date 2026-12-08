@@ -335,6 +335,8 @@ struct OptionCache {
     std::string analog_deadzone = "15";
     std::string trigger_deadzone = "15";
     std::string mouse_sensitivity = "100";
+    // Live: the next frame (retro_run).
+    std::string input_read_timing = "frame_start";
 } g_options;
 
 // Light gun crosshairs of this frame (option brimir_gun_crosshair), drawn on the shown frame only.
@@ -458,6 +460,7 @@ static void apply_core_options(bool force) {
     apply("brimir_sh2_jit_compile_thread",  g_options.sh2_jit_compile_thread, [](const char* v){ g_core->SetSH2JitCompileThread(strcmp(v, "disabled") != 0); });
     apply("brimir_sh2_jit",                 g_options.sh2_jit,          [](const char* v){ g_core->SetSH2JitEnabled(strcmp(v, "enabled") == 0); });
     apply("brimir_gun_crosshair",           g_options.gun_crosshair,    [](const char*){}); // read per shown frame
+    apply("brimir_input_read_timing",       g_options.input_read_timing, [](const char*){}); // read per frame
     // The three controller options form one setting, applied from all three cached values.
     const auto apply_input_settings = [](const char*) {
         g_core->SetInputSettings(brimir_input_settings(g_options.analog_deadzone.c_str(),
@@ -1156,6 +1159,11 @@ RETRO_API void retro_set_input_state(retro_input_state_t cb) {
 }
 
 RETRO_API void retro_init(void) {
+#if BRIMIR_ENABLE_DEVLOG
+    // The developer log (test and developer builds) goes to stdout. Since 0.12.1 the core has its own C runtime, and
+    // so its own stdout buffer: unbuffered, its lines keep their place among the host's (brimir_vkhost's checks).
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+#endif
     brimir_log(RETRO_LOG_INFO, "Brimir " BRIMIR_VERSION " initializing...");
     brimir_log(RETRO_LOG_INFO, "Based on Ymir emulator by StrikerX3");
     
@@ -1401,6 +1409,32 @@ static void log_device_report_once(void) {
     brimir_log(RETRO_LOG_INFO, "%s", brimir::libretro::FormatDeviceReport(report).c_str());
 }
 
+// This frame's input of both Saturn ports, as each port's device type needs it (brimir/peripheral_input.hpp), with the
+// frontend's input_poll first: before the frame, or (brimir_input_read_timing = game_read) from CoreWrapper's input pull
+// at the game's first controller read, or after the frame when the game read none. Once per retro_run either way.
+static void take_saturn_input(void) {
+    if (input_poll_cb) {
+        input_poll_cb();
+    }
+    brimir::InputSnapshot inputs[2];
+    for (unsigned port = 0; port < 2; ++port) {
+        inputs[port] = poll_port(port, g_portKinds[port]);
+        g_core->SetPeripheralInput(port, inputs[port]);
+    }
+    update_crosshairs(inputs);
+}
+
+static void take_saturn_input_pull(void*) {
+    take_saturn_input();
+}
+
+// brimir_input_read_timing = game_read, where it applies: a Virtua Gun's report depends on the screen of the frame and
+// its crosshair on the input before the frame, so with a gun on either port both ports are read at the frame's start.
+static bool input_at_game_read(void) {
+    return g_options.input_read_timing == "game_read" && g_portKinds[0] != brimir::PeripheralKind::VirtuaGun &&
+           g_portKinds[1] != brimir::PeripheralKind::VirtuaGun;
+}
+
 RETRO_API void retro_run(void) {
     std::lock_guard<std::recursive_mutex> lock(g_coreMutex);
     if (!g_core) {
@@ -1440,25 +1474,23 @@ RETRO_API void retro_run(void) {
         g_profileFrameCount = 0;
     }
 
-    // Poll input
-    if (input_poll_cb) {
-        input_poll_cb();
-    }
-    
-    // This frame's input of both ports, as each port's device type needs it (brimir/peripheral_input.hpp)
-    if (input_state_cb && g_core->IsSTVLoaded()) {
-        // The cabinet's controls, not the Saturn devices (the I/O board latches them once per frame, in RunFrame)
+    // This frame's input. ST-V: the cabinet's controls, not the Saturn devices (the I/O board latches them once per frame,
+    // at the start of RunFrame).
+    const bool inputAtGameRead = input_state_cb && !g_core->IsSTVLoaded() && input_at_game_read();
+    if (inputAtGameRead) {
+        g_core->ArmInputPull(&take_saturn_input_pull, nullptr);
+    } else if (input_state_cb && g_core->IsSTVLoaded()) {
+        if (input_poll_cb) {
+            input_poll_cb();
+        }
         const brimir::stv::Controls controls = g_core->GetSTVGame()->controls;
         for (unsigned port = 0; port < 2; ++port) {
             g_core->SetSTVInput(port, poll_stv_port(port, controls));
         }
     } else if (input_state_cb) {
-        brimir::InputSnapshot inputs[2];
-        for (unsigned port = 0; port < 2; ++port) {
-            inputs[port] = poll_port(port, g_portKinds[port]);
-            g_core->SetPeripheralInput(port, inputs[port]);
-        }
-        update_crosshairs(inputs);
+        take_saturn_input();
+    } else if (input_poll_cb) {
+        input_poll_cb();
     }
     
 #ifdef BRIMIR_VULKAN
@@ -1476,6 +1508,9 @@ RETRO_API void retro_run(void) {
         apply_cheats();
     }
     g_core->RunFrame();
+    if (inputAtGameRead && g_core->DisarmInputPull()) {
+        take_saturn_input(); // the game read no controller in this frame
+    }
     log_backup_ram_notice();
     {
         brimir::ScopedTimer timer(g_core->GetProfiler(), "RamView_Publish");

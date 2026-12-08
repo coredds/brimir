@@ -592,6 +592,25 @@ static struct retro_core_option_v2_definition option_defs[] = {
         "100"
     },
     {
+        // Live: the next frame (libretro.cpp, retro_run; CoreWrapper::ArmInputPull).
+        "brimir_input_read_timing",
+        "Input Read Timing",
+        nullptr,
+        "When the core takes the controllers' state from the frontend. Frame Start: before each frame is emulated. "
+        "When the Game Reads: at the game's first controller read in the frame, which most games make near the end of "
+        "the frame, so the input it gets is a few milliseconds fresher (less input lag; the emulation is the same). It "
+        "needs the frontend's input polling set to Late or Normal (RetroArch: Settings > Input > Polling Behavior). "
+        "Light guns and ST-V games always use Frame Start. Applies immediately.",
+        nullptr,
+        "input",
+        {
+            { "frame_start", "Frame Start" },
+            { "game_read", "When the Game Reads" },
+            { nullptr, nullptr }
+        },
+        "frame_start"
+    },
+    {
         "brimir_profiling",
         "Performance Profiling",
         nullptr,
