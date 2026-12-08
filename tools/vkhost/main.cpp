@@ -844,6 +844,7 @@ public:
         } else if (m_hash) {
             const uint64_t hash = brimir_tools::HashFrame(frame.w, frame.h, frame.xrgb.data(), size_t{frame.w} * 4);
             std::printf("frame %zu %ux%u %016llx\n", m_count, frame.w, frame.h, static_cast<unsigned long long>(hash));
+        std::fflush(stdout); // whole lines: a core built with the developer log writes to stdout too
         }
         if (m_sharpness != 0) {
             Sharpness(frame);
@@ -901,6 +902,7 @@ private:
         const std::vector<uint32_t> native = vkhost::SampleImage(frame.xrgb.data(), frame.w, frame.h, n, m_rotation);
         const uint64_t hash = brimir_tools::HashFrame(w, h, native.data(), size_t{w} * 4);
         std::printf("frame %zu %ux%u %016llx\n", m_count, w, h, static_cast<unsigned long long>(hash));
+        std::fflush(stdout); // whole lines: a core built with the developer log writes to stdout too
         ++m_sampleFrames;
         m_sampledPoints += vkhost::SampledPointCount(w, h, m_rotation);
         m_samplePoints += uint64_t{w} * h;
