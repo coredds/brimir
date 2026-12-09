@@ -18,7 +18,7 @@ param(
     [string]$Windows = '',
     [string]$Modes = 'thr,unthr',
     [int]$Jobs = 6,
-    [string]$Records = $(if ($env:BRIMIR_PERF_RECORDS) { $env:BRIMIR_PERF_RECORDS } else { 'C:\Users\david\projects\Brimir\docs\superpowers\records\2026-11-11-perf-recon' }),
+    [string]$Records = $(if ($env:BRIMIR_PERF_RECORDS) { $env:BRIMIR_PERF_RECORDS } else { [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\docs\superpowers\records\2026-11-11-perf-recon')) }),
     [string]$Roms = 'F:\OneDrive\Roms\saturn',
     [string]$BiosDir = 'F:\OneDrive\Roms\BIOS',
     [string]$Out = ''

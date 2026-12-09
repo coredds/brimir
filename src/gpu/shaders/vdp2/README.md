@@ -14,7 +14,7 @@ lines from the front half's frame record (`src/gpu/vdp2/vdp2_front.*`):
 ## Provenance
 
 Derived from Ymir's Direct3D 12 renderer shaders, `libs/ymir-core/res/shaders/src/vdp/` (and `include/util/`) at commit
-**`8cdf0a53`** (reference clone: `C:\Users\david\projects\Ymir`). Every file names its source file and the commit in
+**`8cdf0a53`** (reference clone: `D:\projects\Ymir`). Every file names its source file and the commit in
 its header comment. Ymir is GPL-3.0, as Brimir.
 
 | Brimir file | Source |

@@ -28,7 +28,7 @@ param(
     [string]$SelfCheckWindows = 'gh,vf2',
     [int]$SelfCheckRounds = 4,
     [double]$SelfCheckLimit = 3,       # max paired spread (max - min of B/A, %) allowed in the self-check
-    [string]$Records = $(if ($env:BRIMIR_PERF_RECORDS) { $env:BRIMIR_PERF_RECORDS } else { 'C:\Users\david\projects\Brimir\docs\superpowers\records\2026-11-11-perf-recon' }),
+    [string]$Records = $(if ($env:BRIMIR_PERF_RECORDS) { $env:BRIMIR_PERF_RECORDS } else { [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\docs\superpowers\records\2026-11-11-perf-recon')) }),
     [string]$Roms = 'F:\OneDrive\Roms\saturn',
     [string]$BiosDir = 'F:\OneDrive\Roms\BIOS',
     [string]$Out = ''
