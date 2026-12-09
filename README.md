@@ -231,6 +231,8 @@ once) scales the Shuttle Mouse's movement; as in Beetle Saturn, a read beyond th
 with the overflow bit and drops the rest. For netplay, peers need the same input options (deadzones, mouse
 sensitivity): they change what the game reads.
 
+Input Read Timing (Input, applies at once): `When the Game Reads` (default) takes the controllers' state at the game's first controller read in the frame, which most games make near the end of the frame, so the input is fresher by most of the time the frame takes to emulate (4 to 7 ms on the developer's PC in Virtua Fighter 2, Street Fighter Zero 3, Mega Man 8 and Sonic R; more on slower machines); `Frame Start` takes it before each frame is emulated, as in 0.13 and earlier. The emulation is the same: with the same input, frames and save states are identical with either setting, also with run-ahead (checked in `brimir_vkhost`); netplay was tried between two RetroArch instances on one PC, also with each peer on another setting, and stayed in step. It needs RetroArch's Settings > Input > Polling Behavior at `Late` (the default) or `Normal`; with `Early` RetroArch reads the controllers before the frame anyway. Light guns and ST-V games always use Frame Start. The game's own input lag (frames between a press and the screen changing) is not affected: Brimir adds none, and run-ahead removes it.
+
 ## Cartridges
 
 The Cartridge option (System, applies when content is loaded) picks what is in the cartridge slot. `Auto` (default)

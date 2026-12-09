@@ -710,3 +710,26 @@ TEST_CASE("Rotation hint: none under Auto, for Saturn content, for an upright ga
     CHECK(brimir_rotation_hint("270", true, 270) == nullptr);
     CHECK(brimir_rotation_hint("90", false, 270) == nullptr);
 }
+
+TEST_CASE("input read timing: core option values", "[options][libretro][input-timing]") {
+    const struct retro_core_options_v2* options = brimir_get_core_options_v2();
+    REQUIRE(options != nullptr);
+    const retro_core_option_v2_definition* found = nullptr;
+    for (int i = 0; options->definitions[i].key != nullptr; ++i) {
+        if (std::strcmp(options->definitions[i].key, "brimir_input_read_timing") == 0) {
+            found = &options->definitions[i];
+            break;
+        }
+    }
+    REQUIRE(found != nullptr);
+    CHECK(std::strcmp(found->desc, "Input Read Timing") == 0);
+    REQUIRE(found->category_key != nullptr);
+    CHECK(std::strcmp(found->category_key, "input") == 0);
+    CHECK(std::strcmp(found->default_value, "game_read") == 0); // the input closest to the game's read; same emulation
+    const char* const values[] = {"frame_start", "game_read"};
+    for (int i = 0; i < 2; ++i) {
+        REQUIRE(found->values[i].value != nullptr);
+        CHECK(std::strcmp(found->values[i].value, values[i]) == 0);
+    }
+    CHECK(found->values[2].value == nullptr);
+}
