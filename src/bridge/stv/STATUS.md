@@ -195,6 +195,13 @@ Verified:
 - Android: the arm64 and x86_64 cores pass the ELF checks (`check_elf`); Baku Baku Animal reaches its attract mode in the
   x86_64 emulator (Android 14) with the software and the Vulkan renderer, about 105 MB PSS; the `[stv]` tests pass in the
   emulator.
+- Input Read Timing (`brimir_input_read_timing`, When the Game Reads by default after 0.13.0): ST-V games always take
+  their input at frame start. All thirteen games, 4500 frames from power-on with scripted coins, Starts, buttons and
+  directions (`brimir_vkhost --press`), give the same frames with the 0.13.0 release core and with this one under either
+  setting, one `input_poll` per `retro_run`. Save states differ in the clock's bytes (it runs from the PC's time); in
+  3 of 36 Shienryu runs, with either core (0.13.0 included), some states also differ by 7,000-760,000 bytes while
+  every frame stays identical (not explained yet). Baku Baku Animal,
+  Golden Axe: The Duel, Die Hard Arcade, Shienryu and Decathlete take a coin and Start and play in RetroArch.
 - Two defects found there and fixed: RetroArch could not load an ST-V zip at all (it tried to extract it; the core now sets
   `block_extract`), and every load raised a disc-index error notification (the disk control now answers image 0 with an
   empty path).

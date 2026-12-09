@@ -336,7 +336,7 @@ struct OptionCache {
     std::string trigger_deadzone = "15";
     std::string mouse_sensitivity = "100";
     // Live: the next frame (retro_run).
-    std::string input_read_timing = "frame_start";
+    std::string input_read_timing = "game_read";
 } g_options;
 
 // Light gun crosshairs of this frame (option brimir_gun_crosshair), drawn on the shown frame only.

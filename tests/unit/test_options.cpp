@@ -725,7 +725,7 @@ TEST_CASE("input read timing: core option values", "[options][libretro][input-ti
     CHECK(std::strcmp(found->desc, "Input Read Timing") == 0);
     REQUIRE(found->category_key != nullptr);
     CHECK(std::strcmp(found->category_key, "input") == 0);
-    CHECK(std::strcmp(found->default_value, "frame_start") == 0); // today's behaviour until it is proven
+    CHECK(std::strcmp(found->default_value, "game_read") == 0); // the input closest to the game's read; same emulation
     const char* const values[] = {"frame_start", "game_read"};
     for (int i = 0; i < 2; ++i) {
         REQUIRE(found->values[i].value != nullptr);
