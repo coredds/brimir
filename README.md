@@ -8,12 +8,10 @@ Brimir is a libretro core that wraps Ymir's cycle-accurate hardware layer. It pr
 
 Compatibility: all 46 Saturn titles in the developer's collection (48 discs) work at the level the list states (2026-11-27 sweep; a small collection, not a percentage of the library). See [COMPATIBILITY.md](COMPATIBILITY.md).
 
-## What's New in 0.13.0
+## What's New in 0.14.0
 
-- **27 Japanese releases boot** instead of staying on a black screen at startup: Yuukyuu Gensoukyoku and its sequels, Device Reign, Photo Genic, SD Gundam G Century S, Super Tempo, Tennis Arena and more (upstream Ymir's fix; the list is in [CHANGELOG.md](CHANGELOG.md)).
-- **Die Hard Trilogy boots**; **NHL 98** responds to the controls and **Zoku Hatsukoi Monogatari** boots; sprite fixes for **Dark Seed II** and **Dungeons and Dragons Collection**. From upstream Ymir; none of these games was tried here.
-- No regressions found: the 46 titles of the compatibility list play as in 0.12.1 (3-minute run of each; frames shift slightly with the new CD block and controller timings).
-- Save states are format 14: states from earlier releases still load, Saturn and ST-V; 0.12.1 cannot load 0.13.0 states. Netplay peers must use the same Brimir version.
+- **Less input lag: Input Read Timing** (Quick Menu > Core Options > Input), on by default. The core now takes your controller's state when the game first reads its controllers in a frame, not before the frame, so the input the game gets is a few milliseconds fresher: 4 to 7 ms on the developer's PC, more on slower machines. The emulation itself is unchanged (with the same input, the same frames and save states). It needs RetroArch's Settings > Input > Polling Behavior at Late (the default) or Normal. Light guns and ST-V games keep the old timing (Frame Start), which stays available for every game.
+- Save states and saves are unchanged from 0.13.0 (format 14). Netplay peers should use the same Brimir version.
 
 The history of every release is in [CHANGELOG.md](CHANGELOG.md).
 
