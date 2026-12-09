@@ -123,7 +123,13 @@ with the controllers).
   - the same cheats, enabled alike: cheats are not in save states and write memory every frame;
   - the same time zone (the state holds the clock; the date shown goes through each computer's local time);
   - the same kind of computer: states hold host-order data, so netplay between different CPU architectures is not
-    supported.
+    supported;
+  - the same build: builds made with different compilers can drift apart. Brimir's own Windows (MSVC) and Linux
+    (GCC) cores agree frame for frame, but the Windows core libretro's buildbot builds (MinGW GCC 16 with link-time
+    optimization) runs Sonic R differently from frame 1318 of a boot (2026-12-09, 0.14.0), and with Threaded VDP1 or
+    VDP2 rendering on it is not always repeatable from boot (4 of 5 runs went one way). With both Threaded VDP options
+    off it matches the other builds exactly. The cause is not found yet (ThreadSanitizer, Valgrind and bounds-checked
+    arrays on the Linux build show nothing); RetroArch's netplay resynchronizes peers that drift apart.
 - **Vulkan at 2x-4x**: with VDP1 upscaling, the upscaled sprite detail of the first few frames after a load (1-5 in
   the tests) can differ from the run that never stopped (GPU output only; the states are identical).
 

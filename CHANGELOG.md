@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- `brimir_state_diff` also reports the scheduler, SCU, SMPC, CD block and Brimir sections, the SCU DMA channels and DSP
+  DMA registers, and where the SCSP differs (sound RAM offsets, CD-DA buffer, M68K, slots, DSP).
+
+### Documented
+- The Windows core of libretro's buildbot (MinGW GCC 16, LTO) runs Sonic R differently from Brimir's own cores and is
+  not always repeatable with threaded VDP rendering; cause open (README, Netplay; `tools/libretro-ci/README.md`).
+
 ## [0.14.0] - 2026-12-08
 
 ### Added

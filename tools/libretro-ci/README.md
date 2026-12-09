@@ -18,6 +18,13 @@ DLLs in `bin/` and shared libraries in `lib/`).
 
 On Linux and Android (`src/libretro/libretro_exports.map`) and macOS (`-exported_symbol`) the core exports the libretro API only.
 
+Known difference: the Windows job's core (MinGW GCC 16, LTO) does not run frame for frame like Brimir's MSVC and Linux
+cores in Sonic R, and is not always repeatable with threaded VDP rendering (README, "Save states, run-ahead, rewind and
+netplay", Netplay). Building it without LTO, or turning both Threaded VDP options off, makes it match; the cause is
+open. To reproduce: `brimir_vkhost --fixed-date --hash` from boot against the artifact of the `libretro buildbot`
+workflow; `brimir_state_diff` names the first differing state's sections (the SCU DSP's DMA write address, then sound
+RAM, around frame 78).
+
 ## Checking the jobs on GitHub
 
 [`.github/workflows/libretro-buildbot.yml`](../../.github/workflows/libretro-buildbot.yml) runs the same jobs, in the

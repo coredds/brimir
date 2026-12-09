@@ -185,6 +185,11 @@ int main(int argc, char **argv) {
                 DifferingBytes(a->system, b->system), DifferingBytes(a->msh2, b->msh2),
                 DifferingBytes(a->ssh2, b->ssh2), DifferingBytes(a->scsp, b->scsp),
                 DifferingBytes(a->vdp, b->vdp) - DifferingBytes(a->vdp.renderer, b->vdp.renderer));
+    std::printf("  scheduler %zu, scu %zu, smpc %zu, cdblock %zu, cddrive %zu, cdblockDRAM %zu, brimir %zu bytes differ\n",
+                DifferingBytes(a->scheduler, b->scheduler), DifferingBytes(a->scu, b->scu),
+                DifferingBytes(a->smpc, b->smpc), DifferingBytes(a->cdblock, b->cdblock),
+                DifferingBytes(a->cddrive, b->cddrive), DifferingBytes(a->cdblockDRAM, b->cdblockDRAM),
+                DifferingBytes(a->brimir, b->brimir));
     // Where they differ: work RAM offsets (first few) and the SMPC output registers and RTC fields.
     const auto ramOffsets = [](const char *name, const auto &ra, const auto &rb) {
         size_t n = 0;
@@ -206,6 +211,68 @@ int main(int argc, char **argv) {
     ramOffsets("system.WRAMLow", a->system.WRAMLow, b->system.WRAMLow);
     ramOffsets("system.WRAMHigh", a->system.WRAMHigh, b->system.WRAMHigh);
     ramOffsets("smpc.OREG", a->smpc.OREG, b->smpc.OREG);
+    for (size_t c = 0; c < a->scu.dma.size(); ++c) {
+        const auto &da = a->scu.dma[c];
+        const auto &db = b->scu.dma[c];
+        if (DifferingBytes(da, db) != 0) {
+            std::printf("  scu.dma[%zu]: src %08x/%08x dst %08x/%08x count %x/%x, curr src %08x/%08x dst %08x/%08x count "
+                        "%x/%x, enabled %d/%d active %d/%d start %d/%d trigger %u/%u intrDelay %u/%u\n",
+                        c, da.srcAddr, db.srcAddr, da.dstAddr, db.dstAddr, da.xferCount, db.xferCount, da.currSrcAddr,
+                        db.currSrcAddr, da.currDstAddr, db.currDstAddr, da.currXferCount, db.currXferCount, da.enabled,
+                        db.enabled, da.active, db.active, da.start, db.start, da.trigger, db.trigger, da.intrDelay,
+                        db.intrDelay);
+        }
+    }
+    if (a->scu.intrStatus != b->scu.intrStatus || a->scu.intrMask != b->scu.intrMask ||
+        a->scu.pendingIntrLevel != b->scu.pendingIntrLevel) {
+        std::printf("  scu.intrStatus %08x/%08x intrMask %08x/%08x pendingIntrLevel %u/%u\n", a->scu.intrStatus,
+                    b->scu.intrStatus, a->scu.intrMask, b->scu.intrMask, a->scu.pendingIntrLevel,
+                    b->scu.pendingIntrLevel);
+    }
+    if (const size_t n = DifferingBytes(a->scu.dsp, b->scu.dsp)) {
+        const auto &pa = a->scu.dsp;
+        const auto &pb = b->scu.dsp;
+        std::printf("  scu.dsp: %zu bytes differ: PC %02x/%02x exec %d/%d dmaRun %d/%d toD0 %d/%d count %u/%u src %u/%u "
+                    "dst %u/%u RA %08x/%08x WA %08x/%08x inc %x/%x D0 %08x/%08x dmaPC %x/%x\n",
+                    n, pa.PC, pb.PC, pa.programExecuting, pb.programExecuting, pa.dmaRun, pb.dmaRun, pa.dmaToD0,
+                    pb.dmaToD0, pa.dmaCount, pb.dmaCount, pa.dmaSrc, pb.dmaSrc, pa.dmaDst, pb.dmaDst, pa.dmaReadAddr,
+                    pb.dmaReadAddr, pa.dmaWriteAddr, pb.dmaWriteAddr, pa.dmaAddrInc, pb.dmaAddrInc, pa.dmaAddrD0,
+                    pb.dmaAddrD0, pa.dmaPC, pb.dmaPC);
+    }
+    ramOffsets("scsp.WRAM", a->scsp.WRAM, b->scsp.WRAM);
+    ramOffsets("scsp.cddaBuffer", a->scsp.cddaBuffer, b->scsp.cddaBuffer);
+    if (a->scsp.cddaReadPos != b->scsp.cddaReadPos || a->scsp.cddaWritePos != b->scsp.cddaWritePos ||
+        a->scsp.cddaReady != b->scsp.cddaReady) {
+        std::printf("  scsp.cdda read %u vs %u, write %u vs %u, ready %d vs %d\n", a->scsp.cddaReadPos,
+                    b->scsp.cddaReadPos, a->scsp.cddaWritePos, b->scsp.cddaWritePos, a->scsp.cddaReady,
+                    b->scsp.cddaReady);
+    }
+    if (const size_t n = DifferingBytes(a->scsp.m68k, b->scsp.m68k)) {
+        std::printf("  scsp.m68k: %zu bytes differ\n", n);
+    }
+    if (const size_t n = DifferingBytes(a->scsp.slots, b->scsp.slots)) {
+        std::printf("  scsp.slots: %zu bytes differ:", n);
+        for (size_t s = 0; s < a->scsp.slots.size(); ++s) {
+            const auto *pa = reinterpret_cast<const uint8_t *>(&a->scsp.slots[s]);
+            const auto *pb = reinterpret_cast<const uint8_t *>(&b->scsp.slots[s]);
+            for (size_t i = 0; i < sizeof(a->scsp.slots[s]); ++i) {
+                if (pa[i] != pb[i]) {
+                    std::printf(" slot %zu +%zu (%02x vs %02x)", s, i, pa[i], pb[i]);
+                }
+            }
+        }
+        std::printf("\n");
+    }
+    if (const size_t n = DifferingBytes(a->scsp.dsp, b->scsp.dsp)) {
+        std::printf("  scsp.dsp: %zu bytes differ\n", n);
+    }
+    if (a->scsp.sampleCounter != b->scsp.sampleCounter || a->scsp.m68kCycles != b->scsp.m68kCycles) {
+        std::printf("  scsp.sampleCounter %llu vs %llu, m68kCycles %llu vs %llu\n",
+                    static_cast<unsigned long long>(a->scsp.sampleCounter),
+                    static_cast<unsigned long long>(b->scsp.sampleCounter),
+                    static_cast<unsigned long long>(a->scsp.m68kCycles),
+                    static_cast<unsigned long long>(b->scsp.m68kCycles));
+    }
     if (a->smpc.rtcTimestamp != b->smpc.rtcTimestamp || a->smpc.rtcSysClockCount != b->smpc.rtcSysClockCount) {
         std::printf("  smpc.rtcTimestamp %lld vs %lld, rtcSysClockCount %llu vs %llu\n",
                     static_cast<long long>(a->smpc.rtcTimestamp), static_cast<long long>(b->smpc.rtcTimestamp),
