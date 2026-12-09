@@ -9,13 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-08
+
 ### Added
-- **Input Read Timing** option (Input), **on by default** - `When the Game Reads` takes the controllers' state at the game's first
-  controller read in the frame instead of before the frame, so the input is a few milliseconds fresher (4 to 7 ms on
-  the developer's PC in the four games measured, more on slower machines). The emulation is unchanged: with the same
-  input, frames and save states are identical to `Frame Start` (0.13's behaviour), also with run-ahead, rewind and every
-  controller type; netplay stayed in step between two local RetroArch instances. Needs RetroArch's Polling Behavior
-  at Late (the default) or Normal. Light guns and ST-V games keep Frame Start.
+- **Input Read Timing** option (Input), **on by default** - `When the Game Reads` takes the controllers' state at the
+  game's first controller read in the frame instead of before the frame, so the input is a few milliseconds fresher
+  (4 to 7 ms on the developer's PC in the four games measured, more on slower machines). The emulation is unchanged:
+  with the same input, frames and save states are identical to `Frame Start` (0.13's behaviour), also with both
+  run-ahead modes and every controller type (`brimir_vkhost`); rewind, run-ahead and the three polling behaviours were
+  tried in RetroArch, and netplay stayed in step between two local instances. Needs RetroArch's Polling Behavior at
+  Late (the default) or Normal. Light guns and ST-V games keep Frame Start (all thirteen ST-V games: the same frames
+  as 0.13.0). A frontend that saved the option's value before (a development build) keeps it. Save states and saves
+  are unchanged from 0.13.0 (format 14).
 - `brimir_vkhost --press F BUTTON HOLD` (input lag measurements) and an input summary: polls per `retro_run` (any
   other count than one is reported as a problem), input calls outside `retro_run`, and when in the run the core first
   asks for input.

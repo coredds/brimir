@@ -286,13 +286,11 @@ jobs:
 
             ### ${{ github.ref_name }}
 
-            **27 Japanese releases boot (fixed)** - Yuukyuu Gensoukyoku, its 2nd Album, Ensemble and Ensemble 2, Yuukyuu no Kobako Official Collection, Another Memories, Device Reign, Eternal Melody, Game de Seishun, Ginga Eiyuu Densetsu Plus, Highschool Terra Story, Ishin no Arashi, Kamen Rider - Sakusen File 1, Murakoshi Seikai no Bakuchou Nihon Rettou, Photo Genic, Roommate - Ryouko in Summer Vacation, SD Gundam G Century S, Shutsudou! Miniskirt Police, Super Tempo, Tennis Arena, Tilk - Aoi Umi kara Kita Shoujo, Zero4 Champ DooZy-J Type-R and several demos no longer stay on a black screen at startup: their master CPU now waits briefly when it first starts the second CPU, as the real bus makes it.
+            **Less input lag: Input Read Timing (new, on by default)** - the core now takes your controller's state when the game first reads its controllers in a frame, instead of before the frame starts, so the input the game gets is a few milliseconds fresher: 4 to 7 ms on the developer's PC in Virtua Fighter 2, Street Fighter Zero 3, Mega Man 8 and Sonic R, more on slower machines. It is under Quick Menu > Core Options > Input; Frame Start gives 0.13.0's timing.
 
-            **More game fixes (fixed)** - Die Hard Trilogy boots; NHL 98 responds to the controls and Zoku Hatsukoi Monogatari boots (controller reads asked for "as late as possible" are answered just before the vertical blank); Dark Seed II's and Dungeons and Dragons Collection's sprites; two CD block status fixes. All from upstream Ymir (by StrikerX3); none of these games was tried here.
+            **The same emulation** - with the same input, frames and save states are identical under either setting, checked in four games with both run-ahead modes and every controller type; rewind, run-ahead and the three polling behaviours were also tried in RetroArch, and netplay stayed in step between two local instances. It needs RetroArch's Settings > Input > Polling Behavior at Late (the default) or Normal. Light guns and ST-V games always use Frame Start.
 
-            **No regressions found** - the 46 titles of the compatibility list play as in 0.12.1 in a 3-minute run of each (frames shift slightly with the new CD block and controller timings).
-
-            **Saves and save states** - save states are now format 14. States from earlier releases still load, Saturn and ST-V; 0.12.1 cannot load 0.13.0 states; in-game saves are unchanged. Netplay peers must use the same Brimir version.
+            **Saves and save states** - unchanged from 0.13.0 (format 14): states load in either version. Netplay peers should use the same Brimir version.
 
             Put the ST-V BIOS (`epr-20091.ic8` Japan, `epr-17952a.ic8` USA, `epr-17954a.ic8` Europe, or MAME's other names) in RetroArch's system folder; no Saturn BIOS is needed. Select is the coin, L3 Service, R3 Test. A `.zip` is read only as an ST-V ROM set: a Saturn disc image inside a `.zip` or `.7z` does not load (extract it and load the `.cue`, or convert it to CHD). The unstripped Android core for crash reports is `brimir-${{ github.ref_name }}-android-arm64-symbols.zip`.
 
