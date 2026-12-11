@@ -563,7 +563,10 @@ The deployment helper uses its own `build` directory, not `build-release`. For t
 
 ### Manual Install
 
-1. Copy `brimir_libretro.dll` to your RetroArch `cores/` directory.
+1. Copy `brimir_libretro.dll` to your RetroArch `cores/` directory and `brimir_libretro.info` to its `info/` directory.
+   When updating, also create an empty file named `core_info.refresh` in `info/` (or delete `info/core_info.cache`)
+   with RetroArch closed: RetroArch keeps using its cached copy of the old `.info` otherwise, and a version from before
+   ST-V support is then never offered for an ST-V `.zip` (the game still runs from History).
 2. Place a compatible Saturn BIOS file in the RetroArch `system/` directory. Supported BIOS files (any one will work):
    - `mpr-17933.bin` (US/EU v1.00)
    - `Sega Saturn BIOS (EUR).bin` (US/EU)
