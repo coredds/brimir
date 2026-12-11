@@ -1,0 +1,189 @@
+#pragma once
+
+// A GpuVdpRendererCore without a GPU (test-only): every hook records its name in `calls`, the GPU FBRAM is `gpu` (eight
+// 256 KiB slices) and a readback snapshots its slices per context. Drives the core's record, submit and attach paths
+// with no graphics API.
+
+#include <gpu/common/gpu_vdp_renderer_core.hpp>
+
+#include <array>
+#include <cstdint>
+#include <cstring>
+#include <functional>
+#include <map>
+#include <set>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace brimir::gpu::test {
+
+class FakeGpuVdpRenderer final : public GpuVdpRendererCore {
+public:
+    FakeGpuVdpRenderer(ymir::vdp::VDPState &state, ymir::vdp::config::VDP2DebugRender &debug,
+                       const ymir::vdp::config::VDP2AccessPatternsConfig &access)
+        : GpuVdpRendererCore(state, debug, access) {
+        for (auto &slice : gpu) {
+            slice.assign(vdp1::kFbramSliceSize, 0);
+        }
+    }
+    ~FakeGpuVdpRenderer() override { DestroyGpuVdp1(); }
+
+    // Test API
+    void Attach(uint32_t frameContexts, bool gpuVdp1) {
+        vdp2 = true;
+        SetFrameContexts(frameContexts);
+        ResetVdp2Front();
+        if (gpuVdp1) {
+            SetVdp1Mode(Vdp1Mode::Gpu);
+            BeginGpuVdp1(frameContexts + 1);
+        }
+    }
+    bool Record(uint32_t context) { return RecordPending(context); }
+    bool RecordOps(uint32_t context) { return RecordPendingVdp1(context); }
+    void Submit(uint32_t context, uint64_t id) { Submitted(context, GpuFence{id}); }
+    void Abandon() { AbandonGpuState(); }
+    void Detach(bool discard) { LeaveGpuVdp1(!discard); }
+
+    mutable std::vector<std::string> calls;
+    std::array<std::vector<uint8_t>, 8> gpu;                          // the fake GPU FBRAM
+    std::map<uint32_t, std::array<std::vector<uint8_t>, 8>> readbacks; // per context: the slices read back
+    std::vector<size_t> recordedOps;                                  // ops.ops.size() per Vdp1RecordOps
+    std::vector<uint32_t> uploads;                                    // sliceMask per Vdp1RecordFbramUpload
+    std::set<uint64_t> signaled;                                      // fences FenceSignaled reports complete
+    bool waitOk = true;
+    bool syncAllowed = true;
+    bool vdp2 = false; // Vdp2Attached
+
+protected:
+    // VDP2
+    bool Vdp2Attached() const override {
+        calls.emplace_back("Vdp2Attached");
+        return vdp2;
+    }
+    bool Vdp2Ok() const override {
+        calls.emplace_back("Vdp2Ok");
+        return true;
+    }
+    uint32_t Vdp2Scale() const override {
+        calls.emplace_back("Vdp2Scale");
+        return 0;
+    }
+    bool Vdp2Record(const vdp2::Vdp2FrameRecord &, uint32_t) override {
+        calls.emplace_back("Vdp2Record");
+        return true;
+    }
+    bool Vdp2SetScale(uint32_t) override {
+        calls.emplace_back("Vdp2SetScale");
+        return true;
+    }
+    void Vdp2ReleaseSpriteSurfaceNx() override { calls.emplace_back("Vdp2ReleaseSpriteSurfaceNx"); }
+    bool Vdp2ShowSpriteSurfaceNx(bool) override {
+        calls.emplace_back("Vdp2ShowSpriteSurfaceNx");
+        return true;
+    }
+    bool Vdp2ShowsNxSprites() const override {
+        calls.emplace_back("Vdp2ShowsNxSprites");
+        return false;
+    }
+
+    // VDP1
+    bool Vdp1BeginContext(uint32_t) override {
+        calls.emplace_back("Vdp1BeginContext");
+        return true;
+    }
+    bool Vdp1RecordOps(const vdp1::Vdp1OpList &ops, uint32_t) override {
+        calls.emplace_back("Vdp1RecordOps");
+        recordedOps.push_back(ops.ops.size());
+        return true;
+    }
+    bool Vdp1RecordFbramUpload(std::span<const uint8_t> fbram, uint32_t sliceMask, uint32_t) override {
+        calls.emplace_back("Vdp1RecordFbramUpload");
+        uploads.push_back(sliceMask);
+        for (uint32_t slice = 0; slice < 8; ++slice) {
+            if ((sliceMask >> slice) & 1u) {
+                std::memcpy(gpu[slice].data(), fbram.data() + size_t{slice} * vdp1::kFbramSliceSize,
+                            vdp1::kFbramSliceSize);
+            }
+        }
+        return true;
+    }
+    bool Vdp1RecordReadback(uint32_t context, uint32_t sliceMask) override {
+        calls.emplace_back("Vdp1RecordReadback");
+        auto &slices = readbacks[context];
+        for (uint32_t slice = 0; slice < 8; ++slice) {
+            if ((sliceMask >> slice) & 1u) {
+                slices[slice] = gpu[slice];
+            }
+        }
+        return true;
+    }
+    const uint8_t *Vdp1ReadbackData(uint32_t context, uint32_t slice) const override {
+        calls.emplace_back("Vdp1ReadbackData");
+        const auto it = readbacks.find(context);
+        if (it == readbacks.end() || slice >= 8 || it->second[slice].empty()) {
+            return nullptr;
+        }
+        return it->second[slice].data();
+    }
+    bool Vdp1NxWorkPending() const override {
+        calls.emplace_back("Vdp1NxWorkPending");
+        return false;
+    }
+    bool Vdp1RecordNxWork(uint32_t) override {
+        calls.emplace_back("Vdp1RecordNxWork");
+        return true;
+    }
+    uint32_t Vdp1NxScale() const override {
+        calls.emplace_back("Vdp1NxScale");
+        return 0;
+    }
+    bool Vdp1SetNxScale(uint32_t) override {
+        calls.emplace_back("Vdp1SetNxScale");
+        return true;
+    }
+    std::string Vdp1NxFailureName() const override {
+        calls.emplace_back("Vdp1NxFailureName");
+        return {};
+    }
+    uint64_t Vdp1NxMemoryBytes() const override {
+        calls.emplace_back("Vdp1NxMemoryBytes");
+        return 0;
+    }
+    bool Vdp1EnableTimestamps() override {
+        calls.emplace_back("Vdp1EnableTimestamps");
+        return true;
+    }
+    double Vdp1TakeGpuSeconds() override {
+        calls.emplace_back("Vdp1TakeGpuSeconds");
+        return 0;
+    }
+    void Vdp1DestroyBackend() override { calls.emplace_back("Vdp1DestroyBackend"); }
+
+    // Both halves
+    NxRecordStats CollectNxRecordStats(bool) const override {
+        calls.emplace_back("CollectNxRecordStats");
+        return {};
+    }
+    void BackendsFrameDropped(bool) override { calls.emplace_back("BackendsFrameDropped"); }
+    bool SubmitSync(const std::function<bool()> &record) override {
+        calls.emplace_back("SubmitSync");
+        if (!syncAllowed) {
+            return false;
+        }
+        return record();
+    }
+    bool FenceSignaled(GpuFence fence) override {
+        calls.emplace_back("FenceSignaled");
+        return signaled.count(static_cast<uint64_t>(fence)) != 0;
+    }
+    bool WaitFence(GpuFence fence) override {
+        calls.emplace_back("WaitFence");
+        signaled.insert(static_cast<uint64_t>(fence));
+        return waitOk;
+    }
+    void BackendLogChanged() override { calls.emplace_back("BackendLogChanged"); }
+    void ReportPassProfile() override { calls.emplace_back("ReportPassProfile"); }
+};
+
+} // namespace brimir::gpu::test

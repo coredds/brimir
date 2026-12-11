@@ -186,6 +186,9 @@ add_subdirectory(src/gpu/vdp2)
 # Vulkan-free front half of the VDP1 GPU renderer (brimir-vdp1-front), built with or without BRIMIR_VULKAN.
 add_subdirectory(src/gpu/vdp1)
 
+# Vulkan-free shared layer of the GPU renderers (brimir-gpu-common), built with or without BRIMIR_VULKAN.
+add_subdirectory(src/gpu/common)
+
 # Vulkan GPU renderer library (brimir-gpu); consumers get BRIMIR_VULKAN=1 through it.
 if(BRIMIR_VULKAN)
     add_subdirectory(src/gpu)
