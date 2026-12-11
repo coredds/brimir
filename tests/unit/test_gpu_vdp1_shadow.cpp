@@ -1,6 +1,6 @@
 // The VDP1 CPU shadow and its readback bookkeeping (gpu/common/vdp1_shadow.hpp, brimir-gpu-common): the slice states
-// Valid / Pending / GpuNewer and rules 1-4 of vulkan_vdp_renderer.hpp, driven without a GPU (the readback bytes come
-// from a pattern buffer per context). No Vulkan: these run in every build.
+// Valid / Pending / GpuNewer and rules 1-4 of gpu/common/gpu_vdp_renderer_core.hpp, driven without a GPU (the readback
+// bytes come from a pattern buffer per context). No Vulkan: these run in every build.
 #include <gpu/common/vdp1_shadow.hpp>
 #if defined(VK_VERSION_1_0) || defined(VOLK_H_)
 #error "vdp1_shadow.hpp must not pull in Vulkan"

@@ -190,20 +190,49 @@ TEST_CASE("GPU VDP core: a dropped command buffer's VDP1 work is replayed before
 
 TEST_CASE("GPU VDP core: abandoning calls no back-half hook and keeps the shadow of the last merge (rule 8)",
           "[gpu-common][core-renderer]") {
-    GpuVdp1Rig rig;
-    auto &fake = *rig.fake;
-    // The entry upload first, so the readback holds the fill, not the uploaded FBRAM
-    rig.SubmitEntryUpload();
-    rig.Erase();
-    std::fill(fake.gpu[0].begin(), fake.gpu[0].end(), uint8_t{0x55});
-    fake.Record(0);
-    fake.Submit(0, 11);
+    // Transparent meshes: an erase also changes mesh slice (0, 0), which the inner renderer gets from the shadow
+    auto state = std::make_unique<vdp::VDPState>();
+    vdp::config::VDP2DebugRender debug{};
+    vdp::config::VDP2AccessPatternsConfig access{};
+    auto fake = std::make_unique<FakeGpuVdpRenderer>(*state, debug, access);
+    vdp::config::Enhancements enhancements{};
+    enhancements.transparentMeshes = true;
+    fake->ConfigureEnhancements(enhancements);
+    state->fbIndex.draw = state->fbIndex.display = 0;
+    fake->Attach(1, true);
+    REQUIRE(fake->GpuVdp1());
+    const uint32_t mesh = brimir::gpu::vdp1::Vdp1MeshSlice(0, 0);
+    // The entry upload first, so the readbacks hold the fills, not the uploaded FBRAM
+    fake->Record(0);
+    fake->Submit(0, 0);
 
-    fake.calls.clear();
-    fake.Abandon();
-    CHECK(fake.calls.empty());
-    CHECK_FALSE(fake.GpuVdp1());
-    CHECK(rig.state->mem1.FBRAM[0][0] != 0x55);
+    // A merged readback: the shadow holds 0x33
+    fake->VDP1EraseFramebuffer(100000);
+    std::fill(fake->gpu[0].begin(), fake->gpu[0].end(), uint8_t{0x33});
+    std::fill(fake->gpu[mesh].begin(), fake->gpu[mesh].end(), uint8_t{0x33});
+    fake->Record(0);
+    fake->Submit(0, 11);
+    fake->signaled.insert(11);
+    fake->PollVdp1Readbacks();
+    REQUIRE(state->mem1.FBRAM[0][0] == 0x33);
+
+    // An unmerged readback of 0x55 in flight
+    fake->VDP1EraseFramebuffer(100000);
+    std::fill(fake->gpu[0].begin(), fake->gpu[0].end(), uint8_t{0x55});
+    std::fill(fake->gpu[mesh].begin(), fake->gpu[mesh].end(), uint8_t{0x55});
+    fake->Record(0);
+    fake->Submit(0, 12);
+
+    fake->calls.clear();
+    fake->Abandon();
+    CHECK(fake->calls.empty());
+    CHECK_FALSE(fake->GpuVdp1());
+    const auto &main = state->mem1.FBRAM[0];
+    CHECK(main[0] == 0x33);
+    CHECK(std::all_of(main.begin(), main.end(), [](uint8_t b) { return b == 0x33; }));
+    const auto &innerMesh = fake->InnerVdp1ForTest().GetMeshFBRAM(false, 0);
+    CHECK(innerMesh[0] == 0x33);
+    CHECK(std::all_of(innerMesh.begin(), innerMesh.end(), [](uint8_t b) { return b == 0x33; }));
 }
 
 TEST_CASE("GPU VDP core: a state load keeps slices whose loaded bytes equal the shadow (rule 6)",

@@ -279,7 +279,9 @@ void GpuVdpRendererCore::SyncVdp2NxSprites() {
     if (!Vdp2ShowSpriteSurfaceNx(show)) {
         // Logged by the back half: no N x sprites at this scale, and no surface nobody shows
         Log("VDP1 upscaling off at this internal resolution");
-        Vdp1SetNxScale(0);
+        if (GpuVdp1()) {
+            Vdp1SetNxScale(0);
+        }
         NotifyVdp1Rescale(0);
     }
 }
