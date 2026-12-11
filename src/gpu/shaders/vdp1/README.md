@@ -102,5 +102,5 @@ Ymir is never a reason to differ from software, so these are deliberate (researc
 FBRAM is GPU-authoritative in Gpu VDP1 mode. Every submit ends with readbacks of the slices the GPU changed into a CPU
 shadow (`mem1.FBRAM`, the mesh shadow, and alt while deinterlacing), merged when the command buffer is known complete;
 CPU writes since the readback keep their bytes (a byte mask). A CPU read of newer GPU data costs one sync submit and a
-fence wait per read burst; `retro_serialize` only waits for fences. See `src/gpu/vdp/vulkan_vdp_renderer.hpp` (rules
-1-8) and the design doc's stage 2 section.
+fence wait per read burst; `retro_serialize` only waits for fences. See `src/gpu/common/gpu_vdp_renderer_core.hpp`
+(rules 1-8) and the design doc's stage 2 section.

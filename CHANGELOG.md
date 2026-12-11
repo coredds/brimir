@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   DMA registers, and where the SCSP differs (sound RAM offsets, CD-DA buffer, M68K, slots, DSP).
 - `deploy-retroarch.ps1` writes `core_info.refresh` into RetroArch's `info/` folder after copying the `.info`, so
   RetroArch rebuilds its core info cache on the next start.
+- Internal: the Vulkan renderer's API-neutral parts (VDP1 framebuffer shadow and readback rules, front halves, upscaling
+  bookkeeping, output sizing) moved into a shared layer (`src/gpu/common/`), the groundwork for an OpenGL renderer. No
+  change for users: frames, save states and options are the same.
 
 ### Documented
 - **Updating by hand: RetroArch keeps the old `.info`** - RetroArch caches each core's info (`info/core_info.cache`)
