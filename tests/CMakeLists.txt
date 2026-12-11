@@ -161,6 +161,8 @@ add_executable(brimir_tests
     unit/test_stv_5838.cpp
     unit/test_stv_games.cpp
     unit/test_stv_rotation.cpp
+    # stv_db_gen: the parser of MAME's stv.cpp (tools/stv_db_gen)
+    unit/test_stv_db_gen.cpp
 )
 
 target_link_libraries(brimir_tests PRIVATE
@@ -170,6 +172,7 @@ target_link_libraries(brimir_tests PRIVATE
     brimir-vdp2-front
     brimir-vdp1-front
     brimir-gpu-common
+    brimir_stv_db_gen_lib
     zlibstatic
 )
 if(ANDROID)
