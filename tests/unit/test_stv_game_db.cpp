@@ -3,6 +3,7 @@
 
 #include "catch_amalgamated.hpp"
 
+#include <stv/stv_detect.hpp>
 #include <stv/stv_game_db.hpp>
 #include <stv/stv_game_db_generated.hpp>
 
@@ -253,4 +254,25 @@ TEST_CASE("ST-V game database: every game is well formed and writes no image byt
         CHECK((game.cryptKey != 0) == (game.chip == Chip::Crypt315_5881));
     }
     CHECK(FindGame("nosuchgame") == nullptr);
+}
+
+// A zip holding a disc sheet or image is a Saturn disc zip unless it is an ST-V set: no ST-V file may look like one
+TEST_CASE("ST-V database: no ROM file looks like a disc image", "[stv]") {
+    for (const GameInfo &game : AllGames()) {
+        INFO(game.shortName);
+        for (const RomEntry &rom : game.roms) {
+            INFO(rom.file);
+            CHECK_FALSE(IsDiscImageName(rom.file));
+        }
+        if (game.eeprom.file != nullptr) {
+            INFO(game.eeprom.file);
+            CHECK_FALSE(IsDiscImageName(game.eeprom.file));
+        }
+    }
+    // The check itself: any case, never .bin
+    CHECK(IsDiscImageName("a.CuE"));
+    CHECK(IsDiscImageName("game.chd"));
+    CHECK_FALSE(IsDiscImageName("track01.bin"));
+    CHECK_FALSE(IsDiscImageName("chd"));
+    CHECK_FALSE(IsDiscImageName("a.cue.txt"));
 }

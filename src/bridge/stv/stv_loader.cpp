@@ -17,6 +17,7 @@ constexpr size_t kMaxImageSize = ymir::cart::kSTVGameROMMaxSize;
 
 struct ResolvedEntry {
     const char *file;
+    uint32_t crc32;
     Load load; // never Reload
 };
 
@@ -106,7 +107,7 @@ void AppendName(std::string &list, const std::string &name) {
 // Example: bakubaku's IC13 file "fpr17969.13" starts "SEGA ST-V(TITAN)". ROM_LOAD16_BYTE at offset 1 puts S,E,G,A at
 // 0x02000001, 3, 5, 7 (0x00 on the even addresses), and the ROM_RELOAD_PLAIN copies put "SEGA ST-V(TITAN)" at 0x02200000
 // and 0x02300000 as a plain byte string.
-bool BuildCartImage(ZipReader &zip, std::span<const RomEntry> roms, std::vector<uint8_t> &image, std::string &error,
+bool BuildCartImage(RomSource &source, std::span<const RomEntry> roms, std::vector<uint8_t> &image, std::string &error,
                     uint8_t gapFill) {
     image.clear();
     error.clear();
@@ -122,7 +123,7 @@ bool BuildCartImage(ZipReader &zip, std::span<const RomEntry> roms, std::vector<
     size_t mappedEnd = 0;
     for (size_t i = 0; i < roms.size(); ++i) {
         const RomEntry &entry = roms[i];
-        ResolvedEntry r{entry.file, entry.load};
+        ResolvedEntry r{entry.file, entry.crc32, entry.load};
         if (entry.load == Load::Reload) {
             if (i == 0) {
                 error = std::string("the first ROM entry (") + entry.file + ") cannot be a reload";
@@ -146,7 +147,7 @@ bool BuildCartImage(ZipReader &zip, std::span<const RomEntry> roms, std::vector<
     std::string missing;
     for (const ResolvedEntry &r : resolved) {
         const std::string name = r.file;
-        if (!zip.HasEntry(name) && missing.find(name) == std::string::npos) {
+        if (source.Find(name, r.crc32) == nullptr && missing.find(name) == std::string::npos) {
             AppendName(missing, name);
         }
     }
@@ -165,7 +166,7 @@ bool BuildCartImage(ZipReader &zip, std::span<const RomEntry> roms, std::vector<
 
         if (!loaded || std::string(loaded) != r.file) {
             std::string reason;
-            if (!zip.ReadEntry(r.file, data, reason)) {
+            if (!source.Find(r.file, r.crc32)->ReadEntry(r.file, data, reason)) {
                 error = std::string("cannot read ") + r.file + ": " + reason;
                 return false;
             }
@@ -198,8 +199,14 @@ bool BuildCartImage(ZipReader &zip, std::span<const RomEntry> roms, std::vector<
     return true;
 }
 
-bool BuildCartImage(ZipReader &zip, const GameInfo &game, std::vector<uint8_t> &image, std::string &error) {
-    if (BuildCartImage(zip, game.roms, image, error, game.gapFill)) {
+bool BuildCartImage(ZipReader &zip, std::span<const RomEntry> roms, std::vector<uint8_t> &image, std::string &error,
+                    uint8_t gapFill) {
+    RomSource source(zip);
+    return BuildCartImage(source, roms, image, error, gapFill);
+}
+
+bool BuildCartImage(RomSource &source, const GameInfo &game, std::vector<uint8_t> &image, std::string &error) {
+    if (BuildCartImage(source, game.roms, image, error, game.gapFill)) {
         ApplyScramble(game.scramble, image);
         return true;
     }
@@ -207,18 +214,24 @@ bool BuildCartImage(ZipReader &zip, const GameInfo &game, std::vector<uint8_t> &
     return false;
 }
 
+bool BuildCartImage(ZipReader &zip, const GameInfo &game, std::vector<uint8_t> &image, std::string &error) {
+    RomSource source(zip);
+    return BuildCartImage(source, game, image, error);
+}
+
 // ROM_REGION16_BE( 0x80, "eeprom", 0 ) with ROM_LOAD: the file's bytes are the region's, cell n the big-endian word at
 // 2n. MAME's eeprom_base_device::nvram_default reads the region the same way (16-bit cells, big-endian region). With
 // ROM_LOAD16_WORD_SWAP each file byte pair lands swapped in the region, as in the cartridge.
-bool ReadDefaultEEPROM(ZipReader &zip, const GameInfo &game, std::array<uint8_t, 128> &cells, std::string &error) {
+bool ReadDefaultEEPROM(RomSource &source, const GameInfo &game, std::array<uint8_t, 128> &cells, std::string &error) {
     error.clear();
     cells.fill(0xFF);
     if (game.eeprom.file == nullptr) {
         return true;
     }
     std::vector<uint8_t> data;
-    std::string reason;
-    if (!zip.ReadEntry(game.eeprom.file, data, reason)) {
+    std::string reason = "not in the archive";
+    ZipReader *zip = source.Find(game.eeprom.file, game.eeprom.crc32);
+    if (zip == nullptr || !zip->ReadEntry(game.eeprom.file, data, reason)) {
         error = std::string(game.shortName) + ": cannot read " + game.eeprom.file + ": " + reason;
         return false;
     }
@@ -235,6 +248,11 @@ bool ReadDefaultEEPROM(ZipReader &zip, const GameInfo &game, std::array<uint8_t,
         std::copy(data.begin(), data.end(), cells.begin());
     }
     return true;
+}
+
+bool ReadDefaultEEPROM(ZipReader &zip, const GameInfo &game, std::array<uint8_t, 128> &cells, std::string &error) {
+    RomSource source(zip);
+    return ReadDefaultEEPROM(source, game, cells, error);
 }
 
 } // namespace brimir::stv

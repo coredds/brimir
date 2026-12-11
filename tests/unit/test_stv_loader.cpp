@@ -7,7 +7,10 @@
 #include <stv/stv_cartridge.hpp>
 #include <stv/stv_game_db.hpp>
 #include <stv/stv_loader.hpp>
+#include <stv/stv_rom_source.hpp>
 #include <stv/stv_zip.hpp>
+
+#include <zlib.h>
 
 #include <algorithm>
 #include <array>
@@ -350,6 +353,40 @@ TEST_CASE("stv loader: a word-swapped default EEPROM image is read with its byte
     CHECK(cells[0] == 0x00);
     CHECK(cells[1] == 0x01);
     CHECK(cells[127] == 0x7F);
+}
+
+TEST_CASE("stv loader: RomSource prefers the entry with the expected CRC-32", "[stv]") {
+    TempDir dir("brimir_stv_ldr_romsource");
+    const auto crcOf = [](const Bytes &data) {
+        return static_cast<uint32_t>(crc32(0, data.data(), static_cast<uInt>(data.size())));
+    };
+    const Bytes zipA{1, 2, 3, 4};
+    const Bytes parentA{5, 6, 7, 8};
+    const Bytes parentB{9, 10, 11, 12};
+    const uint32_t x = crcOf(zipA);
+    const uint32_t y = crcOf(parentA);
+    const uint32_t b = crcOf(parentB);
+    const uint32_t z = 0xDEADBEEF;
+    REQUIRE(x != y);
+    REQUIRE(z != x);
+    REQUIRE(z != y);
+    brimir::test::WriteTestZip(dir.path / "clone.zip", {{"a", zipA}});
+    brimir::test::WriteTestZip(dir.path / "parent.zip", {{"a", parentA}, {"b", parentB}});
+    ZipReader zip(dir.path / "clone.zip");
+    ZipReader parent(dir.path / "parent.zip");
+    REQUIRE(zip.IsOpen());
+    REQUIRE(parent.IsOpen());
+
+    const RomSource source(zip, &parent);
+    CHECK(source.Find("a", y) == &parent);
+    CHECK(source.Find("a", x) == &zip);
+    CHECK(source.Find("a", z) == &zip);
+    CHECK(source.Find("b", b) == &parent);
+    CHECK(source.Find("c", 0) == nullptr);
+
+    const RomSource alone(zip);
+    CHECK(alone.Find("b", b) == nullptr);
+    CHECK(alone.Find("a", y) == &zip);
 }
 
 TEST_CASE("stv loader: real sets build and carry the Sega header", "[.stv-rom][all-games]") {
