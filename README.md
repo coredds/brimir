@@ -4,7 +4,7 @@ A Sega Saturn and Sega ST-V emulation core for libretro, built on the [Ymir](htt
 
 ## Overview
 
-Brimir is a libretro core that wraps Ymir's cycle-accurate hardware layer. It provides accurate Saturn emulation with optimized software rendering, an optional Vulkan renderer and full VDP1/VDP2 support, and it also runs thirteen ST-V arcade games.
+Brimir is a libretro core that wraps Ymir's cycle-accurate hardware layer. It provides accurate Saturn emulation with optimized software rendering, an optional Vulkan renderer and full VDP1/VDP2 support, and it also runs ST-V arcade games (thirteen tested, the rest of MAME's ST-V sets untested).
 
 Compatibility: all 46 Saturn titles in the developer's collection (48 discs) work at the level the list states (2026-11-27 sweep; a small collection, not a percentage of the library). See [COMPATIBILITY.md](COMPATIBILITY.md).
 
@@ -25,7 +25,8 @@ The history of every release is in [CHANGELOG.md](CHANGELOG.md).
 - M68000 sound CPU emulation
 - SCU DSP and DMA emulation
 - CHD and ISO disc format support via libchdr
-- Thirteen Sega ST-V arcade games from MAME ROM sets (see [ST-V arcade games](#st-v-arcade-games))
+- Sega ST-V arcade games from MAME ROM sets: thirteen tested games, and every other set of MAME's ST-V driver
+  loads untested, with a notice (see [ST-V arcade games](#st-v-arcade-games))
 - Save states (LZ4-compressed) and backup RAM persistence
 - SRAM managed as a single source of truth for libretro `.srm` files
 - Per-region persistent SMPC/RTC data
@@ -80,7 +81,9 @@ On Android the Vulkan renderer ran at full speed at 1x on the one phone tried, a
 ## Known Limitations
 
 - **Interlaced / high-resolution performance** — The software VDP2 renderer can be CPU-bound in interlaced titles such as *Virtua Fighter 2* on slower CPUs. When the core cannot complete a frame within the NTSC/PAL frame budget, RetroArch compensates by stretching or dropping audio, causing music to cut out or slow down while video remains smooth. Deinterlacing Mode = `None` provides the best performance in these titles.
-- **ST-V** - Only the thirteen games listed under [ST-V arcade games](#st-v-arcade-games). Attract-mode timing differs from MAME by some frames: Die Hard Arcade boots 23 frames ahead of MAME (measured; Steep Slope Sliders 28 at its chip's first access, the other games not measured one by one), because Brimir keeps the Saturn's CD block mapped (a decision, kept as a known difference) and the BIOS's check for it passes at once, while MAME's times out; some scene changes drift by a few dozen frames, DaeJeon! SanJeon SuJeon's by up to about 100. Two pictures differ from MAME's because MAME draws them wrong: Steep Slope Sliders' hazy distant scenery and Final Fight Revenge's solid health bars on one stage are correct in Brimir. Decathlete (which MAME does not run) was checked against libretro-stv only. `src/bridge/stv/STATUS.md` has the list.
+- **ST-V** - Only the thirteen games listed under [ST-V arcade games](#st-v-arcade-games) are tested; the other sets
+  of MAME's ST-V driver load untested and may stop at a black screen or misbehave, and Sport Fishing 2 is refused.
+  For the tested games: attract-mode timing differs from MAME by some frames: Die Hard Arcade boots 23 frames ahead of MAME (measured; Steep Slope Sliders 28 at its chip's first access, the other games not measured one by one), because Brimir keeps the Saturn's CD block mapped (a decision, kept as a known difference) and the BIOS's check for it passes at once, while MAME's times out; some scene changes drift by a few dozen frames, DaeJeon! SanJeon SuJeon's by up to about 100. Two pictures differ from MAME's because MAME draws them wrong: Steep Slope Sliders' hazy distant scenery and Final Fight Revenge's solid health bars on one stage are correct in Brimir. Decathlete (which MAME does not run) was checked against libretro-stv only. `src/bridge/stv/STATUS.md` has the list.
 - **Archived Saturn discs** - Not supported: a `.zip` is read as an ST-V ROM set only, and RetroArch does not unpack any archive (`.zip`, `.7z`) for the core. Extract the disc image or convert it to CHD.
 - **Controllers** - Ports 1 and 2 only (Ymir emulates no multitap). The six-axis Mission Stick, dual Mission Sticks, Twin-Stick and Stunner are not offered.
 - **CD Block LLE** — Low-level CD Block emulation is a work in progress in Ymir. With the real ROMs (`cdb106.bin` v1.06, `cdb105.bin` v1.05) the BIOS menu, Sega Rally Championship, Virtua Fighter 2, Burning Rangers, Guardian Heroes and Panzer Dragoon II Zwei boot to their intros and attract modes and run exactly with run-ahead and from a state on another instance; boots take about 0.2-2.5 s longer (11-152 frames) than with the high-level CD Block. Other games are untested.
@@ -259,9 +262,9 @@ the game's saves; the second instance runs a few frames ahead).
 
 ## ST-V arcade games
 
-Brimir runs thirteen Sega ST-V (Titan Video) arcade games from their MAME ROM sets. The ST-V board is a Saturn with a
-cartridge ROM board and arcade I/O, so it runs on the same core with the same renderers; only these thirteen sets are
-supported:
+Brimir runs Sega ST-V (Titan Video) arcade games from their MAME ROM sets. The ST-V board is a Saturn with a
+cartridge ROM board and arcade I/O, so it runs on the same core with the same renderers. Thirteen games are
+**tested** (checked against MAME, see below):
 
 | MAME set | Game | Controls |
 |---|---|---|
@@ -280,8 +283,22 @@ supported:
 | `decathlt` | Decathlete (V1.001) | 3 buttons |
 
 Decathlete is the one game MAME does not run (its title comes up with wrong colours there), so it was checked against
-libretro-stv instead; only `decathlt` (V1.001), not `decathlto` (V1.000), is supported. Steep Slope Sliders is a
-one-player game: player 2's coin gives a credit, but player 2's Start does nothing, as in MAME.
+libretro-stv instead; `decathlt` (V1.001) is the tested set, `decathlto` (V1.000) loads untested. Steep Slope Sliders
+is a one-player game: player 2's coin gives a credit, but player 2's Start does nothing, as in MAME.
+
+**Untested games.** Every other set MAME's ST-V driver (`stv.cpp`) lists can be **tried**: 104 more sets (the two of Sport Fishing 2 below are refused), from the
+game list of MAME's driver at a pinned commit (`vendor/mame/`). Nobody has checked them: an untested game may run, run
+with faults, or stop at a black screen. When one loads, the core shows a notice on screen once and writes it to the
+log: `Untested ST-V game: <title>. It may not run correctly.`, followed by `MAME also lists it as not working.` when
+MAME marks the game not working, and `Needs <hardware>, which Brimir does not emulate.` when the game needs hardware
+Brimir lacks (the Print Club camera and printer, a mahjong panel, a medal hopper, a microphone, Batman Forever's extra
+sound board, some protection chips, special controls). Untested games with MAME's standard controls get buttons 1-3
+(Batman Forever's Jump, Punch and Kick are on A, Y and X). Sport Fishing 2 (`sfish2`, `sfish2j`) is refused: `ST-V set
+sfish2 (Sport Fishing 2 (UET 951106 V1.10e)) cannot be loaded: it needs the ST-V CD drive and its own BIOS, which
+Brimir does not emulate`. If you try an untested game, please report what you see (an issue on GitHub): games that
+work can become tested ones, and a game that freezes or crashes the core is refused until it is fixed. The results of
+the developer's own sweep over the untested sets are in [COMPATIBILITY.md](COMPATIBILITY.md#st-v), and the details in
+`src/bridge/stv/STATUS.md` ("Untested games").
 
 **Vertical games.** Shienryu is a vertical-monitor game, and the cabinet sends its picture turned on its side. With
 Screen Rotation (TATE) at `Auto` (the default) the core turns it upright and reports a 3:4 picture; Saturn games and the
@@ -292,10 +309,18 @@ own screens with it); the core shows a one-time hint on screen when it loads a v
 
 **ROM sets.** Load the MAME `.zip` of the game (for example `bakubaku.zip`) through RetroArch's Load Content; the set is
 recognised by its name and its file list (the extension alone is never enough), and `.bin`/`.rom` files are never taken
-as ST-V. Use MAME's non-merged sets, or the split sets with the parent's files in the same zip; a set with files missing
-(a clone without its parent's files, say) is refused with a message that names the set and the missing files. File names
-inside the zip may be in any case or inside a folder. A zip that cannot be read (damaged, truncated, or zip64) and a ROM
-file whose data does not match its CRC-32 are refused with a message as well; RetroArch shows these messages on screen.
+as ST-V. Use MAME's non-merged sets, or MAME's split sets **with the parent's zip in the same folder**: a clone's zip
+that lacks files takes them from its parent's zip, which the core looks for as `<parent>.zip` (the MAME set name, in
+lowercase, e.g. `diehard.zip` for `dnmtdeka.zip`) beside it; on case-sensitive file systems (Linux, Android) the file
+name must match exactly. Only files with the CRC-32 the set expects are taken from the parent's zip. File names inside
+the zip may be in any case or inside a folder. Refusals, with a message RetroArch shows on screen:
+
+- a set with files missing from its zip and its parent's zip: `ST-V set <set> is incomplete: missing <files>`;
+- a zip that is no known set: `<zip file name> is not a known ST-V game (MAME set)`;
+- a zip holding a Saturn disc image: `Zip files are only supported for ST-V games; unzip Saturn discs or convert them
+  to CHD`;
+- a set on the exceptions list (Sport Fishing 2): `ST-V set <set> (<title>) cannot be loaded: it <reason>`;
+- a zip that cannot be read (damaged, truncated, or zip64), and a ROM file whose data does not match its CRC-32.
 
 **BIOS.** Put the ST-V BIOS files in RetroArch's `system/` folder (not the Saturn BIOS: an ST-V game needs none). The
 core takes the one for the game's regions: Japan first, then USA, then Europe, or the region of the BIOS Selection option
@@ -321,8 +346,8 @@ file names it accepts. BIOS files and ROM sets are copyrighted: they are never p
 |---|---|
 | D-pad, left stick | Joystick |
 | B / A / Y | Buttons 1 / 2 / 3 |
-| X | Button 4 (Golden Axe: The Duel and Radiant Silvergun) |
-| L / R | Buttons 5 / 6 (Golden Axe: The Duel) |
+| X | Button 4 (six-button games such as Golden Axe: The Duel, Radiant Silvergun, Batman Forever) |
+| L / R | Buttons 5 / 6 (six-button games such as Golden Axe: The Duel) |
 | Start | Start |
 | Select | Coin (each port has its own coin slot) |
 | L3 (port 1) | Service |

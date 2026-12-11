@@ -675,6 +675,79 @@ Environment calls answered: `GET_CORE_OPTIONS_VERSION` (2), `SET_CORE_OPTIONS_V2
 ignored). Any other call returns false and is logged once
 as `environment call N not supported`. Audio and input are no-ops.
 
+## stv_db_gen - the ST-V game table from MAME's driver
+
+`tools/stv_db_gen/` (plain C++20, no dependencies; built with the other tools, tests on or off) reads MAME's ST-V
+driver, vendored byte for byte in `vendor/mame/stv.cpp` at the commit in `vendor/mame/COMMIT` (see
+`vendor/mame/README.md`), and writes `src/bridge/stv/stv_game_db_generated.cpp`: one entry per `GAME` line (119 at
+`6743eb6`), with the cartridge ROM files, regions, title, controls, protection chip, rotation, EEPROM image, gap fill,
+MAME's not-working flag, the hardware Brimir lacks and, for the exceptions list, the refusal. The thirteen tested games
+keep their hand-written entries in `stv_game_db.cpp` (only MAME's parent set and not-working flag are taken from the
+generated ones of the same sets).
+
+```powershell
+brimir_stv_db_gen --input vendor\mame\stv.cpp --commit-file vendor\mame\COMMIT `
+                  --output src\bridge\stv\stv_game_db_generated.cpp [--check]
+```
+
+Exit 0: written (only when its text changed), or with `--check` up to date (CRLF read as LF); 1: `--check` and out of
+date; 2: usage, an unreadable file, or a construct the generator does not know. Every macro, machine, input, init, state
+class or rotation it has no row for is a hard error naming the set and the `stv.cpp` line: add the row to the hand table
+in `tools/stv_db_gen/stv_db_table.cpp` (the parser is `stv_db_parse.cpp`, the C++ text `stv_db_emit.cpp`) and
+regenerate. Never edit the generated file by hand.
+
+- `cmake --build build --target stv_db_generate` runs it with the paths above (after a hand-table change or a new
+  `stv.cpp`).
+- The ctest entry `stv_db_generated_current` runs it with `--check`, so a stale generated file fails the test suite
+  (building `brimir_tests` builds the tool). The `[stv-db-gen]` unit tests check the parser, table and emitter on
+  excerpts.
+
+## stv_sweep.ps1 - every ST-V zip of a folder through brimir_vkhost
+
+```powershell
+pwsh tools\stv_sweep.ps1 [-RomDir 'F:\OneDrive\Roms\saturn\stv roms'] [-BiosDir F:\OneDrive\Roms\BIOS] [-OutDir <dir>]
+    [-VkHost build-release\bin\brimir_vkhost.exe] [-Frames 4800] [-TimeoutMinutes 10] [-Only <wildcard>,...]
+    [-LogLimitKB 1024] [-LogFloodMB 64] [-Scratch <dir>] [-KeepScratch]
+```
+
+Runs one `brimir_vkhost` process per `*.zip` of `-RomDir` (the zip is read in place, so a split clone finds its
+parent's zip beside it), software renderer, default core options, `--warmup 0 --frames 4800 --hash`, with a coin
+(Select) at frame 1800 and Start at 1920, again at 3000 and 3120 (each held 5 frames), and the last frame dumped as PPM
+(`--dump-frame 4799`). The ST-V BIOS files the core accepts (`src/bridge/stv/stv_bios.cpp`) that exist in `-BiosDir`
+are copied into a fresh scratch system directory per zip, with a fresh save directory; nothing is written into
+`-BiosDir` or `-RomDir`. The scratch is the subfolder `sweep-work` of `-Scratch` (default
+`%LOCALAPPDATA%\Temp\opencode\stv-sweep`), marked with `.stv-sweep-scratch`; the script deletes only such a folder.
+Use a host from a build without tests (the default `build-release`, configured as in `COMPATIBILITY.md`, How to
+reproduce, and built with `--target brimir_vkhost`); with a build whose `CMakeCache.txt` has the developer log on the
+script warns, as `compat_sweep.ps1` does.
+
+Result per zip:
+
+| Result | When |
+|---|---|
+| `refused: <error>` | the host exited 2 and the core logged `Failed to load game: <error>` (unknown zip, incomplete set, exceptions list, missing BIOS, ...) |
+| `freeze` | still running after `-TimeoutMinutes` (killed with `taskkill /T /F`; a frontend would hang) |
+| `log flood (<n> MB)` | killed because `run.log` + `run.err` passed `-LogFloodMB` while it ran |
+| `crash (exit <code>)` | any other non-zero exit, or no `frame` line |
+| `no picture` | over the last 1200 frames one distinct frame hash, and every byte of the dumped frame below 0x10 |
+| `static picture` | over the last 1200 frames one distinct frame hash |
+| `moving picture` | over the last 1200 frames more than one |
+
+`freeze`, `log flood` and `crash` are the candidates for the exceptions list (`kExceptions` in
+`tools/stv_db_gen/stv_db_table.cpp`; `sweep.log` names them at the end). The title is the core's `ST-V game <set>
+(<title>), BIOS ...` line, the notice the `vkhost: message` line that starts with `Untested ST-V game:`.
+
+`-OutDir` (default `docs\superpowers\records\<yyyy-MM-dd>-stv-sweep`, git-ignored) gets per zip a folder (the zip's
+name) with `run.log` (stdout: the frame hashes), `run.err` (the core log and the `vkhost:` lines), the dumped
+`frame_04799.ppm` and `result.json`; and `results.json`, `stv_sweep.md` (a header line with the date, Brimir's commit,
+the MAME commit and the run's settings, then `| MAME set | Title | Result | Notice |` sorted by set, a zip that did not
+load under its file name), `sweep.log` and `sweep.done` (written when the run has ended). The reports are built from
+every `result.json` in `-OutDir`, so `-Only` reruns into the same folder replace those zips and keep the others. Logs
+are cut to their first `-LogLimitKB` after the hashes are read.
+
+- `-Only 'bakubaku,pclub*'`: only the zips whose name (without `.zip`) matches one of the comma-separated wildcards
+  (a single string, as `pwsh tools\stv_sweep.ps1 -Only a,b` passes it, or an array inside PowerShell).
+
 ## bench/ - benchmark hosts (Linux devices)
 
 Scripts that run the `design/sh2-baseline.md` method (the BIOS menu and the six

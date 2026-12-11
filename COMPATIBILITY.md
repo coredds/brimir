@@ -118,6 +118,29 @@ Status: **works**, **intro only**, **expected screen**. For two-disc games only 
 | Winter Heat (Japan) | works | Speed skiing | |
 | Yakyuuken Special, The (Japan) | works | Game sequences and movies | |
 
+## ST-V
+
+**Tested (13):** Baku Baku Animal (`bakubaku`), Columns '97 (`colmns97`), Puyo Puyo Sun (`puyosun`), Die Hard Arcade
+(`diehard`), Golden Axe: The Duel (`gaxeduel`), Cotton 2 (`cotton2`), Guardian Force (`grdforce`), Radiant Silvergun
+(`rsgun`), Shienryu (`shienryu`), Final Fight Revenge (`ffreveng`), Steep Slope Sliders (`sss`), DaeJeon! SanJeon
+SuJeon (`sanjeon`) and Decathlete (`decathlt`). Each was run against MAME (Decathlete against libretro-stv) through
+boot, attract mode, coins, Start and scripted play; how, and the known differences, are in
+`src/bridge/stv/STATUS.md`.
+
+**Untested:** every other set of MAME's ST-V driver (`vendor/mame/stv.cpp`, MAME commit `6743eb6`) loads with an
+on-screen notice (see the README, [ST-V arcade games](README.md#st-v-arcade-games)), except the exceptions list:
+
+| MAME set | Title | Reason |
+|---|---|---|
+| `sfish2` | Sport Fishing 2 (UET 951106 V1.10e) | needs the ST-V CD drive and its own BIOS, which Brimir does not emulate |
+| `sfish2j` | Sport Fishing 2 (J 951201 V1.100) | needs the ST-V CD drive and its own BIOS, which Brimir does not emulate |
+
+**Sweep.** Every zip of the developer's ST-V folder was run for 4800 frames with `tools/stv_sweep.ps1`. "Moving
+picture", "static picture" and "no picture" describe the last 1200 frames only (did the picture change, was it black):
+not whether the game plays correctly. A refused zip shows the core's message.
+
+_The sweep table (`stv_sweep.md`, with its header line) goes here._
+
 ## Comparison with upstream Ymir
 
 For the first sweep, each title that did not simply work was also run in upstream Ymir at `783035ee` (the same core
@@ -157,3 +180,16 @@ setting it was first configured with; use a fresh directory or pass `-DBrimir_EN
 Defaults: 10,800 frames, input `start:120/600,a:30/900`, screenshot every 600 frames, `--fixed-rtc`, BIOS Auto,
 cartridge from the game database, software renderer, default core settings. See `tools/README.md` (`compat_sweep.ps1`).
 The screenshots and contact sheets are not in the repository.
+
+The ST-V sweep uses `brimir_vkhost` from the same build directory:
+
+```powershell
+cmake --build build-release --target brimir_vkhost
+pwsh tools\stv_sweep.ps1 -OutDir C:\Temp\stv-sweep-new     # every *.zip in 'F:\OneDrive\Roms\saturn\stv roms'
+pwsh tools\stv_sweep.ps1 -Only 'astrass,pclub*' -OutDir C:\Temp\stv-sweep-new   # rerun some zips into the same folder
+```
+
+Defaults: `-RomDir 'F:\OneDrive\Roms\saturn\stv roms'`, `-BiosDir F:\OneDrive\Roms\BIOS`, `-VkHost
+build-release\bin\brimir_vkhost.exe`, 4800 frames, coin and Start at frames 1800/1920 and 3000/3120, 10-minute timeout,
+software renderer, default core settings. The table is `stv_sweep.md` in the output folder; the frames and logs are not
+in the repository. See `tools/README.md` (`stv_sweep.ps1`).
