@@ -39,3 +39,13 @@ keep a passing result for a case it did not run.
 - Two runs on master (`baseline-a`, `baseline-b`) were identical: no case is non-deterministic.
 - Excluded cases: none (every case exits 0 on master).
 - The baselines live in `$env:TEMP\opencode\gpu-shared\baseline-{a,b}` and are not committed.
+
+## Exit gate (shared-layer refactor, 2026-12-11)
+
+- Branch commit: `d2470d8` (`refactor/gpu-shared-layer`).
+- `ctest --test-dir build` with `BRIMIR_REQUIRE_VULKAN=1`: `100% tests passed out of 5` (`brimir_tests`,
+  `brimir_tests_jit_ir`, `brimir_tests_gpu_vdp1`, `brimir_tests_gpu_vdp1_upscaled`, `brimir_vkhost_vulkan`).
+- `brimir_vkhost --compare` at 1x, at 2x (`--hash-sample 2`) and with `--fixed-date --compare-state 60`: exit 0,
+  300 frames identical, 5 of 5 state pairs identical.
+- Hashes (`after-final`, with `-Games`) against `baseline-a`: 25 cases compared, 0 differences.
+- `build-novk` (Vulkan off): `brimir_tests` and `brimir_libretro` build; `[gpu-common]`: all 25 test cases pass.
