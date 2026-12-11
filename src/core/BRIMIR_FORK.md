@@ -177,8 +177,9 @@ with `libs/ymir-core` at `ff935379`).
 - SH-2: no upstream SH-2 commit in this range is ported (Ymir `491bd62`, the pipeline refill alignment, changes nothing
   here because `SH2::MemRead` already masks misaligned addresses; see the table).
 - Ours-better: Ymir `a8a17ee` (2026-06-19, SH-2 clock factor as a 25%-10000% ratio, VBlank erase cycles no longer scaled by
-  it) is not taken: `brimir_sh2_overclock` allows only 100-300%, and `VDP::UpdateResolution` (`vdp.cpp`) scales the erase
-  cycles by the factor, which keeps the erase complete at overclock (controller ruling, 2026-11-10). Ymir `1d6ece6`
+  it) is not taken: `brimir_sh2_overclock` allows 50-300% (100-300% until issue #12, 2026-12-11), and
+  `VDP::UpdateResolution` (`vdp.cpp`) scales the erase cycles by `max(factor, 100)`, which keeps the erase complete at
+  overclock (controller ruling, 2026-11-10) and, like upstream, at stock budget when underclocked. Ymir `1d6ece6`
   (Virtua Gun jitter drawn from `rand()`) is not taken either: Brimir's deterministic xorshift32 jitter held in save
   states stays (see the 2026-11-06 row of "Brimir changes").
 - Taken (one commit each, `sync(core): ...`): Ymir `e2c87ed` (`Filesystem::LookupFileIndexAtFrameAddress` takes a FAD:

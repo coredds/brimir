@@ -450,14 +450,21 @@ static struct retro_core_option_v2_definition option_defs[] = {
     },
     {
         "brimir_sh2_overclock",
-        "SH-2 CPU Overclock",
+        "SH-2 CPU Clock",
         nullptr,
-        "Overclock the dual SH-2 CPUs to reduce internal slowdown in demanding games. "
-        "100% matches real hardware. Higher values may cause issues in some titles. "
-        "Effective in: Panzer Dragoon Saga, Burning Rangers, Sonic R, Tomb Raider.",
+        "Clock speed of the dual SH-2 CPUs. 100% matches real hardware. "
+        "Above 100% reduces in-game slowdown in demanding games (Panzer Dragoon Saga, Burning Rangers, Sonic R, "
+        "Tomb Raider). Below 100% lowers the load on your device in games with time to spare, but demanding scenes "
+        "slow down in game; it gains less with the SH-2 JIT. Values other than 100% may cause issues in some titles. "
+        "Applies immediately.",
         nullptr,
         "system",
         {
+            { "50", "50%" },
+            { "60", "60%" },
+            { "70", "70%" },
+            { "80", "80%" },
+            { "90", "90%" },
             { "100", "100% (Stock)" },
             { "125", "125%" },
             { "150", "150%" },

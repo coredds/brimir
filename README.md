@@ -31,7 +31,7 @@ The history of every release is in [CHANGELOG.md](CHANGELOG.md).
 - Per-region persistent SMPC/RTC data
 - Auto-detection of console region from disc; real NTSC/PAL timing reported to the frontend
 - Configurable CD read speed (2x-32x/Max)
-- SH-2 CPU overclocking (100%-300%)
+- SH-2 CPU clock control (50%-300%, under- and overclocking)
 - Cartridges inserted automatically from the game database, or chosen with the "Cartridge" core option: RAM
   expansion (1MB, 4MB, 6MB), the ROM cartridges of The King of Fighters '95 and Ultraman (dumps `mpr-18811-mx.ic1`
   and `mpr-19367-mx.ic1` in the system folder), and a 4 Mbit backup memory cartridge saved to `<game>.bcr` (Beetle
@@ -584,7 +584,7 @@ The deployment helper uses its own `build` directory, not `build-release`. For t
 | System | RTC Mode | Virtual (default), Host; applies on content load (see [Save states](#save-states-run-ahead-rewind-and-netplay)) |
 | System | Cartridge | Auto (default), None, 1 MB RAM, 4 MB RAM, Backup Memory, The King of Fighters '95 ROM, Ultraman ROM; applies on content load (see [Cartridges](#cartridges)) |
 | System | SH-2 Cache Emulation | On/Off (default Off; applies on content load) |
-| System | SH-2 CPU Overclock | 100% (Stock), 125%, 150%, 175%, 200%, 250%, 300% |
+| System | SH-2 CPU Clock | 50%, 60%, 70%, 80%, 90%, 100% (Stock), 125%, 150%, 175%, 200%, 250%, 300% |
 | System | SH-2 JIT (Experimental) | On/Off (default Off; for testing) |
 | System | SH-2 JIT Compile Thread (Experimental) | Auto/Off (default Auto; only used while the JIT is on, on x86-64 with at least 4 CPU threads) |
 | System | Performance Profiling | On/Off |

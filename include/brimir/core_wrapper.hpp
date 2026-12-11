@@ -429,8 +429,8 @@ public:
     /// @param enable True to load the whole image into memory (avoids streaming hitches)
     void SetDiscPreloadEnabled(bool enable) { m_discPreload = enable; }
 
-    /// @brief Set SH-2 CPU overclock factor
-    /// @param factor Overclock percentage (100-300), 100 = stock
+    /// @brief Set SH-2 CPU clock factor (underclock below 100, overclock above)
+    /// @param factor Clock percentage (50-300), 100 = stock
     void SetSH2OverclockFactor(uint32_t factor);
 
     /// @brief Set autodetect region from disc

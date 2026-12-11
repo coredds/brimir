@@ -2802,7 +2802,7 @@ void CoreWrapper::SetSH2OverclockFactor(uint32_t factor) {
         return;
     }
 
-    if (factor < 100) factor = 100;
+    if (factor < 50) factor = 50;
     if (factor > 300) factor = 300;
 
     m_saturn->SetSH2OverclockFactor(factor);
