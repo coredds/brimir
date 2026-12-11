@@ -17,7 +17,9 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 using namespace brimir::stv;
@@ -395,28 +397,48 @@ TEST_CASE("stv loader: real sets build and carry the Sega header", "[.stv-rom][a
         SKIP("BRIMIR_STV_ROM_DIR is not set");
     }
 
+    // Every set of the database the folder has a zip for
     for (const GameInfo &game : AllGames()) {
-        if (!game.tested) continue;
+        const auto zipPath = std::filesystem::path(romDir) / (std::string(game.shortName) + ".zip");
+        if (!std::filesystem::exists(zipPath)) continue;
         DYNAMIC_SECTION(game.shortName) {
-            const auto zipPath = std::filesystem::path(romDir) / (std::string(game.shortName) + ".zip");
-            if (!std::filesystem::exists(zipPath)) {
-                SKIP(zipPath.string() << " is missing");
-            }
             ZipReader zip(zipPath);
             REQUIRE(zip.IsOpen());
+            // A split clone takes the files it shares with its parent from the parent's zip
+            std::unique_ptr<ZipReader> parent;
+            if (game.parent) {
+                const auto parentPath = std::filesystem::path(romDir) / (std::string(game.parent) + ".zip");
+                if (std::filesystem::exists(parentPath)) {
+                    parent = std::make_unique<ZipReader>(parentPath);
+                    REQUIRE(parent->IsOpen());
+                }
+            }
+            RomSource source(zip, parent.get());
 
             Bytes image;
             std::string error;
-            REQUIRE(BuildCartImage(zip, game, image, error));
+            const bool built = BuildCartImage(source, game, image, error);
             INFO(error);
+            REQUIRE(built);
             REQUIRE(image.size() >= 0x300000);
             CHECK(image.size() <= ymir::cart::kSTVGameROMMaxSize);
 
             // The SH-2 reads the header, "SEGA SEGASATURN " or "SEGA ST-V(TITAN)", from 0x02200000 in every set that
-            // loads a file there (the IC7 position, or the plain reload of IC13); sanjeon has none.
+            // loads a file there (the IC7 position, or the plain reload of IC13); sanjeon has none. Three sets load an
+            // IC7 there without the header and carry it only in the IC13: MAME's DUMP_CART_HEADER code (stv.cpp,
+            // machine_start) takes the header from 0x200000 only when that byte is 'S', else from 0 in the IC13 setup,
+            // and the ROM_START blocks of fhboxers and findlove say "header is read from here, not ic7 even if both are
+            // populated on this board" on the IC13 line. Their IC13 header is checked below.
+            const bool headerInIC13Only = std::string_view(game.shortName) == "fhboxers" ||
+                                          std::string_view(game.shortName) == "findlove" ||
+                                          std::string_view(game.shortName) == "introdon";
+            if (headerInIC13Only) {
+                REQUIRE(game.roms[0].load == Load::Byte16);
+                REQUIRE(game.roms[0].offset == 1);
+            }
             const bool loadsAt200000 = std::any_of(game.roms.begin(), game.roms.end(),
                                                    [](const RomEntry &rom) { return rom.offset == 0x200000; });
-            if (loadsAt200000) {
+            if (loadsAt200000 && !headerInIC13Only) {
                 std::string text;
                 for (size_t i = 0; i < 16; ++i) {
                     text.push_back(static_cast<char>(image[0x200000 + i]));
@@ -426,9 +448,9 @@ TEST_CASE("stv loader: real sets build and carry the Sega header", "[.stv-rom][a
             }
 
             // Sets with an IC13 (Byte16 at offset 1) also expose the header at 0x02000000, on odd bytes only. The
-            // even bytes are the gap fill, 0x00, which sanjeon's scramble turns into 0xFF.
+            // even bytes are the set's gap fill (0x00, which sanjeon's scramble turns into 0xFF, or 0xFF).
             if (game.roms[0].load == Load::Byte16 && (game.roms[0].offset & 1)) {
-                const uint8_t gap = game.scramble == Scramble::SanJeon ? 0xFF : 0x00;
+                const uint8_t gap = game.scramble == Scramble::SanJeon ? 0xFF : game.gapFill;
                 std::string odd;
                 for (size_t i = 0; i < 16; ++i) {
                     odd.push_back(static_cast<char>(image[game.roms[0].offset + 2 * i]));
