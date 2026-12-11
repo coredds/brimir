@@ -1,10 +1,12 @@
 # Vulkan-free shared layer of the GPU renderers (brimir-gpu-common): the API-neutral logic any GPU renderer reuses,
 # starting with the output policies (output_policy.*: output size, crop guard, rotation, output image retry backoff,
-# scale restore schedule). Nothing here includes a Vulkan header. Added regardless of BRIMIR_VULKAN, so its
-# [gpu-common] tests also run in BRIMIR_VULKAN=OFF builds; brimir-gpu links it.
+# scale restore schedule) and the VDP1 CPU shadow with its readback bookkeeping (vdp1_shadow.*). Nothing here includes a
+# Vulkan header. Added regardless of BRIMIR_VULKAN, so its [gpu-common] tests also run in BRIMIR_VULKAN=OFF builds;
+# brimir-gpu links it.
 
 add_library(brimir-gpu-common STATIC
     output_policy.cpp
+    vdp1_shadow.cpp
 )
 
 # Consumers include "gpu/common/...".

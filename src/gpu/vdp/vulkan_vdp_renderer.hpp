@@ -23,10 +23,11 @@
 //     CPU's FBRAM (VDPState main, the inner renderer's alt and mesh); leaving it (DetachDevice) syncs the GPU into
 //     VDPState and the inner renderer (main, alt, mesh, doubleV).
 //
-// GPU-authoritative FBRAM with a lazily synchronised CPU shadow (stage2-vdp1-research.md section 3.5). The shadow is
-// VDPState's main fb0/fb1 (which the CPU reads and the save state stores), m_meshShadow (the save state's meshFBRAM)
-// and, while the deinterlace enhancement is on, m_altShadow (the save state extension's altFBRAM, as software's; it is
-// also kept so a lost device keeps it, rule 8). Each shadowed slice is, against the emulated FBRAM:
+// GPU-authoritative FBRAM with a lazily synchronised CPU shadow (stage2-vdp1-research.md section 3.5; m_shadow,
+// gpu/common/vdp1_shadow.hpp). The shadow is VDPState's main fb0/fb1 (which the CPU reads and the save state stores),
+// m_shadow.Mesh() (the save state's meshFBRAM) and, while the deinterlace enhancement is on, m_shadow.Alt() (the save
+// state extension's altFBRAM, as software's; it is also kept so a lost device keeps it, rule 8). Each shadowed slice
+// is, against the emulated FBRAM:
 // - Valid: the CPU copy holds every GPU op emitted so far (and every CPU write);
 // - Pending: a readback committed with a submitted command buffer holds every GPU op emitted so far;
 // - GpuNewer: a GPU op was emitted after the latest readback.
@@ -61,6 +62,7 @@
 //    lost is the VDP1 work of every retro_run the GPU had not completed when last polled: at most as many runs as the
 //    caller has frame contexts (sync slots plus hidden contexts; typically 1-3 frames). Avoiding it would need waits.
 
+#include "gpu/common/vdp1_shadow.hpp"
 #include "gpu/vdp1/vdp1_front.hpp"
 #include "gpu/vdp1/vdp1_op_dump.hpp"
 #include "gpu/vdp1/vdp1_vulkan_backend.hpp"
@@ -189,23 +191,11 @@ public:
     // (a read or save that needs newer GPU data gets the CPU's older copy, logged).
     using SyncRecord = std::function<bool(VkCommandBuffer)>;
     void SetSyncSubmit(std::function<bool(const SyncRecord &record)> submit) { m_syncSubmit = std::move(submit); }
-    // Why the renderer made a sync submit or a fence wait.
-    enum class Vdp1SyncKind : uint32_t { Read, Save, Detach, Dump };
-    static constexpr uint32_t kVdp1SyncKinds = 4;
-    struct Vdp1SyncStats {
-        std::array<uint64_t, kVdp1SyncKinds> syncSubmits{}; // a submit and a fence wait, by kind
-        std::array<uint64_t, kVdp1SyncKinds> fenceWaits{};  // a wait for a submitted readback (no submit), by kind
-        uint64_t refusedSyncs = 0;    // a sync submit was needed but refused or failed (older data used)
-        uint64_t readbackSlices = 0;  // slices read back at the end of committed command buffers
-        uint64_t mergedSlices = 0;    // readback slices merged into the shadow
-        double syncSeconds = 0, maxSyncSeconds = 0; // sync submits: record, submit, wait and merge
-        double waitSeconds = 0, maxWaitSeconds = 0; // fence waits and their merges
-        double mergeSeconds = 0;                    // every merge (also those in the two above)
-        uint64_t stateLoads = 0;          // state loads in Gpu VDP1 mode
-        uint64_t loadUploadedSlices = 0;  // main and mesh slices they uploaded (N x rebuilt from native)
-        uint64_t loadKeptSlices = 0;      // ... and kept: loaded bytes equal to what the GPU holds (N x detail kept)
-    };
-    const Vdp1SyncStats &Vdp1Sync() const { return m_syncStats; }
+    // Why the renderer made a sync submit or a fence wait, and the counts (gpu/common/vdp1_shadow.hpp).
+    using Vdp1SyncKind = gpu::Vdp1SyncKind;
+    static constexpr uint32_t kVdp1SyncKinds = gpu::kVdp1SyncKinds;
+    using Vdp1SyncStats = gpu::Vdp1SyncStats;
+    const Vdp1SyncStats &Vdp1Sync() const { return m_shadow.Stats(); }
     uint64_t Vdp1SyncSubmits() const;
 
     // VDP1 on the GPU (see the top of this file). The mode applies at the next AttachDevice (Software until set; the
@@ -222,7 +212,9 @@ public:
     bool RecordPendingVdp1Work(uint32_t context, VkCommandBuffer cmd);
     // The last RecordPendingFrame or RecordPendingVdp1Work recorded VDP1 work: a command buffer that is not submitted
     // must then be reported with RecordedFrameDropped even without a frame.
-    bool RecordedVdp1Work() const { return !m_vdp1Recorded.empty() || m_proposed.mask != 0 || m_vdp1OneTimeRecorded; }
+    bool RecordedVdp1Work() const {
+        return !m_vdp1Recorded.empty() || m_shadow.ProposedMask() != 0 || m_vdp1OneTimeRecorded;
+    }
     // A VDP2 frame was recorded and submitted by a VDP1 sync submit (ordered with the ops after it) since the last
     // call: the composite holds it (the caller presents the composite as it is).
     bool TakeFrameRecordedBySync();
@@ -382,44 +374,17 @@ protected:
 
 private:
     // Gpu mode: an op list of the front half, or an FBRAM upload (sliceMask != 0, fbram holds all eight slices). seq:
-    // the emissions (m_vdp1Seq) it and the work before it cover.
+    // the emissions (m_shadow.Seq()) it and the work before it cover.
     struct Vdp1Work {
         vdp1::Vdp1OpList ops;
         std::vector<uint8_t> fbram;
         uint32_t sliceMask = 0;
         uint64_t seq = 0;
     };
-    // The CPU shadow's state of one FBRAM slice (the top of this file), in emissions (m_vdp1Seq: every GPU op and CPU
-    // write increments it).
-    // Bytes of a main slice the CPU wrote since a readback was committed (rule 3).
-    struct WriteMask {
-        std::array<uint64_t, vdp1::kFbramSliceSize / 64> bits{};
-        bool any = false;
-    };
-    // A committed readback not merged yet: it holds every emission up to seq, in `context`'s readback buffer.
-    struct PendingReadback {
-        uint64_t seq = 0;
-        uint32_t context = 0;
-        std::unique_ptr<WriteMask> mask; // main slices
-    };
-    struct SliceSync {
-        uint64_t lastTouch = 0; // the last GPU op that changes the slice
-        uint64_t lastWrite = 0; // the last CPU write into it (main slices)
-        uint64_t valid = 0;     // the CPU copy holds every emission up to this one (Valid: valid >= lastTouch)
-        std::vector<PendingReadback> pending; // oldest first
-    };
-    // The readback the last record call appended, committed by FrameSubmitted.
-    struct ProposedReadback {
-        int32_t context = -1;
-        uint32_t mask = 0;
-        uint64_t covered = 0; // emissions the command buffer covers
-        std::array<uint64_t, 8> seq{};
-    };
     // What RecordVdp1Work does with a pending VDP2 frame: record it between the ops before and after its end; keep it
     // (only the ops before its end); record it only if ops after its end are pending, else keep it (a sync); ignore
     // it (every op; the caller drops the frame).
     enum class FramePolicy { Record, Keep, Sync, Ignore };
-    using MeshFBRAM = std::array<std::array<ymir::vdp::SpriteFB, 2>, 2>;
 
     void Log(const std::string &text) const;
     void SyncDisplayErase();
@@ -446,16 +411,7 @@ private:
     void QueueVdp1Ops(); // the front half's pending ops, in order
     void QueueFbramUpload(uint32_t sliceMask, const ymir::vdp::SpriteFB *alt0, const ymir::vdp::SpriteFB *alt1);
     // CPU shadow (the top of this file)
-    uint32_t ShadowedSlices() const;                     // main, mesh, and alt while deinterlacing
-    void ResetShadow();                                  // every slice Valid, no readback pending
-    void MarkShadowValid(uint32_t mask);                 // the CPU copy is the emulated state (uploads of it queued)
-    void ClearPending(SliceSync &s);
-    void Touch(uint32_t slice);                          // rule 1
-    void CpuWrite(uint32_t address, uint32_t bytes);     // rule 3 (VDPState wrote it already)
-    bool NeedsReadback(uint32_t slice, uint64_t covered) const;
-    void CommitReadback(uint32_t context);
-    void MergeEntry(uint32_t slice, size_t entry);       // merges pending[entry], drops it and the older ones
-    void MergeContext(uint32_t context);                 // its command buffer has completed
+    void MergeContext(uint32_t context);                 // its command buffer has completed (Gpu mode only)
     void WaitContext(uint32_t context, Vdp1SyncKind kind);
     // Makes the slices in `mask` Valid (rule 4): fence waits, or a sync submit when the GPU holds newer data. False
     // when one stays behind (sync refused or failed; logged).
@@ -482,7 +438,9 @@ private:
     std::vector<Vdp1Work> m_vdp1Queue;        // pending, in emulation order
     size_t m_vdp1BeforeFrame = 0;             // m_vdp1Queue[0, this) precede the pending VDP2 frame's end
     std::vector<Vdp1Work> m_vdp1Recorded;     // what the last record call recorded (for RecordedFrameDropped)
-    std::unique_ptr<MeshFBRAM> m_meshShadow;  // Gpu mode: the CPU shadow of the mesh framebuffers
+    // Gpu mode: the CPU shadow (mesh and alt framebuffers, every slice's state, the readbacks) and its sync counts
+    Vdp1Shadow m_shadow;
+    Vdp1Shadow::ReadbackSource m_readbackSource; // the VDP1 back half's readback buffers (none without it)
     bool m_stateLoaded = false;               // LoadState since the last PostLoadStateSync
     bool m_altLoaded = false;                 // LoadBrimirState since the last PostLoadStateSync (Gpu mode)
     // PreLoadState: the main and mesh slices that were Valid (the GPU holds the shadow's bytes once the queued ops
@@ -493,16 +451,8 @@ private:
     bool m_vdp2FrameRecorded = false;         // the last record call recorded a VDP2 frame (for RecordedFrameDropped)
     VulkanDevice *m_device = nullptr;
     uint32_t m_frameContexts = 0;             // the caller's; Gpu mode adds the sync context (index m_frameContexts)
-    // CPU shadow
-    uint64_t m_vdp1Seq = 0;                   // emissions so far
-    uint64_t m_submittedSeq = 0;              // emissions the committed command buffers cover
-    std::array<SliceSync, 8> m_slices{};
-    std::vector<std::unique_ptr<WriteMask>> m_maskPool; // cleared masks for reuse
-    std::unique_ptr<std::array<ymir::vdp::SpriteFB, 2>> m_altShadow; // Gpu mode: alt fb0, fb1
-    ProposedReadback m_proposed;
     std::vector<VkFence> m_contextFences;     // per context: its last committed command buffer's (null: completed)
     std::function<bool(const SyncRecord &record)> m_syncSubmit;
-    Vdp1SyncStats m_syncStats;
     bool m_vdp1Upscaling = false;
     bool m_vdp1RecordFailed = false;   // TakeVdp1RecordFailed
     uint32_t m_vdp1NxSuspendedAt = 0; // SuspendVdp1Upscaling: the internal resolution upscaling stays off at
