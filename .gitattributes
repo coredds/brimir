@@ -4,3 +4,11 @@
 # Generated SPIR-V and layout headers (tools/shaders/build_shaders.cmake writes LF): byte-identical on every checkout.
 src/gpu/shaders/generated/*.spv.h text eol=lf
 src/gpu/shaders/generated/*.layout.h text eol=lf
+
+# MAME's ST-V driver, its licence and the pinned commit (vendor/mame/README.md): byte-identical on every checkout.
+vendor/mame/stv.cpp -text
+vendor/mame/LGPL-2.1 -text
+vendor/mame/COMMIT -text
+
+# Generated ST-V game list (tools/stv_db_gen writes LF): byte-identical on every checkout.
+src/bridge/stv/stv_game_db_generated.cpp text eol=lf
