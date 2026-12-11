@@ -43,10 +43,12 @@ struct RomEntry {
 
 // The set's ROM_REGION16_BE( 0x80, "eeprom", 0 ): the 93C46's contents on a new cabinet (MAME's
 // eeprom_base_device::nvram_default copies the region when there is no NVRAM file). The file is 128 bytes, the 64
-// cells big-endian. A set without one starts with every cell 0xFFFF.
+// cells big-endian. A set without one starts with every cell 0xFFFF. load is the region's macro: Plain (ROM_LOAD) or
+// WordSwap (ROM_LOAD16_WORD_SWAP).
 struct DefaultEEPROM {
     const char *file = nullptr;
     uint32_t crc32 = 0;
+    Load load = Load::Plain;
 };
 
 struct GameInfo {
@@ -60,6 +62,12 @@ struct GameInfo {
     std::span<const RomEntry> roms;
     DefaultEEPROM eeprom = {};
     Scramble scramble = Scramble::None;
+    const char *parent = nullptr;          // MAME parent set; nullptr for a parent (stvbios is not a parent)
+    bool tested = false;                   // tested on Brimir (the hand-written entries)
+    bool mameNotWorking = false;           // MACHINE_NOT_WORKING on the GAME line
+    const char *missingHardware = nullptr; // the hardware of the notice ("Needs <hardware>, ..."); nullptr when none
+    uint8_t gapFill = 0x00;                // cartridge bytes no ROM file covers
+    const char *refusal = nullptr;         // exceptions list: the reason of the refusal message ("... it <reason>")
 };
 
 std::span<const GameInfo> AllGames();

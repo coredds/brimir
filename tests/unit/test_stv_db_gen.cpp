@@ -1,10 +1,17 @@
-// stv_db_gen (tools/stv_db_gen): the parser of MAME's stv.cpp ROM definitions and GAME lines, on an excerpt.
+// stv_db_gen (tools/stv_db_gen): the parser of MAME's stv.cpp ROM definitions and GAME lines, the hand table and the
+// emitter, on an excerpt and on the pinned vendor/mame/stv.cpp.
 
 #include "catch_amalgamated.hpp"
 
+#include <stv_db_emit.hpp>
 #include <stv_db_parse.hpp>
+#include <stv_db_table.hpp>
 
+#include <algorithm>
 #include <cstddef>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -245,4 +252,258 @@ TEST_CASE("stv_db_gen parse: unknown or malformed constructs are errors naming t
         CHECK_THAT(what, ContainsSubstring("stv.cpp:3: testset:"));
         CHECK_THAT(what, ContainsSubstring("ROM_FOO"));
     }
+}
+
+namespace {
+
+// kExcerpt plus a copy of its ROM_START block named testclon (without the 315-5881 key: testclon's machine has none).
+std::string ExcerptWithClone() {
+    std::string block(kExcerpt.substr(0, LineStart(17)));
+    const std::string_view start = "ROM_START( testset )";
+    block.replace(block.find(start), start.size(), "ROM_START( testclon )");
+    const size_t key = block.find("\tROM_PARAMETER");
+    REQUIRE(key != std::string::npos);
+    block.erase(key, block.find('\n', key) + 1 - key);
+    return std::string(kExcerpt) + block;
+}
+
+// One valid game and its ROM set, built in code; the mapping tests change one field per case.
+Driver OneGame() {
+    RomSet set;
+    set.name = "onegame";
+    set.line = 10;
+    set.hasCart = true;
+    set.cartFill = 0xFF;
+    set.cart.push_back(RomLine{"ic13", 0x0000001, 0x0080000, 0x11111111, RomMacro::Load16Byte, 12});
+    set.cart.push_back(RomLine{"ic2", 0x0400000, 0x0400000, 0x22222222, RomMacro::Load16WordSwap, 13});
+    GameLine game;
+    game.year = 1996;
+    game.name = "onegame";
+    game.parent = "stvbios";
+    game.machine = "stv";
+    game.input = "stv";
+    game.stateClass = "stv_state";
+    game.init = "init_stv";
+    game.rotation = "ROT0";
+    game.company = "Sega";
+    game.description = "One Game (J 960101 V1.000)";
+    game.flags = {"MACHINE_IMPERFECT_SOUND"};
+    game.line = 20;
+    Driver driver;
+    driver.romSets.push_back(set);
+    driver.games.push_back(game);
+    return driver;
+}
+
+std::string MapErrorOf(const Driver &driver) {
+    try {
+        MapDriver(driver);
+    } catch (const SourceError &e) {
+        return e.what();
+    }
+    FAIL("MapDriver did not throw SourceError");
+    return {};
+}
+
+const GenGame &Named(const std::vector<GenGame> &games, std::string_view name) {
+    const auto it = std::find_if(games.begin(), games.end(), [&](const GenGame &g) { return g.shortName == name; });
+    REQUIRE(it != games.end());
+    return *it;
+}
+
+size_t Count(std::string_view text, std::string_view what) {
+    size_t count = 0;
+    for (size_t pos = text.find(what); pos != std::string_view::npos; pos = text.find(what, pos + what.size())) {
+        ++count;
+    }
+    return count;
+}
+
+} // namespace
+
+TEST_CASE("stv_db_gen map: the excerpt's games", "[stv-db-gen]") {
+    const std::vector<GenGame> games = MapDriver(ParseDriver(ExcerptWithClone()));
+    REQUIRE(games.size() == 2);
+
+    const GenGame &set = Named(games, "testset");
+    CHECK(set.title == "Test Set (JUET 980514 V1.002)");
+    CHECK(set.parent.empty());
+    CHECK(set.chip == "Crypt315_5881");
+    CHECK(set.cryptKey == 0x052e2901);
+    CHECK(set.controls == "SixButtons");
+    CHECK(set.rotation == 270);
+    CHECK(set.regions == std::vector<std::string>{"Japan", "USA", "Europe", "Taiwan"});
+    CHECK_FALSE(set.regionsGuessed);
+    CHECK(set.mameNotWorking);
+    CHECK(set.gapFill == 0xFF);
+    std::vector<std::string> loads;
+    for (const GenRom &rom : set.roms) loads.push_back(rom.load);
+    CHECK(loads == std::vector<std::string>{"Byte16", "Reload", "Plain", "WordSwap", "Plain"});
+    CHECK(set.eepromFile == "testset.nv");
+    CHECK(set.eepromCrc == 0x55555555);
+    CHECK(set.eepromLoad == "WordSwap");
+    CHECK(set.missingHardware.empty());
+    CHECK(set.refusal.empty());
+
+    const GenGame &clone = Named(games, "testclon");
+    CHECK(clone.parent == "testset");
+    CHECK(clone.regions == std::vector<std::string>{"Europe", "Asia"});
+    CHECK(clone.missingHardware == "its special controls");
+    CHECK(Count(clone.missingHardware, "its special controls") == 1);
+    CHECK(clone.controls == "ThreeButtons");
+    CHECK(clone.chip == "None");
+    CHECK(clone.cryptKey == 0);
+    CHECK_FALSE(clone.mameNotWorking);
+}
+
+TEST_CASE("stv_db_gen map: regions from the description", "[stv-db-gen]") {
+    CHECK(RegionsFromDescription("Funky Head Boxers (JUETBKAL 951218 V1.000)") ==
+          std::vector<std::string>{"Japan", "USA", "Europe", "Taiwan", "Brazil", "Korea", "Asia", "LatinAmerica"});
+    CHECK(RegionsFromDescription("Print Club 2 Felix The Cat (Rev. A) (J 970415 V1.100)") ==
+          std::vector<std::string>{"Japan"});
+    CHECK(RegionsFromDescription("Print Club 2 '97 Winter Ver (J 971017 V1.100, set 1)") ==
+          std::vector<std::string>{"Japan"});
+    CHECK(RegionsFromDescription("Fantasy Zone (medal game, REV.A) (J 990202 V1.000)") ==
+          std::vector<std::string>{"Japan"});
+    CHECK(RegionsFromDescription("ST-V BIOS").empty());
+
+    SECTION("a clone without codes gets its parent's") {
+        Driver driver = OneGame();
+        driver.games[0].description = "One Game (UE 960101 V1.000)";
+        RomSet set = driver.romSets[0];
+        set.name = "oneclone";
+        driver.romSets.push_back(set);
+        GameLine clone = driver.games[0];
+        clone.name = "oneclone";
+        clone.parent = "onegame";
+        clone.description = "One Game (prototype)";
+        driver.games.push_back(clone);
+        const std::vector<GenGame> games = MapDriver(driver);
+        const GenGame &mapped = Named(games, "oneclone");
+        CHECK(mapped.regions == std::vector<std::string>{"USA", "Europe"});
+        CHECK_FALSE(mapped.regionsGuessed);
+    }
+    SECTION("a root without codes gets Japan, guessed") {
+        Driver driver = OneGame();
+        driver.games[0].description = "One Game";
+        const std::vector<GenGame> games = MapDriver(driver);
+        REQUIRE(games.size() == 1);
+        CHECK(games[0].regions == std::vector<std::string>{"Japan"});
+        CHECK(games[0].regionsGuessed);
+    }
+}
+
+TEST_CASE("stv_db_gen map: notices combine without repeats", "[stv-db-gen]") {
+    SECTION("class and machine") {
+        Driver driver = OneGame();
+        driver.games[0].stateClass = "stvpc_state";
+        driver.games[0].machine = "stv_0231";
+        const std::vector<GenGame> games = MapDriver(driver);
+        REQUIRE(games.size() == 1);
+        CHECK(games[0].missingHardware == "the Print Club camera and printer and the 317-0231 protection chip");
+        CHECK(games[0].chip == "None");
+    }
+    SECTION("machine and input") {
+        Driver driver = OneGame();
+        driver.games[0].machine = "hopper";
+        driver.games[0].input = "micrombc";
+        const std::vector<GenGame> games = MapDriver(driver);
+        REQUIRE(games.size() == 1);
+        CHECK(games[0].missingHardware == "a medal hopper and its controls");
+    }
+}
+
+TEST_CASE("stv_db_gen map: unknown hand-table inputs are errors", "[stv-db-gen]") {
+    Driver driver = OneGame();
+    std::string name;
+    SECTION("machine") {
+        driver.games[0].machine = name = "stv_9999";
+    }
+    SECTION("input") {
+        driver.games[0].input = name = "lightgun";
+    }
+    SECTION("init") {
+        driver.games[0].init = name = "init_newgame";
+    }
+    SECTION("state class") {
+        driver.games[0].stateClass = name = "stvnew_state";
+    }
+    SECTION("rotation") {
+        driver.games[0].rotation = name = "ROT45";
+    }
+    SECTION("a 315-5881 key on another machine") {
+        driver.romSets[0].key5881 = 0x052e2901;
+        name = "key";
+    }
+    SECTION("stv_5881 without a key") {
+        driver.games[0].machine = name = "stv_5881";
+    }
+    SECTION("stvcd not on the exceptions list") {
+        driver.games[0].machine = name = "stvcd";
+    }
+    SECTION("a GAME without ROM_START") {
+        GameLine game = driver.games[0];
+        game.name = name = "noroms";
+        driver.games.push_back(game);
+    }
+    SECTION("a ROM_START without GAME") {
+        RomSet set = driver.romSets[0];
+        set.name = name = "nogame";
+        driver.romSets.push_back(set);
+    }
+    SECTION("an unknown parent") {
+        driver.games[0].parent = name = "nosuchset";
+    }
+    REQUIRE_THROWS_AS(MapDriver(driver), SourceError);
+    CHECK_THAT(MapErrorOf(driver), ContainsSubstring(name));
+}
+
+TEST_CASE("stv_db_gen emit: the source text", "[stv-db-gen]") {
+    GenGame game;
+    game.shortName = "testset";
+    game.title = "Test \"Set\" (JUET 980514 V1.002)";
+    game.regions = {"Japan", "Taiwan"};
+    game.controls = "SixButtons";
+    game.chip = "Crypt315_5881";
+    game.cryptKey = 0x052e2901;
+    game.rotation = 270;
+    game.roms = {GenRom{"ic13.bin", 0x1, 0x80000, 0x11111111, "Byte16"},
+                 GenRom{"ic2", 0x400000, 0x400000, 0x33333333, "WordSwap"}};
+    game.eepromFile = "testset.nv";
+    game.eepromCrc = 0x55555555;
+    game.eepromLoad = "WordSwap";
+    game.mameNotWorking = true;
+    game.gapFill = 0xFF;
+    const std::string text = EmitGeneratedSource({game}, "6743eb674d0754dbbb0726c153d5ef49d84ef67c");
+    CHECK_THAT(text, ContainsSubstring(".shortName = \"testset\""));
+    CHECK_THAT(text, ContainsSubstring("\"Test \\\"Set\\\" (JUET 980514 V1.002)\""));
+    CHECK_THAT(text, ContainsSubstring("Load::Byte16"));
+    CHECK_THAT(text, ContainsSubstring("Region::Taiwan"));
+    CHECK_THAT(text, ContainsSubstring("Chip::Crypt315_5881"));
+    CHECK_THAT(text, ContainsSubstring(".gapFill = 0xff"));
+    const size_t eeprom = text.find(".eeprom = ");
+    REQUIRE(eeprom != std::string::npos);
+    const std::string eepromInit = text.substr(eeprom, text.find('}', eeprom) - eeprom);
+    CHECK_THAT(eepromInit, ContainsSubstring("\"testset.nv\""));
+    CHECK_THAT(eepromInit, ContainsSubstring("Load::WordSwap"));
+    CHECK_THAT(text, ContainsSubstring("6743eb6"));
+    CHECK(text.find('\r') == std::string::npos);
+    REQUIRE_FALSE(text.empty());
+    CHECK(text.back() == '\n');
+    CHECK(EmitGeneratedSource({game}, "6743eb674d0754dbbb0726c153d5ef49d84ef67c") == text);
+}
+
+TEST_CASE("stv_db_gen: the pinned stv.cpp parses and maps", "[stv-db-gen]") {
+    const std::filesystem::path path = BRIMIR_SOURCE_DIR "/vendor/mame/stv.cpp";
+    if (!std::filesystem::exists(path)) SKIP("vendor/mame/stv.cpp is not in this tree");
+    std::ifstream file(path, std::ios::binary);
+    REQUIRE(file);
+    const std::string source{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+    const Driver driver = ParseDriver(source);
+    CHECK(driver.romSets.size() == 120);
+    CHECK(driver.games.size() == 120);
+    CHECK(std::count_if(driver.games.begin(), driver.games.end(), [](const GameLine &g) { return g.gamel; }) == 2);
+    std::vector<GenGame> games;
+    REQUIRE_NOTHROW(games = MapDriver(driver));
+    CHECK(games.size() == 119);
 }

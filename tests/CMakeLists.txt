@@ -161,8 +161,10 @@ add_executable(brimir_tests
     unit/test_stv_5838.cpp
     unit/test_stv_games.cpp
     unit/test_stv_rotation.cpp
-    # stv_db_gen: the parser of MAME's stv.cpp (tools/stv_db_gen)
+    # stv_db_gen: the parser, hand table and emitter of the ST-V game table (tools/stv_db_gen)
     unit/test_stv_db_gen.cpp
+    # The ST-V game database: the generated table against the pinned stv.cpp and the hand-written tested games
+    unit/test_stv_game_db.cpp
 )
 
 target_link_libraries(brimir_tests PRIVATE
@@ -264,6 +266,18 @@ if(BRIMIR_VULKAN)
     set_tests_properties(brimir_tests_gpu_vdp1_upscaled PROPERTIES
         ENVIRONMENT "BRIMIR_VDP1_MODE=gpu;BRIMIR_VDP1_UPSCALING=1;BRIMIR_VDP2_SCALE=2"
         SKIP_REGULAR_EXPRESSION "test cases: +[0-9]+ [|] +0 passed [|] +[0-9]+ skipped")
+endif()
+
+# The generated ST-V game table is the generator's output for the vendored stv.cpp and the hand table (tools/stv_db_gen):
+# fails, naming the target to run, when a change to either was not regenerated or the file was edited by hand.
+if(NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME stv_db_generated_current
+        COMMAND brimir_stv_db_gen
+            --input ${PROJECT_SOURCE_DIR}/vendor/mame/stv.cpp
+            --commit-file ${PROJECT_SOURCE_DIR}/vendor/mame/COMMIT
+            --output ${PROJECT_SOURCE_DIR}/src/bridge/stv/stv_game_db_generated.cpp
+            --check
+    )
 endif()
 
 # The libretro Vulkan context through brimir_vkhost (tests/vkhost_checks.cmake): BIOS menu frames, software vs

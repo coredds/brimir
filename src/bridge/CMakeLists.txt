@@ -16,6 +16,7 @@ add_library(brimir_bridge OBJECT
     stv/stv_cartridge.cpp
     stv/stv_detect.cpp
     stv/stv_game_db.cpp
+    stv/stv_game_db_generated.cpp
     stv/stv_input.cpp
     stv/stv_io.cpp
     stv/stv_loader.cpp
