@@ -283,6 +283,17 @@ private:
         }
     }
 
+    // A conditional reaching into a ROM_START block's lines first..last would have both its branches read.
+    void CheckNoConditionalIn(std::string_view set, int first, int last) const {
+        for (const auto &[ifLine, endifLine] : m_clean.conditionals) {
+            if (ifLine <= last && endifLine >= first) {
+                throw SourceError(set, ifLine,
+                                  "preprocessor conditional (#if ... #endif at line " + std::to_string(endifLine) +
+                                      ") in the ROM_START block of line " + std::to_string(first));
+            }
+        }
+    }
+
     void SkipLiteral() {
         const char quote = m_text[m_pos++];
         while (m_pos < m_text.size() && m_text[m_pos] != quote) {
@@ -516,10 +527,12 @@ private:
         while (true) {
             SkipSpace();
             if (m_pos >= m_text.size()) {
+                CheckNoConditionalIn(name, startLine, LineOf(m_text.size()));
                 throw SourceError(name, startLine, "ROM_START without ROM_END");
             }
             const size_t start = m_pos;
             const int line = LineOf(start);
+            CheckNoConditionalIn(name, startLine, line);
             if (!IsIdentStart(m_text[m_pos])) {
                 throw SourceError(name, line, "unexpected '" + std::string(1, m_text[m_pos]) + "' in a ROM_START block");
             }

@@ -226,6 +226,18 @@ TEST_CASE("stv_db_gen parse: unknown or malformed constructs are errors naming t
         CHECK_THAT(what, ContainsSubstring("testset:"));
         CHECK_THAT(what, ContainsSubstring("ROM_END"));
     }
+    SECTION("a preprocessor conditional around cart lines") {
+        const std::string source = WithLine(
+            9, "#if 0\n"
+               "\tROM_LOAD( \"x\", 0x0800000, 0x0200000, CRC(66666666) SHA1(0123456789abcdef0123456789abcdef01234567) )\n"
+               "#else\n"
+               "\tROM_LOAD( \"ic3\", 0x0800000, 0x0200000, CRC(44444444) SHA1(0123456789abcdef0123456789abcdef01234567) )\n"
+               "#endif");
+        REQUIRE_THROWS_AS(ParseDriver(source), SourceError);
+        const std::string what = ErrorOf(source);
+        CHECK_THAT(what, ContainsSubstring("stv.cpp:9: testset:"));
+        CHECK_THAT(what, ContainsSubstring("#if"));
+    }
     SECTION("an unknown macro at the ROM_START level") {
         const std::string source = WithLineAfter(2, "\tROM_FOO( 1 )");
         REQUIRE_THROWS_AS(ParseDriver(source), SourceError);
