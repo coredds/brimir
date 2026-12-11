@@ -222,6 +222,18 @@ TEST_CASE("ST-V notice: the text for each kind of game", "[stv]") {
           "extra sound board (no music or effects), which Brimir does not emulate.");
 }
 
+// The untested notice is set after the rotation hint at load and would replace it: no game may need both
+TEST_CASE("ST-V game database: no untested game is rotated", "[stv]") {
+    for (const GameInfo &game : AllGames()) {
+        if (game.tested) continue;
+        INFO(game.shortName);
+        CHECK(game.rotation == 0);
+    }
+    REQUIRE(FindGame("shienryu") != nullptr);
+    CHECK(FindGame("shienryu")->tested);
+    CHECK(FindGame("shienryu")->rotation != 0);
+}
+
 TEST_CASE("ST-V game database: every game is well formed and writes no image byte twice", "[stv]") {
     constexpr size_t kRegionSize = 0x3000000; // ROM_REGION32_BE( 0x3000000, "cart", ... )
     // Sets allowed to write a cartridge byte twice (name, with the stv.cpp line of the ROM_START): none in the pinned

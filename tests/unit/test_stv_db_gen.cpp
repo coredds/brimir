@@ -252,6 +252,13 @@ TEST_CASE("stv_db_gen parse: unknown or malformed constructs are errors naming t
         CHECK_THAT(what, ContainsSubstring("stv.cpp:3: testset:"));
         CHECK_THAT(what, ContainsSubstring("ROM_FOO"));
     }
+    SECTION("a decimal number with a leading zero (octal in C)") {
+        const std::string source = Replaced("\"ic3\", 0x0800000", "\"ic3\", 0100");
+        REQUIRE_THROWS_AS(ParseDriver(source), SourceError);
+        const std::string what = ErrorOf(source);
+        CHECK_THAT(what, ContainsSubstring("stv.cpp:9: testset:"));
+        CHECK_THAT(what, ContainsSubstring("0100"));
+    }
 }
 
 namespace {

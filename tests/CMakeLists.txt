@@ -278,6 +278,14 @@ if(NOT CMAKE_CROSSCOMPILING)
             --output ${PROJECT_SOURCE_DIR}/src/bridge/stv/stv_game_db_generated.cpp
             --check
     )
+    # ... and --check fails (exit 1) on a hand-edited copy of the file (tests/stv_db_check_stale.cmake).
+    add_test(NAME stv_db_check_stale
+        COMMAND ${CMAKE_COMMAND}
+            -DGEN=$<TARGET_FILE:brimir_stv_db_gen>
+            -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
+            -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/stv_db_check_stale
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/stv_db_check_stale.cmake
+    )
     # CI builds named targets only (brimir_tests among them), not ALL: building the tests builds the tool the entry runs.
     add_dependencies(brimir_tests brimir_stv_db_gen)
 endif()

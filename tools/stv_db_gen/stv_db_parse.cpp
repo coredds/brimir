@@ -392,6 +392,8 @@ private:
         if (digits.size() > 2 && digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X')) {
             base = 16;
             digits.remove_prefix(2);
+        } else if (digits.size() > 1 && digits[0] == '0') {
+            throw SourceError(set, line, std::string(what) + " has a leading zero (octal in C): " + std::string(arg));
         }
         uint32_t value = 0;
         const auto [end, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), value, base);
