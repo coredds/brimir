@@ -4,8 +4,10 @@
   one <case>.txt per case to -Out: the exit code, every 'frame <i> <w>x<h> <hash>' line and one
   'sync <ops-only> <total> <reads> <saves> <detaches> <dumps>' line per "VDP1 on the GPU: ..." summary the core logs
   (one per renderer: none with VDP1 in software, more than one after a reset). No times: compare two -Out directories
-  with `git diff --no-index`. Raw stdout and stderr go to <Out>-logs. See tools/perf/gpu_hash_runs.md.
-  Exit 0 all cases ran; 1 a case exited non-zero or printed no frame; 2 a script error.
+  with `git diff --no-index`. Raw stdout and stderr go to <Out>-logs. Earlier *.txt files in -Out and files in
+  <Out>-logs are deleted first. See tools/perf/gpu_hash_runs.md.
+  Exit 0 all cases ran; 1 a case exited non-zero or printed no frame, or (-Games) a game was skipped for a missing ROM
+  or BIOS; 2 a script error.
 .EXAMPLE
   tools\perf\gpu_hash_runs.ps1 -Out $env:TEMP\opencode\gpu-shared\baseline-a -Games -Roms F:\OneDrive\Roms\saturn
 #>
@@ -47,15 +49,19 @@ try {
     }
     $runs = [ordered]@{}
     foreach ($name in $cases.Keys) { $runs[$name] = $biosArgs + $cases[$name] }
+    $skipped = @()
     if ($Games) {
         foreach ($g in 'rally', 'vf2', 'pdz', 'burning', 'gh', 'sfz3') {
             $w = $PerfWindows[$g]
             $rom = Join-Path $Roms $w.game
-            if (-not (Test-Path -LiteralPath $rom)) {
-                Write-Warning "Skipping ${g}: no $rom"
+            $bios = Join-Path $BiosDir $BiosFiles[$w.region]
+            $missing = @($rom, $bios | Where-Object { -not (Test-Path -LiteralPath $_) })
+            if ($missing.Count) {
+                Write-Warning "Skipping ${g}: no $($missing -join ', ')"
+                $skipped += $g
                 continue
             }
-            $a = @('--bios', (Join-Path $BiosDir $BiosFiles[$w.region])) + $common +
+            $a = @('--bios', $bios) + $common +
                 @('--gpu-vdp1', '--game', $rom, '--warmup', '600', '--frames', '1200')
             $runs["${g}_1x"] = $a
             $runs["${g}_2x"] = $a + @('--internal-resolution', '2')
@@ -64,6 +70,8 @@ try {
 
     $logs = "$Out-logs"
     New-Item -ItemType Directory -Force $Out, $logs | Out-Null
+    # Results of an earlier run into the same directory would pass a comparison for cases not run this time.
+    Remove-Item -Path (Join-Path $Out '*.txt'), (Join-Path $logs '*') -Force
     $syncPattern = 'VDP1 on the GPU: (\d+) ops-only submits, (\d+) sync submits \(reads (\d+), saves (\d+), detaches (\d+), dumps (\d+);'
     $failed = @()
     foreach ($name in $runs.Keys) {
@@ -83,10 +91,13 @@ try {
         if ($code -ne 0 -or $frames.Count -eq 0) { $failed += $name }
     }
     Write-Host "$($runs.Count) cases; results in $Out"
+    if ($skipped.Count) {
+        Write-Host "SKIPPED games (missing ROM or BIOS; their cases were not run): $($skipped -join ', ')" -ForegroundColor Red
+    }
     if ($failed.Count) {
         Write-Host "FAILED (non-zero exit or no frame): $($failed -join ', ')" -ForegroundColor Red
-        exit 1
     }
+    if ($skipped.Count -or $failed.Count) { exit 1 }
     exit 0
 } catch {
     Write-Host "gpu_hash_runs.ps1 error: $_" -ForegroundColor Red

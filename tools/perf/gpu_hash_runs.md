@@ -26,7 +26,11 @@ frame 150; and live option changes (resolution 2, 4, upscaling off, resolution 1
 
 Game cases (`-Games`): `<game>_1x` and `<game>_2x` with `--gpu-vdp1 --game <Roms>\<file> --warmup 600 --frames 1200`
 for `rally`, `vf2`, `pdz`, `burning`, `gh` and `sfz3` (file names and BIOS regions from `$PerfWindows` in
-`common.ps1`; the Japanese games get the Japanese BIOS). A missing game is skipped with a warning.
+`common.ps1`; the Japanese games get the Japanese BIOS). A game whose ROM or BIOS file is missing is skipped with a
+warning, and the script then exits 1.
+
+The script first deletes `*.txt` in `-Out` and the files in `<Out>-logs`, so a re-run into the same directory cannot
+keep a passing result for a case it did not run.
 
 ## Baseline (shared-layer refactor, 2026-12-11)
 
