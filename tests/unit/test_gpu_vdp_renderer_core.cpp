@@ -175,6 +175,7 @@ TEST_CASE("GPU VDP core: a dropped command buffer's VDP1 work is replayed before
     REQUIRE_FALSE(fake.recordedOps.empty());
     const size_t nA = fake.recordedOps.back();
     fake.RecordedFrameDropped();
+    fake.recordedOps.clear();
 
     for (const uint32_t address : {0x100u, 0x200u, 0x300u}) { // list B
         rig.state->mem1.FBRAM[0][address] = 0x12;
@@ -184,8 +185,7 @@ TEST_CASE("GPU VDP core: a dropped command buffer's VDP1 work is replayed before
     const size_t nB = 3;
     REQUIRE(nB != nA);
     fake.Record(0);
-    REQUIRE(fake.recordedOps.size() >= 2);
-    CHECK(std::vector<size_t>(fake.recordedOps.end() - 2, fake.recordedOps.end()) == std::vector<size_t>{nA, nB});
+    CHECK(fake.recordedOps == std::vector<size_t>{nA, nB});
 }
 
 TEST_CASE("GPU VDP core: abandoning calls no back-half hook and keeps the shadow of the last merge (rule 8)",
