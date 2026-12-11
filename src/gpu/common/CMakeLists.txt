@@ -1,0 +1,23 @@
+# Vulkan-free shared layer of the GPU renderers (brimir-gpu-common): the API-neutral logic any GPU renderer reuses,
+# starting with the output policies (output_policy.*: output size, crop guard, rotation, output image retry backoff,
+# scale restore schedule). Nothing here includes a Vulkan header. Added regardless of BRIMIR_VULKAN, so its
+# [gpu-common] tests also run in BRIMIR_VULKAN=OFF builds; brimir-gpu links it.
+
+add_library(brimir-gpu-common STATIC
+    output_policy.cpp
+)
+
+# Consumers include "gpu/common/...".
+target_include_directories(brimir-gpu-common PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_compile_features(brimir-gpu-common PUBLIC cxx_std_20)
+target_link_libraries(brimir-gpu-common PUBLIC brimir-vdp2-front brimir-vdp1-front brimir::brimir-core)
+
+# Keep it out of the core's dynamic symbol table on ELF/Mach-O, like brimir-gpu.
+set_target_properties(brimir-gpu-common PROPERTIES
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON
+)
+
+if(MSVC)
+    set_target_properties(brimir-gpu-common PROPERTIES FOLDER "Brimir")
+endif()

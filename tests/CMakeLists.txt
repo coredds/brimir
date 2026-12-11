@@ -98,6 +98,9 @@ add_executable(brimir_tests
     # VDP2 GPU parameter structs vs the reflected shader layouts, 32-bit rotation math ([vdp2] runs without Vulkan;
     # the [gpu] case is compiled with BRIMIR_VULKAN only)
     unit/test_gpu_vdp2_params.cpp
+    # The GPU renderers' output size, crop guard, retry backoff and scale restore policies (brimir-gpu-common; runs
+    # without Vulkan)
+    unit/test_gpu_output_policy.cpp
     # VDP2 shaders on the Vulkan 1.2 baseline: SPIR-V checks ([vdp2] runs without Vulkan) and pipeline creation
     # ([gpu], compiled with BRIMIR_VULKAN only)
     unit/test_gpu_vdp2_pipelines.cpp
@@ -162,6 +165,7 @@ target_link_libraries(brimir_tests PRIVATE
     brimir-core
     brimir-vdp2-front
     brimir-vdp1-front
+    brimir-gpu-common
     zlibstatic
 )
 if(ANDROID)
