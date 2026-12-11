@@ -449,6 +449,7 @@ frame the core outputs.
 | `--dump-ram-at F ADDR LEN` | after frame F print LEN bytes of work RAM from the Saturn address ADDR (`0x00200000`-`0x002FFFFF` or `0x06000000`-`0x060FFFFF`) in the Saturn's byte order, as `ram frame F 0xADDR: xx xx ...` (repeatable). Read through `RETRO_MEMORY_SYSTEM_RAM` with the view's 16-bit byte swap undone, so `--dump-ram-at 900 0x0601DBA4 2` shows the word a cheat `1601dba40900` writes as `09 00` |
 | `--cheat CODE` | after loading the content, `retro_cheat_reset` and then `retro_cheat_set(i, true, CODE)` for the i-th `--cheat`, as RetroArch applies a `.cht` file (repeatable): Action Replay codes such as `1601dba40900` or `D6033C60+270F+16033C60+0001` (vkhost checks `cheat_pins_ram`, `cheats_rollback_deterministic`) |
 | `--device PORT KIND` | test only: after loading the content, `retro_set_controller_port_device(PORT, ...)` with KIND's device type, as RetroArch sets the ports' device types (repeatable): PORT 0 or 1, KIND `pad`, `3dpad`, `wheel`, `missionstick`, `mouse`, `gun` or `none` |
+| (every run) | each `RETRO_ENVIRONMENT_SET_MESSAGE` call prints `vkhost: message (<frames> frames): <text>`, and the unload `vkhost: messages: <N>` (the calls over the run; Brimir shows an untested ST-V game's notice once, at `retro_load_game`) |
 | `--input-pattern SEED` | test only: scripted input on every port for every device type (RetroPad buttons, sticks, analog triggers, mouse movement and buttons, light gun position, off-screen, trigger, reload, start), a function of SEED and the frame index only: held 6 frames at a time, mouse movement every frame. The hidden and shown frames of an iteration (`--rollback`, `--runahead`) read the input of the plain run's frame with that index, as in RetroArch. Without it every input reads 0 (vkhost check `peripherals_rollback_deterministic`) |
 | `--input-offset N` | test only: with `--input-pattern`, frame i reads the scripted input of frame N + i: a run started with `--load-state` from a state saved after frame N - 1 of another run gets the input that run gave its following frames (a second instance, as in netplay; vkhost check `peripherals_rollback_deterministic`) |
 | `--press F BUTTON HOLD` | test only: port 1's RetroPad BUTTON (`b y select start up down left right a x l r l2 r2`) held for frames F .. F+HOLD-1, counting warmup frames from 0 as `--input-pattern` does (repeatable; not with `--input-pattern`). For input lag: two runs from the same `--load-state`, with and without the press, `--hash`; the first frame that differs minus F is the lag in frames (0: the frame of the press already shows it). With `--rollback` or `--runahead` the press reaches the same input frame, so the difference is what run-ahead removes |
@@ -669,7 +670,9 @@ Environment calls answered: `GET_CORE_OPTIONS_VERSION` (2), `SET_CORE_OPTIONS_V2
 `GET_SAVE_DIRECTORY`, `SET_SYSTEM_AV_INFO`, `SET_GEOMETRY`, `GET_LOG_INTERFACE`, `GET_INPUT_BITMASKS`,
 `GET_AUDIO_VIDEO_ENABLE`, `GET/SET_DISK_CONTROL_(EXT_)INTERFACE`, the hardware rendering calls above (with
 `--vulkan`; refused otherwise), `SET_MEMORY_MAPS` and `SET_SUPPORT_ACHIEVEMENTS` (kept for `--dump-view-at`'s log),
-and `SET_SUPPORT_NO_GAME` and `SET_INPUT_DESCRIPTORS` (accepted, ignored). Any other call returns false and is logged once
+`SET_MESSAGE` (returns true; each call is printed as `vkhost: message (<frames> frames): <text>` and the unload prints
+`vkhost: messages: <N>`, the number of calls), and `SET_SUPPORT_NO_GAME` and `SET_INPUT_DESCRIPTORS` (accepted,
+ignored). Any other call returns false and is logged once
 as `environment call N not supported`. Audio and input are no-ops.
 
 ## bench/ - benchmark hosts (Linux devices)

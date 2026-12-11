@@ -1982,6 +1982,17 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game) {
         }
     }
 
+    // An untested ST-V game: say so once, after the other load messages so none of them replaces it
+    if (const std::string& notice = g_core->GetSTVNotice(); !notice.empty()) {
+        brimir_log(RETRO_LOG_WARN, "%s", notice.c_str());
+        if (environ_cb) {
+            static std::string text;
+            text = notice;
+            retro_message message{text.c_str(), 600};
+            environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+        }
+    }
+
 #ifdef BRIMIR_VULKAN
     g_loadingContent = false;
     // The renderer applies at content load. With Vulkan the frontend builds the context after this function

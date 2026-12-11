@@ -434,6 +434,7 @@ private:
     uint64_t m_reusedStateLoads = 0;                // "Save states: N loads reused the state just saved"
     uint64_t m_systemAvInfoCalls = 0;
     uint64_t m_geometryCalls = 0;
+    uint64_t m_messages = 0; // RETRO_ENVIRONMENT_SET_MESSAGE calls ("vkhost: messages: N" at unload)
     std::set<unsigned> m_unsupportedLogged;
     bool m_verbose = false;
     std::vector<retro_memory_descriptor> m_memoryMap;

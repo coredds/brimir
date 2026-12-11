@@ -170,6 +170,10 @@ public:
     /// @brief What the last ST-V LoadGame set up (set, BIOS file and why, area code), for the log; empty otherwise
     const std::string& GetSTVLoadDescription() const { return m_stvDescription; }
 
+    /// @brief The loaded ST-V game's stv::UntestedNotice, for the player at load; empty for a tested game, a failed
+    /// load and Saturn content
+    const std::string& GetSTVNotice() const { return m_stvNotice; }
+
     /// @brief Get the last error message from game loading
     /// @return Last error message, or empty string if none
     const std::string& GetLastError() const { return m_lastError; }
@@ -687,6 +691,7 @@ private:
     // The ST-V board's wiring while an ST-V game is loaded (null for Saturn: nothing of it exists then)
     std::unique_ptr<stv::STVSystem> m_stv;
     std::string m_stvDescription;
+    std::string m_stvNotice;
     std::string m_biosPreference = "auto";
     bool m_restartAfterIPL = false; // ST-V content ended: the next BIOS loaded gets a hard reset (ReturnToSaturn)
     bool m_initialized = false;

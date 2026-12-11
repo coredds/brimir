@@ -194,6 +194,34 @@ TEST_CASE("ST-V game database: the 13 tested games keep their hand-written entri
     }
 }
 
+TEST_CASE("ST-V notice: the text for each kind of game", "[stv]") {
+    const auto notice = [](const char *name) {
+        const GameInfo *game = FindGame(name);
+        REQUIRE(game != nullptr);
+        return UntestedNotice(*game);
+    };
+    CHECK(notice("bakubaku") == "");
+    // decathlt is tested and MACHINE_NOT_WORKING in MAME: still no notice
+    REQUIRE(FindGame("decathlt") != nullptr);
+    CHECK(FindGame("decathlt")->mameNotWorking);
+    CHECK(notice("decathlt") == "");
+    for (const char *name : kTestedGames) {
+        INFO(name);
+        CHECK(notice(name) == "");
+    }
+    CHECK(notice("astrass") == "Untested ST-V game: Astra SuperStars (J 980514 V1.002). It may not run correctly.");
+    CHECK(notice("myfairld") ==
+          "Untested ST-V game: Virtual Mahjong 2 - My Fair Lady (J 980608 V1.000). It may not run correctly. MAME also "
+          "lists it as not working. Needs a mahjong control panel, which Brimir does not emulate.");
+    CHECK(notice("pclove") ==
+          "Untested ST-V game: Print Club LoveLove (J 970421 V1.000). It may not run correctly. MAME also lists it as "
+          "not working. Needs the Print Club camera and printer and the 317-0231 protection chip, which Brimir does not "
+          "emulate.");
+    CHECK(notice("batmanfr") ==
+          "Untested ST-V game: Batman Forever (JUE 960507 V1.000). It may not run correctly. Needs Batman Forever's "
+          "extra sound board (no music or effects), which Brimir does not emulate.");
+}
+
 TEST_CASE("ST-V game database: every game is well formed and writes no image byte twice", "[stv]") {
     constexpr size_t kRegionSize = 0x3000000; // ROM_REGION32_BE( 0x3000000, "cart", ... )
     // Sets allowed to write a cartridge byte twice (name, with the stv.cpp line of the ROM_START): none in the pinned

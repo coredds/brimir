@@ -465,6 +465,7 @@ bool CoreWrapper::LoadGame(const char* path, const char* save_directory, const c
     m_lastError.clear();
     m_cartridgeMessage.clear();
     m_cartridgeDescription = "none";
+    m_stvNotice.clear();
 
     if (!m_initialized || !m_saturn) {
         m_lastError = "Core not initialized";
@@ -936,6 +937,7 @@ bool CoreWrapper::LoadSTVContent(const stv::DetectResult& detected, const std::f
     m_stvDescription = std::string("ST-V game ") + game.shortName + " (" + game.title + "), BIOS " +
                        PathToUtf8(choice->path.filename()) + " (" + choice->reason + "), SMPC area code " +
                        std::to_string(areaCode) + " (as MAME sets it for ST-V, whatever the BIOS region)";
+    m_stvNotice = stv::UntestedNotice(game);
     m_gameLoaded = true;
     UpdateWidescreenHack(); // none for ST-V
     ArmGameStartGate();     // open: no disc to boot
@@ -949,6 +951,7 @@ void CoreWrapper::ReturnToSaturn() {
     m_stv->Detach();
     m_stv.reset();
     m_stvDescription.clear();
+    m_stvNotice.clear();
     m_cartridgeDescription = "none";
     m_iplLoaded = false;
     m_stateScratchIsSaved = false; // the ST-V session's last state is not a Saturn one

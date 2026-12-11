@@ -424,6 +424,53 @@ TEST_CASE("stv load: LoadGame builds the board and UnloadGame takes it down agai
     CHECK(core.IsSTVLoaded());
 }
 
+TEST_CASE("stv load: an untested game's notice is set at load, kept through frames and states, cleared at unload",
+          "[stv]") {
+    TempDir dir("brimir_stv_load_notice");
+    test::WriteTestZip(dir.path / "astrass.zip", SetEntries(Game("astrass")));
+    test::WriteTestZip(dir.path / "bakubaku.zip", SetEntries(Game("bakubaku")));
+    test::TestZipEntry readme;
+    readme.name = "readme.txt";
+    readme.data = {'h', 'i'};
+    test::WriteTestZip(dir.path / "notes.zip", {readme});
+    test::WriteIdleSTVBios(dir.path / "epr-20091.ic8");
+    const std::string kAstrass =
+        "Untested ST-V game: Astra SuperStars (J 980514 V1.002). It may not run correctly.";
+
+    CoreWrapper core;
+    REQUIRE(core.Initialize());
+    CHECK(core.GetSTVNotice().empty());
+
+    REQUIRE(core.LoadGame(Str(dir.path / "astrass.zip").c_str(), Str(dir.path).c_str(), Str(dir.path).c_str()));
+    REQUIRE(core.IsSTVLoaded());
+    CHECK(core.GetSTVNotice() == kAstrass);
+    core.SetThreadedVDP1(false);
+    core.SetThreadedVDP2(false);
+    for (int i = 0; i < 5; ++i) {
+        core.RunFrame();
+    }
+    CHECK(core.GetSTVNotice() == kAstrass);
+    const size_t stateSize = core.GetStateSize();
+    REQUIRE(stateSize != 0);
+    std::vector<uint8_t> state(stateSize);
+    REQUIRE(core.SaveState(state.data(), stateSize));
+    REQUIRE(core.LoadState(state.data(), stateSize));
+    CHECK(core.GetSTVNotice() == kAstrass);
+
+    core.UnloadGame();
+    CHECK(core.GetSTVNotice().empty());
+
+    REQUIRE(core.LoadGame(Str(dir.path / "bakubaku.zip").c_str(), Str(dir.path).c_str(), Str(dir.path).c_str()));
+    CHECK(core.GetSTVNotice().empty());
+
+    // a failed load after an untested game leaves no notice behind
+    core.UnloadGame();
+    REQUIRE(core.LoadGame(Str(dir.path / "astrass.zip").c_str(), Str(dir.path).c_str(), Str(dir.path).c_str()));
+    CHECK(core.GetSTVNotice() == kAstrass);
+    CHECK_FALSE(core.LoadGame(Str(dir.path / "notes.zip").c_str(), Str(dir.path).c_str(), Str(dir.path).c_str()));
+    CHECK(core.GetSTVNotice().empty());
+}
+
 // MAME's stv_mem maps the IOGA at 0x00400000 and nothing else in its 64 KiB page: the rest reads the address space's
 // unmap value (0) and ignores writes. (An earlier version answered there with BIOS bytes.)
 TEST_CASE("stv load: the IOGA page outside the registers is unmapped", "[stv]") {

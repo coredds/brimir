@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <span>
+#include <string>
 #include <string_view>
 
 namespace brimir::stv {
@@ -75,5 +76,10 @@ struct GameInfo {
 // then every other generated set in the driver's GAME-line order.
 std::span<const GameInfo> AllGames();
 const GameInfo *FindGame(std::string_view shortName);
+
+// What a player is told when the game loads: "" for a tested game; otherwise "Untested ST-V game: <title>. It may not
+// run correctly.", then " MAME also lists it as not working." and " Needs <missingHardware>, which Brimir does not
+// emulate." when they apply.
+std::string UntestedNotice(const GameInfo &game);
 
 } // namespace brimir::stv

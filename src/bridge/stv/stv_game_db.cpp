@@ -240,4 +240,14 @@ const GameInfo *FindGame(std::string_view shortName) {
     return nullptr;
 }
 
+std::string UntestedNotice(const GameInfo &game) {
+    if (game.tested) return {};
+    std::string notice = std::string("Untested ST-V game: ") + game.title + ". It may not run correctly.";
+    if (game.mameNotWorking) notice += " MAME also lists it as not working.";
+    if (game.missingHardware != nullptr) {
+        notice += std::string(" Needs ") + game.missingHardware + ", which Brimir does not emulate.";
+    }
+    return notice;
+}
+
 } // namespace brimir::stv
