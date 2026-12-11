@@ -1,0 +1,37 @@
+# gpu_hash_runs.ps1: per-frame hash baseline for the GPU shared-layer refactor
+
+`gpu_hash_runs.ps1` runs `brimir_vkhost` on the Vulkan renderer (`--vulkan --hash --fixed-date`) over a fixed list of
+cases and writes one `<case>.txt` per case to `-Out`:
+
+- `exit <code>`: the host's exit code;
+- every stdout line `frame <i> <w>x<h> <hash>`: the hash of each recorded frame at internal resolution;
+- `sync <ops-only> <total> <reads> <saves> <detaches> <dumps>`: the submit counts of the core's
+  `VDP1 on the GPU: ...` summary, one line per summary on stderr (one per renderer: none for the `--software-vdp1`
+  cases, two for the reset cases).
+
+Times, fence waits and merge counts are left out: they depend on GPU timing. Raw stdout and stderr go to `<Out>-logs`.
+A refactor that changes no behaviour leaves every file the same: compare a run on the refactored code with the baseline
+recorded on master using `git diff --no-index --stat <baseline> <new>` (no output = identical).
+
+```
+pwsh tools/perf/gpu_hash_runs.ps1 -Out <dir> [-Bin <dir> = build\bin] [-Games -Roms <dir> [-BiosDir <dir> = tests\fixtures]]
+```
+
+## Cases
+
+BIOS cases: `--bios tests\fixtures\mpr-17933.bin --warmup 60 --frames 300` (US BIOS menu, no disc), with
+`--gpu-vdp1` at 1x, 2x and 4x; `--software-vdp1` at 1x and 2x; 2x with VDP1 upscaling disabled, a state round-trip
+every frame, runahead, rollback, every second frame hidden, a reset inside `retro_run` and a reset between runs at
+frame 150; and live option changes (resolution 2, 4, upscaling off, resolution 1).
+
+Game cases (`-Games`): `<game>_1x` and `<game>_2x` with `--gpu-vdp1 --game <Roms>\<file> --warmup 600 --frames 1200`
+for `rally`, `vf2`, `pdz`, `burning`, `gh` and `sfz3` (file names and BIOS regions from `$PerfWindows` in
+`common.ps1`; the Japanese games get the Japanese BIOS). A missing game is skipped with a warning.
+
+## Baseline (shared-layer refactor, 2026-12-11)
+
+- Master commit: `7f6cb03b9cfaee1e9d53f49ac2ab875604cc7950`.
+- 25 cases: 13 BIOS + 12 game (all six games present).
+- Two runs on master (`baseline-a`, `baseline-b`) were identical: no case is non-deterministic.
+- Excluded cases: none (every case exits 0 on master).
+- The baselines live in `$env:TEMP\opencode\gpu-shared\baseline-{a,b}` and are not committed.

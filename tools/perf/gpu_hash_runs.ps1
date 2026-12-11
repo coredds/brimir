@@ -1,0 +1,95 @@
+<#
+.SYNOPSIS
+  Per-frame hash runs of brimir_vkhost on the Vulkan renderer, for checking that a refactor changes no output. Writes
+  one <case>.txt per case to -Out: the exit code, every 'frame <i> <w>x<h> <hash>' line and one
+  'sync <ops-only> <total> <reads> <saves> <detaches> <dumps>' line per "VDP1 on the GPU: ..." summary the core logs
+  (one per renderer: none with VDP1 in software, more than one after a reset). No times: compare two -Out directories
+  with `git diff --no-index`. Raw stdout and stderr go to <Out>-logs. See tools/perf/gpu_hash_runs.md.
+  Exit 0 all cases ran; 1 a case exited non-zero or printed no frame; 2 a script error.
+.EXAMPLE
+  tools\perf\gpu_hash_runs.ps1 -Out $env:TEMP\opencode\gpu-shared\baseline-a -Games -Roms F:\OneDrive\Roms\saturn
+#>
+param(
+    [Parameter(Mandatory)][string]$Out,
+    [string]$Bin = '',
+    [switch]$Games,
+    [string]$Roms = '',
+    [string]$BiosDir = ''
+)
+$ErrorActionPreference = 'Stop'
+try {
+    . (Join-Path $PSScriptRoot 'common.ps1')
+    if (-not $Bin) { $Bin = Join-Path $PerfRepo 'build\bin' }
+    if (-not $BiosDir) { $BiosDir = Join-Path $PerfRepo 'tests\fixtures' }
+    if ($Games -and -not $Roms) { throw '-Games needs -Roms <dir>' }
+    $exe = Join-Path $Bin 'brimir_vkhost.exe'
+    if (-not (Test-Path -LiteralPath $exe)) { throw "No brimir_vkhost.exe in $Bin" }
+    $exe = (Resolve-Path -LiteralPath $exe).Path
+
+    $common = @('--fixed-date', '--vulkan', '--hash')
+    $biosArgs = @('--bios', (Join-Path $PerfRepo 'tests\fixtures\mpr-17933.bin')) + $common + @('--warmup', '60', '--frames', '300')
+    $cases = [ordered]@{
+        bios_1x              = @('--gpu-vdp1')
+        bios_1x_swvdp1       = @('--software-vdp1')
+        bios_2x              = @('--gpu-vdp1', '--internal-resolution', '2')
+        bios_4x              = @('--gpu-vdp1', '--internal-resolution', '4')
+        bios_2x_noup         = @('--gpu-vdp1', '--internal-resolution', '2', '--option', 'brimir_vdp1_upscaling=disabled')
+        bios_2x_swvdp1       = @('--software-vdp1', '--internal-resolution', '2')
+        bios_2x_roundtrip    = @('--gpu-vdp1', '--internal-resolution', '2', '--state-roundtrip', '1')
+        bios_2x_runahead     = @('--gpu-vdp1', '--internal-resolution', '2', '--runahead')
+        bios_2x_rollback     = @('--gpu-vdp1', '--internal-resolution', '2', '--rollback')
+        bios_2x_hidden       = @('--gpu-vdp1', '--internal-resolution', '2', '--hide-every', '2')
+        bios_2x_reset_in_run = @('--gpu-vdp1', '--internal-resolution', '2', '--reset-in-run', '150')
+        bios_2x_reset_at     = @('--gpu-vdp1', '--internal-resolution', '2', '--reset-at', '150')
+        bios_live            = @('--gpu-vdp1', '--set-option-at', '100', 'brimir_internal_resolution=2',
+            '--set-option-at', '160', 'brimir_internal_resolution=4', '--set-option-at', '200', 'brimir_vdp1_upscaling=disabled',
+            '--set-option-at', '240', 'brimir_internal_resolution=1')
+    }
+    $runs = [ordered]@{}
+    foreach ($name in $cases.Keys) { $runs[$name] = $biosArgs + $cases[$name] }
+    if ($Games) {
+        foreach ($g in 'rally', 'vf2', 'pdz', 'burning', 'gh', 'sfz3') {
+            $w = $PerfWindows[$g]
+            $rom = Join-Path $Roms $w.game
+            if (-not (Test-Path -LiteralPath $rom)) {
+                Write-Warning "Skipping ${g}: no $rom"
+                continue
+            }
+            $a = @('--bios', (Join-Path $BiosDir $BiosFiles[$w.region])) + $common +
+                @('--gpu-vdp1', '--game', $rom, '--warmup', '600', '--frames', '1200')
+            $runs["${g}_1x"] = $a
+            $runs["${g}_2x"] = $a + @('--internal-resolution', '2')
+        }
+    }
+
+    $logs = "$Out-logs"
+    New-Item -ItemType Directory -Force $Out, $logs | Out-Null
+    $syncPattern = 'VDP1 on the GPU: (\d+) ops-only submits, (\d+) sync submits \(reads (\d+), saves (\d+), detaches (\d+), dumps (\d+);'
+    $failed = @()
+    foreach ($name in $runs.Keys) {
+        $a = $runs[$name]
+        $stdout = Join-Path $logs "$name.out"
+        $stderr = Join-Path $logs "$name.err"
+        $t0 = Get-Date
+        & $exe @a > $stdout 2> $stderr
+        $code = $LASTEXITCODE
+        $frames = @(Get-Content -LiteralPath $stdout | Where-Object { $_ -match '^frame \d+ \d+x\d+ [0-9a-f]+$' })
+        $sync = @(foreach ($line in Get-Content -LiteralPath $stderr) {
+                if ($line -match $syncPattern) { "sync $($Matches[1..6] -join ' ')" }
+            })
+        @("exit $code") + $frames + $sync | Set-Content -LiteralPath (Join-Path $Out "$name.txt") -Encoding utf8
+        $s = [int]((Get-Date) - $t0).TotalSeconds
+        Write-Host ("{0,-22} exit {1}  frames {2,4}  sync lines {3}  {4} s" -f $name, $code, $frames.Count, $sync.Count, $s)
+        if ($code -ne 0 -or $frames.Count -eq 0) { $failed += $name }
+    }
+    Write-Host "$($runs.Count) cases; results in $Out"
+    if ($failed.Count) {
+        Write-Host "FAILED (non-zero exit or no frame): $($failed -join ', ')" -ForegroundColor Red
+        exit 1
+    }
+    exit 0
+} catch {
+    Write-Host "gpu_hash_runs.ps1 error: $_" -ForegroundColor Red
+    Write-Host $_.ScriptStackTrace
+    exit 2
+}
