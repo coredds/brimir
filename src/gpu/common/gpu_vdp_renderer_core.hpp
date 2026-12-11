@@ -2,9 +2,9 @@
 
 // The API-neutral part of a GPU VDP renderer (GpuVdpRendererCore): the VDP2 and VDP1 front halves, the inner software
 // VDP1 renderer, the VDP1 work queue, the CPU shadow of a GPU-authoritative FBRAM, save states, internal resolution and
-// VDP1 upscaling bookkeeping, and the diagnostics. A graphics API derives from it (VulkanVDPRenderer) and implements
-// the back-half hooks (the protected pure virtuals): the core calls only those for GPU work. Nothing here includes a
-// graphics API header.
+// VDP1 upscaling bookkeeping, and the diagnostics. A graphics API's renderer (the back half; e.g. Vulkan:
+// VulkanVDPRenderer) derives from it and implements the back-half hooks (the protected pure virtuals): the core calls
+// only those for GPU work. Nothing here includes a graphics API header.
 //
 // GPU-authoritative FBRAM with a lazily synchronised CPU shadow (stage2-vdp1-research.md section 3.5; m_shadow,
 // gpu/common/vdp1_shadow.hpp). The shadow is VDPState's main fb0/fb1 (which the CPU reads and the save state stores),
@@ -20,9 +20,9 @@
 //    GpuNewer when it is emitted.
 // 2. Every command buffer the renderer records (frame, hidden, ops-only, sync) ends with a copy of each GpuNewer
 //    shadowed slice whose ops (and CPU writes) it covers into the context's host-cached readback buffer;
-//    Submitted (VulkanVDPRenderer::FrameSubmitted) commits it (Pending, with the context's fence). A slice keeps every
-//    committed readback not merged yet (one per context at most), each with the CPU writes made since its commit (its
-//    write mask), so the newest one that has completed can always be merged.
+//    Submitted (called by the back half; e.g. Vulkan: VulkanVDPRenderer::FrameSubmitted) commits it (Pending, with
+//    the context's fence). A slice keeps every committed readback not merged yet (one per context at most), each with
+//    the CPU writes made since its commit (its write mask), so the newest one that has completed can always be merged.
 // 3. A CPU framebuffer write (VDPState already holds it) is an op with its value and sets the bit of every committed
 //    readback's write mask; it mirrors to alt as software does (an op) and never touches the meshes. No wait: the
 //    main slice does not become GpuNewer.
@@ -37,14 +37,14 @@
 //    already holds those bytes (after the queued ops), and the N x surface keeps its detail instead of being rebuilt
 //    from native (run-ahead and netplay load a state every frame).
 // 7. Reset: main (hard reset), alt and mesh uploaded as the reset left them, after the ops so far.
-// 8. Detaching (LeaveGpuVdp1 with a sync, VulkanVDPRenderer::DetachDevice) syncs (every slice, alt included) and hands
-//    the framebuffers to the inner renderer (SetAltFBRAM, SetMeshFBRAM). AbandonGpuState (the device lost) makes no GPU
-//    API call (no hook): the inner renderer continues from the shadow (main, mesh, and alt while deinterlacing) as of
-//    the last merge. Merges happen at PollVdp1Readbacks (the start of each retro_run: every readback whose command
-//    buffer has completed, no wait) and whenever a context is reused (its previous command buffer has completed: the
-//    caller waited for it), so what is lost is the VDP1 work of every retro_run the GPU had not completed when last
-//    polled: at most as many runs as the caller has frame contexts (sync slots plus hidden contexts; typically 1-3
-//    frames). Avoiding it would need waits.
+// 8. Detaching (LeaveGpuVdp1 with a sync; e.g. Vulkan: VulkanVDPRenderer::DetachDevice) syncs (every slice, alt
+//    included) and hands the framebuffers to the inner renderer (SetAltFBRAM, SetMeshFBRAM). AbandonGpuState (the
+//    device lost) makes no GPU API call (no hook): the inner renderer continues from the shadow (main, mesh, and alt
+//    while deinterlacing) as of the last merge. Merges happen at PollVdp1Readbacks (the start of each retro_run: every
+//    readback whose command buffer has completed, no wait) and whenever a context is reused (its previous command
+//    buffer has completed: the caller waited for it), so what is lost is the VDP1 work of every retro_run the GPU had
+//    not completed when last polled: at most as many runs as the caller has frame contexts (sync slots plus hidden
+//    contexts; typically 1-3 frames). Avoiding it would need waits.
 
 #include "gpu/common/vdp1_shadow.hpp"
 #include "gpu/vdp1/vdp1_front.hpp"
@@ -66,7 +66,7 @@ namespace brimir::gpu {
 
 enum class Vdp1Mode { Software, Gpu };
 
-// An opaque per-context completion token of the graphics API (Vulkan: a VkFence). None: completed, or nothing
+// An opaque per-context completion token of the graphics API (e.g. Vulkan: a VkFence). None: completed, or nothing
 // outstanding.
 enum class GpuFence : uint64_t { None = 0 };
 
@@ -94,8 +94,9 @@ public:
     std::function<void(const vdp2::Vdp2FeatureCounters &features, double frontSeconds, const Vdp1ProbeTimes &vdp1)>
         FrameProbe;
     // Diagnostics (brimir_vkhost --probe-passes): when set before Gpu VDP1 mode starts, the back halves time every
-    // pass (GpuPassProfile) and this is fired at the end of every VDP2 frame with "GPU passes:" and the microseconds
-    // per pass kind collected since the previous call ("name value" pairs, then "overflow" stamps that did not fit).
+    // pass (e.g. Vulkan: GpuPassProfile) and this is fired at the end of every VDP2 frame with "GPU passes:" and the
+    // microseconds per pass kind collected since the previous call ("name value" pairs, then "overflow" stamps that
+    // did not fit).
     std::function<void(const std::string &line)> PassProfileProbe;
     // Diagnostics (brimir_vkhost --dump-vdp1-ops): in Gpu VDP1 mode, captures the VDP1 work of VDP2 frame `frame`
     // (counting VDP2EndFrame calls from this call, from 0) into the file `path` (vdp1_op_dump.hpp): at the end of frame
@@ -107,8 +108,8 @@ public:
     // A VDP2 back half exists (attached).
     bool Attached() const { return Vdp2Attached(); }
     // Attached, but the VDP2 back half can no longer record (a failed internal resolution change could not allocate
-    // the previous scale's resources again): the owner must detach the renderer (DetachDevice; VDP1 is synced as usual)
-    // and attach it again or use the software renderer.
+    // the previous scale's resources again): the owner must detach the renderer (e.g. Vulkan: DetachDevice; VDP1 is
+    // synced as usual) and attach it again or use the software renderer.
     bool BackHalfLost() const { return Vdp2Attached() && !Vdp2Ok(); }
 
     // The front half, for tests.
@@ -118,17 +119,19 @@ public:
     // The last EnableThreadedVDP1 value (VDP1 starts unthreaded).
     bool ThreadedVDP1() const { return m_threadedVDP1; }
 
-    // A recorded frame waits for RecordPendingFrame (only while attached).
+    // A recorded frame waits for the back half's record call (RecordPending; e.g. Vulkan: RecordPendingFrame), only
+    // while attached.
     bool HasPendingFrame() const;
-    // The command buffer of the last successful RecordPendingFrame (or RecordPendingVdp1Work) will not be submitted
-    // (submission failed, or the frame was abandoned): its uploads and one-time work (composite clear) are redone with
-    // the next frame, and the VDP1 ops it carried are pending again (replayed before any later op). The caller must
-    // call this whenever a recorded command buffer does not reach the queue.
+    // The command buffer of the last successful RecordPending (or RecordPendingVdp1) will not be submitted (submission
+    // failed, or the frame was abandoned): its uploads and one-time work (composite clear) are redone with the next
+    // frame, and the VDP1 ops it carried are pending again (replayed before any later op). The caller must call this
+    // whenever a recorded command buffer does not reach the queue.
     void RecordedFrameDropped();
     // Every command buffer the caller submitted has completed (it waited for their fences, and may destroy them now).
     void OwnWorkCompleted();
     // Gpu VDP1 mode: merges the readbacks whose command buffers have completed (FenceSignaled, no wait) into the CPU
-    // shadow. The caller calls it at the start of each retro_run, which bounds what AbandonDevice loses.
+    // shadow. The caller calls it at the start of each retro_run, which bounds what AbandonGpuState (e.g. Vulkan:
+    // AbandonDevice) loses.
     void PollVdp1Readbacks();
 
     // Why the renderer made a sync submit or a fence wait, and the counts (gpu/common/vdp1_shadow.hpp).
@@ -138,17 +141,17 @@ public:
     const Vdp1SyncStats &Vdp1Sync() const { return m_shadow.Stats(); }
     uint64_t Vdp1SyncSubmits() const;
 
-    // VDP1 on the GPU (see the top of this file). The mode applies at the next AttachDevice (Software until set; the
-    // libretro core sets Gpu unless BRIMIR_VDP1_GPU=0); GpuVdp1() is the effective mode: Gpu only while attached with a
-    // VDP1 back half.
+    // VDP1 on the GPU (see the top of this file). The mode applies at the next attach (e.g. Vulkan: AttachDevice;
+    // Software until set; the libretro core sets Gpu unless BRIMIR_VDP1_GPU=0); GpuVdp1() is the effective mode: Gpu
+    // only while attached with a VDP1 back half.
     void SetVdp1Mode(Vdp1Mode mode) { m_vdp1Mode = mode; }
     Vdp1Mode RequestedVdp1Mode() const { return m_vdp1Mode; }
     bool GpuVdp1() const { return m_gpuVdp1; }
     // Gpu mode: VDP1 ops (or the readback of a slice they changed, rule 2) wait for a command buffer
-    // (RecordPendingFrame or RecordPendingVdp1Work).
+    // (RecordPending or RecordPendingVdp1; e.g. Vulkan: RecordPendingFrame or RecordPendingVdp1Work).
     bool HasPendingVdp1Work() const;
-    // The last RecordPendingFrame or RecordPendingVdp1Work recorded VDP1 work: a command buffer that is not submitted
-    // must then be reported with RecordedFrameDropped even without a frame.
+    // The last RecordPending or RecordPendingVdp1 recorded VDP1 work: a command buffer that is not submitted must then
+    // be reported with RecordedFrameDropped even without a frame.
     bool RecordedVdp1Work() const {
         return !m_vdp1Recorded.empty() || m_shadow.ProposedMask() != 0 || m_vdp1OneTimeRecorded;
     }
@@ -162,14 +165,14 @@ public:
     // Test hook: every PreSaveStateSync fails as above.
     void FailSaveSyncForTest(bool fail) { m_failSaveSync = fail; }
     // VDP1 upscaling (GPU stage 3): in Gpu VDP1 mode at an internal resolution N > 1, the VDP1 back half also draws the
-    // N x sprite surface (Vdp1VulkanBackend::SetNxScale; the native FBRAM, the CPU shadow, save states and readbacks
-    // stay native), and VDP2 decodes it (Vdp2VulkanBackend::SetSpriteSurfaceNx: an N x sprite pass that compose reads;
-    // the native sprite pass still feeds the sprite windows). Off until set (the libretro core option
-    // brimir_vdp1_upscaling, through VulkanOutput::SetVdp1Upscaling). Applies at once while attached, with
-    // SetInternalScale's contract; the N x resources (the VDP2 N x sprite images, then the VDP1 surface) are freed before
-    // the VDP2 resources of a new scale are allocated and allocated after them. When they cannot be allocated VDP1
-    // upscaling stays off at that scale (logged); the renderer is unaffected. In Software VDP1 mode there is no N x
-    // surface: compose reads the native sprite layer.
+    // N x sprite surface (the Vdp1SetNxScale hook; the native FBRAM, the CPU shadow, save states and readbacks stay
+    // native), and the VDP2 back half decodes it (the Vdp2ShowSpriteSurfaceNx hook: an N x sprite pass that compose
+    // reads; the native sprite pass still feeds the sprite windows). Off until set (the libretro core option
+    // brimir_vdp1_upscaling, through the GPU API's output; e.g. Vulkan: VulkanOutput::SetVdp1Upscaling). Applies at
+    // once while attached, with SetInternalScale's contract; the N x resources (the VDP2 N x sprite images, then the
+    // VDP1 surface) are freed before the VDP2 resources of a new scale are allocated and allocated after them. When
+    // they cannot be allocated VDP1 upscaling stays off at that scale (logged); the renderer is unaffected. In Software
+    // VDP1 mode there is no N x surface: compose reads the native sprite layer.
     void SetVdp1Upscaling(bool enabled);
     bool Vdp1UpscalingRequested() const { return m_vdp1Upscaling; }
     // The effective N x scale of the sprite surface (0: none).
@@ -178,14 +181,14 @@ public:
     bool Vdp2NxSprites() const;
     // Test hook: VDP2 keeps the native sprite layers even with an N x surface (the surface is drawn, not shown).
     void SetVdp2NxSpritesForTest(bool enabled);
-    // N x work of the last record call (RecordPendingFrame / RecordPendingVdp1Work): VDP2 N x sprite passes and VDP1 N x
+    // N x work of the last record call (RecordPending / RecordPendingVdp1): VDP2 N x sprite passes and VDP1 N x
     // sub-batches, erases, CPU write runs and rebuilds (diagnostics: hidden frames render N x).
     struct NxRecordStats {
         uint32_t spritePasses = 0;
         uint32_t vdp1Passes = 0;
     };
     NxRecordStats LastNxRecordStats() const { return m_lastNxStats; }
-    // Test hook: what the GPU replayed, reported when its command buffer is submitted (FrameSubmitted; a dropped one is
+    // Test hook: what the GPU replayed, reported when its command buffer is submitted (Submitted; a dropped one is
     // reported when it is submitted again), and every change of the N x surface (Rescale: the surface was (re)created
     // at `scale` and is rebuilt from the GPU FBRAM before any later work; 0 when it is gone).
     struct Vdp1WorkEvent {
@@ -209,14 +212,14 @@ public:
     void SetVdp1HazardTrackingForTest(bool enabled) { m_vdp1Front.SetHazardTrackingForTesting(enabled); }
 
     // Requests internal resolution n (1 to 4) of the VDP2 background layers and the composite, from the next recorded
-    // frame on (Vdp2VulkanBackend::SetScale: the previous composite is rescaled into the new one by that frame, so a
-    // woven field survives). Contract while attached: every submitted command buffer that used the renderer's resources
-    // has completed (the caller waited for their fences) and no command buffer recorded by RecordPendingFrame is
-    // still waiting to be submitted (report a dropped one with RecordedFrameDropped first): the descriptor sets are
-    // rewritten and the old resources destroyed here. While detached it is kept for the next AttachDevice. The request
-    // is remembered either way; false, with the previous effective scale kept and the failure logged, when the
-    // resources cannot be allocated; false (nothing changes) for an n out of range. When not even the previous scale's
-    // resources can be allocated again, BackHalfLost() is true from then on (logged).
+    // frame on (the Vdp2SetScale hook: the previous composite is rescaled into the new one by that frame, so a woven
+    // field survives). Contract while attached: every submitted command buffer that used the renderer's resources has
+    // completed (the caller waited for their fences) and no command buffer recorded by RecordPending is still waiting
+    // to be submitted (report a dropped one with RecordedFrameDropped first): the back half rebinds its resources (e.g.
+    // Vulkan: rewrites the descriptor sets) and destroys the old ones here. While detached it is kept for the next
+    // attach. The request is remembered either way; false, with the previous effective scale kept and the failure
+    // logged, when the resources cannot be allocated; false (nothing changes) for an n out of range. When not even the
+    // previous scale's resources can be allocated again, BackHalfLost() is true from then on (logged).
     bool SetInternalScale(uint32_t n);
     // The effective internal resolution (the back half's while attached; while detached the last effective one, or
     // the request made while detached).
@@ -238,7 +241,7 @@ public:
         return failed;
     }
     // Where the back half logs its allocation failures and the renderer the effective scale after a fallback (stderr
-    // when unset); kept across AttachDevice.
+    // when unset); kept across attaches.
     void SetLog(std::function<void(const std::string &)> log);
 
     // -------------------------------------------------------------------------
@@ -344,6 +347,11 @@ protected:
     // Back-half hooks: the core calls only these for GPU work. The Vdp1* hooks are called only while GpuVdp1(), except
     // Vdp1DestroyBackend, which DestroyGpuVdp1 calls in every mode (it must tolerate no VDP1 back half). The record hooks
     // (Vdp2Record, Vdp1BeginContext, Vdp1Record*) run inside a RecordPending, RecordPendingVdp1 or SubmitSync call.
+    //
+    // Duties of the back half:
+    // - Its destructor calls DestroyGpuVdp1(): the core's destructor calls no hook.
+    // - BeginGpuVdp1 needs an attached VDP2 back half (Vdp2Attached()). Gpu VDP1 mode is left (LeaveGpuVdp1 or
+    //   DestroyGpuVdp1; AbandonGpuState when the device is lost) before the VDP2 back half goes away.
 
     // VDP2
     virtual bool Vdp2Attached() const = 0;
@@ -365,6 +373,9 @@ protected:
     virtual bool Vdp1RecordOps(const vdp1::Vdp1OpList &ops, uint32_t context) = 0;
     virtual bool Vdp1RecordFbramUpload(std::span<const uint8_t> fbram, uint32_t sliceMask, uint32_t context) = 0;
     virtual bool Vdp1RecordReadback(uint32_t context, uint32_t sliceMask) = 0;
+    // The bytes of `slice` in `context`'s last readback (nullptr: none). Called only after the context's work has
+    // completed; the core copies them at once, and the pointer must stay valid until the context's next
+    // Vdp1BeginContext.
     virtual const uint8_t *Vdp1ReadbackData(uint32_t context, uint32_t slice) const = 0;
     // One-time work (zero fills, the rebuild of a new N x surface) waits for the next command buffer.
     virtual bool Vdp1NxWorkPending() const = 0;
@@ -384,8 +395,15 @@ protected:
     // The last record call's command buffer will not be submitted (`vdp2FrameRecorded`: it holds a VDP2 frame).
     virtual void BackendsFrameDropped(bool vdp2FrameRecorded) = 0;
     // One sync submit: begins a command buffer, calls `record` (false: nothing to submit, end it without submitting),
-    // submits it and waits for it. False: refused (without calling `record`) or failed, and a `record` returning false
-    // is not submitted.
+    // submits it and waits for it. What the core does with the result:
+    // - true: the work has completed. The core merges its readbacks at once (Vdp1ReadbackData), so return true only
+    //   after the wait succeeded.
+    // - false when `record` was not called (refused) or returned false: nothing was issued; nothing is replayed.
+    // - false after `record` returned true: the core calls RecordedFrameDropped and replays the recorded ops later.
+    //   Right when the submit itself failed (nothing issued). If the work was issued and only the wait failed, neither
+    //   answer is right: false runs the ops twice on an API that cannot take issued work back (e.g. OpenGL), true
+    //   merges readbacks that are not complete. Vulkan returns false there (VulkanOutput's sync submit): a failed wait
+    //   means a lost device, whose work is gone anyway.
     virtual bool SubmitSync(const std::function<bool()> &record) = 0;
     // `fence` has signaled (no wait).
     virtual bool FenceSignaled(GpuFence fence) = 0;
