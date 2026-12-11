@@ -671,6 +671,14 @@ TEST_CASE("ST-V detect: every zip in the developer's folder is a known set", "[.
             CHECK(result.kind == DetectKind::NotSTV);
             continue;
         }
+        // The local 2023 dump predates the pinned stv.cpp, which lists nclubdis.nv (stv.cpp:3285)
+        if (stem == "nclubdis") {
+            CHECK(result.kind == DetectKind::Incomplete);
+            REQUIRE(result.game != nullptr);
+            CHECK(std::string(result.game->shortName) == "nclubdis");
+            CHECK(result.missing == std::vector<std::string>{"nclubdis.nv"});
+            continue;
+        }
         CHECK(result.game != nullptr);
         if (result.game == nullptr) continue;
         CHECK(result.kind == (result.game->refusal != nullptr ? DetectKind::Refused : DetectKind::Known));
