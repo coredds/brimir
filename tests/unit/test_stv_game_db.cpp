@@ -46,6 +46,21 @@ constexpr const char *kTestedGames[] = {"bakubaku", "colmns97", "puyosun", "dieh
                                         "cotton2",  "grdforce", "rsgun",   "shienryu", "ffreveng",
                                         "sss",      "sanjeon",  "decathlt"};
 
+// Their hand-written titles, in the same order (not MAME's descriptions).
+constexpr const char *kTestedTitles[] = {"Baku Baku Animal",
+                                         "Columns '97",
+                                         "Puyo Puyo Sun",
+                                         "Die Hard Arcade",
+                                         "Golden Axe: The Duel",
+                                         "Cotton 2",
+                                         "Guardian Force",
+                                         "Radiant Silvergun",
+                                         "Shienryu",
+                                         "Final Fight Revenge",
+                                         "Steep Slope Sliders",
+                                         "DaeJeon! SanJeon SuJeon",
+                                         "Decathlete"};
+
 } // namespace
 
 TEST_CASE("ST-V generated database: the pinned stv.cpp gives 119 games", "[stv]") {
@@ -146,4 +161,96 @@ TEST_CASE("ST-V generated database: the 13 tested games are generated as written
         CHECK(generated->missingHardware == nullptr);
         CHECK(generated->refusal == nullptr);
     }
+}
+
+TEST_CASE("ST-V game database: the 13 tested games keep their hand-written entries", "[stv]") {
+    const auto games = AllGames();
+    CHECK(games.size() == 119);
+    CHECK(std::count_if(games.begin(), games.end(), [](const GameInfo &g) { return g.tested; }) == 13);
+
+    REQUIRE(games.size() >= std::size(kTestedGames));
+    for (size_t i = 0; i < std::size(kTestedGames); ++i) {
+        INFO(kTestedGames[i]);
+        const GameInfo &game = games[i];
+        CHECK(std::string_view(game.shortName) == kTestedGames[i]);
+        CHECK(game.tested);
+        CHECK(FindGame(kTestedGames[i]) == &game);
+        CHECK(std::string_view(game.title) == kTestedTitles[i]);
+        CHECK(game.gapFill == 0x00);
+        CHECK(game.missingHardware == nullptr);
+        CHECK(game.refusal == nullptr);
+    }
+
+    const GameInfo *sanjeon = FindGame("sanjeon");
+    REQUIRE(sanjeon != nullptr);
+    REQUIRE(sanjeon->parent != nullptr);
+    CHECK(std::string_view(sanjeon->parent) == "sasissu");
+
+    std::set<std::string> names;
+    for (const GameInfo &game : games) {
+        INFO(game.shortName);
+        CHECK(names.insert(game.shortName).second);
+    }
+}
+
+TEST_CASE("ST-V game database: every game is well formed and writes no image byte twice", "[stv]") {
+    constexpr size_t kRegionSize = 0x3000000; // ROM_REGION32_BE( 0x3000000, "cart", ... )
+    // Sets allowed to write a cartridge byte twice (name, with the stv.cpp line of the ROM_START): none in the pinned
+    // driver.
+    const std::set<std::string> overlapAllowed = {};
+
+    std::vector<uint8_t> written(kRegionSize);
+    for (const GameInfo &game : AllGames()) {
+        INFO(game.shortName);
+        CHECK(FindGame(game.shortName) == &game);
+        CHECK(std::string(game.title) != "");
+
+        CHECK_FALSE(game.regions.empty());
+        CHECK(std::any_of(game.regions.begin(), game.regions.end(), [](Region r) {
+            return r == Region::Japan || r == Region::USA || r == Region::Europe || r == Region::Taiwan;
+        }));
+
+        REQUIRE_FALSE(game.roms.empty());
+        CHECK(game.roms.front().load != Load::Reload);
+
+        std::fill(written.begin(), written.end(), uint8_t{0});
+        size_t outside = 0, twice = 0;
+        size_t firstBad = 0;
+        Load previous = Load::Plain;
+        for (size_t i = 0; i < game.roms.size(); ++i) {
+            const RomEntry &rom = game.roms[i];
+            INFO(rom.file << " at 0x" << std::hex << rom.offset);
+            CHECK(rom.size > 0);
+            Load load = rom.load;
+            if (load == Load::Reload) {
+                REQUIRE(i > 0);
+                CHECK(std::string(rom.file) == game.roms[i - 1].file);
+                CHECK(rom.crc32 == game.roms[i - 1].crc32);
+                load = previous;
+            }
+            previous = load;
+            const size_t step = load == Load::Byte16 ? 2 : 1;
+            for (size_t n = 0; n < rom.size; ++n) {
+                const size_t at = size_t(rom.offset) + step * n;
+                if (at >= kRegionSize) {
+                    if (outside++ == 0 && twice == 0) firstBad = at;
+                } else if (written[at]++ != 0) {
+                    if (twice++ == 0 && outside == 0) firstBad = at;
+                }
+            }
+        }
+        INFO("first bad byte at 0x" << std::hex << firstBad);
+        CHECK(outside == 0);
+        if (!overlapAllowed.contains(game.shortName)) CHECK(twice == 0);
+
+        if (game.parent != nullptr) {
+            const GameInfo *parent = FindGame(game.parent);
+            REQUIRE(parent != nullptr);
+            CHECK(parent->parent == nullptr);
+        }
+        CHECK((game.gapFill == 0x00 || game.gapFill == 0xFF));
+        CHECK((game.eeprom.load == Load::Plain || game.eeprom.load == Load::WordSwap));
+        CHECK((game.cryptKey != 0) == (game.chip == Chip::Crypt315_5881));
+    }
+    CHECK(FindGame("nosuchgame") == nullptr);
 }

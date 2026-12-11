@@ -2,8 +2,9 @@
 // Copyright (C) 2026 coredds
 // Licensed under GPL-3.0
 //
-// The supported ST-V games, transcribed from MAME's src/mame/sega/stv.cpp (ROM_START blocks, GAME lines, input ports
-// and the 315-5881 key). Short names are MAME set names.
+// The ST-V games: every set of MAME's src/mame/sega/stv.cpp. The games tested on Brimir are hand-written
+// (stv_game_db.cpp, transcribed from the ROM_START blocks, GAME lines, input ports and the 315-5881 key); the others are
+// generated from the pinned driver by tools/stv_db_gen (stv_game_db_generated.cpp). Short names are MAME set names.
 
 #pragma once
 
@@ -70,6 +71,8 @@ struct GameInfo {
     const char *refusal = nullptr;         // exceptions list: the reason of the refusal message ("... it <reason>")
 };
 
+// The tested games first (hand-written, tested = true, parent and mameNotWorking from MAME's entry of the same set),
+// then every other generated set in the driver's GAME-line order.
 std::span<const GameInfo> AllGames();
 const GameInfo *FindGame(std::string_view shortName);
 

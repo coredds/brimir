@@ -4,7 +4,6 @@
 
 #include "stv_test_zip.hpp"
 
-#include <stv/stv_cartridge.hpp>
 #include <stv/stv_detect.hpp>
 #include <stv/stv_game_db.hpp>
 
@@ -308,35 +307,6 @@ TEST_CASE("ST-V detect: a zip with a non-ASCII name is detected", "[stv]") {
     CHECK(brimir::stv::DetectSTVContent(other).kind == DetectKind::NotSTV);
 }
 
-TEST_CASE("ST-V game database: every game is well formed", "[stv]") {
-    const auto games = brimir::stv::AllGames();
-    REQUIRE(games.size() == 13);
-
-    std::set<std::string> names;
-    for (const GameInfo &game : games) {
-        INFO(game.shortName);
-        CHECK(names.insert(game.shortName).second);
-        CHECK(std::string(game.title) != "");
-        CHECK_FALSE(game.regions.empty());
-        CHECK_FALSE(game.roms.empty());
-        CHECK(brimir::stv::FindGame(game.shortName) == &game);
-
-        for (size_t i = 0; i < game.roms.size(); ++i) {
-            const auto &rom = game.roms[i];
-            INFO(rom.file);
-            CHECK(rom.size > 0);
-            CHECK(uint64_t(rom.offset) + rom.size <= ymir::cart::kSTVGameROMMaxSize);
-            if (rom.load == brimir::stv::Load::Reload) {
-                REQUIRE(i > 0);
-                CHECK(std::string(rom.file) == game.roms[i - 1].file);
-                CHECK(rom.crc32 == game.roms[i - 1].crc32);
-            }
-        }
-        CHECK(game.roms.front().load != brimir::stv::Load::Reload);
-    }
-    CHECK(brimir::stv::FindGame("nosuchgame") == nullptr);
-}
-
 TEST_CASE("ST-V game database: the games' details", "[stv]") {
     using brimir::stv::Controls;
     using brimir::stv::Load;
@@ -418,9 +388,14 @@ TEST_CASE("ST-V game database: the games' details", "[stv]") {
     CHECK(dec.roms[2].load == Load::Plain);
     CHECK(dec.roms[2].offset == 0x300000);
     CHECK(dec.roms[7].offset == 0x1400000);
-    CHECK(brimir::stv::FindGame("decathlto") == nullptr);
-    // Only decathlt carries the 315-5838
+    // Decathlete V1.000: listed, untested, with the same chip
+    const GameInfo *decathlto = brimir::stv::FindGame("decathlto");
+    REQUIRE(decathlto != nullptr);
+    CHECK_FALSE(decathlto->tested);
+    CHECK(decathlto->chip == Chip::Comp315_5838);
+    // Among the tested games only decathlt carries the 315-5838
     for (const auto &game : brimir::stv::AllGames()) {
+        if (!game.tested) continue;
         INFO(game.shortName);
         CHECK((game.chip == Chip::Comp315_5838) == (std::string(game.shortName) == "decathlt"));
     }
@@ -461,11 +436,13 @@ TEST_CASE("ST-V detect: the developer's zips are recognized", "[.stv-rom][all-ga
     if (romDir == nullptr || *romDir == '\0') SKIP("BRIMIR_STV_ROM_DIR is not set");
 
     for (const GameInfo &game : brimir::stv::AllGames()) {
+        if (!game.tested) continue;
         const auto zipPath = std::filesystem::path(romDir) / (std::string(game.shortName) + ".zip");
         if (!std::filesystem::exists(zipPath)) SKIP("missing " << zipPath.string());
     }
 
     for (const GameInfo &game : brimir::stv::AllGames()) {
+        if (!game.tested) continue;
         const auto zipPath = std::filesystem::path(romDir) / (std::string(game.shortName) + ".zip");
         INFO(zipPath.string());
         const auto result = brimir::stv::DetectSTVContent(zipPath);

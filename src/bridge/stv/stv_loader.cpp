@@ -81,11 +81,11 @@ void AppendName(std::string &list, const std::string &name) {
 
 // Byte placement, derived from MAME (src/mame/sega/stv.cpp, src/emu/romload.cpp, src/emu/romentry.h):
 //
-// 1. The cartridge is declared ROM_REGION32_BE( 0x3000000, "cart", ROMREGION_ERASE00 ) in the ROM_START of every
-//    supported set (stv.cpp, e.g. bakubaku; only nameclub and nclubv2 use ROMREGION_ERASEFF), and the machine copies it
-//    into the "abus" region, which is mapped with map(0x02000000, 0x04ffffff).rom().mirror(0x20000000).region("abus", 0)
-//    (stv_mem; the copy is stv_select_game). ROMREGION_ERASE00 fills the gaps with 0x00: MAME 0.289's SH-2 reads
-//    0x00530045 at 0x02000000 in bakubaku.
+// 1. The cartridge is declared ROM_REGION32_BE( 0x3000000, "cart", <flag> ) in each set's ROM_START, and the machine
+//    copies it into the "abus" region, which is mapped with map(0x02000000, 0x04ffffff).rom().mirror(0x20000000)
+//    .region("abus", 0) (stv_mem; the copy is stv_select_game). The flag fills the gaps (GameInfo::gapFill):
+//    ROMREGION_ERASE00 with 0x00, ROMREGION_ERASEFF with 0xFF. The tested games keep 0x00, as MAME 0.289 declared them
+//    when they were verified (its SH-2 reads 0x00530045 at 0x02000000 in bakubaku).
 // 2. A ROM_LOAD macro writes the file into the region bytes in file order, at region offset + n * (groupsize + skip)
 //    (romload.cpp read_rom_data, lines 812-929; macros in romentry.h):
 //      ROM_LOAD16_BYTE       = ROM_SKIP(1): file byte i goes to offset + 2 * i. No odd/even compensation exists, so
@@ -106,7 +106,8 @@ void AppendName(std::string &list, const std::string &name) {
 // Example: bakubaku's IC13 file "fpr17969.13" starts "SEGA ST-V(TITAN)". ROM_LOAD16_BYTE at offset 1 puts S,E,G,A at
 // 0x02000001, 3, 5, 7 (0x00 on the even addresses), and the ROM_RELOAD_PLAIN copies put "SEGA ST-V(TITAN)" at 0x02200000
 // and 0x02300000 as a plain byte string.
-bool BuildCartImage(ZipReader &zip, std::span<const RomEntry> roms, std::vector<uint8_t> &image, std::string &error) {
+bool BuildCartImage(ZipReader &zip, std::span<const RomEntry> roms, std::vector<uint8_t> &image, std::string &error,
+                    uint8_t gapFill) {
     image.clear();
     error.clear();
 
@@ -154,7 +155,7 @@ bool BuildCartImage(ZipReader &zip, std::span<const RomEntry> roms, std::vector<
         return false;
     }
 
-    image.assign(std::min(NextPow2(mappedEnd), kMaxImageSize), 0x00);
+    image.assign(std::min(NextPow2(mappedEnd), kMaxImageSize), gapFill);
 
     std::vector<uint8_t> data;
     const char *loaded = nullptr;
@@ -198,7 +199,7 @@ bool BuildCartImage(ZipReader &zip, std::span<const RomEntry> roms, std::vector<
 }
 
 bool BuildCartImage(ZipReader &zip, const GameInfo &game, std::vector<uint8_t> &image, std::string &error) {
-    if (BuildCartImage(zip, game.roms, image, error)) {
+    if (BuildCartImage(zip, game.roms, image, error, game.gapFill)) {
         ApplyScramble(game.scramble, image);
         return true;
     }
@@ -207,7 +208,8 @@ bool BuildCartImage(ZipReader &zip, const GameInfo &game, std::vector<uint8_t> &
 }
 
 // ROM_REGION16_BE( 0x80, "eeprom", 0 ) with ROM_LOAD: the file's bytes are the region's, cell n the big-endian word at
-// 2n. MAME's eeprom_base_device::nvram_default reads the region the same way (16-bit cells, big-endian region).
+// 2n. MAME's eeprom_base_device::nvram_default reads the region the same way (16-bit cells, big-endian region). With
+// ROM_LOAD16_WORD_SWAP each file byte pair lands swapped in the region, as in the cartridge.
 bool ReadDefaultEEPROM(ZipReader &zip, const GameInfo &game, std::array<uint8_t, 128> &cells, std::string &error) {
     error.clear();
     cells.fill(0xFF);
@@ -225,7 +227,13 @@ bool ReadDefaultEEPROM(ZipReader &zip, const GameInfo &game, std::array<uint8_t,
                 std::to_string(data.size()) + " bytes, expected " + std::to_string(cells.size()) + ")";
         return false;
     }
-    std::copy(data.begin(), data.end(), cells.begin());
+    if (game.eeprom.load == Load::WordSwap) {
+        for (size_t n = 0; n < data.size(); ++n) {
+            cells[n ^ 1] = data[n];
+        }
+    } else {
+        std::copy(data.begin(), data.end(), cells.begin());
+    }
     return true;
 }
 
