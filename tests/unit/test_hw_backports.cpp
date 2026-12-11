@@ -3152,6 +3152,28 @@ TEST_CASE("VDP1 timing uses the clipping area of the command stream, whatever th
     CHECK(VDP1DrawCycles(list, useNull) == VDP1DrawCycles(list, unthreaded));
 }
 
+TEST_CASE("VDP1 draws at stock speed when the SH-2s are underclocked", "[vdp][vdp1][brimir]") {
+    // Brimir: below 100% the SH-2 clock factor shortens the frame in master cycles; VDP1 gets 100/factor cycles per
+    // master cycle so a list takes as much of the frame as at stock. At and above 100% nothing changes.
+    const std::vector<VDP1CommandWords> list{SystemClipCommand(319, 223), NormalSpriteCommand(63, 255),
+                                             NormalSpriteCommand(63, 255), NormalSpriteCommand(63, 255)};
+    auto at = [&](uint32 factor) {
+        return VDP1DrawCycles(list, [factor](Saturn &saturn) { saturn.SetSH2OverclockFactor(factor); });
+    };
+    const uint64 stock = at(100);
+    REQUIRE(stock != 0);
+    CAPTURE(stock);
+    CHECK(at(200) == stock);
+    CHECK(at(300) == stock);
+    const uint64 half = at(50);
+    const uint64 seventy = at(70);
+    CAPTURE(half, seventy);
+    CHECK(half * 100 >= stock * 49);
+    CHECK(half * 100 <= stock * 51);
+    CHECK(seventy * 100 >= stock * 69);
+    CHECK(seventy * 100 <= stock * 71);
+}
+
 TEST_CASE("VDP1 drawing restarted while drawing adds no outside-display penalty", "[vdp][vdp1][backport]") {
     // Ymir 198f3bfd (Dark Seed II re-triggers drawing constantly): a PTMR draw trigger outside the active display adds
     // a 25000 cycle penalty only when the VDP1 was not already drawing, and a new frame clears what is left of one.
