@@ -162,7 +162,7 @@ public:
     }
 
     void VDP1EraseFramebuffer(uint64 cycles) override {
-        Record("VDP1EraseFramebuffer");
+        Record("VDP1EraseFramebuffer", {static_cast<uint32>(cycles)});
     }
     void VDP1SwapFramebuffer() override {
         Record("VDP1SwapFramebuffer");
@@ -449,6 +449,32 @@ TEST_CASE("External renderer receives memory writes, frames, resets and save sta
         };
         CHECK(calls == expected);
     }
+}
+
+TEST_CASE("VBlank erase budget keeps the stock budget when underclocked and scales when overclocked",
+          "[vdp][renderer][brimir]") {
+    auto saturn = std::make_unique<Saturn>();
+    auto *recorder = InstallRecorder(*saturn);
+    saturn->mainBus.Write<uint16>(kVDP1Regs + 0x000, 0x0008); // TVMR: VBE
+
+    auto eraseBudget = [&](uint32 factor) -> uint32 {
+        saturn->SetSH2OverclockFactor(factor);
+        saturn->RunFrame();
+        recorder->calls.clear();
+        saturn->RunFrame();
+        // The VBlank erase comes first; the display erase that follows it (1-cycle erase+swap mode) passes 0
+        const auto erases = Only(recorder->calls, {"VDP1EraseFramebuffer"});
+        CAPTURE(factor, erases);
+        REQUIRE(erases.size() == 2);
+        CHECK(erases[1].args[0] == 0);
+        return erases[0].args[0];
+    };
+
+    const uint32 stock = eraseBudget(100);
+    REQUIRE(stock > 0);
+    CHECK(eraseBudget(50) == stock);
+    CHECK(eraseBudget(90) == stock);
+    CHECK(eraseBudget(200) == stock * 2);
 }
 
 TEST_CASE("External renderer ignores the software renderer threading options", "[vdp][renderer][brimir]") {

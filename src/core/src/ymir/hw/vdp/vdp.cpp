@@ -831,7 +831,10 @@ void VDP::UpdateResolution() {
     }};
     static constexpr auto kVPActiveIndex = static_cast<uint32>(VerticalPhase::Active);
     static constexpr auto kVPLastLineIndex = static_cast<uint32>(VerticalPhase::LastLine);
-    m_VBlankEraseCyclesPerLine = kVBEHorzTimings[m_state.regs2.TVMD.HRESOn] * overclockFactor / 100;
+    // Brimir: the erase budget scales up with overclocking but never drops below stock, so the erase still completes
+    // when underclocked
+    const uint32 eraseFactor = std::max<uint32>(overclockFactor, 100);
+    m_VBlankEraseCyclesPerLine = kVBEHorzTimings[m_state.regs2.TVMD.HRESOn] * eraseFactor / 100;
     m_VBlankEraseLines = {
         m_VTimings[0][kVPLastLineIndex] - m_VTimings[0][kVPActiveIndex],
         m_VTimings[1][kVPLastLineIndex] - m_VTimings[1][kVPActiveIndex],
