@@ -103,6 +103,8 @@ add_executable(brimir_tests
     unit/test_gpu_output_policy.cpp
     # The VDP1 CPU shadow and its readback bookkeeping (brimir-gpu-common; runs without Vulkan)
     unit/test_gpu_vdp1_shadow.cpp
+    # The API-neutral VDP renderer through a fake back half (brimir-gpu-common; runs without Vulkan)
+    unit/test_gpu_vdp_renderer_core.cpp
     # VDP2 shaders on the Vulkan 1.2 baseline: SPIR-V checks ([vdp2] runs without Vulkan) and pipeline creation
     # ([gpu], compiled with BRIMIR_VULKAN only)
     unit/test_gpu_vdp2_pipelines.cpp

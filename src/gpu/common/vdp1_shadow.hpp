@@ -1,8 +1,8 @@
 #pragma once
 
 // The CPU shadow of a GPU-authoritative VDP1 FBRAM and its readback bookkeeping, shared by every graphics API (the
-// slice states Valid / Pending / GpuNewer and rules 1-4 at the top of gpu/vdp/vulkan_vdp_renderer.hpp). The shadow is
-// VDPState's main fb0/fb1, Mesh() and Alt(); slices are numbered as in vdp1_hw_params.hpp (main 0-1, alt 2-3,
+// slice states Valid / Pending / GpuNewer and rules 1-4 at the top of gpu/common/gpu_vdp_renderer_core.hpp). The
+// shadow is VDPState's main fb0/fb1, Mesh() and Alt(); slices are numbered as in vdp1_hw_params.hpp (main 0-1, alt 2-3,
 // mesh[alt][fb] 4 + 2 * alt + fb). Every GPU op and CPU write is an emission (Seq). The renderer records the readbacks
 // and owns the fences: it proposes a command buffer's readbacks (BeginProposal, ProposeReadback), commits them when it
 // is submitted (Commit) and merges a context's readback once its command buffer has completed (Merge*), reading the
