@@ -20,8 +20,8 @@ public:
     explicit RomSource(ZipReader &zip, ZipReader *parent = nullptr) : m_zip(zip), m_parent(parent) {}
 
     // The zip to read `file` from: the zip if its entry has crc32; else the parent if its entry has crc32; else the zip
-    // if it has the name at all (the CRC-32 check then reports it); nullptr when the zip does not have the name and the
-    // parent does not have it with crc32.
+    // if it has the name at all (only detection checks the expected CRC-32; the loader's read checks just the entry's
+    // own stored CRC-32); nullptr when the zip does not have the name and the parent does not have it with crc32.
     ZipReader *Find(const std::string &file, uint32_t crc32) const;
 
 private:

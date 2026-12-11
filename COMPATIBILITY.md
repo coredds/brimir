@@ -253,7 +253,7 @@ Start at 1800/1920 and 3000/3120, software renderer.
 
 In the developer's folder, `nclubdis` is incomplete (the local dump lacks `nclubdis.nv`, which the pinned `stv.cpp`
 lists), `pclubys.zip` and `pclubysa.zip` hold files that are in no set of the pinned `stv.cpp`, and `sandor.zip` loads
-as `sandr` (MAME renamed the set; same files). The folder has no Sport Fishing 2 zip. No set froze or crashed, so the
+as `sandr` (`sandor.zip` holds `sandr`'s files). The folder has no Sport Fishing 2 zip. No set froze or crashed, so the
 exceptions list holds Sport Fishing 2 only (above).
 
 ## Comparison with upstream Ymir

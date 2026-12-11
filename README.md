@@ -346,7 +346,7 @@ file names it accepts. BIOS files and ROM sets are copyrighted: they are never p
 |---|---|
 | D-pad, left stick | Joystick |
 | B / A / Y | Buttons 1 / 2 / 3 |
-| X | Button 4 (six-button games such as Golden Axe: The Duel, Radiant Silvergun, Batman Forever) |
+| X | Button 4 (four- and six-button games such as Golden Axe: The Duel, Radiant Silvergun, Batman Forever) |
 | L / R | Buttons 5 / 6 (six-button games such as Golden Axe: The Duel) |
 | Start | Start |
 | Select | Coin (each port has its own coin slot) |

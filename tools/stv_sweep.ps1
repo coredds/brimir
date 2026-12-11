@@ -272,7 +272,11 @@ function Invoke-SelfTest {
     if (-not $statsOk) { $failed++ }
     Write-Host ('{0}  {1,-22} distinct all {2}, last {3}, last change {4}' -f $(if ($statsOk) { 'PASS' } else { 'FAIL' }),
         'stats', $s.DistinctAll, $s.DistinctLast, $s.LastChangeFrame)
-    Write-Host ('self-test: {0} of {1} failed' -f $failed, ($cases.Count + 1))
+    $pinDate = Get-MamePinDate
+    $pinOk = $pinDate -match '^\d{4}-\d{2}-\d{2}$'
+    if (-not $pinOk) { $failed++ }
+    Write-Host ('{0}  {1,-22} {2}' -f $(if ($pinOk) { 'PASS' } else { 'FAIL' }), 'MAME pin date', $pinDate)
+    Write-Host ('self-test: {0} of {1} failed' -f $failed, ($cases.Count + 2))
     return ($failed -eq 0)
 }
 
@@ -380,6 +384,14 @@ function Format-Cell([string]$text) {
     return ($text -replace '\|', '\|')
 }
 
+# The date of the pinned MAME commit, from vendor/mame/README.md ("- Commit: `<sha>` (yyyy-MM-dd, ..."); $null if absent
+function Get-MamePinDate {
+    $readme = Join-Path $repo 'vendor\mame\README.md'
+    if (-not (Test-Path -LiteralPath $readme)) { return $null }
+    $m = [regex]::Match((Get-Content -LiteralPath $readme -Raw), '(?m)^- Commit: `[0-9a-f]+` \((\d{4}-\d{2}-\d{2})')
+    if ($m.Success) { return $m.Groups[1].Value } else { return $null }
+}
+
 function Build-Reports {
     $results = @()
     foreach ($d in Get-ChildItem -LiteralPath $OutDir -Directory) {
@@ -392,9 +404,11 @@ function Build-Reports {
     $sha = (& git -C $repo rev-parse --short HEAD).Trim()
     $commitFile = Join-Path $repo 'vendor\mame\COMMIT'
     $mame = if (Test-Path -LiteralPath $commitFile) { (Get-Content -LiteralPath $commitFile -TotalCount 1).Trim().Substring(0, 7) } else { '?' }
+    $mameDate = Get-MamePinDate
+    $pin = if ($mameDate) { "master, $mameDate" } else { 'master' }
     $md = New-Object System.Collections.Generic.List[string]
-    $header = ('Sweep of {0:yyyy-MM-dd}: Brimir {1}, MAME stv.cpp at {2} (master, 2026-10-01); {3} zips, {4} frames, ' +
-        'coin and Start at 1800/1920 and 3000/3120, software renderer.') -f $runDate, $sha, $mame, $results.Count, $Frames
+    $header = ('Sweep of {0:yyyy-MM-dd}: Brimir {1}, MAME stv.cpp at {2} ({5}); {3} zips, {4} frames, ' +
+        'coin and Start at 1800/1920 and 3000/3120, software renderer.') -f $runDate, $sha, $mame, $results.Count, $Frames, $pin
     $md.Add($header)
     $md.Add('')
     $md.Add('| MAME set | Title | Result | Notice |')
