@@ -19,8 +19,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - `brimir_state_diff` also reports the scheduler, SCU, SMPC, CD block and Brimir sections, the SCU DMA channels and DSP
   DMA registers, and where the SCSP differs (sound RAM offsets, CD-DA buffer, M68K, slots, DSP).
+- `deploy-retroarch.ps1` writes `core_info.refresh` into RetroArch's `info/` folder after copying the `.info`, so
+  RetroArch rebuilds its core info cache on the next start.
 
 ### Documented
+- **Updating by hand: RetroArch keeps the old `.info`** - RetroArch caches each core's info (`info/core_info.cache`)
+  and reuses it without checking the `.info` file, so copying a new `brimir_libretro.info` over an old one changes
+  nothing. With a cache from before ST-V support (0.10.0), Load Content never offers Brimir for an ST-V `.zip`, although
+  the game runs from History. After updating, create an empty `core_info.refresh` in `info/` (or delete
+  `core_info.cache`) with RetroArch closed (README, Manual Install; `tools/android/ANDROID-INSTALL.txt`).
 - The Windows core of libretro's buildbot (MinGW GCC 16, LTO) runs Sonic R differently from Brimir's own cores and is
   not always repeatable with threaded VDP rendering; cause open (README, Netplay; `tools/libretro-ci/README.md`).
 

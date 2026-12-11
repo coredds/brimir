@@ -81,6 +81,12 @@ if ($infoSource) {
     }
     Copy-Item $infoSource "$retroarchInfo\brimir_libretro.info" -Force
     Write-Host "  [OK] Copied brimir_libretro.info" -ForegroundColor Green
+
+    # RetroArch reuses its cached copy of a core's info (core_info.cache) without checking the .info file, so a new
+    # supported extension (zip for ST-V) would stay hidden. This marker, the one RetroArch's own updater writes, makes
+    # it rebuild the cache on the next start.
+    [IO.File]::WriteAllBytes("$retroarchInfo\core_info.refresh", [byte[]]@(0))
+    Write-Host "  [OK] Asked RetroArch to refresh its core info cache (core_info.refresh)" -ForegroundColor Green
 } else {
     Write-Host "  [WARNING] brimir_libretro.info not found in resources\info\ or repo root" -ForegroundColor Yellow
 }

@@ -36,6 +36,11 @@ said no core is available for .chd. Do both:
     filter_supported_extensions_enable).
 Trade-off: the Core Info folder replaces
 RetroArch's own info files for every core.
+Updating? Also put an empty file named
+core_info.refresh in that folder (or delete
+core_info.cache there) with RetroArch
+closed: RetroArch keeps its cached copy of
+the old .info otherwise.
 An official fix (Brimir's .info in
 libretro's core info files) is planned.
 
