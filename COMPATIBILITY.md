@@ -144,7 +144,117 @@ stops N early; a slow run gets further). `crash (exit <code>)`: the host process
 <picture>`: the run completed but the test host found a libretro contract problem; not a crash. A refused zip shows the
 core's message.
 
-_The sweep table (`stv_sweep.md`, with its header line) goes here._
+Sweep of 2026-12-11: Brimir eb5a864, MAME stv.cpp at 6743eb6 (master, 2026-10-01); 101 zips, 4800 frames, coin and
+Start at 1800/1920 and 3000/3120, software renderer.
+
+| MAME set | Title | Result | Notice |
+|---|---|---|---|
+| `astrass` | Astra SuperStars (J 980514 V1.002) | no picture (black from frame 1171) | Untested ST-V game: Astra SuperStars (J 980514 V1.002). It may not run correctly. |
+| `bakubaku` | Baku Baku Animal | moving picture |  |
+| `batmanfr` | Batman Forever (JUE 960507 V1.000) | moving picture | Untested ST-V game: Batman Forever (JUE 960507 V1.000). It may not run correctly. Needs Batman Forever's extra sound board (no music or effects), which Brimir does not emulate. |
+| `choroqhr` | Choro Q Hyper Racing 5 (J 981230 V1.000) | moving picture | Untested ST-V game: Choro Q Hyper Racing 5 (J 981230 V1.000). It may not run correctly. MAME also lists it as not working. |
+| `colmns97` | Columns '97 | moving picture |  |
+| `cotton2` | Cotton 2 | moving picture |  |
+| `cottonbm` | Cotton Boomerang (JUET 980709 V1.000) | moving picture | Untested ST-V game: Cotton Boomerang (JUET 980709 V1.000). It may not run correctly. |
+| `critcrsh` | Critter Crusher (EA 951204 V1.000) | moving picture | Untested ST-V game: Critter Crusher (EA 951204 V1.000). It may not run correctly. Needs its special controls, which Brimir does not emulate. |
+| `danchih` | Danchi de Hanafuda (J 990607 V1.400) | moving picture | Untested ST-V game: Danchi de Hanafuda (J 990607 V1.400). It may not run correctly. Needs a mahjong control panel, which Brimir does not emulate. |
+| `danchiq` | Danchi de Quiz: Okusan Yontaku Desuyo! (J 001128 V1.200) | moving picture | Untested ST-V game: Danchi de Quiz: Okusan Yontaku Desuyo! (J 001128 V1.200). It may not run correctly. |
+| `decathlt` | Decathlete | moving picture |  |
+| `decathlto` | DecAthlete (JUET 960424 V1.000) | moving picture | Untested ST-V game: DecAthlete (JUET 960424 V1.000). It may not run correctly. MAME also lists it as not working. |
+| `dfeverg` | Dancing Fever Gold (J 000821 V2.001) | static picture (from frame 3123) | Untested ST-V game: Dancing Fever Gold (J 000821 V2.001). It may not run correctly. MAME also lists it as not working. |
+| `diehard` | Die Hard Arcade | moving picture |  |
+| `dnmtdeka` | Dynamite Deka (J 960515 V1.000) | moving picture | Untested ST-V game: Dynamite Deka (J 960515 V1.000). It may not run correctly. |
+| `ejihon` | Ejihon Tantei Jimusho (J 950613 V1.000) | moving picture | Untested ST-V game: Ejihon Tantei Jimusho (J 950613 V1.000). It may not run correctly. |
+| `elandore` | Touryuu Densetsu Elan-Doree / Elan Doree - Legend of Dragoon (JUET 980922 V1.006) | moving picture | Untested ST-V game: Touryuu Densetsu Elan-Doree / Elan Doree - Legend of Dragoon (JUET 980922 V1.006). It may not run correctly. |
+| `fanzonem` | Fantasy Zone (medal game, REV.A) (J 990202 V1.000) | moving picture | Untested ST-V game: Fantasy Zone (medal game, REV.A) (J 990202 V1.000). It may not run correctly. MAME also lists it as not working. Needs its special controls, which Brimir does not emulate. |
+| `ffreveng` | Final Fight Revenge | moving picture |  |
+| `ffrevng10` | Final Fight Revenge / Final Revenge (JUET 990714 V1.000) | moving picture | Untested ST-V game: Final Fight Revenge / Final Revenge (JUET 990714 V1.000). It may not run correctly. |
+| `fhboxers` | Funky Head Boxers (JUETBKAL 951218 V1.000) | moving picture | Untested ST-V game: Funky Head Boxers (JUETBKAL 951218 V1.000). It may not run correctly. |
+| `findlove` | Zenkoku Seifuku Bishoujo Grand Prix Find Love (J 971212 V1.000) | moving picture | Untested ST-V game: Zenkoku Seifuku Bishoujo Grand Prix Find Love (J 971212 V1.000). It may not run correctly. |
+| `finlarch` | Final Arch (J 950714 V1.001) | static picture (from frame 1666) | Untested ST-V game: Final Arch (J 950714 V1.001). It may not run correctly. MAME also lists it as not working. |
+| `gaxeduel` | Golden Axe: The Duel | moving picture |  |
+| `grdforce` | Guardian Force | moving picture |  |
+| `groovef` | Groove on Fight - Gouketsuji Ichizoku 3 (J 970416 V1.001) | moving picture | Untested ST-V game: Groove on Fight - Gouketsuji Ichizoku 3 (J 970416 V1.001). It may not run correctly. |
+| `hanagumi` | Sakura Taisen - Hanagumi Taisen Columns (J 971007 V1.010) | moving picture | Untested ST-V game: Sakura Taisen - Hanagumi Taisen Columns (J 971007 V1.010). It may not run correctly. |
+| `introdon` | Karaoke Quiz Intro Don Don! (J 960213 V1.000) | no picture (black from frame 1461) | Untested ST-V game: Karaoke Quiz Intro Don Don! (J 960213 V1.000). It may not run correctly. |
+| `kiwames` | Pro Mahjong Kiwame S (J 951020 V1.208) | moving picture | Untested ST-V game: Pro Mahjong Kiwame S (J 951020 V1.208). It may not run correctly. Needs a mahjong control panel, which Brimir does not emulate. |
+| `magzun` | Magical Zunou Power (J 961031 V1.000) | no picture (black from frame 1127) | Untested ST-V game: Magical Zunou Power (J 961031 V1.000). It may not run correctly. MAME also lists it as not working. Needs a microphone, which Brimir does not emulate. |
+| `maruchan` | Maru-Chan de Goo! (J 971216 V1.000) | moving picture | Untested ST-V game: Maru-Chan de Goo! (J 971216 V1.000). It may not run correctly. |
+| `mausuke` | Mausuke no Ojama the World (J 960314 V1.000) | moving picture | Untested ST-V game: Mausuke no Ojama the World (J 960314 V1.000). It may not run correctly. |
+| `micrombc` | Microman Battle Charge (J 990326 V1.000) | static picture (from frame 1179) | Untested ST-V game: Microman Battle Charge (J 990326 V1.000). It may not run correctly. Needs a medal hopper and its controls, which Brimir does not emulate. |
+| `myfairld` | Virtual Mahjong 2 - My Fair Lady (J 980608 V1.000) | moving picture | Untested ST-V game: Virtual Mahjong 2 - My Fair Lady (J 980608 V1.000). It may not run correctly. MAME also lists it as not working. Needs a mahjong control panel, which Brimir does not emulate. |
+| `nameclub` | Name Club (J 960315 V1.000) | moving picture | Untested ST-V game: Name Club (J 960315 V1.000). It may not run correctly. MAME also lists it as not working. Needs the Print Club camera and printer and the 317-0229 protection chip, which Brimir does not emulate. |
+| `nclubdis.zip` |  | refused: ST-V set nclubdis is incomplete: missing nclubdis.nv |  |
+| `nclubv2` | Name Club Ver.2 (J 960315 V1.000) | moving picture | Untested ST-V game: Name Club Ver.2 (J 960315 V1.000). It may not run correctly. MAME also lists it as not working. Needs the Print Club camera and printer and the 317-0229 protection chip, which Brimir does not emulate. |
+| `nclubv3` | Name Club Ver.3 (J 970723 V1.000) | moving picture | Untested ST-V game: Name Club Ver.3 (J 970723 V1.000). It may not run correctly. MAME also lists it as not working. Needs the Print Club camera and printer, which Brimir does not emulate. |
+| `othellos` | Othello Shiyouyo (J 980423 V1.002) | moving picture | Untested ST-V game: Othello Shiyouyo (J 980423 V1.002). It may not run correctly. |
+| `patocar` | Hashire Patrol Car (J 990326 V1.000) | static picture (from frame 1171) | Untested ST-V game: Hashire Patrol Car (J 990326 V1.000). It may not run correctly. Needs a medal hopper and its controls, which Brimir does not emulate. |
+| `pblbeach` | Pebble Beach - The Great Shot (JUE 950913 V0.990) | moving picture | Untested ST-V game: Pebble Beach - The Great Shot (JUE 950913 V0.990). It may not run correctly. |
+| `pckobe99` | Print Club 2 Kobe Luminaire '99 (Print Club Custom 3) (J 991203 V1.000) | static picture (from frame 3127) | Untested ST-V game: Print Club 2 Kobe Luminaire '99 (Print Club Custom 3) (J 991203 V1.000). It may not run correctly. MAME also lists it as not working. Needs the Print Club camera and printer, which Brimir does not emulate. |
+| `pclb2elk` | Print Club 2 Earth Limited Kobe (Print Club Custom) (J 970808 V1.000) | static picture (from frame 3127) | Untested ST-V game: Print Club 2 Earth Limited Kobe (Print Club Custom) (J 970808 V1.000). It may not run correctly. MAME also lists it as not working. Needs the Print Club camera and printer, which Brimir does not emulate. |
+| `pclove` | Print Club LoveLove (J 970421 V1.000) | no picture (black from frame 1149) | Untested ST-V game: Print Club LoveLove (J 970421 V1.000). It may not run correctly. MAME also lists it as not working. Needs the Print Club camera and printer and the 317-0231 protection chip, which Brimir does not emulate. |
+| `pclove2` | Print Club LoveLove Ver 2 (J 970825 V1.000) | no picture (black from frame 1149) | Untested ST-V game: Print Club LoveLove Ver 2 (J 970825 V1.000). It may not run correctly. MAME also lists it as not working. Needs the Print Club camera and printer and the 317-0231 protection chip, which Brimir does not emulate. |
+| `pclub2` | Print Club 2 Standard Ver1 (U 970921 V1.000) | static picture (from frame 539) | Untested ST-V game: Print Club 2 Standard Ver1 (U 970921 V1.000). It may not run correctly. MAME also lists it as not working. Needs the Print Club camera and printer, which Brimir does not emulate. |
+| `pclub26w` | Print Club 2 Vol. 6 Winter (J 961210 V1.000) | static picture (from frame 1210) | Untested ST-V game: Print Club 2 Vol. 6 Winter (J 961210 V1.000). It may not run correctly. MAME also lists it as not working. Needs the Print Club camera and printer, which Brimir does not emulate. |
+| `pclub26wa` | Print Club 2 Vol. 6 Winter (J 970121 V1.200) | no picture (black from frame 1195) | Untested ST-V game: Print Club 2 Vol. 6 Winter (J 970121 V1.200). It may not run correctly. MAME also lists it as not working. Needs the Print Club camera and printer, which Brimir does not emulate. |
+| `pclub27s` | Print Club 2 Vol. 7 Spring (J 970313 V1.100) | no picture (black from frame 1195) | Untested ST-V game: Print Club 2 Vol. 7 Spring (J 970313 V1.100). It may not run correctly. MAME also lists it as not working. Needs the Print Club camera and printer, which Brimir does not emulate. |
+| `pclub2fc` | Print Club 2 Felix The Cat (Rev. A) (J 970415 V1.100) | no picture (black from frame 1195) | Untested ST-V game: Print Club 2 Felix The Cat (Rev. A) (J 970415 V1.100). It may not run correctly. MAME also lists it as not working. Needs the Print Club camera and printer, which Brimir does not emulate. |
+| `pclub2kc` | Print Club Kome Kome Club (J 970203 V1.000) | no picture (black from frame 1193) | Untested ST-V game: Print Club Kome Kome Club (J 970203 V1.000). It may not run correctly. MAME also lists it as not working. Needs the Print Club camera and printer, which Brimir does not emulate. |
+| `pclub2pe` | Print Club 2 Pepsiman (J 970618 V1.100) | no picture (black from frame 1195) | Untested ST-V game: Print Club 2 Pepsiman (J 970618 V1.100). It may not run correctly. MAME also lists it as not working. Needs the Print Club camera and printer, which Brimir does not emulate. |
+| `pclub2pf` | Print Club 2 Puffy (J V1.100) | static picture (from frame 1209) | Untested ST-V game: Print Club 2 Puffy (J V1.100). It may not run correctly. MAME also lists it as not working. Needs the Print Club camera and printer, which Brimir does not emulate. |
+| `pclub2v3` | Print Club 2 Vol. 3 (U 990310 V1.000) | static picture (from frame 603) | Untested ST-V game: Print Club 2 Vol. 3 (U 990310 V1.000). It may not run correctly. MAME also lists it as not working. Needs the Print Club camera and printer, which Brimir does not emulate. |
+| `pclub2wb` | Print Club 2 Warner Bros (J 970228 V1.000) | no picture (black from frame 1195) | Untested ST-V game: Print Club 2 Warner Bros (J 970228 V1.000). It may not run correctly. MAME also lists it as not working. Needs the Print Club camera and printer, which Brimir does not emulate. |
+| `pclubol` | Print Club Olive (J 980717 V1.000) | static picture (from frame 3128) | Untested ST-V game: Print Club Olive (J 980717 V1.000). It may not run correctly. MAME also lists it as not working. Needs the Print Club camera and printer, which Brimir does not emulate. |
+| `pclubor` | Print Club Goukakenran (J 991104 V1.000) | moving picture | Untested ST-V game: Print Club Goukakenran (J 991104 V1.000). It may not run correctly. MAME also lists it as not working. Needs the Print Club camera and printer, which Brimir does not emulate. |
+| `pclubpok` | Print Club Pokemon B (U 991126 V1.000) | static picture (from frame 539) | Untested ST-V game: Print Club Pokemon B (U 991126 V1.000). It may not run correctly. MAME also lists it as not working. Needs the Print Club camera and printer, which Brimir does not emulate. |
+| `pclubyo2` | Print Club Yoshimoto V2 (J 970422 V1.100) | no picture (black from frame 1195) | Untested ST-V game: Print Club Yoshimoto V2 (J 970422 V1.100). It may not run correctly. MAME also lists it as not working. Needs the Print Club camera and printer, which Brimir does not emulate. |
+| `pclubys.zip` |  | refused: pclubys.zip is not a known ST-V game (MAME set) |  |
+| `pclubysa.zip` |  | refused: pclubysa.zip is not a known ST-V game (MAME set) |  |
+| `pcpooh2` | Print Club Winnie-the-Pooh Vol. 2 (J 971218 V1.000) | no picture (black from frame 1149) | Untested ST-V game: Print Club Winnie-the-Pooh Vol. 2 (J 971218 V1.000). It may not run correctly. MAME also lists it as not working. Needs the Print Club camera and printer and the 317-0230 protection chip, which Brimir does not emulate. |
+| `pcpooh3` | Print Club Winnie-the-Pooh Vol. 3 (J 980406 V1.000) | no picture (black from frame 1149) | Untested ST-V game: Print Club Winnie-the-Pooh Vol. 3 (J 980406 V1.000). It may not run correctly. MAME also lists it as not working. Needs the Print Club camera and printer and the 317-0230 protection chip, which Brimir does not emulate. |
+| `prc28su` | Print Club 2 Vol. 8 '97 Summer (J 970616 V1.100) | no picture (black from frame 1194) | Untested ST-V game: Print Club 2 Vol. 8 '97 Summer (J 970616 V1.100). It may not run correctly. MAME also lists it as not working. Needs the Print Club camera and printer, which Brimir does not emulate. |
+| `prc297wi` | Print Club 2 '97 Winter Ver (J 971017 V1.100, set 1) | no picture (black from frame 1200) | Untested ST-V game: Print Club 2 '97 Winter Ver (J 971017 V1.100, set 1). It may not run correctly. MAME also lists it as not working. Needs the Print Club camera and printer, which Brimir does not emulate. |
+| `prc297wia` | Print Club 2 '97 Winter Ver (J 971017 V1.100, set 2) | no picture (black from frame 1200) | Untested ST-V game: Print Club 2 '97 Winter Ver (J 971017 V1.100, set 2). It may not run correctly. MAME also lists it as not working. Needs the Print Club camera and printer, which Brimir does not emulate. |
+| `prc298au` | Print Club 2 '98 Autumn Ver (J 980827 V1.000) | static picture (from frame 3128) | Untested ST-V game: Print Club 2 '98 Autumn Ver (J 980827 V1.000). It may not run correctly. MAME also lists it as not working. Needs the Print Club camera and printer, which Brimir does not emulate. |
+| `prc298sp` | Print Club 2 '98 Spring Ver (J 971017 V1.100) | no picture (black from frame 1200) | Untested ST-V game: Print Club 2 '98 Spring Ver (J 971017 V1.100). It may not run correctly. MAME also lists it as not working. Needs the Print Club camera and printer, which Brimir does not emulate. |
+| `prc298su` | Print Club 2 '98 Summer Ver (J 980603 V1.100) | moving picture | Untested ST-V game: Print Club 2 '98 Summer Ver (J 980603 V1.100). It may not run correctly. MAME also lists it as not working. Needs the Print Club camera and printer, which Brimir does not emulate. |
+| `prc29au` | Print Club 2 Vol. 9 Autumn (J V1.100) | no picture (black from frame 1194) | Untested ST-V game: Print Club 2 Vol. 9 Autumn (J V1.100). It may not run correctly. MAME also lists it as not working. Needs the Print Club camera and printer, which Brimir does not emulate. |
+| `prc2ksu` | Print Club 2 2000 Summer (J 000509 V1.000) | moving picture | Untested ST-V game: Print Club 2 2000 Summer (J 000509 V1.000). It may not run correctly. MAME also lists it as not working. Needs the Print Club camera and printer, which Brimir does not emulate. |
+| `prikura` | Princess Clara Daisakusen (J 960910 V1.000) | moving picture | Untested ST-V game: Princess Clara Daisakusen (J 960910 V1.000). It may not run correctly. |
+| `puyosun` | Puyo Puyo Sun | moving picture |  |
+| `rsgun` | Radiant Silvergun | moving picture |  |
+| `sackids` | Soreyuke Anpanman Crayon Kids (J 001026 V1.000) | static picture (from frame 215) | Untested ST-V game: Soreyuke Anpanman Crayon Kids (J 001026 V1.000). It may not run correctly. MAME also lists it as not working. |
+| `sandr` | Puzzle & Action: Sand-R (J 951114 V1.000) | moving picture | Untested ST-V game: Puzzle & Action: Sand-R (J 951114 V1.000). It may not run correctly. |
+| `sanjeon` | DaeJeon! SanJeon SuJeon | moving picture |  |
+| `sasissu` | Taisen Tanto-R Sashissu!! (J 980216 V1.000) | moving picture | Untested ST-V game: Taisen Tanto-R Sashissu!! (J 980216 V1.000). It may not run correctly. |
+| `seabass` | Sea Bass Fishing (JUET 971110 V0.001) | moving picture | Untested ST-V game: Sea Bass Fishing (JUET 971110 V0.001). It may not run correctly. |
+| `shanhigw` | Shanghai - The Great Wall / Shanghai Triple Threat (JUE 950623 V1.005) | moving picture | Untested ST-V game: Shanghai - The Great Wall / Shanghai Triple Threat (JUE 950623 V1.005). It may not run correctly. |
+| `shienryu` | Shienryu | moving picture |  |
+| `skychal` | Sky Challenger (J 000406 V1.000) | static picture (from frame 3137) | Untested ST-V game: Sky Challenger (J 000406 V1.000). It may not run correctly. Needs a medal hopper and its controls, which Brimir does not emulate. |
+| `smleague` | Super Major League (U 960108 V1.000) | static picture (from frame 1667) | Untested ST-V game: Super Major League (U 960108 V1.000). It may not run correctly. MAME also lists it as not working. |
+| `sokyugrt` | Soukyugurentai / Terra Diver (JUET 960821 V1.000) | moving picture | Untested ST-V game: Soukyugurentai / Terra Diver (JUET 960821 V1.000). It may not run correctly. |
+| `sss` | Steep Slope Sliders | moving picture |  |
+| `stress` | Stress Busters (J 981020 V1.000) | moving picture | Untested ST-V game: Stress Busters (J 981020 V1.000). It may not run correctly. MAME also lists it as not working. Needs the Print Club camera and printer, which Brimir does not emulate. |
+| `suikoenb` | Suiko Enbu / Outlaws of the Lost Dynasty (JUETL 950314 V2.001) | moving picture | Untested ST-V game: Suiko Enbu / Outlaws of the Lost Dynasty (JUETL 950314 V2.001). It may not run correctly. |
+| `supgoal` | Nerae! Super Goal (J 981218 V1.000) | moving picture | Untested ST-V game: Nerae! Super Goal (J 981218 V1.000). It may not run correctly. Needs a medal hopper and its controls, which Brimir does not emulate. |
+| `tatacot` | Tatacot (JA 951128 V1.000) | moving picture | Untested ST-V game: Tatacot (JA 951128 V1.000). It may not run correctly. Needs its special controls, which Brimir does not emulate. |
+| `techbowl` | Technical Bowling (J 971212 V1.000) | static picture (from frame 1183) | Untested ST-V game: Technical Bowling (J 971212 V1.000). It may not run correctly. Needs a medal hopper and its controls, which Brimir does not emulate. |
+| `thunt` | Puzzle & Action: Treasure Hunt (JUET 970901 V2.00E) | moving picture | Untested ST-V game: Puzzle & Action: Treasure Hunt (JUET 970901 V2.00E). It may not run correctly. |
+| `thuntk` | Puzzle & Action: BoMulEul Chajara (JUET 970125 V2.00K) | moving picture | Untested ST-V game: Puzzle & Action: BoMulEul Chajara (JUET 970125 V2.00K). It may not run correctly. |
+| `twcup98` | Tecmo World Cup '98 (JUET 980410 V1.000) | moving picture | Untested ST-V game: Tecmo World Cup '98 (JUET 980410 V1.000). It may not run correctly. MAME also lists it as not working. |
+| `twsoc98` | Tecmo World Soccer '98 (JUET 980410 V1.000) | moving picture | Untested ST-V game: Tecmo World Soccer '98 (JUET 980410 V1.000). It may not run correctly. MAME also lists it as not working. |
+| `vfkids` | Virtua Fighter Kids (JUET 960319 V0.000) | moving picture | Untested ST-V game: Virtua Fighter Kids (JUET 960319 V0.000). It may not run correctly. |
+| `vfremix` | Virtua Fighter Remix (JUETBKAL 950428 V1.000) | moving picture | Untested ST-V game: Virtua Fighter Remix (JUETBKAL 950428 V1.000). It may not run correctly. MAME also lists it as not working. |
+| `vmahjong` | Virtual Mahjong (J 961214 V1.000) | moving picture | Untested ST-V game: Virtual Mahjong (J 961214 V1.000). It may not run correctly. Needs a mahjong control panel, which Brimir does not emulate. |
+| `winterht` | Winter Heat (JUET 971012 V1.000) | moving picture | Untested ST-V game: Winter Heat (JUET 971012 V1.000). It may not run correctly. |
+| `yattrmnp` | Yatterman Plus (J 981006 V1.000) | static picture (from frame 1173) | Untested ST-V game: Yatterman Plus (J 981006 V1.000). It may not run correctly. MAME also lists it as not working. |
+| `znpwfv` | Zen Nippon Pro-Wres Featuring Virtua (J 971123 V1.000) | moving picture | Untested ST-V game: Zen Nippon Pro-Wres Featuring Virtua (J 971123 V1.000). It may not run correctly. |
+| `znpwfvt` | All Japan Pro-Wrestling Featuring Virtua (T 971123 V1.000) | moving picture | Untested ST-V game: All Japan Pro-Wrestling Featuring Virtua (T 971123 V1.000). It may not run correctly. |
+
+In the developer's folder, `nclubdis` is incomplete (the local dump lacks `nclubdis.nv`, which the pinned `stv.cpp`
+lists), `pclubys.zip` and `pclubysa.zip` hold files that are in no set of the pinned `stv.cpp`, and `sandor.zip` loads
+as `sandr` (MAME renamed the set; same files). The folder has no Sport Fishing 2 zip. No set froze or crashed, so the
+exceptions list holds Sport Fishing 2 only (above).
 
 ## Comparison with upstream Ymir
 
