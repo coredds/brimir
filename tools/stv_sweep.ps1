@@ -14,15 +14,22 @@
   Input (frames counted from 0, no warmup): coin (Select) at 1800 and Start at 1920, again at 3000 and 3120, each held
   5 frames; every frame hashed (--hash); the last frame (-Frames - 1) dumped as PPM.
 
-  Result per zip:
-    refused: <error>      brimir_vkhost exited 2 and the core logged "Failed to load game: <error>"
-    freeze                still running after -TimeoutMinutes (killed; a frontend would hang)
-    log flood (<n> MB)    killed while running because run.log + run.err passed -LogFloodMB
-    crash (exit <code>)   any other non-zero exit, or no 'frame ' line
-    no picture            over the last 1200 frames one distinct hash, and every byte of the dumped frame below 0x10
-    static picture        over the last 1200 frames one distinct hash
-    moving picture        over the last 1200 frames more than one distinct hash
+  Result per zip (K: the frame where the picture last changed, the first frame of the final run of identical frames):
+    refused: <error>              brimir_vkhost exited 2 and the core logged "Failed to load game: <error>"
+    freeze (at frame N of M)      still running after -TimeoutMinutes (killed; a frontend would hang). N: the frames
+                                  whose hash reached run.log (the host's stdout buffer can hold about 110 more), so a
+                                  stuck retro_run shows a low N and a slow run one that grows with the timeout
+    log flood (<n> MB)            killed while running because run.log + run.err passed -LogFloodMB
+    host check failed: <text>; <picture>  the host exited 3: the run completed, but brimir_vkhost recorded a libretro
+                                  contract problem (its first 'vkhost: FAILED: <text>' line); not a crash
+    crash (exit <code>)           any other non-zero exit, or no 'frame ' line
+    no picture (black from frame K)   over the last 1200 frames one distinct hash, and every byte of the dumped last
+                                  frame below 0x10
+    static picture (from frame K) over the last 1200 frames one distinct hash
+    moving picture                over the last 1200 frames more than one distinct hash
   freeze, log flood and crash are the candidates for the exceptions list (tools/stv_db_gen/stv_db_table.cpp).
+  result.json also holds distinct_hashes_all (the whole run), distinct_hashes_last (the last 1200 frames) and
+  last_change_frame (K). -SelfTest runs the classification on synthetic runs and exits (0: all as expected).
   The title comes from the core's "ST-V game <set> (<title>), BIOS ..." line, the notice from the frontend message
   "Untested ST-V game: ..." (brimir_vkhost's 'vkhost: message' line). A zip that did not load is listed under its file
   name. After each zip the logs are cut to their first -LogLimitKB (after the frame hashes are read).
@@ -39,6 +46,7 @@
   pwsh tools\stv_sweep.ps1
   pwsh tools\stv_sweep.ps1 -Only bakubaku,astrass,pclubys -OutDir $env:LOCALAPPDATA\Temp\opencode\stv-sweep-trial
   pwsh tools\stv_sweep.ps1 -Only 'astrass,pclub*' -OutDir docs\superpowers\records\2026-12-11-stv-sweep   # rerun some
+  pwsh tools\stv_sweep.ps1 -SelfTest
 #>
 [CmdletBinding()]
 param(
@@ -52,7 +60,8 @@ param(
     [int]$LogLimitKB = 1024,
     [int]$LogFloodMB = 64,
     [string]$Scratch = (Join-Path $env:LOCALAPPDATA 'Temp\opencode\stv-sweep'),
-    [switch]$KeepScratch
+    [switch]$KeepScratch,
+    [switch]$SelfTest
 )
 
 $ErrorActionPreference = 'Stop'
@@ -158,7 +167,113 @@ function Get-PpmMaxByte([string]$path) {
 function Format-ExitCode($code) {
     if ($null -eq $code) { return 'none' }
     if ($code -ge 0 -and $code -le 255) { return "$code" }
-    return '0x{0:X8}' -f ([uint32]([int64]$code -band 0xFFFFFFFF))
+    # 0xFFFFFFFF is the int32 -1 in PowerShell: mask with the int64 value
+    return '0x{0:X8}' -f ([int64]$code -band [int64]4294967295)
+}
+
+# Hashes: objects with Frame and Hash, in frame order. LastChangeFrame is the first frame of the final run of identical
+# frames (the frame where the picture last changed; the first recorded frame when it never changed)
+function Get-HashStats($hashes) {
+    $n = $hashes.Count
+    if ($n -eq 0) { return @{ DistinctAll = 0; DistinctLast = 0; LastChangeFrame = $null } }
+    $all = New-Object 'System.Collections.Generic.HashSet[string]'
+    $last = New-Object 'System.Collections.Generic.HashSet[string]'
+    for ($i = 0; $i -lt $n; $i++) {
+        [void]$all.Add($hashes[$i].Hash)
+        if ($i -ge $n - $Window) { [void]$last.Add($hashes[$i].Hash) }
+    }
+    $k = $n - 1
+    while ($k -gt 0 -and $hashes[$k - 1].Hash -eq $hashes[$k].Hash) { $k-- }
+    return @{ DistinctAll = $all.Count; DistinctLast = $last.Count; LastChangeFrame = $hashes[$k].Frame }
+}
+
+# The result of one run from what the host left behind (no file access, so -SelfTest can feed it):
+# Flooded, LogBytes, TimedOut, Exit, LoadError, HostFailure (the first 'vkhost: FAILED:' text), Hashes, Frames,
+# DumpMaxByte (the largest byte of the dumped last frame, $null when there is none)
+function Get-SweepResult([hashtable]$f) {
+    $hashes = [object[]]$(if ($null -eq $f.Hashes) { @() } else { foreach ($h in $f.Hashes) { $h } })
+    $stats = Get-HashStats $hashes
+    $picture = $null
+    if ($hashes.Count -gt 0) {
+        if ($stats.DistinctLast -gt 1) {
+            $picture = 'moving picture'
+        } elseif ($null -ne $f.DumpMaxByte -and $f.DumpMaxByte -lt 0x10) {
+            $picture = 'no picture (black from frame {0})' -f $stats.LastChangeFrame
+        } else {
+            $picture = 'static picture (from frame {0})' -f $stats.LastChangeFrame
+        }
+    }
+    $candidate = $false
+    if ($f.Flooded) {
+        $result = 'log flood ({0:N0} MB)' -f ($f.LogBytes / 1MB); $candidate = $true
+    } elseif ($f.TimedOut) {
+        $result = 'freeze (at frame {0} of {1})' -f $hashes.Count, $f.Frames; $candidate = $true
+    } elseif ($f.Exit -eq 2 -and $f.LoadError) {
+        $result = "refused: $($f.LoadError)"
+    } elseif ($f.Exit -eq 3) {
+        # The run completed; the host found a libretro contract problem (brimir_vkhost exit 3, its 'FAILED:' lines)
+        $what = if ($f.HostFailure) { $f.HostFailure } else { 'no vkhost FAILED line' }
+        $result = 'host check failed: {0}; {1}' -f $what, $(if ($picture) { $picture } else { 'no frames' })
+    } elseif ($f.Exit -ne 0 -or $hashes.Count -eq 0) {
+        $result = 'crash (exit {0})' -f (Format-ExitCode $f.Exit); $candidate = $true
+    } else {
+        $result = $picture
+    }
+    return @{
+        Result = $result; ExceptionCandidate = $candidate; DistinctAll = $stats.DistinctAll
+        DistinctLast = $stats.DistinctLast; LastChangeFrame = $stats.LastChangeFrame; DumpMaxByte = $f.DumpMaxByte
+    }
+}
+
+# Synthetic runs through Get-SweepResult; exit 0 when every case gives the expected text
+function Invoke-SelfTest {
+    $seq = {
+        param([int]$count, [scriptblock]$hashOf)
+        $list = New-Object System.Collections.Generic.List[object]
+        for ($i = 0; $i -lt $count; $i++) { $list.Add([pscustomobject]@{ Frame = $i; Hash = (& $hashOf $i) }) }
+        return , $list
+    }
+    $moving = & $seq 4800 { param($i) '{0:x16}' -f $i }
+    $blackFrom1172 = & $seq 4800 { param($i) if ($i -lt 1172) { '{0:x16}' -f $i } else { 'b' * 16 } }
+    $staticFrom2000 = & $seq 4800 { param($i) if ($i -lt 2000) { '{0:x16}' -f $i } else { 'c' * 16 } }
+    $neverChanged = & $seq 4800 { param($i) '0' * 16 }
+    $stopped = & $seq 2345 { param($i) '{0:x16}' -f $i }
+    $base = @{ Flooded = $false; LogBytes = 0; TimedOut = $false; Exit = 0; LoadError = $null; HostFailure = $null; Frames = 4800; DumpMaxByte = 200 }
+    $cases = @(
+        @{ Name = 'moving'; F = @{ Hashes = $moving }; Want = 'moving picture'; Cand = $false }
+        @{ Name = 'black'; F = @{ Hashes = $blackFrom1172; DumpMaxByte = 0 }; Want = 'no picture (black from frame 1172)'; Cand = $false }
+        @{ Name = 'black at 0x0F'; F = @{ Hashes = $blackFrom1172; DumpMaxByte = 0x0F }; Want = 'no picture (black from frame 1172)'; Cand = $false }
+        @{ Name = 'dark, not black'; F = @{ Hashes = $blackFrom1172; DumpMaxByte = 0x10 }; Want = 'static picture (from frame 1172)'; Cand = $false }
+        @{ Name = 'static'; F = @{ Hashes = $staticFrom2000 }; Want = 'static picture (from frame 2000)'; Cand = $false }
+        @{ Name = 'static, no dump'; F = @{ Hashes = $staticFrom2000; DumpMaxByte = $null }; Want = 'static picture (from frame 2000)'; Cand = $false }
+        @{ Name = 'never changed'; F = @{ Hashes = $neverChanged; DumpMaxByte = 0 }; Want = 'no picture (black from frame 0)'; Cand = $false }
+        @{ Name = 'refused'; F = @{ Exit = 2; LoadError = 'x.zip is not a known ST-V game (MAME set)'; Hashes = @() }; Want = 'refused: x.zip is not a known ST-V game (MAME set)'; Cand = $false }
+        @{ Name = 'exit 2, no load error'; F = @{ Exit = 2; Hashes = $moving }; Want = 'crash (exit 2)'; Cand = $true }
+        @{ Name = 'host check'; F = @{ Exit = 3; HostFailure = 'input_poll called 0 times in a retro_run'; Hashes = $moving }; Want = 'host check failed: input_poll called 0 times in a retro_run; moving picture'; Cand = $false }
+        @{ Name = 'host check, black'; F = @{ Exit = 3; HostFailure = 'srm write failed'; Hashes = $blackFrom1172; DumpMaxByte = 0 }; Want = 'host check failed: srm write failed; no picture (black from frame 1172)'; Cand = $false }
+        @{ Name = 'host check, no text'; F = @{ Exit = 3; Hashes = @() }; Want = 'host check failed: no vkhost FAILED line; no frames'; Cand = $false }
+        @{ Name = 'access violation'; F = @{ Exit = -1073741819; Hashes = $stopped }; Want = 'crash (exit 0xC0000005)'; Cand = $true }
+        @{ Name = 'exit 0, no frames'; F = @{ Hashes = @() }; Want = 'crash (exit 0)'; Cand = $true }
+        @{ Name = 'freeze'; F = @{ TimedOut = $true; Exit = $null; Hashes = $stopped }; Want = 'freeze (at frame 2345 of 4800)'; Cand = $true }
+        @{ Name = 'flood'; F = @{ Flooded = $true; LogBytes = 70MB; Exit = $null; Hashes = $stopped }; Want = 'log flood (70 MB)'; Cand = $true }
+    )
+    $failed = 0
+    foreach ($case in $cases) {
+        $f = $base.Clone()
+        foreach ($k in $case.F.Keys) { $f[$k] = $case.F[$k] }
+        $got = Get-SweepResult $f
+        $ok = $got.Result -eq $case.Want -and $got.ExceptionCandidate -eq $case.Cand
+        if (-not $ok) { $failed++ }
+        Write-Host ('{0}  {1,-22} {2}{3}' -f $(if ($ok) { 'PASS' } else { 'FAIL' }), $case.Name, $got.Result,
+            $(if ($ok) { '' } else { "   (want '$($case.Want)', candidate $($case.Cand))" }))
+    }
+    $s = Get-HashStats $blackFrom1172
+    $statsOk = $s.DistinctAll -eq 1173 -and $s.DistinctLast -eq 1 -and $s.LastChangeFrame -eq 1172
+    if (-not $statsOk) { $failed++ }
+    Write-Host ('{0}  {1,-22} distinct all {2}, last {3}, last change {4}' -f $(if ($statsOk) { 'PASS' } else { 'FAIL' }),
+        'stats', $s.DistinctAll, $s.DistinctLast, $s.LastChangeFrame)
+    Write-Host ('self-test: {0} of {1} failed' -f $failed, ($cases.Count + 1))
+    return ($failed -eq 0)
 }
 
 function Invoke-Zip([System.IO.FileInfo]$zip, [string]$zipOut) {
@@ -198,16 +313,19 @@ function Invoke-Zip([System.IO.FileInfo]$zip, [string]$zipOut) {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 
     # Read before the logs are cut
-    $hashes = New-Object System.Collections.Generic.List[string]
+    $hashes = New-Object System.Collections.Generic.List[object]
     if (Test-Path -LiteralPath $logPath) {
         foreach ($line in [System.IO.File]::ReadLines($logPath)) {
-            if ($line -match '^frame (\d+) (\d+)x(\d+) ([0-9a-f]{16})$') { $hashes.Add($Matches[4]) }
+            if ($line -match '^frame (\d+) (\d+)x(\d+) ([0-9a-f]{16})$') {
+                $hashes.Add([pscustomobject]@{ Frame = [int]$Matches[1]; Hash = $Matches[4] })
+            }
         }
     }
-    $loadError = $null; $set = $null; $title = $null; $notice = $null; $messages = $null
+    $loadError = $null; $set = $null; $title = $null; $notice = $null; $messages = $null; $hostFailure = $null
     if (Test-Path -LiteralPath $errPath) {
         foreach ($line in [System.IO.File]::ReadLines($errPath)) {
             if ($null -eq $loadError -and $line -match 'Failed to load game: (.*)$') { $loadError = $Matches[1].Trim() }
+            elseif ($null -eq $hostFailure -and $line -match '^vkhost: FAILED: (.*)$') { $hostFailure = $Matches[1].Trim() }
             elseif ($null -eq $set -and $line -match '^\[core \w+\] (?:\[Brimir\] )?ST-V game (\S+) \((.*)\), BIOS ') {
                 $set = $Matches[1]; $title = $Matches[2]
             } elseif ($null -eq $notice -and $line -match '^vkhost: message \(\d+ frames\): (Untested ST-V game: .*)$') {
@@ -221,42 +339,32 @@ function Invoke-Zip([System.IO.FileInfo]$zip, [string]$zipOut) {
     Limit-LogSize $logPath
     Limit-LogSize $errPath
 
-    $tail = @($hashes | Select-Object -Last $Window)
-    $distinct = @($tail | Sort-Object -Unique).Count
     $dumpName = 'frame_{0:D5}.ppm' -f ($Frames - 1)
     $dumpPath = Join-Path $zipOut $dumpName
-    $maxByte = $null
-
-    if ($flooded) {
-        $result = 'log flood ({0:N0} MB)' -f ($logReached / 1MB)
-    } elseif ($timedOut) {
-        $result = 'freeze'
-    } elseif ($exit -eq 2 -and $loadError) {
-        $result = "refused: $loadError"
-    } elseif ($exit -ne 0 -or $hashes.Count -eq 0) {
-        $result = 'crash (exit {0})' -f (Format-ExitCode $exit)
-    } elseif ($distinct -eq 1) {
-        $maxByte = Get-PpmMaxByte $dumpPath
-        $result = if ($null -ne $maxByte -and $maxByte -lt 0x10) { 'no picture' } else { 'static picture' }
-    } else {
-        $result = 'moving picture'
+    $c = Get-SweepResult @{
+        Flooded = $flooded; LogBytes = $logReached; TimedOut = $timedOut; Exit = $exit; LoadError = $loadError
+        HostFailure = $hostFailure; Hashes = $hashes; Frames = $Frames
+        DumpMaxByte = $(if ($hashes.Count -gt 0) { Get-PpmMaxByte $dumpPath } else { $null })
     }
 
     return [ordered]@{
         zip                 = $zip.Name
         set                 = $set
         title               = $title
-        result              = $result
+        result              = $c.Result
         notice              = $notice
         load_error          = $loadError
+        host_failure        = $hostFailure
         exit_code           = $exit
         frames_hashed       = $hashes.Count
-        distinct_hashes_last = $distinct
+        distinct_hashes_all = $c.DistinctAll
+        distinct_hashes_last = $c.DistinctLast
+        last_change_frame   = $c.LastChangeFrame
         window              = $Window
         dump                = $(if (Test-Path -LiteralPath $dumpPath) { $dumpName } else { $null })
-        dump_max_byte       = $maxByte
+        dump_max_byte       = $c.DumpMaxByte
         messages            = $messages
-        exception_candidate = ($timedOut -or $flooded -or $result.StartsWith('crash'))
+        exception_candidate = $c.ExceptionCandidate
         wall_seconds        = [math]::Round($sw.Elapsed.TotalSeconds, 1)
         log_bytes_reached   = $(if ($flooded) { $logReached } else { $null })
         params              = [ordered]@{ frames = $Frames; presses = '1800 select, 1920 start, 3000 select, 3120 start (5 frames each)'; vkhost = $VkHost }
@@ -300,6 +408,8 @@ function Build-Reports {
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
+
+if ($SelfTest) { exit $(if (Invoke-SelfTest) { 0 } else { 1 }) }
 
 if (-not (Test-Path -LiteralPath $VkHost)) { throw "brimir_vkhost not found: $VkHost (build target brimir_vkhost)" }
 if (-not (Test-Path -LiteralPath $RomDir)) { throw "ROM folder not found: $RomDir" }

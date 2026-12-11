@@ -135,9 +135,14 @@ on-screen notice (see the README, [ST-V arcade games](README.md#st-v-arcade-game
 | `sfish2` | Sport Fishing 2 (UET 951106 V1.10e) | needs the ST-V CD drive and its own BIOS, which Brimir does not emulate |
 | `sfish2j` | Sport Fishing 2 (J 951201 V1.100) | needs the ST-V CD drive and its own BIOS, which Brimir does not emulate |
 
-**Sweep.** Every zip of the developer's ST-V folder was run for 4800 frames with `tools/stv_sweep.ps1`. "Moving
-picture", "static picture" and "no picture" describe the last 1200 frames only (did the picture change, was it black):
-not whether the game plays correctly. A refused zip shows the core's message.
+**Sweep.** Every zip of the developer's ST-V folder was run for 4800 frames with `tools/stv_sweep.ps1`. The picture
+results look at the last 1200 frames only, not at whether the game plays correctly: `moving picture` (more than one
+distinct frame over the last 1200), `static picture (from frame K)` (one distinct frame) and `no picture (black from
+frame K)` (one distinct frame, and every byte of the last frame below 0x10), K being the frame where the picture last
+changed. `freeze (at frame N of M)`: still running at the 10-minute timeout, after N of the M frames (a stuck frame
+stops N early; a slow run gets further). `crash (exit <code>)`: the host process failed. `host check failed: <text>;
+<picture>`: the run completed but the test host found a libretro contract problem; not a crash. A refused zip shows the
+core's message.
 
 _The sweep table (`stv_sweep.md`, with its header line) goes here._
 

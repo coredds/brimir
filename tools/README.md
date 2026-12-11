@@ -707,7 +707,7 @@ regenerate. Never edit the generated file by hand.
 ```powershell
 pwsh tools\stv_sweep.ps1 [-RomDir 'F:\OneDrive\Roms\saturn\stv roms'] [-BiosDir F:\OneDrive\Roms\BIOS] [-OutDir <dir>]
     [-VkHost build-release\bin\brimir_vkhost.exe] [-Frames 4800] [-TimeoutMinutes 10] [-Only <wildcard>,...]
-    [-LogLimitKB 1024] [-LogFloodMB 64] [-Scratch <dir>] [-KeepScratch]
+    [-LogLimitKB 1024] [-LogFloodMB 64] [-Scratch <dir>] [-KeepScratch] [-SelfTest]
 ```
 
 Runs one `brimir_vkhost` process per `*.zip` of `-RomDir` (the zip is read in place, so a split clone finds its
@@ -721,21 +721,27 @@ Use a host from a build without tests (the default `build-release`, configured a
 reproduce, and built with `--target brimir_vkhost`); with a build whose `CMakeCache.txt` has the developer log on the
 script warns, as `compat_sweep.ps1` does.
 
-Result per zip:
+Result per zip, K being the frame where the picture last changed (the first frame of the final run of identical
+frame hashes; 0 when it never changed):
 
 | Result | When |
 |---|---|
 | `refused: <error>` | the host exited 2 and the core logged `Failed to load game: <error>` (unknown zip, incomplete set, exceptions list, missing BIOS, ...) |
-| `freeze` | still running after `-TimeoutMinutes` (killed with `taskkill /T /F`; a frontend would hang) |
+| `freeze (at frame N of M)` | still running after `-TimeoutMinutes` (killed with `taskkill /T /F`; a frontend would hang). N is the number of frames whose hash reached `run.log` (the host's stdout buffer may hold about 110 more), M is `-Frames`: a `retro_run` that never returns stops N early, while a slow run reaches a higher N with a longer timeout |
 | `log flood (<n> MB)` | killed because `run.log` + `run.err` passed `-LogFloodMB` while it ran |
-| `crash (exit <code>)` | any other non-zero exit, or no `frame` line |
-| `no picture` | over the last 1200 frames one distinct frame hash, and every byte of the dumped frame below 0x10 |
-| `static picture` | over the last 1200 frames one distinct frame hash |
-| `moving picture` | over the last 1200 frames more than one |
+| `host check failed: <text>; <picture>` | the host exited 3: the run completed, but `brimir_vkhost` recorded a libretro contract problem (its first `vkhost: FAILED: <text>` line, e.g. an `input_poll` count or an `.srm` it could not write); `<picture>` is one of the three picture results below, or `no frames`. Not a crash |
+| `crash (exit <code>)` | any other non-zero exit (a Windows exception as `0xC0000005`), or no `frame` line |
+| `no picture (black from frame K)` | over the last 1200 frames one distinct frame hash, and every byte of the dumped last frame below 0x10 |
+| `static picture (from frame K)` | over the last 1200 frames one distinct frame hash, the dumped frame not all below 0x10 |
+| `moving picture` | over the last 1200 frames more than one distinct frame hash |
 
-`freeze`, `log flood` and `crash` are the candidates for the exceptions list (`kExceptions` in
-`tools/stv_db_gen/stv_db_table.cpp`; `sweep.log` names them at the end). The title is the core's `ST-V game <set>
-(<title>), BIOS ...` line, the notice the `vkhost: message` line that starts with `Untested ST-V game:`.
+The picture results describe the last 1200 frames and K only, not whether the game plays. `result.json` also has
+`distinct_hashes_all` (over the whole run), `distinct_hashes_last` (the last 1200 frames), `last_change_frame` (K),
+`frames_hashed`, `dump_max_byte` and `host_failure`. `freeze`, `log flood` and `crash` are the candidates for the
+exceptions list (`kExceptions` in `tools/stv_db_gen/stv_db_table.cpp`; `sweep.log` names them at the end); `host check
+failed` is not. The title is the core's `ST-V game <set> (<title>), BIOS ...` line, the notice the `vkhost: message`
+line that starts with `Untested ST-V game:`. `pwsh tools\stv_sweep.ps1 -SelfTest` runs the classification on synthetic
+runs (one per result, black and dark thresholds, exit codes) and exits 0 when every one gives the expected text.
 
 `-OutDir` (default `docs\superpowers\records\<yyyy-MM-dd>-stv-sweep`, git-ignored) gets per zip a folder (the zip's
 name) with `run.log` (stdout: the frame hashes), `run.err` (the core log and the `vkhost:` lines), the dumped
