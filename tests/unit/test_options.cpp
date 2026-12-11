@@ -285,6 +285,9 @@ TEST_CASE("accuracy: core option values and labels", "[options][libretro][accura
         const char* applies;
     };
     const Expected expected[] = {
+        { "brimir_sh2_overclock", "SH-2 CPU Clock", "system", "100",
+          { "50", "60", "70", "80", "90", "100", "125", "150", "175", "200", "250", "300" },
+          "Applies immediately" },
         { "brimir_sh2_cache", "SH-2 Cache Emulation", "system", "disabled", { "disabled", "enabled" },
           "Applies when content is loaded" },
         { "brimir_cdblock_lle", "CD Block Low-Level Emulation", "media", "disabled", { "disabled", "enabled" },

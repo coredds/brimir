@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **SH-2 underclocking** (issue #12) - the SH-2 clock option, renamed "SH-2 CPU Clock" (key `brimir_sh2_overclock`
+  unchanged), now also offers 50%, 60%, 70%, 80% and 90%. Underclocking lowers the load on the device in games with
+  time to spare; demanding scenes slow down in game, and the gain is smaller with the SH-2 JIT. Below 100% the VDP1
+  keeps its stock speed (drawing and VBlank erase), so graphics are not cut short. 100% and overclocked output is
+  unchanged.
+
 ### Changed
 - `brimir_state_diff` also reports the scheduler, SCU, SMPC, CD block and Brimir sections, the SCU DMA channels and DSP
   DMA registers, and where the SCSP differs (sound RAM offsets, CD-DA buffer, M68K, slots, DSP).

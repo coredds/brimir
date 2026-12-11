@@ -322,6 +322,15 @@ void VDP::Advance(uint64 cycles) {
         // TODO: pixel- and texel-level cycle counting
         // - VRAM access penalties (for Mega Man X3)
         // - high-speed shrink, end codes, user clipping (all of these reduce costs)
+        // Brimir: an SH-2 underclock shortens the frame in master cycles; scale VDP1 back up so it draws as much per
+        // frame as at stock. Scaling the absolute scheduler count keeps the rounding from adding up over many short
+        // slices without keeping a remainder outside the save state.
+        const uint32 clockFactor = m_config.system.sh2OverclockFactor;
+        if (clockFactor < 100) [[unlikely]] {
+            const uint64 start = m_scheduler.CurrentCount();
+            cycles = (start + cycles) * 100 / clockFactor - start * 100 / clockFactor;
+        }
+
         cycles <<= m_VDP1CyclesShift;
 
         // Apply timing penalty
@@ -831,7 +840,10 @@ void VDP::UpdateResolution() {
     }};
     static constexpr auto kVPActiveIndex = static_cast<uint32>(VerticalPhase::Active);
     static constexpr auto kVPLastLineIndex = static_cast<uint32>(VerticalPhase::LastLine);
-    m_VBlankEraseCyclesPerLine = kVBEHorzTimings[m_state.regs2.TVMD.HRESOn] * overclockFactor / 100;
+    // Brimir: the erase budget scales up with overclocking but never drops below stock, so the erase still completes
+    // when underclocked
+    const uint32 eraseFactor = std::max<uint32>(overclockFactor, 100);
+    m_VBlankEraseCyclesPerLine = kVBEHorzTimings[m_state.regs2.TVMD.HRESOn] * eraseFactor / 100;
     m_VBlankEraseLines = {
         m_VTimings[0][kVPLastLineIndex] - m_VTimings[0][kVPActiveIndex],
         m_VTimings[1][kVPLastLineIndex] - m_VTimings[1][kVPActiveIndex],

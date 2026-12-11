@@ -27,7 +27,7 @@ Open items below are tagged:
 - **Netplay** — RetroArch netplay on the deterministic states (peers need the same BIOS, core options, cheats and CPU architecture)
 - **Screen rotation (TATE)** and **overscan crop**
 - **Audio volume** and **CD read speed up to 32x/Max**
-- **CPU overclocking** — 100%–300% SH-2 clock
+- **CPU clock** — 50%–300% SH-2 clock (under- and overclocking)
 - **Contentless mode** (BIOS menu) and **M3U-less disc swapping**
 - **Cartridges** — RAM cartridge saves, the 4 Mbit backup memory cartridge (`<game>.bcr`, Beetle's layout), the King of Fighters '95 and Ultraman ROM cartridges
 - **Vulkan renderer** — Brimir's own compute renderer, identical to software at 1x, internal resolution up to 4x with VDP1 upscaling

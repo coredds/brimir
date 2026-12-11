@@ -478,6 +478,22 @@ TEST_CASE("CoreWrapper setters handle repeated calls without crashing", "[core][
     core.SetOverscanCrop(0, 0);
 }
 
+TEST_CASE("CoreWrapper SH-2 clock factor clamps to 50-300", "[core][unit]") {
+    CoreWrapper core;
+    REQUIRE(core.Initialize());
+    auto factor = [&](uint32_t value) {
+        core.SetSH2OverclockFactor(value);
+        return core.GetSaturn()->configuration.system.sh2OverclockFactor.Get();
+    };
+    CHECK(factor(50) == 50);
+    CHECK(factor(90) == 90);
+    CHECK(factor(100) == 100);
+    CHECK(factor(300) == 300);
+    CHECK(factor(10) == 50);
+    CHECK(factor(0) == 50);
+    CHECK(factor(500) == 300);
+}
+
 TEST_CASE("CoreWrapper maps SMPC area codes to NTSC/PAL", "[core][region][unit]") {
     CoreWrapper core;
     REQUIRE(core.Initialize());

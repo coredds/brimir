@@ -98,7 +98,8 @@ Upstream clamps the SH-2 clock factor to 25%..10000% and stops scaling the VBlan
 completes when underclocking. Brimir offers 100-300% (`brimir_sh2_overclock`, `src/libretro/options.cpp` 408-424, applied
 through `CoreWrapper::SetSH2OverclockFactor`) and scales the erase cycles by the factor (`vdp.cpp` 822), which keeps the
 erase complete on the longer lines at overclock. Cost if wrong: an overclocked game's VBlank erase timing differs
-from Ymir's.
+from Ymir's. Update 2026-12-11 (issue #12): the range is now 50-300% and the erase cycles scale by `max(factor, 100)`,
+so underclocking keeps the stock erase budget and the erase completes, as upstream intends.
 
 ## Table
 
@@ -106,7 +107,7 @@ Oldest first. Batch shown for takes.
 
 | Upstream hash | Date | Subject | Decision | Reason | Brimir commit |
 |---|---|---|---|---|---|
-| `a8a17ee` | 2026-06-19 | feat(SH2): Use ratio for SH2 clock factor for more accuracy and flexibility | ours-better | before the sync point (2026-06-19), noted by the whole-tree comparison. Upstream turns the SH-2 clock factor into a ratio clamped to 25%..10000%, gives the VDP timings a minimum of one cycle and stops scaling the VBlank erase cycles by the factor so the erase completes when underclocking. Brimir allows only 100-300% (`brimir_sh2_overclock`, `src/libretro/options.cpp` 408-424, applied through `CoreWrapper::SetSH2OverclockFactor`) and scales the erase cycles with the factor (`vdp.cpp` 822), which keeps the erase complete on the longer lines at overclock; there is no underclock to protect. Controller Ruling 2. Cost if wrong: an overclocked game's VBlank erase timing differs from Ymir's | |
+| `a8a17ee` | 2026-06-19 | feat(SH2): Use ratio for SH2 clock factor for more accuracy and flexibility | ours-better | before the sync point (2026-06-19), noted by the whole-tree comparison. Upstream turns the SH-2 clock factor into a ratio clamped to 25%..10000%, gives the VDP timings a minimum of one cycle and stops scaling the VBlank erase cycles by the factor so the erase completes when underclocking. Brimir allows only 100-300% (`brimir_sh2_overclock`, `src/libretro/options.cpp` 408-424, applied through `CoreWrapper::SetSH2OverclockFactor`) and scales the erase cycles with the factor (`vdp.cpp` 822), which keeps the erase complete on the longer lines at overclock. (Since 2026-12-11, issue #12: 50-300%, erase scaled by `max(factor, 100)`, so the erase also completes when underclocked.) Controller Ruling 2. Cost if wrong: an overclocked game's VBlank erase timing differs from Ymir's | |
 | `c4f50b5` | 2026-06-23 | fix(VDP1): Copy FBRAM to renderer state when loading save states | already | 0.4.4 (2026-06-23 sync); FBRAM is now part of `mem1`, copied by the VDP1 thread's `PostLoadStateSync` case | |
 | `2578a83` | 2026-06-23 | fix(gamedb): Force fast bus timings on Resident Evil to fix start menu crashes | already | 0.4.6 (Game DB refresh); `game_db.cpp` identical to ff935379 | |
 | `d896fa7` | 2026-06-23 | fix(gamedb): Marvel Super Heroes vs. Street Fighter no longer needs the fast bus timings hack | already | 0.4.6 (Game DB refresh); `game_db.cpp` identical to ff935379 | |
