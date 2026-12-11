@@ -324,6 +324,46 @@ TEST_CASE("ST-V detect: a zip holding a disc sheet or image is a Saturn disc zip
         CHECK(std::string(result.game->shortName) == "bakubaku");
         CHECK(result.missing.size() == DistinctFiles(Game("bakubaku")) - 1);
     }
+
+    // Files found only in a parent's zip never make a disc zip an ST-V set: a Saturn disc zipped as dnmtdeka.zip
+    // beside a real diehard.zip (which holds 4 of dnmtdeka's 5 files)
+    {
+        const auto split = dir.path / "split";
+        std::filesystem::create_directories(split);
+        brimir::test::WriteTestZip(split / "diehard.zip", TinyEntries(Game("diehard")));
+        const auto zipPath = split / "dnmtdeka.zip";
+        brimir::test::WriteTestZip(zipPath, Names({"game.cue", "game.bin"}));
+        const auto result = brimir::stv::DetectSTVContent(zipPath);
+        CHECK(result.kind == DetectKind::SaturnDiscZip);
+        CHECK(result.game == nullptr);
+        CHECK(result.missing.empty());
+    }
+
+    // A complete set with a stray cue sheet in it is the set
+    {
+        const auto zipPath = dir.path / "withcue.zip";
+        auto entries = TinyEntries(Game("bakubaku"));
+        entries.push_back(Text("game.cue"));
+        brimir::test::WriteTestZip(zipPath, entries);
+        const auto result = brimir::stv::DetectSTVContent(zipPath);
+        CHECK(result.kind == DetectKind::Known);
+        REQUIRE(result.game != nullptr);
+        CHECK(std::string(result.game->shortName) == "bakubaku");
+    }
+
+    // A clone complete on its own needs no parent's zip, even an unreadable one beside it
+    {
+        const auto merged = dir.path / "merged";
+        std::filesystem::create_directories(merged);
+        WriteBytes(merged / "diehard.zip", std::vector<uint8_t>(500, 'x'));
+        const auto zipPath = merged / "dnmtdeka.zip";
+        brimir::test::WriteTestZip(zipPath, TinyEntries(Game("dnmtdeka")));
+        const auto result = brimir::stv::DetectSTVContent(zipPath);
+        CHECK(result.kind == DetectKind::Known);
+        REQUIRE(result.game != nullptr);
+        CHECK(std::string(result.game->shortName) == "dnmtdeka");
+        CHECK(result.parentZip.empty());
+    }
 }
 
 TEST_CASE("ST-V detect: every database set is detected as itself", "[stv]") {

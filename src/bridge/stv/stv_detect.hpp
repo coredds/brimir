@@ -38,9 +38,10 @@ bool IsDiscImageName(std::string_view entryName);
 
 // In order: the set the zip holds completely (the one the zip is named after, else the one with the most files, ties
 // in database order), with a split clone's shared files taken from <folder>/<parent>.zip when they match by name and
-// CRC-32; else the set the zip is named after (unless the zip holds a disc and none of that set's files) or the one it
-// holds at least half of (Incomplete); else a Saturn disc zip; else NotSTV. A set with a refusal is Refused instead of
-// Known or Incomplete.
+// CRC-32; else the set the zip is named after or the one it holds at least half of (Incomplete); else a Saturn disc
+// zip; else NotSTV. A set with a refusal is Refused instead of Known or Incomplete. A zip holding a disc sheet or image
+// is a candidate for a set only when it holds at least one of the set's files (name and CRC-32) itself: files found
+// only in a parent's zip never make it an ST-V set.
 DetectResult DetectSTVContent(const std::filesystem::path &path);
 
 } // namespace brimir::stv

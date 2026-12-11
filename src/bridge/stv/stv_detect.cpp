@@ -156,6 +156,9 @@ DetectResult DetectSTVContent(const std::filesystem::path &path) {
     const std::string stem = Lower(PathToUtf8(path.stem()));
     ParentZips parents(path.parent_path());
 
+    const std::vector<std::string> entries = zip.EntryNames();
+    const bool holdsDisc = std::any_of(entries.begin(), entries.end(), IsDiscImageName);
+
     const GameInfo *full = nullptr;    // the complete set chosen so far
     const GameInfo *named = nullptr;   // the set the zip is named after
     const GameInfo *closest = nullptr; // the set with the most files present
@@ -164,6 +167,10 @@ DetectResult DetectSTVContent(const std::filesystem::path &path) {
     for (const GameInfo &game : AllGames()) {
         const bool isNamed = stem == game.shortName;
         Match match = MatchGame(game, zip, isNamed, parents);
+        // A zip holding a disc sheet or image is a part of a set only through files of the set in the zip itself: a
+        // Saturn disc zipped under a set's name (e.g. diehard.zip, or dnmtdeka.zip beside diehard.zip, whose files
+        // would come from the parent's zip alone) is a disc zip
+        if (holdsDisc && match.inZip == 0) continue;
         if (match.missing.empty()) {
             // The set the zip is named after, else the one with the most files; ties in database order
             const bool fullIsNamed = full != nullptr && stem == full->shortName;
@@ -196,14 +203,8 @@ DetectResult DetectSTVContent(const std::filesystem::path &path) {
 
     if (full != nullptr) return settle(DetectKind::Known, full, fullMatch);
 
-    const std::vector<std::string> entries = zip.EntryNames();
-    const bool holdsDisc = std::any_of(entries.begin(), entries.end(), IsDiscImageName);
-
-    // Not complete: the set the zip is named after, unless it is a disc zip without a file of that set (a Saturn disc
-    // zipped under a set's name, e.g. diehard.zip); else the set it holds at least half of
-    if (named != nullptr && (!holdsDisc || namedMatch.inZip > 0)) {
-        return settle(DetectKind::Incomplete, named, namedMatch);
-    }
+    // Not complete: the set the zip is named after, else the one it holds at least half of
+    if (named != nullptr) return settle(DetectKind::Incomplete, named, namedMatch);
     if (closest != nullptr && closestMatch.present * 2 >= closestMatch.total) {
         return settle(DetectKind::Incomplete, closest, closestMatch);
     }
