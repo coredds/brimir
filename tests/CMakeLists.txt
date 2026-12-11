@@ -278,6 +278,8 @@ if(NOT CMAKE_CROSSCOMPILING)
             --output ${PROJECT_SOURCE_DIR}/src/bridge/stv/stv_game_db_generated.cpp
             --check
     )
+    # CI builds named targets only (brimir_tests among them), not ALL: building the tests builds the tool the entry runs.
+    add_dependencies(brimir_tests brimir_stv_db_gen)
 endif()
 
 # The libretro Vulkan context through brimir_vkhost (tests/vkhost_checks.cmake): BIOS menu frames, software vs
