@@ -12,6 +12,7 @@
 #include "stv_db_parse.hpp"
 
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -39,13 +40,18 @@ struct GenGame {
     std::string missingHardware; // empty: no notice
     uint8_t gapFill = 0;
     std::string refusal; // empty: loads
+    bool tested = false; // on the hand table's tested list: no untested notice
 };
 
 // The regions of the last parenthesised group of the description whose first word is made of the letters JUETAKBL only,
 // in the letters' order; empty when no group names any.
 std::vector<std::string> RegionsFromDescription(std::string_view description);
 
-// Every game but the BIOS root, in GAME-line order. Throws SourceError.
+// Every game but the BIOS root, in GAME-line order, the hand table's tested list marked. Throws SourceError.
 std::vector<GenGame> MapDriver(const Driver &driver);
+
+// The same with `tested` as the tested list. A listed set that is not a game of the driver, or that is refused, is a
+// SourceError.
+std::vector<GenGame> MapDriver(const Driver &driver, std::span<const std::string_view> tested);
 
 } // namespace brimir::stvgen

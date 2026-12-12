@@ -93,7 +93,7 @@ std::string EmitGeneratedSource(const std::vector<GenGame> &games, std::string_v
                ", .load = Load::" + game.eepromLoad + "},\n";
         out += "        .scramble = Scramble::" + game.scramble + ",\n";
         out += "        .parent = " + QuotedOrNull(game.parent) + ",\n";
-        out += "        .tested = false,\n";
+        out += std::string("        .tested = ") + Bool(game.tested) + ",\n";
         out += std::string("        .mameNotWorking = ") + Bool(game.mameNotWorking) + ",\n";
         out += "        .missingHardware = " + QuotedOrNull(game.missingHardware) + ",\n";
         out += "        .gapFill = " + Hex(game.gapFill, 2) + ",\n";

@@ -13,7 +13,7 @@
 
 namespace brimir::stv::detail {
 
-// Every set of the driver but the BIOS root, in GAME-line order; tested is false for all.
+// Every set of the driver but the BIOS root, in GAME-line order; tested is true for the generator's kTestedSets only.
 std::span<const GameInfo> GeneratedGames();
 
 } // namespace brimir::stv::detail

@@ -4,7 +4,7 @@ A Sega Saturn and Sega ST-V emulation core for libretro, built on the [Ymir](htt
 
 ## Overview
 
-Brimir is a libretro core that wraps Ymir's cycle-accurate hardware layer. It provides accurate Saturn emulation with optimized software rendering, an optional Vulkan renderer and full VDP1/VDP2 support, and it also runs ST-V arcade games (thirteen tested, the rest of MAME's ST-V sets untested).
+Brimir is a libretro core that wraps Ymir's cycle-accurate hardware layer. It provides accurate Saturn emulation with optimized software rendering, an optional Vulkan renderer and full VDP1/VDP2 support, and it also runs ST-V arcade games (twenty tested, the rest of MAME's ST-V sets untested).
 
 Compatibility: all 46 Saturn titles in the developer's collection (48 discs) work at the level the list states (2026-11-27 sweep; a small collection, not a percentage of the library). See [COMPATIBILITY.md](COMPATIBILITY.md).
 
@@ -28,7 +28,7 @@ The history of every release is in [CHANGELOG.md](CHANGELOG.md).
 - M68000 sound CPU emulation
 - SCU DSP and DMA emulation
 - CHD and ISO disc format support via libchdr
-- Sega ST-V arcade games from MAME ROM sets: thirteen tested games, and every other set of MAME's ST-V driver
+- Sega ST-V arcade games from MAME ROM sets: twenty tested games, and every other set of MAME's ST-V driver
   loads untested, with a notice (see [ST-V arcade games](#st-v-arcade-games))
 - Save states (LZ4-compressed) and backup RAM persistence
 - SRAM managed as a single source of truth for libretro `.srm` files
@@ -84,9 +84,9 @@ On Android the Vulkan renderer ran at full speed at 1x on the one phone tried, a
 ## Known Limitations
 
 - **Interlaced / high-resolution performance** — The software VDP2 renderer can be CPU-bound in interlaced titles such as *Virtua Fighter 2* on slower CPUs. When the core cannot complete a frame within the NTSC/PAL frame budget, RetroArch compensates by stretching or dropping audio, causing music to cut out or slow down while video remains smooth. Deinterlacing Mode = `None` provides the best performance in these titles.
-- **ST-V** - Only the thirteen games listed under [ST-V arcade games](#st-v-arcade-games) are tested; the other sets
+- **ST-V** - Only the twenty games listed under [ST-V arcade games](#st-v-arcade-games) are tested; the other sets
   of MAME's ST-V driver load untested and may stop at a black screen or misbehave, and Sport Fishing 2 is refused.
-  For the tested games: attract-mode timing differs from MAME by some frames: Die Hard Arcade boots 23 frames ahead of MAME (measured; Steep Slope Sliders 28 at its chip's first access, the other games not measured one by one), because Brimir keeps the Saturn's CD block mapped (a decision, kept as a known difference) and the BIOS's check for it passes at once, while MAME's times out; some scene changes drift by a few dozen frames, DaeJeon! SanJeon SuJeon's by up to about 100. Two pictures differ from MAME's because MAME draws them wrong: Steep Slope Sliders' hazy distant scenery and Final Fight Revenge's solid health bars on one stage are correct in Brimir. Decathlete (which MAME does not run) was checked against libretro-stv only. `src/bridge/stv/STATUS.md` has the list.
+  For the thirteen checked against MAME: attract-mode timing differs from MAME by some frames: Die Hard Arcade boots 23 frames ahead of MAME (measured; Steep Slope Sliders 28 at its chip's first access, the other games not measured one by one), because Brimir keeps the Saturn's CD block mapped (a decision, kept as a known difference) and the BIOS's check for it passes at once, while MAME's times out; some scene changes drift by a few dozen frames, DaeJeon! SanJeon SuJeon's by up to about 100. Two pictures differ from MAME's because MAME draws them wrong: Steep Slope Sliders' hazy distant scenery and Final Fight Revenge's solid health bars on one stage are correct in Brimir. Decathlete (which MAME does not run) was checked against libretro-stv only. `src/bridge/stv/STATUS.md` has the list.
 - **Archived Saturn discs** - Not supported: a `.zip` is read as an ST-V ROM set only, and RetroArch does not unpack any archive (`.zip`, `.7z`) for the core. Extract the disc image or convert it to CHD.
 - **Controllers** - Ports 1 and 2 only (Ymir emulates no multitap). The six-axis Mission Stick, dual Mission Sticks, Twin-Stick and Stunner are not offered.
 - **CD Block LLE** — Low-level CD Block emulation is a work in progress in Ymir. With the real ROMs (`cdb106.bin` v1.06, `cdb105.bin` v1.05) the BIOS menu, Sega Rally Championship, Virtua Fighter 2, Burning Rangers, Guardian Heroes and Panzer Dragoon II Zwei boot to their intros and attract modes and run exactly with run-ahead and from a state on another instance; boots take about 0.2-2.5 s longer (11-152 frames) than with the high-level CD Block. Other games are untested.
@@ -266,8 +266,9 @@ the game's saves; the second instance runs a few frames ahead).
 ## ST-V arcade games
 
 Brimir runs Sega ST-V (Titan Video) arcade games from their MAME ROM sets. The ST-V board is a Saturn with a
-cartridge ROM board and arcade I/O, so it runs on the same core with the same renderers. Thirteen games are
-**tested** (checked against MAME, see below):
+cartridge ROM board and arcade I/O, so it runs on the same core with the same renderers. Twenty games are
+**tested**: the first thirteen below were checked against MAME, the last seven were played in RetroArch after an
+automated run (they also have a boot test):
 
 | MAME set | Game | Controls |
 |---|---|---|
@@ -284,14 +285,23 @@ cartridge ROM board and arcade I/O, so it runs on the same core with the same re
 | `sss` | Steep Slope Sliders | 3 buttons (the game reads 2); one player |
 | `sanjeon` | DaeJeon! SanJeon SuJeon | 3 buttons |
 | `decathlt` | Decathlete (V1.001) | 3 buttons |
+| `dnmtdeka` | Dynamite Deka (Japanese Die Hard Arcade) | 3 buttons |
+| `ffrevng10` | Final Fight Revenge (990714 V1.000) | 6 buttons |
+| `cottonbm` | Cotton Boomerang | 3 buttons |
+| `winterht` | Winter Heat | 3 buttons |
+| `vfkids` | Virtua Fighter Kids | 3 buttons |
+| `elandore` | Elan Doree - Legend of Dragoon | 6 buttons |
+| `znpwfv` | Zen Nippon Pro-Wres Featuring Virtua | 3 buttons |
 
 Decathlete is the one game MAME does not run (its title comes up with wrong colours there), so it was checked against
 libretro-stv instead; `decathlt` (V1.001) is the tested set, `decathlto` (V1.000) loads untested. Steep Slope Sliders
 is a one-player game: player 2's coin gives a credit, but player 2's Start does nothing, as in MAME.
 
-**Untested games.** Every other set MAME's ST-V driver (`stv.cpp`) lists can be **tried**: 104 more sets (the two of Sport Fishing 2 below are refused), from the
-game list of MAME's driver at a pinned commit (`vendor/mame/`). Nobody has checked them: an untested game may run, run
-with faults, or stop at a black screen. When one loads, the core shows a notice on screen once and writes it to the
+**Untested games.** Every other set MAME's ST-V driver (`stv.cpp`) lists can be **tried**: 97 more sets (the two of
+Sport Fishing 2 below are refused). Groove on Fight, Terra Diver and Suiko Enbu play well but start with two credits
+without a coin (MAME starts the first two with none), so they stay untested until that is fixed. The sets come from the
+game list of MAME's driver at a pinned commit (`vendor/mame/`). The others have not been checked: an untested game may
+run, run with faults, or stop at a black screen. When one loads, the core shows a notice on screen once and writes it to the
 log: `Untested ST-V game: <title>. It may not run correctly.`, followed by `MAME also lists it as not working.` when
 MAME marks the game not working, and `Needs <hardware>, which Brimir does not emulate.` when the game needs hardware
 Brimir lacks (the Print Club camera and printer, a mahjong panel, a medal hopper, a microphone, Batman Forever's extra

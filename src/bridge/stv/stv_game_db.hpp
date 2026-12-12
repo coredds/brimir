@@ -2,9 +2,10 @@
 // Copyright (C) 2026 coredds
 // Licensed under GPL-3.0
 //
-// The ST-V games: every set of MAME's src/mame/sega/stv.cpp. The games tested on Brimir are hand-written
-// (stv_game_db.cpp, transcribed from the ROM_START blocks, GAME lines, input ports and the 315-5881 key); the others are
-// generated from the pinned driver by tools/stv_db_gen (stv_game_db_generated.cpp). Short names are MAME set names.
+// The ST-V games: every set of MAME's src/mame/sega/stv.cpp. Thirteen tested games are hand-written (stv_game_db.cpp,
+// transcribed from the ROM_START blocks, GAME lines, input ports and the 315-5881 key); the others are generated from
+// the pinned driver by tools/stv_db_gen (stv_game_db_generated.cpp), the generator's kTestedSets among them marked
+// tested. Short names are MAME set names.
 
 #pragma once
 
@@ -65,15 +66,15 @@ struct GameInfo {
     DefaultEEPROM eeprom = {};
     Scramble scramble = Scramble::None;
     const char *parent = nullptr;          // MAME parent set; nullptr for a parent (stvbios is not a parent)
-    bool tested = false;                   // tested on Brimir (the hand-written entries)
+    bool tested = false;                   // tested on Brimir (the hand-written entries and kTestedSets)
     bool mameNotWorking = false;           // MACHINE_NOT_WORKING on the GAME line
     const char *missingHardware = nullptr; // the hardware of the notice ("Needs <hardware>, ..."); nullptr when none
     uint8_t gapFill = 0x00;                // cartridge bytes no ROM file covers
     const char *refusal = nullptr;         // exceptions list: the reason of the refusal message ("... it <reason>")
 };
 
-// The tested games first (hand-written, tested = true, parent and mameNotWorking from MAME's entry of the same set),
-// then every other generated set in the driver's GAME-line order.
+// The hand-written games first (tested = true, parent and mameNotWorking from MAME's entry of the same set), then every
+// other generated set in the driver's GAME-line order, each with its own tested flag.
 std::span<const GameInfo> AllGames();
 const GameInfo *FindGame(std::string_view shortName);
 
