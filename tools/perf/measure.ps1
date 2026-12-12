@@ -221,6 +221,12 @@ if ($SelfCheck) {
     $selfCheckResult | Export-Csv (Join-Path $Out 'selfcheck-summary.csv') -NoTypeInformation
     $selfCheckResult | Format-Table window, mode, A_p50, p50_change, p50_min, p50_max, p50_spread -AutoSize | Out-String | Write-Host
     $worst = ($selfCheckResult | Measure-Object p50_spread -Maximum).Maximum
+    # A cell without a result (verdict n/a, spread NaN) must fail too: the maximum above skips NaN.
+    $scMissing = @($selfCheckResult | Where-Object { $_.p50_verdict -eq 'n/a' -or [double]::IsNaN($_.p50_spread) } | ForEach-Object { "$($_.window) $($_.mode)" })
+    if ($scMissing.Count) {
+        Write-Host "SELF-CHECK FAILED: no A vs A result for $($scMissing -join ', ') (fewer than two paired rounds measured; see logs)" -ForegroundColor Red
+        exit 3
+    }
     if ($worst -gt $SelfCheckLimit) {
         Write-Host ("SELF-CHECK FAILED: A vs A paired spread {0:n2} % > {1} %: the machine is too noisy to measure" -f $worst, $SelfCheckLimit) -ForegroundColor Red
         exit 3
@@ -264,5 +270,9 @@ if ($rejected.Count) {
 $md | Set-Content (Join-Path $Out 'measure.md') -Encoding utf8
 $md | Write-Host
 Write-Host ("{0} runs in {1:n1} min; results in {2}" -f $rows.Count, $sw.Elapsed.TotalMinutes, $Out)
-if (@($rows | Where-Object { $_.status -eq 'used' -and $_.exit -ne 0 }).Count) { Write-Host 'Some runs failed (see logs)' -ForegroundColor Red; exit 2 }
+$failedRuns = @($rows | Where-Object { $_.status -eq 'used' -and $_.exit -ne 0 }).Count
+$missing = @($summary | Where-Object { $_.p50_verdict -eq 'n/a' } | ForEach-Object { "$($_.window) $($_.mode)" })
+if ($failedRuns) { Write-Host 'Some runs failed (see logs)' -ForegroundColor Red }
+if ($missing.Count) { Write-Host "No result for $($missing -join ', ') (fewer than two paired rounds measured; see logs)" -ForegroundColor Red }
+if ($failedRuns -or $missing.Count) { exit 2 }
 exit 0

@@ -32,5 +32,10 @@ Describe 'Test-PerfSlowdownFails' {
 }
 Describe 'Get-PerfAffinityMask' {
     It 'takes a hex mask' { Get-PerfAffinityMask 'F0' | Should Be 240 }
-    It 'leaves out CPU 0 by default' { ((Get-PerfAffinityMask '') -band 1) | Should Be 0 }
+    It 'leaves out CPU 0 by default' {
+        $m = Get-PerfAffinityMask ''
+        $m | Should BeOfType [long]
+        $m | Should Not Be 0
+        ($m -band 1) | Should Be 0
+    }
 }
