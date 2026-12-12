@@ -127,13 +127,13 @@ SuJeon (`sanjeon`) and Decathlete (`decathlt`). Each was run against MAME (Decat
 boot, attract mode, coins, Start and scripted play; how, and the known differences, are in
 `src/bridge/stv/STATUS.md`.
 
-**Tested since 2026-12-12 (7 more, 20 in all):** Dynamite Deka (`dnmtdeka`), Final Fight Revenge 990714 V1.000
-(`ffrevng10`), Cotton Boomerang (`cottonbm`), Winter Heat (`winterht`), Virtua Fighter Kids (`vfkids`), Elan Doree
-(`elandore`) and Zen Nippon Pro-Wres Featuring Virtua (`znpwfv`): a 9000-frame run with coin, Start and button input,
-played in RetroArch, and a boot test each; not compared with MAME frame by frame. Groove on Fight (`groovef`), Terra
-Diver (`sokyugrt`) and Suiko Enbu (`suikoenb`) play well but start with two credits without a coin (MAME starts the
-first two with none), so they stay untested until that is fixed. The sweep table below is the 2026-12-11 record: it
-still shows the seven promoted games with the untested notice.
+**Tested since 2026-12-12 (10 more, 23 in all):** Dynamite Deka (`dnmtdeka`), Final Fight Revenge 990714 V1.000
+(`ffrevng10`), Cotton Boomerang (`cottonbm`), Groove on Fight (`groovef`), Terra Diver (`sokyugrt`), Winter Heat
+(`winterht`), Virtua Fighter Kids (`vfkids`), Suiko Enbu (`suikoenb`), Elan Doree (`elandore`) and Zen Nippon
+Pro-Wres Featuring Virtua (`znpwfv`): a 9000-frame run with coin, Start and button input, played in RetroArch, and a
+boot test each; not compared with MAME frame by frame. Known difference: Groove on Fight, Terra Diver and Suiko Enbu
+start with two credits without a coin (MAME: none), see `src/bridge/stv/STATUS.md`. The sweep table below is the
+2026-12-11 record: it still shows the ten promoted games with the untested notice.
 
 **Untested:** every other set of MAME's ST-V driver (`vendor/mame/stv.cpp`, MAME commit `6743eb6`) loads with an
 on-screen notice (see the README, [ST-V arcade games](README.md#st-v-arcade-games)), except the exceptions list:
