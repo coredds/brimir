@@ -63,8 +63,8 @@ constexpr const char *kTestedTitles[] = {"Baku Baku Animal",
                                          "Decathlete"};
 
 // The generated sets promoted to tested (the generator's kTestedSets; MAME's descriptions as titles).
-const std::set<std::string> kPromotedGames = {"dnmtdeka", "ffrevng10", "cottonbm", "groovef", "sokyugrt",
-                                              "winterht", "vfkids",    "suikoenb", "elandore", "znpwfv"};
+const std::set<std::string> kPromotedGames = {"dnmtdeka", "ffrevng10", "cottonbm", "winterht",
+                                              "vfkids",   "elandore",  "znpwfv"};
 
 } // namespace
 
@@ -171,7 +171,7 @@ TEST_CASE("ST-V generated database: the 13 tested games are generated as written
 TEST_CASE("ST-V game database: the 13 tested games keep their hand-written entries", "[stv]") {
     const auto games = AllGames();
     CHECK(games.size() == 119);
-    CHECK(std::count_if(games.begin(), games.end(), [](const GameInfo &g) { return g.tested; }) == 23);
+    CHECK(std::count_if(games.begin(), games.end(), [](const GameInfo &g) { return g.tested; }) == 20);
 
     REQUIRE(games.size() >= std::size(kTestedGames));
     for (size_t i = 0; i < std::size(kTestedGames); ++i) {
