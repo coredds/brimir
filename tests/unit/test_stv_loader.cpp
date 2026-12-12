@@ -343,7 +343,8 @@ TEST_CASE("stv loader: a word-swapped default EEPROM image is read with its byte
     std::array<uint8_t, 128> cells{};
     std::string error;
 
-    game.eeprom = {"x.nv", crc32(0, file.data(), static_cast<uInt>(file.size())), Load::WordSwap};
+    game.eeprom = {"x.nv", static_cast<uint32_t>(crc32(0, file.data(), static_cast<uInt>(file.size()))),
+                   Load::WordSwap};
     REQUIRE(ReadDefaultEEPROM(zip, game, cells, error));
     CHECK(cells[0] == 0x01);
     CHECK(cells[1] == 0x00);
