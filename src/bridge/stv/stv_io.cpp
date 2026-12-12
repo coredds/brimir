@@ -546,8 +546,9 @@ void STVIOBoard::WritePDR1(uint8 data) {
 }
 
 uint8 STVIOBoard::ReadPDR2() const {
-    // MAME returns (input port & ~0x19) | 0x18 | do_read; with inputs idle this is 0xfe | do.
-    return static_cast<uint8>(0xfe | (m_serialEEPROM.GetDO() ? 1u : 0u));
+    // MAME returns (input port & ~0x19) | 0x18 | do_read. The PDR2 port defines bits 0-2, 5 and 6 (high when idle), not
+    // bit 7, which reads 0: idle this is 0x7e | do (MAME 0.289's trace of Groove on Fight reads 0x67, 0x76 and 0x77).
+    return static_cast<uint8>(0x7e | (m_serialEEPROM.GetDO() ? 1u : 0u));
 }
 
 void STVIOBoard::AdvanceTime(uint64_t nanoseconds) {

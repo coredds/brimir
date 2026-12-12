@@ -162,6 +162,16 @@ uint8_t ReadPortC(STVIOBoard &board) {
 
 } // namespace
 
+// MAME's stv_state::pdr2_input_r is (PDR2 port & ~0x19) | 0x18 | DO, and the PDR2 port defines bits 0-2, 5 and 6
+// (all high when idle) but not bit 7, which reads 0: 0x7E | DO. MAME 0.289's trace of Groove on Fight's PDR2 reads gives
+// 0x67, 0x76 and 0x77 (Brimir read 0xE7, 0xF6 and 0xF7 before).
+TEST_CASE("ST-V PDR2: the idle input pins read as MAME's, bit 7 low", "[stv]") {
+    STVIOBoard board;
+    board.Reset(true);
+    CHECK((board.ReadPDR2() & 0xFE) == 0x7E);
+    CHECK((board.ReadPDR1() & 0xFF) == 0x7F);
+}
+
 TEST_CASE("ST-V EEPROM: READ of address 0 returns the header", "[stv]") {
     STVIOBoard board;
     InitBoard(board);
