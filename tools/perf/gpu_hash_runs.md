@@ -14,26 +14,52 @@ A refactor that changes no behaviour leaves every file the same: compare a run o
 recorded on master using `git diff --no-index --stat <baseline> <new>` (no output = identical).
 
 ```
-pwsh tools/perf/gpu_hash_runs.ps1 -Out <dir> [-Bin <dir> = build\bin] [-Games -Roms <dir> [-BiosDir <dir> = tests\fixtures]]
+pwsh tools/perf/gpu_hash_runs.ps1 -Out <dir> [-Bin <dir> = build\bin]
+     [-Games -Roms <dir> [-BiosDir <dir> = tests\fixtures] [-Records <dir>]]
 ```
+
+`-Records` (default as in `measure.ps1` and `prove.ps1`: `$env:BRIMIR_PERF_RECORDS` if set, else
+`docs\superpowers\records\2026-11-11-perf-recon`) holds the recon states `states\<window>.state` (`README.md`,
+"Inputs"); it is used with `-Games` only.
 
 ## Cases
 
 BIOS cases: `--bios tests\fixtures\mpr-17933.bin --warmup 60 --frames 300` (US BIOS menu, no disc), with
 `--gpu-vdp1` at 1x, 2x and 4x; `--software-vdp1` at 1x and 2x; 2x with VDP1 upscaling disabled, a state round-trip
 every frame, runahead, rollback, every second frame hidden, a reset inside `retro_run` and a reset between runs at
-frame 150; and live option changes (resolution 2, 4, upscaling off, resolution 1).
+frame 150; live option changes (resolution 2, 4, upscaling off, resolution 1); and `bios_2x_dump`, 2x with
+`--dump-vdp1-ops 150 <Out>-logs\dump-bios_2x_dump`. The dump makes sync submits (`sync 0 2 0 0 0 2`: two submits,
+both dumps), which no other BIOS case does; the dump file (about 5 MB) is not compared by the `git diff`.
 
-Game cases (`-Games`): `<game>_1x`, `<game>_2x` and `<game>_4x` with
+Boot cases (`-Games`): `<game>_1x`, `<game>_2x` and `<game>_4x` with
 `--gpu-vdp1 --game <Roms>\<file> --warmup 600 --frames 1200` for `rally`, `vf2`, `pdz`, `burning`, `gh` and `sfz3`
 (file names and BIOS regions from `$PerfWindows` in `common.ps1`; the Japanese games get the Japanese BIOS). VDP1
-upscaling stays at its default (on). A game whose ROM or BIOS file is missing is skipped with a warning, and the
-script then exits 1.
+upscaling stays at its default (on). They run from power-on without input, so they mostly show logos and attract
+screens (66 distinct frames of 1200 for `vf2`, 85 for `burning`), and none makes a sync submit.
 
-Case count: 13 without `-Games`, 31 with it (13 BIOS + 18 game: six games at 1x, 2x and 4x). The `<game>_4x` cases
-were added on 2026-12-12; the runs of 2026-12-11 below have 25 cases (13 BIOS + 12 game).
+In-game cases (`-Games`): `<game>_state_1x` and `<game>_state_4x` with `--gpu-vdp1 --game <Roms>\<file>
+--load-state <Records>\states\<game>.state --warmup <the window's warmup in $PerfWindows> --frames 600` for the eight
+windows with a state: `rally`, `vf2`, `burning`, `pdz`, `megamix`, `gh`, `sfz3` and `astal`. These are the scenes of
+the performance windows (a race, the fights, a level), and three more cases use them:
 
-The script first deletes `*.txt` in `-Out` and the files in `<Out>-logs`, so a re-run into the same directory cannot
+- `vf2_state_1x_dump`: `vf2_state_1x` with `--dump-vdp1-ops 300 <Out>-logs\dump-vf2_state_1x_dump` (sync submits on
+  in-game VDP1 work: `sync 0 2 0 0 0 2`);
+- `vf2_state_2x_roundtrip`: the vf2 state at 2x with `--state-roundtrip 1`, 300 frames (a state save and load after
+  every frame);
+- `pdz_state_2x_runahead`: the pdz state at 2x with `--runahead`, 300 frames (a hidden frame before every frame).
+
+`burning_state_1x` and `burning_state_4x` make sync submits by themselves (`sync 0 240 240 0 0 0`: 240 reads). The
+round-trip's saves show only in the fence waits, which are left out, so its `sync` line is all zeros like the
+runahead's.
+
+A game whose ROM, BIOS or state file is missing is skipped with a warning (for a missing state only its in-game
+cases), and the script then exits 1.
+
+Case count: 14 without `-Games`, 51 with it (14 BIOS + 18 boot + 19 in-game). History: the runs of 2026-12-11 below
+have 25 cases (13 BIOS + 12 boot); the `<game>_4x` cases (31) and then `bios_2x_dump` and the in-game cases (51) were
+added on 2026-12-12.
+
+The script first deletes `*.txt` in `-Out` and everything in `<Out>-logs`, so a re-run into the same directory cannot
 keep a passing result for a case it did not run.
 
 ## Baseline (shared-layer refactor, 2026-12-11)

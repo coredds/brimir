@@ -4,19 +4,25 @@
   one <case>.txt per case to -Out: the exit code, every 'frame <i> <w>x<h> <hash>' line and one
   'sync <ops-only> <total> <reads> <saves> <detaches> <dumps>' line per "VDP1 on the GPU: ..." summary the core logs
   (one per renderer: none with VDP1 in software, more than one after a reset). No times: compare two -Out directories
-  with `git diff --no-index`. Raw stdout and stderr go to <Out>-logs. Earlier *.txt files in -Out and files in
+  with `git diff --no-index`. Raw stdout and stderr go to <Out>-logs. Earlier *.txt files in -Out and everything in
   <Out>-logs are deleted first. See tools/perf/gpu_hash_runs.md.
-  Exit 0 all cases ran; 1 a case exited non-zero or printed no frame, or (-Games) a game was skipped for a missing ROM
-  or BIOS; 2 a script error.
+  Without -Games: the BIOS cases. -Games adds each game from boot at 1x, 2x and 4x, and in-game scenes loaded from
+  the recon states (-Records, <dir>\states\<window>.state) at 1x and 4x, with a VDP1 op dump, a state round-trip and
+  runahead.
+  Exit 0 all cases ran; 1 a case exited non-zero or printed no frame, or (-Games) a game was skipped for a missing ROM,
+  BIOS or state; 2 a script error.
 .EXAMPLE
   tools\perf\gpu_hash_runs.ps1 -Out $env:TEMP\opencode\gpu-shared\baseline-a -Games -Roms F:\OneDrive\Roms\saturn
+.EXAMPLE
+  tools\perf\gpu_hash_runs.ps1 -Out <dir> -Bin <bin dir> -Games -Roms F:\OneDrive\Roms\saturn -Records <records dir>
 #>
 param(
     [Parameter(Mandatory)][string]$Out,
     [string]$Bin = '',
     [switch]$Games,
     [string]$Roms = '',
-    [string]$BiosDir = ''
+    [string]$BiosDir = '',
+    [string]$Records = $(if ($env:BRIMIR_PERF_RECORDS) { $env:BRIMIR_PERF_RECORDS } else { [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\docs\superpowers\records\2026-11-11-perf-recon')) })
 )
 $ErrorActionPreference = 'Stop'
 try {
@@ -28,6 +34,7 @@ try {
     if (-not (Test-Path -LiteralPath $exe)) { throw "No brimir_vkhost.exe in $Bin" }
     $exe = (Resolve-Path -LiteralPath $exe).Path
 
+    $logs = "$Out-logs"
     $common = @('--fixed-date', '--vulkan', '--hash')
     $biosArgs = @('--bios', (Join-Path $PerfRepo 'tests\fixtures\mpr-17933.bin')) + $common + @('--warmup', '60', '--frames', '300')
     $cases = [ordered]@{
@@ -46,6 +53,8 @@ try {
         bios_live            = @('--gpu-vdp1', '--set-option-at', '100', 'brimir_internal_resolution=2',
             '--set-option-at', '160', 'brimir_internal_resolution=4', '--set-option-at', '200', 'brimir_vdp1_upscaling=disabled',
             '--set-option-at', '240', 'brimir_internal_resolution=1')
+        bios_2x_dump         = @('--gpu-vdp1', '--internal-resolution', '2',
+            '--dump-vdp1-ops', '150', (Join-Path $logs 'dump-bios_2x_dump'))
     }
     $runs = [ordered]@{}
     foreach ($name in $cases.Keys) { $runs[$name] = $biosArgs + $cases[$name] }
@@ -67,12 +76,36 @@ try {
             $runs["${g}_2x"] = $a + @('--internal-resolution', '2')
             $runs["${g}_4x"] = $a + @('--internal-resolution', '4')
         }
+        # In-game scenes: the boot cases mostly show logos and attract screens.
+        foreach ($g in 'rally', 'vf2', 'burning', 'pdz', 'megamix', 'gh', 'sfz3', 'astal') {
+            $w = $PerfWindows[$g]
+            $rom = Join-Path $Roms $w.game
+            $bios = Join-Path $BiosDir $BiosFiles[$w.region]
+            $state = Join-Path $Records "states\$g.state"
+            $missing = @($rom, $bios, $state | Where-Object { -not (Test-Path -LiteralPath $_) })
+            if ($missing.Count) {
+                Write-Warning "Skipping ${g} (state cases): no $($missing -join ', ')"
+                $skipped += "$g (state cases)"
+                continue
+            }
+            $s = @('--bios', $bios) + $common +
+                @('--gpu-vdp1', '--game', $rom, '--load-state', $state, '--warmup', "$($w.warmup)")
+            $runs["${g}_state_1x"] = $s + @('--frames', '600')
+            $runs["${g}_state_4x"] = $s + @('--frames', '600', '--internal-resolution', '4')
+            if ($g -eq 'vf2') {
+                $runs['vf2_state_1x_dump'] = $s + @('--frames', '600',
+                    '--dump-vdp1-ops', '300', (Join-Path $logs 'dump-vf2_state_1x_dump'))
+                $runs['vf2_state_2x_roundtrip'] = $s + @('--frames', '300', '--internal-resolution', '2', '--state-roundtrip', '1')
+            }
+            if ($g -eq 'pdz') {
+                $runs['pdz_state_2x_runahead'] = $s + @('--frames', '300', '--internal-resolution', '2', '--runahead')
+            }
+        }
     }
 
-    $logs = "$Out-logs"
     New-Item -ItemType Directory -Force $Out, $logs | Out-Null
     # Results of an earlier run into the same directory would pass a comparison for cases not run this time.
-    Remove-Item -Path (Join-Path $Out '*.txt'), (Join-Path $logs '*') -Force
+    Remove-Item -Path (Join-Path $Out '*.txt'), (Join-Path $logs '*') -Recurse -Force
     $syncPattern = 'VDP1 on the GPU: (\d+) ops-only submits, (\d+) sync submits \(reads (\d+), saves (\d+), detaches (\d+), dumps (\d+);'
     $failed = @()
     foreach ($name in $runs.Keys) {
@@ -93,7 +126,7 @@ try {
     }
     Write-Host "$($runs.Count) cases; results in $Out"
     if ($skipped.Count) {
-        Write-Host "SKIPPED games (missing ROM or BIOS; their cases were not run): $($skipped -join ', ')" -ForegroundColor Red
+        Write-Host "SKIPPED games (missing ROM, BIOS or state; their cases were not run): $($skipped -join ', ')" -ForegroundColor Red
     }
     if ($failed.Count) {
         Write-Host "FAILED (non-zero exit or no frame): $($failed -join ', ')" -ForegroundColor Red
