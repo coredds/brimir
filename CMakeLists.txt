@@ -9,7 +9,7 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 # Project information
 project(Brimir
-    VERSION 0.14.0
+    VERSION 0.15.0
     DESCRIPTION "Sega Saturn emulation libretro core"
     LANGUAGES CXX C
 )
@@ -126,11 +126,11 @@ include(cmake/YmirDeps.cmake)
 
 # Set Brimir core version variables
 set(Brimir_VERSION_MAJOR 0)
-set(Brimir_VERSION_MINOR 14)
+set(Brimir_VERSION_MINOR 15)
 set(Brimir_VERSION_PATCH 0)
 set(Brimir_VERSION_PRERELEASE "")
 set(Brimir_VERSION_BUILD "")
-set(Brimir_VERSION "0.14.0")
+set(Brimir_VERSION "0.15.0")
 set(Brimir_DEV_BUILD OFF)
 # The core's developer log, printed to stdout (RetroArch's log does not capture it, and formatting it costs time: Albert Odyssey
 # fell to 4 fps on thousands of logged invalid VDP1 commands per frame). Off by default; on in test builds, so
