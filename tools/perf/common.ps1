@@ -1,5 +1,5 @@
-# Shared by baseline.ps1, prove.ps1 and measure.ps1 (dot-sourced): the recon windows, scratch system directories and
-# build provenance. See tools/perf/README.md.
+# Shared by baseline.ps1, prove.ps1 and measure.ps1 (dot-sourced): the recon windows, scratch system directories,
+# build provenance and the timing pieces (CPU load, affinity mask, paired verdict). See tools/perf/README.md.
 
 # Decimal points in CSV and markdown whatever the host locale.
 [cultureinfo]::CurrentCulture = [cultureinfo]::InvariantCulture
@@ -112,4 +112,70 @@ function Get-PerfMedian([double[]]$Values) {
     if ($s.Count -eq 0) { return [double]::NaN }
     if ($s.Count % 2) { return $s[[int][math]::Floor($s.Count / 2)] }
     return ($s[$s.Count / 2 - 1] + $s[$s.Count / 2]) / 2
+}
+
+if (-not ('PerfCpu' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class PerfCpu {
+    [DllImport("kernel32.dll")] static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
+    // Share of all logical CPUs busy over `ms` milliseconds (kernel time includes idle time).
+    public static double Load(int ms) {
+        long i0, k0, u0, i1, k1, u1;
+        GetSystemTimes(out i0, out k0, out u0);
+        System.Threading.Thread.Sleep(ms);
+        GetSystemTimes(out i1, out k1, out u1);
+        double total = (k1 - k0) + (u1 - u0);
+        return total > 0 ? 100.0 * (1.0 - (i1 - i0) / total) : 0.0;
+    }
+}
+'@
+}
+
+function Format-PerfArg([string]$s) {
+    if ($s -match '[\s"]') { return '"' + ($s -replace '"', '\"') + '"' }
+    return $s
+}
+
+# The affinity mask of a timed run: the hex mask given, else one logical CPU per physical core without CPU 0's core
+# (Windows numbers SMT siblings next to each other, so even CPUs are one per physical core).
+function Get-PerfAffinityMask([string]$Affinity) {
+    if ($Affinity) { return [Convert]::ToInt64($Affinity, 16) }
+    $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+    $logical = [int]$cpu.NumberOfLogicalProcessors
+    $cores = [int]$cpu.NumberOfCores
+    $mask = 0L
+    if ($logical -eq 2 * $cores) { for ($c = 1; $c -lt $cores; $c++) { $mask = $mask -bor (1L -shl (2 * $c)) } }
+    else { for ($c = 1; $c -lt $logical; $c++) { $mask = $mask -bor (1L -shl $c) } }
+    return $mask
+}
+
+# The paired result of the rounds' B/A ratios: the median as a change in percent, its min..max over the rounds and a
+# verdict that is faster/SLOWER only when at least 80 % of the ratios have the median's sign (n/a below two ratios).
+function Get-PerfRatioVerdict([double[]]$Ratios) {
+    $med = Get-PerfMedian $Ratios
+    $change = 100 * ($med - 1)
+    $sign = if ([double]::IsNaN($med)) { 0 } else { [math]::Sign($med - 1) } # [math]::Sign throws on NaN
+    $same = @($Ratios | Where-Object { [math]::Sign($_ - 1) -eq $sign -and $sign -ne 0 }).Count
+    $need = [math]::Ceiling(0.8 * $Ratios.Count)
+    $verdict = if ($Ratios.Count -lt 2 -or [double]::IsNaN($med)) { 'n/a' }
+        elseif ($same -ge $need -and $sign -lt 0) { 'faster' }
+        elseif ($same -ge $need -and $sign -gt 0) { 'SLOWER' }
+        else { 'noise' }
+    $min = if ($Ratios.Count) { 100 * (($Ratios | Measure-Object -Minimum).Minimum - 1) } else { [double]::NaN }
+    $max = if ($Ratios.Count) { 100 * (($Ratios | Measure-Object -Maximum).Maximum - 1) } else { [double]::NaN }
+    return [pscustomobject]@{
+        change = [math]::Round($change, 2)
+        min = [math]::Round($min, 2)
+        max = [math]::Round($max, 2)
+        spread = [math]::Round($max - $min, 2)
+        sameSign = "$same/$($Ratios.Count)"
+        verdict = $verdict
+    }
+}
+
+# The regression gate's rule: only a consistent slowdown (verdict SLOWER) of FailPercent or more fails.
+function Test-PerfSlowdownFails([string]$Verdict, [double]$ChangePercent, [double]$FailPercent = 2) {
+    return $Verdict -ceq 'SLOWER' -and $ChangePercent -ge $FailPercent
 }

@@ -36,23 +36,6 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
 
-Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public static class PerfCpu {
-    [DllImport("kernel32.dll")] static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
-    // Share of all logical CPUs busy over `ms` milliseconds (kernel time includes idle time).
-    public static double Load(int ms) {
-        long i0, k0, u0, i1, k1, u1;
-        GetSystemTimes(out i0, out k0, out u0);
-        System.Threading.Thread.Sleep(ms);
-        GetSystemTimes(out i1, out k1, out u1);
-        double total = (k1 - k0) + (u1 - u0);
-        return total > 0 ? 100.0 * (1.0 - (i1 - i0) / total) : 0.0;
-    }
-}
-'@
-
 $windowList = @(Select-PerfWindows $Windows)
 $modeList = @(Select-PerfModes $Modes)
 if ($Rounds -lt 2) { throw '-Rounds must be at least 2' }
@@ -63,17 +46,10 @@ if (-not $Out) { $Out = Join-Path $PerfScratch ("perf-measure\" + (Get-Date -For
 New-Item -ItemType Directory -Force $Out, (Join-Path $Out 'logs') | Out-Null
 $Out = (Resolve-Path -LiteralPath $Out).Path
 
-# Affinity: Windows numbers SMT siblings next to each other, so even CPUs are one per physical core.
 $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
 $logical = [int]$cpu.NumberOfLogicalProcessors
 $cores = [int]$cpu.NumberOfCores
-if ($Affinity) {
-    $mask = [Convert]::ToInt64($Affinity, 16)
-} else {
-    $mask = 0L
-    if ($logical -eq 2 * $cores) { for ($c = 1; $c -lt $cores; $c++) { $mask = $mask -bor (1L -shl (2 * $c)) } }
-    else { for ($c = 1; $c -lt $logical; $c++) { $mask = $mask -bor (1L -shl $c) } }
-}
+$mask = Get-PerfAffinityMask $Affinity
 $maskCpus = @(for ($c = 0; $c -lt 64; $c++) { if ($mask -band (1L -shl $c)) { $c } })
 $power = ((powercfg /getactivescheme) -join ' ').Trim()
 
@@ -91,11 +67,6 @@ foreach ($side in 'A', 'B') {
 }
 Write-Host "CPU affinity $($prov.affinity) (CPUs $($prov.affinityCpus)), High priority; $power"
 Write-Host "out: $Out"
-
-function Format-PerfArg([string]$s) {
-    if ($s -match '[\s"]') { return '"' + ($s -replace '"', '\"') + '"' }
-    return $s
-}
 
 # Waits for a quiet machine (other processes' CPU use <= MaxLoad %), returns the last load sample.
 function Wait-PerfQuiet {
@@ -186,23 +157,8 @@ function Get-PerfSummary($Rows, [string[]]$WindowSet, [string[]]$ModeSet) {
                     $rb = $used | Where-Object { $_.round -eq $r -and $_.build -eq 'B' } | Select-Object -First 1
                     if ($ra -and $rb -and $ra.$metric -gt 0) { $rb.$metric / $ra.$metric }
                 })
-                $med = Get-PerfMedian $ratios
-                $change = 100 * ($med - 1)
-                $sign = [math]::Sign($med - 1)
-                $same = @($ratios | Where-Object { [math]::Sign($_ - 1) -eq $sign -and $sign -ne 0 }).Count
-                $need = [math]::Ceiling(0.8 * $ratios.Count)
-                $verdict = if ($ratios.Count -lt 2 -or [double]::IsNaN($med)) { 'n/a' }
-                    elseif ($same -ge $need -and $sign -lt 0) { 'faster' }
-                    elseif ($same -ge $need -and $sign -gt 0) { 'SLOWER' }
-                    else { 'noise' }
-                $min = if ($ratios.Count) { 100 * (($ratios | Measure-Object -Minimum).Minimum - 1) } else { [double]::NaN }
-                $max = if ($ratios.Count) { 100 * (($ratios | Measure-Object -Maximum).Maximum - 1) } else { [double]::NaN }
-                $s["${metric}_change"] = [math]::Round($change, 2)
-                $s["${metric}_min"] = [math]::Round($min, 2)
-                $s["${metric}_max"] = [math]::Round($max, 2)
-                $s["${metric}_spread"] = [math]::Round($max - $min, 2)
-                $s["${metric}_sameSign"] = "$same/$($ratios.Count)"
-                $s["${metric}_verdict"] = $verdict
+                $v = Get-PerfRatioVerdict $ratios
+                foreach ($k in 'change', 'min', 'max', 'spread', 'sameSign', 'verdict') { $s["${metric}_$k"] = $v.$k }
             }
             $s.keep3 = $s.p50_verdict -eq 'faster' -and $s.p50_change -le -3
             [pscustomobject]$s
