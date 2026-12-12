@@ -1386,3 +1386,51 @@ TEST_CASE("stv: decathlt's 315-5838 state saved mid-block continues in a fresh c
 TEST_CASE("stv: decathlt boots to the attract mode and takes one coin", "[.stv-rom][.stv-rom-quick][decathlt]") {
     QuickBoot("decathlt", "epr-20091.ic8", 2950);
 }
+
+// The generated sets promoted to tested (the generator's kTestedSets): a quick case each.
+
+TEST_CASE("stv: dnmtdeka boots to the attract mode and takes one coin", "[.stv-rom][.stv-rom-quick][dnmtdeka]") {
+    QuickBoot("dnmtdeka", "epr-20091.ic8", 2450);
+}
+
+TEST_CASE("stv: ffrevng10 boots to the attract mode and takes one coin", "[.stv-rom][.stv-rom-quick][ffrevng10]") {
+    QuickBoot("ffrevng10", "epr-20091.ic8", 2450);
+}
+
+TEST_CASE("stv: cottonbm boots to the attract mode and takes one coin", "[.stv-rom][.stv-rom-quick][cottonbm]") {
+    QuickBoot("cottonbm", "epr-20091.ic8", 2450);
+}
+
+// Known bug: two credits at boot with no coin (MAME shows none); this case fails today and passes once it is fixed,
+// then the set joins kTestedSets and this case loses [!shouldfail].
+TEST_CASE("stv: groovef boots to the attract mode and takes one coin", "[.stv-rom][stv-phantom-credits][!shouldfail][groovef]") {
+    QuickBoot("groovef", "epr-20091.ic8", 2450);
+}
+
+// Known bug: two credits at boot with no coin (MAME shows none); this case fails today and passes once it is fixed,
+// then the set joins kTestedSets and this case loses [!shouldfail].
+TEST_CASE("stv: sokyugrt boots to the attract mode and takes one coin", "[.stv-rom][stv-phantom-credits][!shouldfail][sokyugrt]") {
+    QuickBoot("sokyugrt", "epr-20091.ic8", 2450);
+}
+
+TEST_CASE("stv: winterht boots to the attract mode and takes one coin", "[.stv-rom][.stv-rom-quick][winterht]") {
+    QuickBoot("winterht", "epr-20091.ic8", 2450);
+}
+
+TEST_CASE("stv: vfkids boots to the attract mode and takes one coin", "[.stv-rom][.stv-rom-quick][vfkids]") {
+    QuickBoot("vfkids", "epr-20091.ic8", 2450);
+}
+
+// Known bug: two credits at boot with no coin (MAME shows none); this case fails today and passes once it is fixed,
+// then the set joins kTestedSets and this case loses [!shouldfail].
+TEST_CASE("stv: suikoenb boots to the attract mode and takes one coin", "[.stv-rom][stv-phantom-credits][!shouldfail][suikoenb]") {
+    QuickBoot("suikoenb", "epr-20091.ic8", 2450);
+}
+
+TEST_CASE("stv: elandore boots to the attract mode and takes one coin", "[.stv-rom][.stv-rom-quick][elandore]") {
+    QuickBoot("elandore", "epr-20091.ic8", 2450);
+}
+
+TEST_CASE("stv: znpwfv boots to the attract mode and takes one coin", "[.stv-rom][.stv-rom-quick][znpwfv]") {
+    QuickBoot("znpwfv", "epr-20091.ic8", 2450);
+}
