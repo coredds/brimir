@@ -10,16 +10,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
-- **Seven more tested ST-V games** (twenty in all): Dynamite Deka (`dnmtdeka`), Final Fight Revenge 990714 V1.000
-  (`ffrevng10`), Cotton Boomerang (`cottonbm`), Winter Heat (`winterht`), Virtua Fighter Kids (`vfkids`), Elan Doree
-  (`elandore`) and Zen Nippon Pro-Wres Featuring Virtua (`znpwfv`) no longer show the untested notice. Each passed a
-  9000-frame run with input, was played in RetroArch and has a boot test; they are listed in the generator's hand
-  table (`kTestedSets`), their entries still generated from MAME's driver.
+- **Ten more tested ST-V games** (23 in all): Dynamite Deka (`dnmtdeka`), Final Fight Revenge 990714 V1.000
+  (`ffrevng10`), Cotton Boomerang (`cottonbm`), Groove on Fight (`groovef`), Terra Diver (`sokyugrt`), Winter Heat
+  (`winterht`), Virtua Fighter Kids (`vfkids`), Suiko Enbu (`suikoenb`), Elan Doree (`elandore`) and Zen Nippon
+  Pro-Wres Featuring Virtua (`znpwfv`) no longer show the untested notice. Each passed a 9000-frame run with input,
+  was played in RetroArch and has a boot test; they are listed in the generator's hand table (`kTestedSets`), their
+  entries still generated from MAME's driver. Known difference: Groove on Fight, Terra Diver and Suiko Enbu start with
+  two credits without a coin (MAME: none). The BIOS's VBlank coin poll reads the sound RAM byte the game has just
+  cleared at the handover, which comes at another point of the frame because Brimir's boot is shorter (the CD block
+  stays mapped, a ruling kept); details in `src/bridge/stv/STATUS.md`.
 
-### Known issues
-- Groove on Fight (`groovef`), Terra Diver (`sokyugrt`) and Suiko Enbu (`suikoenb`) start with two credits without a
-  coin (MAME starts Groove on Fight and Terra Diver with none), so they stay untested; the cause is open (boot cases
-  pinned as `[stv-phantom-credits]`).
+### Fixed
+- **ST-V PDR2** - the SMPC's port 2 idle input pins read with bit 7 low, as in MAME (`0x7E | DO`, was `0xFE | DO`).
 
 ## [0.15.0] - 2026-12-11
 

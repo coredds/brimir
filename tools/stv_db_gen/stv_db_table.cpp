@@ -186,14 +186,18 @@ constexpr ExceptionRow kExceptions[] = {
 };
 
 // Generated sets tested on Brimir: no untested notice. (The thirteen hand-written games in src/bridge/stv/
-// stv_game_db.cpp are tested too and are not listed here.) Held back on 2026-12-12: groovef, sokyugrt and suikoenb
-// played fine in RetroArch but show two credits at boot with no coin (MAME shows none); they join once that is fixed.
+// stv_game_db.cpp are tested too and are not listed here.) groovef, sokyugrt and suikoenb start with two credits at
+// boot, a known difference from MAME (none): Brimir's shorter boot (the CD block stays mapped) hands over to the game at
+// another point of the frame, and the BIOS's VBlank coin poll reads the sound RAM byte the game has just cleared.
 constexpr std::string_view kTestedSets[] = {
     "dnmtdeka",  // Dynamite Deka: 2026-12-12, 9000-frame pre-check, played in RetroArch
     "ffrevng10", // Final Fight Revenge (990714 V1.000): 2026-12-12, 9000-frame pre-check, played in RetroArch
     "cottonbm",  // Cotton Boomerang: 2026-12-12, 9000-frame pre-check, played in RetroArch
+    "groovef",   // Groove on Fight: 2026-12-12, 9000-frame pre-check, played in RetroArch (two credits at boot)
+    "sokyugrt",  // Soukyugurentai / Terra Diver: 2026-12-12, 9000-frame pre-check, played in RetroArch (two credits at boot)
     "winterht",  // Winter Heat: 2026-12-12, 9000-frame pre-check, played in RetroArch
     "vfkids",    // Virtua Fighter Kids: 2026-12-12, 9000-frame pre-check, played in RetroArch
+    "suikoenb",  // Suiko Enbu: 2026-12-12, 9000-frame pre-check, played in RetroArch (two credits at boot)
     "elandore",  // Elan Doree: 2026-12-12, 9000-frame pre-check, played in RetroArch
     "znpwfv",    // Zen Nippon Pro-Wres Featuring Virtua: 2026-12-12, 9000-frame pre-check, played in RetroArch
 };

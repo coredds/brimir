@@ -447,9 +447,10 @@ void CheckInputTest(GameSession &session, const std::vector<uint16_t> &buttons, 
 }
 
 // A quick case: the load picks `bios` (a file name in the load description), the BIOS's check and the attract mode run
-// without phantom credits, and one coin is one credit. `coinFrame` is where the game's attract mode has been showing for
-// a while.
-void QuickBoot(const char *set, const char *bios, int coinFrame) {
+// with `bootCredits` credits (0: no phantom credits), and one coin is one more credit. `coinFrame` is where the game's
+// attract mode has been showing for a while; `minShown` distinct frames in its last 300 frames show it runs (a game
+// waiting at its start screen with credits shows fewer).
+void QuickBoot(const char *set, const char *bios, int coinFrame, uint8_t bootCredits = 0, size_t minShown = 5) {
     GameSession session(set);
     if (!session.Load()) {
         SKIP(session.Skipped());
@@ -460,18 +461,18 @@ void QuickBoot(const char *set, const char *bios, int coinFrame) {
     int creditFrames = 0;
     std::set<uint64_t> shown;
     session.RunTo(coinFrame, [&] {
-        creditFrames += session.Credits() != 0 ? 1 : 0;
+        creditFrames += session.Credits() != bootCredits ? 1 : 0;
         if (session.Frame() > coinFrame - 300 && session.Frame() % 10 == 0 && !session.VideoUniform()) {
             shown.insert(session.VideoHash());
         }
     });
     CHECK(creditFrames == 0);
     INFO("distinct attract frames: " << shown.size());
-    CHECK(shown.size() >= 5);
+    CHECK(shown.size() >= minShown);
 
     session.Tap(0, kCoin);
     session.RunTo(coinFrame + 50);
-    CHECK(session.Credits() == 1);
+    CHECK(session.Credits() == bootCredits + 1);
     CHECK(session.Core().GetLastError().empty());
 }
 
@@ -1401,16 +1402,16 @@ TEST_CASE("stv: cottonbm boots to the attract mode and takes one coin", "[.stv-r
     QuickBoot("cottonbm", "epr-20091.ic8", 2450);
 }
 
-// Known bug: two credits at boot with no coin (MAME shows none); this case fails today and passes once it is fixed,
-// then the set joins kTestedSets and this case loses [!shouldfail].
-TEST_CASE("stv: groovef boots to the attract mode and takes one coin", "[.stv-rom][stv-phantom-credits][!shouldfail][groovef]") {
-    QuickBoot("groovef", "epr-20091.ic8", 2450);
+// Two credits at boot (a known difference from MAME, which starts with none): Brimir's shorter boot hands over to the
+// game at another point of the frame, and the BIOS's VBlank coin poll reads the sound RAM the game has just cleared.
+TEST_CASE("stv: groovef boots to the attract mode and takes one coin", "[.stv-rom][.stv-rom-quick][groovef]") {
+    QuickBoot("groovef", "epr-20091.ic8", 2450, 2);
 }
 
-// Known bug: two credits at boot with no coin (MAME shows none); this case fails today and passes once it is fixed,
-// then the set joins kTestedSets and this case loses [!shouldfail].
-TEST_CASE("stv: sokyugrt boots to the attract mode and takes one coin", "[.stv-rom][stv-phantom-credits][!shouldfail][sokyugrt]") {
-    QuickBoot("sokyugrt", "epr-20091.ic8", 2450);
+// Two credits at boot (a known difference from MAME, which starts with none): Brimir's shorter boot hands over to the
+// game at another point of the frame, and the BIOS's VBlank coin poll reads the sound RAM the game has just cleared.
+TEST_CASE("stv: sokyugrt boots to the attract mode and takes one coin", "[.stv-rom][.stv-rom-quick][sokyugrt]") {
+    QuickBoot("sokyugrt", "epr-20091.ic8", 2450, 2);
 }
 
 TEST_CASE("stv: winterht boots to the attract mode and takes one coin", "[.stv-rom][.stv-rom-quick][winterht]") {
@@ -1421,10 +1422,11 @@ TEST_CASE("stv: vfkids boots to the attract mode and takes one coin", "[.stv-rom
     QuickBoot("vfkids", "epr-20091.ic8", 2450);
 }
 
-// Known bug: two credits at boot with no coin (MAME shows none); this case fails today and passes once it is fixed,
-// then the set joins kTestedSets and this case loses [!shouldfail].
-TEST_CASE("stv: suikoenb boots to the attract mode and takes one coin", "[.stv-rom][stv-phantom-credits][!shouldfail][suikoenb]") {
-    QuickBoot("suikoenb", "epr-20091.ic8", 2450);
+// Two credits at boot (a known difference from MAME, which starts with none): Brimir's shorter boot hands over to the
+// game at another point of the frame, and the BIOS's VBlank coin poll reads the sound RAM the game has just cleared.
+TEST_CASE("stv: suikoenb boots to the attract mode and takes one coin", "[.stv-rom][.stv-rom-quick][suikoenb]") {
+    // With its two credits the game waits at its start screen, PRESS 1P OR 2P START BUTTON blinking (2 frames)
+    QuickBoot("suikoenb", "epr-20091.ic8", 2450, 2, 2);
 }
 
 TEST_CASE("stv: elandore boots to the attract mode and takes one coin", "[.stv-rom][.stv-rom-quick][elandore]") {

@@ -1,7 +1,7 @@
 # ST-V support: status
 
-The twenty arcade games in the two tables below are the **tested** games: they run on the ST-V board emulation in this
-folder. The first thirteen were checked against MAME (the reference); the other seven were promoted from the untested
+The 23 arcade games in the two tables below are the **tested** games: they run on the ST-V board emulation in this
+folder. The first thirteen were checked against MAME (the reference); the other ten were promoted from the untested
 sets after an automated run and a play in RetroArch (see "Promoted games"). Every other set of MAME's ST-V driver
 loads as well, **untested** (see "Untested games"). This file says what was checked, how, and where the behaviour differs from MAME. The design is in
 `docs/superpowers/specs/2026-11-21-stv-support-design.md` (not tracked); the changes to `src/core/` are listed in
@@ -34,27 +34,39 @@ compared with MAME's.
 
 ### Promoted games
 
-Seven generated sets (the generator's `kTestedSets`, `tools/stv_db_gen/stv_db_table.cpp`) are tested since 2026-12-12.
+Ten generated sets (the generator's `kTestedSets`, `tools/stv_db_gen/stv_db_table.cpp`) are tested since 2026-12-12.
 Their entries stay generated from MAME's driver; they are not compared with MAME frame by frame. Each passed a
 9000-frame run with coin, Start and button input (no crash or hang, gameplay reached, the same frames twice with a
 fixed clock), was played by the maintainer in RetroArch, and has a `[.stv-rom-quick]` boot case: the BIOS picked, the
-attract mode runs without credits, one coin is one credit.
+attract mode runs without credits (two for the three below), one coin is one credit more.
 
 | MAME set | Title | Regions | Controls | BIOS used by default |
 |----------|-------|---------|----------|----------------------|
 | `dnmtdeka` | Dynamite Deka (Japanese Die Hard Arcade) | J | 3 buttons | Japan (`epr-20091.ic8`) |
 | `ffrevng10` | Final Fight Revenge (990714 V1.000) | JUET | 6 buttons | Japan |
 | `cottonbm` | Cotton Boomerang | JUET | 3 buttons | Japan |
+| `groovef` | Groove on Fight - Gouketsuji Ichizoku 3 (J 970416 V1.001) | J | 6 buttons | Japan |
+| `sokyugrt` | Soukyugurentai / Terra Diver (JUET 960821 V1.000) | JUET | 3 buttons | Japan |
 | `winterht` | Winter Heat | JUET | 3 buttons | Japan |
 | `vfkids` | Virtua Fighter Kids | JUET | 3 buttons | Japan |
+| `suikoenb` | Suiko Enbu / Outlaws of the Lost Dynasty (JUETL 950314 V2.001) | JUETL | 6 buttons | Japan |
 | `elandore` | Elan Doree - Legend of Dragoon | JUET | 6 buttons | Japan |
 | `znpwfv` | Zen Nippon Pro-Wres Featuring Virtua | J | 3 buttons | Japan |
 
-Held back: Groove on Fight (`groovef`), Terra Diver (`sokyugrt`) and Suiko Enbu (`suikoenb`) passed the same run and
-play but show two credits at boot without a coin (the BIOS credit count at `0x06000740` reads 2 from about frame 1300;
-MAME 0.289 shows `CREDIT 0` for `groovef` and `sokyugrt` at 31 seconds; `suikoenb` is still in its story intro after
-60 seconds there, with no credit count shown, where Brimir already shows the start screen with two credits). Their boot cases are pinned as `[stv-phantom-credits]`
-`[!shouldfail]`: when the cause is fixed they fail, and the sets move to `kTestedSets`.
+**Known difference: two credits at boot.** Groove on Fight (`groovef`), Terra Diver (`sokyugrt`) and Suiko Enbu
+(`suikoenb`) start with two credits without a coin (the BIOS credit count at `0x06000740` reads 2 from about frame
+1300); MAME 0.289 starts them with none (`CREDIT 0` for `groovef` and `sokyugrt` at 31 seconds; `suikoenb` is still in
+its story intro after 60 seconds there, where Brimir already waits at the start screen with its two credits). A coin
+adds one credit as usual. Cause, traced against MAME's debugger: while flag `0x06000824` bit 0x80 is set, the BIOS's
+VBlank handler (`06001F48` → `06006258` → `060024B0`) reads the coin bits from the SCSP sound RAM byte `0x25A004F1`
+(inverted, `& 3`) and counts a credit for each set bit. At the handover these games clear the sound RAM (PC
+`0609C058`). In MAME the last VBlank poll comes before the clear reaches `0x4F1` (it reads 0xFF, no coin); in Brimir it
+comes after (0x00: two coins). The order differs because Brimir hands over to the game about 26 frames earlier (frame
+1161 against MAME's 1187) and so at another point of the frame, a consequence of the shorter boot (see "Boot length":
+the CD block stays mapped, a ruling kept). Not fixed: matching it would mean matching MAME's boot length. The boot
+cases pin two credits at boot and three after one coin; Suiko Enbu's, waiting at the start screen, sees 2 distinct
+frames of its last 300 (the blinking prompt) instead of 5. (PDR2's idle pins were found to read bit 7 high, where MAME
+reads it low; that is fixed, but it was not the cause.)
 
 The BIOS is chosen from the game's regions in the order Japan, USA, Europe (then the game's other regions), or by the
 Saturn BIOS core option's region (`jp_*`, `us_*`, `eu_*`) when the game has that region. A game whose regions have no
@@ -169,7 +181,7 @@ fading in at 1850); the offset was not measured more finely. Only `decathlt` (V1
   before), the real wait length is unknown, so the result would be no more certain to be right, and it would move every
   `[.stv-rom]` schedule.
 - **Cartridge gaps.** The thirteen hand-written tested games keep 0x00, as MAME 0.289 (`ROMREGION_ERASE00`), the fill
-  they were checked with (the seven promoted ones take the fill of their MAME region, as the untested sets); current
+  they were checked with (the ten promoted ones take the fill of their MAME region, as the untested sets); current
   MAME master fills them with 0xFF and notes that the `jp5` BIOS (`epr-17740.ic8`) needs it. None of the thirteen
   reads a gap with the verified BIOS dumps. (DaeJeon! SanJeon SuJeon's gaps read 0xFF: its scramble turns
   the 0x00 fill into 0xFF, as in MAME 0.289.) The generated entries fill the gaps as their cartridge region's flag in
@@ -186,15 +198,15 @@ The game database (`stv_game_db.cpp`) holds every set of MAME's ST-V driver: 119
 `vendor/mame/stv.cpp` at MAME commit `6743eb6` (2026-10-01, master; see `vendor/mame/README.md`). Their entries are
 generated by `tools/stv_db_gen` into `stv_game_db_generated.cpp` (see `tools/README.md`); nobody edits that file.
 
-- **Tested** (20): the thirteen of the first table keep their hand-written entries (title, regions, files, gap
-  fill, everything; only MAME's parent set and not-working flag come from the generated entry); the seven of
+- **Tested** (23): the thirteen of the first table keep their hand-written entries (title, regions, files, gap
+  fill, everything; only MAME's parent set and not-working flag come from the generated entry); the ten of
   "Promoted games" keep their generated entries, marked tested by the generator's `kTestedSets`. None shows a notice.
-- **Untested** (the other 99): loaded from the generated entry and not checked against MAME (three were played, see
-  "Promoted games"); a game may stop at a black screen or misbehave. 97 load; the two on the exceptions list (below) are refused. On load the core
+- **Untested** (the other 96): loaded from the generated entry and not checked against MAME; a game may stop at a
+  black screen or misbehave. 94 load; the two on the exceptions list (below) are refused. On load the core
   logs the notice as a warning and shows it once on screen (10 seconds), after the other load messages:
   `Untested ST-V game: <title>. It may not run correctly.`, then `MAME also lists it as not working.` when MAME's
-  `GAME` line has `MACHINE_NOT_WORKING` (66 of the 99), then `Needs <hardware>, which Brimir does not emulate.` when
-  the set's machine, input or state class needs hardware Brimir lacks (62 of the 99): the Print Club camera and
+  `GAME` line has `MACHINE_NOT_WORKING` (66 of the 96), then `Needs <hardware>, which Brimir does not emulate.` when
+  the set's machine, input or state class needs hardware Brimir lacks (62 of the 96): the Print Club camera and
   printer, a mahjong control panel, a medal hopper and its controls, a microphone, Batman Forever's extra sound board,
   the 317-0229/0230/0231 protection chips, or "its special controls" (several are joined "A and B"). The notice stays
   in the log; save states and later frames do not repeat it.
@@ -327,8 +339,8 @@ folder those are `pclubys.zip` and `pclubysa.zip` (their files are in no set of 
 carry the Sega header" builds the cartridge of every set with a zip in the folder (98 there) and checks the Sega header
 at 0x02200000 and on the IC13's odd bytes; `fhboxers`, `findlove` and `introdon` carry it in the IC13 only (MAME's
 `DUMP_CART_HEADER` code, `stv.cpp` lines 466-491, takes it from 0x200000 only when that byte is 'S'), so the test
-checks their IC13 header alone. The tests above boot the twenty tested games (the seven promoted ones with a quick
-case only) and pin the three held back ones (`[stv-phantom-credits]`); the untested ones are run by the
+checks their IC13 header alone. The tests above boot the 23 tested games (the ten promoted ones with a quick
+case only); the untested ones are run by the
 sweep, `tools/stv_sweep.ps1` (`tools/README.md`). Set `BRIMIR_STV_SCREENS_DIR` to a folder to get PNG screenshots of the
 key frames (`<folder>/<set>/`) for comparison with MAME's. The cases are in `tests/unit/test_stv_games.cpp` (one
 `GameSession` per game, shared helpers for the coin, the second player, the scripted minute and the input test), the
