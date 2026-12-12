@@ -185,6 +185,21 @@ constexpr ExceptionRow kExceptions[] = {
     {"sfish2j", "needs the ST-V CD drive and its own BIOS, which Brimir does not emulate"},
 };
 
+// Generated sets tested on Brimir: no untested notice. (The thirteen hand-written games in src/bridge/stv/
+// stv_game_db.cpp are tested too and are not listed here.)
+constexpr std::string_view kTestedSets[] = {
+    "dnmtdeka",  // Dynamite Deka: 2026-12-12, 9000-frame pre-check, played in RetroArch
+    "ffrevng10", // Final Fight Revenge (990714 V1.000): 2026-12-12, 9000-frame pre-check, played in RetroArch
+    "cottonbm",  // Cotton Boomerang: 2026-12-12, 9000-frame pre-check, played in RetroArch
+    "groovef",   // Groove on Fight: 2026-12-12, 9000-frame pre-check, played in RetroArch
+    "sokyugrt",  // Soukyugurentai / Terra Diver: 2026-12-12, 9000-frame pre-check, played in RetroArch
+    "winterht",  // Winter Heat: 2026-12-12, 9000-frame pre-check, played in RetroArch
+    "vfkids",    // Virtua Fighter Kids: 2026-12-12, 9000-frame pre-check, played in RetroArch
+    "suikoenb",  // Suiko Enbu: 2026-12-12, 9000-frame pre-check, played in RetroArch
+    "elandore",  // Elan Doree: 2026-12-12, 9000-frame pre-check, played in RetroArch
+    "znpwfv",    // Zen Nippon Pro-Wres Featuring Virtua: 2026-12-12, 9000-frame pre-check, played in RetroArch
+};
+
 struct RegionLetterRow {
     char letter;
     std::string_view region; // Region enumerator
@@ -349,6 +364,10 @@ std::vector<std::string> RegionsFromDescription(std::string_view description) {
 }
 
 std::vector<GenGame> MapDriver(const Driver &driver) {
+    return MapDriver(driver, kTestedSets);
+}
+
+std::vector<GenGame> MapDriver(const Driver &driver, std::span<const std::string_view> tested) {
     std::map<std::string, const RomSet *, std::less<>> sets;
     for (const RomSet &set : driver.romSets) sets.emplace(set.name, &set);
 
@@ -385,6 +404,18 @@ std::vector<GenGame> MapDriver(const Driver &driver) {
             throw SourceError(entry.game.shortName, entry.line->line,
                               "parent " + entry.game.parent + " is not a game of the driver");
         }
+    }
+
+    for (const std::string_view name : tested) {
+        const auto it = index.find(name);
+        if (it == index.end()) {
+            throw SourceError(name, 0, "the tested set " + std::string(name) + " is not a game of the driver");
+        }
+        Mapped &entry = mapped[it->second];
+        if (!entry.game.refusal.empty()) {
+            throw SourceError(name, entry.line->line, "a refused set cannot be on the tested list");
+        }
+        entry.game.tested = true;
     }
 
     // A set without region codes takes its parent's (up the parent chain); a root without any gets Japan, a guess.

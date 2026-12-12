@@ -62,12 +62,16 @@ constexpr const char *kTestedTitles[] = {"Baku Baku Animal",
                                          "DaeJeon! SanJeon SuJeon",
                                          "Decathlete"};
 
+// The generated sets promoted to tested (the generator's kTestedSets; MAME's descriptions as titles).
+const std::set<std::string> kPromotedGames = {"dnmtdeka", "ffrevng10", "cottonbm", "groovef", "sokyugrt",
+                                              "winterht", "vfkids",    "suikoenb", "elandore", "znpwfv"};
+
 } // namespace
 
 TEST_CASE("ST-V generated database: the pinned stv.cpp gives 119 games", "[stv]") {
     const auto games = detail::GeneratedGames();
     CHECK(games.size() == 119);
-    CHECK(GeneratedWhere([](const GameInfo &g) { return g.tested; }).empty());
+    CHECK(GeneratedWhere([](const GameInfo &g) { return g.tested; }) == kPromotedGames);
 
     CHECK(GeneratedWhere([](const GameInfo &g) { return g.gapFill == 0xFF; }).size() == 115);
     CHECK(GeneratedWhere([](const GameInfo &g) { return g.gapFill == 0x00; }) ==
@@ -167,7 +171,7 @@ TEST_CASE("ST-V generated database: the 13 tested games are generated as written
 TEST_CASE("ST-V game database: the 13 tested games keep their hand-written entries", "[stv]") {
     const auto games = AllGames();
     CHECK(games.size() == 119);
-    CHECK(std::count_if(games.begin(), games.end(), [](const GameInfo &g) { return g.tested; }) == 13);
+    CHECK(std::count_if(games.begin(), games.end(), [](const GameInfo &g) { return g.tested; }) == 23);
 
     REQUIRE(games.size() >= std::size(kTestedGames));
     for (size_t i = 0; i < std::size(kTestedGames); ++i) {
@@ -194,6 +198,24 @@ TEST_CASE("ST-V game database: the 13 tested games keep their hand-written entri
     }
 }
 
+// The merge drops a generated entry whose name a hand-written one has: a promoted set must not be one of the thirteen,
+// or its promotion would be lost silently (the hand-written entry would take its place).
+TEST_CASE("ST-V game database: no generated tested entry shares its name with a hand-written one", "[stv]") {
+    size_t promoted = 0;
+    for (const GameInfo &generated : detail::GeneratedGames()) {
+        if (!generated.tested) continue;
+        ++promoted;
+        INFO(generated.shortName);
+        for (const char *name : kTestedGames) CHECK(std::string_view(name) != generated.shortName);
+        const GameInfo *game = FindGame(generated.shortName);
+        REQUIRE(game != nullptr);
+        CHECK(game->tested);
+        CHECK(std::string_view(game->title) == generated.title);
+        CHECK(game->refusal == nullptr);
+    }
+    CHECK(promoted == kPromotedGames.size());
+}
+
 TEST_CASE("ST-V notice: the text for each kind of game", "[stv]") {
     const auto notice = [](const char *name) {
         const GameInfo *game = FindGame(name);
@@ -208,6 +230,10 @@ TEST_CASE("ST-V notice: the text for each kind of game", "[stv]") {
     for (const char *name : kTestedGames) {
         INFO(name);
         CHECK(notice(name) == "");
+    }
+    for (const std::string &name : kPromotedGames) {
+        INFO(name);
+        CHECK(notice(name.c_str()) == "");
     }
     CHECK(notice("astrass") == "Untested ST-V game: Astra SuperStars (J 980514 V1.002). It may not run correctly.");
     CHECK(notice("myfairld") ==

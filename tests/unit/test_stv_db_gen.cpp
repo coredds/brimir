@@ -302,9 +302,12 @@ Driver OneGame() {
     return driver;
 }
 
+// Synthetic drivers hold none of the hand table's tested sets: they map with an empty tested list.
+const std::vector<std::string_view> kNoTested;
+
 std::string MapErrorOf(const Driver &driver) {
     try {
-        MapDriver(driver);
+        MapDriver(driver, kNoTested);
     } catch (const SourceError &e) {
         return e.what();
     }
@@ -329,7 +332,7 @@ size_t Count(std::string_view text, std::string_view what) {
 } // namespace
 
 TEST_CASE("stv_db_gen map: the excerpt's games", "[stv-db-gen]") {
-    const std::vector<GenGame> games = MapDriver(ParseDriver(ExcerptWithClone()));
+    const std::vector<GenGame> games = MapDriver(ParseDriver(ExcerptWithClone()), kNoTested);
     REQUIRE(games.size() == 2);
 
     const GenGame &set = Named(games, "testset");
@@ -385,7 +388,7 @@ TEST_CASE("stv_db_gen map: regions from the description", "[stv-db-gen]") {
         clone.parent = "onegame";
         clone.description = "One Game (prototype)";
         driver.games.push_back(clone);
-        const std::vector<GenGame> games = MapDriver(driver);
+        const std::vector<GenGame> games = MapDriver(driver, kNoTested);
         const GenGame &mapped = Named(games, "oneclone");
         CHECK(mapped.regions == std::vector<std::string>{"USA", "Europe"});
         CHECK_FALSE(mapped.regionsGuessed);
@@ -393,7 +396,7 @@ TEST_CASE("stv_db_gen map: regions from the description", "[stv-db-gen]") {
     SECTION("a root without codes gets Japan, guessed") {
         Driver driver = OneGame();
         driver.games[0].description = "One Game";
-        const std::vector<GenGame> games = MapDriver(driver);
+        const std::vector<GenGame> games = MapDriver(driver, kNoTested);
         REQUIRE(games.size() == 1);
         CHECK(games[0].regions == std::vector<std::string>{"Japan"});
         CHECK(games[0].regionsGuessed);
@@ -405,7 +408,7 @@ TEST_CASE("stv_db_gen map: notices combine without repeats", "[stv-db-gen]") {
         Driver driver = OneGame();
         driver.games[0].stateClass = "stvpc_state";
         driver.games[0].machine = "stv_0231";
-        const std::vector<GenGame> games = MapDriver(driver);
+        const std::vector<GenGame> games = MapDriver(driver, kNoTested);
         REQUIRE(games.size() == 1);
         CHECK(games[0].missingHardware == "the Print Club camera and printer and the 317-0231 protection chip");
         CHECK(games[0].chip == "None");
@@ -414,7 +417,7 @@ TEST_CASE("stv_db_gen map: notices combine without repeats", "[stv-db-gen]") {
         Driver driver = OneGame();
         driver.games[0].machine = "hopper";
         driver.games[0].input = "micrombc";
-        const std::vector<GenGame> games = MapDriver(driver);
+        const std::vector<GenGame> games = MapDriver(driver, kNoTested);
         REQUIRE(games.size() == 1);
         CHECK(games[0].missingHardware == "a medal hopper and its controls");
     }
@@ -461,7 +464,7 @@ TEST_CASE("stv_db_gen map: unknown hand-table inputs are errors", "[stv-db-gen]"
     SECTION("an unknown parent") {
         driver.games[0].parent = name = "nosuchset";
     }
-    REQUIRE_THROWS_AS(MapDriver(driver), SourceError);
+    REQUIRE_THROWS_AS(MapDriver(driver, kNoTested), SourceError);
     CHECK_THAT(MapErrorOf(driver), ContainsSubstring(name));
 }
 
@@ -498,6 +501,50 @@ TEST_CASE("stv_db_gen emit: the source text", "[stv-db-gen]") {
     REQUIRE_FALSE(text.empty());
     CHECK(text.back() == '\n');
     CHECK(EmitGeneratedSource({game}, "6743eb674d0754dbbb0726c153d5ef49d84ef67c") == text);
+    CHECK_THAT(text, ContainsSubstring(".tested = false,"));
+    game.tested = true;
+    CHECK_THAT(EmitGeneratedSource({game}, "6743eb674d0754dbbb0726c153d5ef49d84ef67c"),
+               ContainsSubstring(".tested = true,"));
+}
+
+TEST_CASE("stv_db_gen map: the tested list", "[stv-db-gen]") {
+    using Names = std::vector<std::string_view>;
+    SECTION("a listed set is tested, the others are not") {
+        Driver driver = OneGame();
+        driver.romSets.push_back(driver.romSets[0]);
+        driver.romSets[1].name = "other";
+        driver.games.push_back(driver.games[0]);
+        driver.games[1].name = "other";
+        const Names tested = {"onegame"};
+        const std::vector<GenGame> games = MapDriver(driver, tested);
+        CHECK(Named(games, "onegame").tested);
+        CHECK_FALSE(Named(games, "other").tested);
+        CHECK_FALSE(Named(MapDriver(driver, kNoTested), "onegame").tested);
+    }
+    SECTION("a listed set that is not a game of the driver is an error") {
+        const Names tested = {"nosuchset"};
+        std::string error;
+        try {
+            MapDriver(OneGame(), tested);
+        } catch (const SourceError &e) {
+            error = e.what();
+        }
+        CHECK_THAT(error, ContainsSubstring("nosuchset"));
+        CHECK_THAT(error, ContainsSubstring("tested"));
+    }
+    SECTION("a refused set cannot be tested") {
+        Driver driver = OneGame();
+        driver.romSets[0].name = driver.games[0].name = "sfish2";
+        const Names tested = {"sfish2"};
+        std::string error;
+        try {
+            MapDriver(driver, tested);
+        } catch (const SourceError &e) {
+            error = e.what();
+        }
+        CHECK_THAT(error, ContainsSubstring("stv.cpp:20: sfish2:"));
+        CHECK_THAT(error, ContainsSubstring("refused"));
+    }
 }
 
 TEST_CASE("stv_db_gen: the pinned stv.cpp parses and maps", "[stv-db-gen]") {
