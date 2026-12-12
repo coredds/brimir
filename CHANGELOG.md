@@ -15,6 +15,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   time to spare; demanding scenes slow down in game, and the gain is smaller with the SH-2 JIT. Below 100% the VDP1
   keeps its stock speed (drawing and VBlank erase), so graphics are not cut short. 100% and overclocked output is
   unchanged.
+- **Every MAME ST-V set loads, untested** - besides the thirteen tested games (unchanged: same entries, boot, frames,
+  save states and `.srm`), the other 106 sets of MAME's ST-V driver can be tried (104; Sport Fishing 2's two are refused). On load the core shows once on
+  screen and logs: "Untested ST-V game: <title>. It may not run correctly.", with "MAME also lists it as not working."
+  and "Needs <hardware>, which Brimir does not emulate." when they apply. Sport Fishing 2 (`sfish2`, `sfish2j`) is
+  refused: "ST-V set <set> (<title>) cannot be loaded: it needs the ST-V CD drive and its own BIOS, which Brimir does
+  not emulate". Untested games may stop at a black screen; please report what you see (README, ST-V arcade games;
+  `src/bridge/stv/STATUS.md`, Untested games).
+- **ST-V split sets** - a clone's zip that lacks files takes them from its parent's zip in the same folder, named
+  `<parent>.zip` in lowercase (the exact name on case-sensitive file systems, Linux and Android); only files with the
+  expected CRC-32 are used. MAME's non-merged sets work as before.
+- **Clearer refusals for zips** - a zip is checked in this order: a complete set loads; an incomplete one gives "ST-V
+  set <set> is incomplete: missing <files>" (files missing from the zip and from the parent's zip); a zip holding a
+  Saturn disc image gives "Zip files are only supported for ST-V games; unzip Saturn discs or convert them to CHD"; any
+  other zip gives "<zip file name> is not a known ST-V game (MAME set)" (before, every zip that was not one of the
+  thirteen sets, complete or incomplete, got the Saturn disc message).
+- **`tools/stv_db_gen`** generates the ST-V game table (`src/bridge/stv/stv_game_db_generated.cpp`) from MAME's driver,
+  vendored at a pinned commit in `vendor/mame/` (LGPL-2.1+, `THIRD_PARTY_NOTICES.txt`); the ctest entry
+  `stv_db_generated_current` checks the table is current. **`tools/stv_sweep.ps1`** runs every ST-V zip of a folder
+  through `brimir_vkhost` and writes the results table (`COMPATIBILITY.md`, ST-V). `brimir_vkhost` logs every frontend
+  message (`vkhost: message (<n> frames): <text>`) and their count at unload.
 
 ### Changed
 - `brimir_state_diff` also reports the scheduler, SCU, SMPC, CD block and Brimir sections, the SCU DMA channels and DSP

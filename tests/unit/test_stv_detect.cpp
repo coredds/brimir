@@ -1,10 +1,12 @@
-// ST-V game database and zip detection: known sets, split sets, case and folders, non-ST-V content.
+// ST-V game database and zip detection: known sets, split sets, case and folders, Saturn disc zips, refused sets,
+// non-ST-V content.
 
 #include "catch_amalgamated.hpp"
 
 #include "stv_test_zip.hpp"
 
-#include <stv/stv_cartridge.hpp>
+#include <brimir/core_wrapper.hpp>
+
 #include <stv/stv_detect.hpp>
 #include <stv/stv_game_db.hpp>
 
@@ -93,6 +95,36 @@ size_t DistinctFiles(const GameInfo &game) {
     std::set<std::string> files;
     for (const auto &rom : game.roms) files.insert(rom.file);
     return files.size();
+}
+
+// Detection reads only the central directory: one byte per entry, with the database CRC-32 in the archive. `skip`
+// leaves a file out; `keep`, when it returns false, too.
+std::vector<brimir::test::TestZipEntry> TinyEntries(const GameInfo &game, const std::string &skip = {},
+                                                    bool (*keep)(const std::string &) = nullptr) {
+    std::vector<brimir::test::TestZipEntry> entries;
+    std::set<std::string> seen;
+    const auto add = [&](const char *file, uint32_t crc32) {
+        if (!seen.insert(file).second || file == skip || (keep && !keep(file))) return;
+        brimir::test::TestZipEntry entry;
+        entry.name = file;
+        entry.data = {0};
+        entry.crcOverride = crc32;
+        entries.push_back(std::move(entry));
+    };
+    for (const auto &rom : game.roms) add(rom.file, rom.crc32);
+    if (game.eeprom.file != nullptr) add(game.eeprom.file, game.eeprom.crc32);
+    return entries;
+}
+
+std::vector<brimir::test::TestZipEntry> Names(const std::vector<std::string> &names) {
+    std::vector<brimir::test::TestZipEntry> entries;
+    for (const std::string &name : names) entries.push_back(Text(name));
+    return entries;
+}
+
+// dnmtdeka (a clone of diehard) lists one file of its own and diehard's four mask ROMs
+bool DnmtdekaOwn(const std::string &file) {
+    return file == "fpr19114.13";
 }
 
 } // namespace
@@ -233,7 +265,7 @@ TEST_CASE("ST-V detect: other zips are not ST-V", "[stv]") {
         const auto zipPath = dir.path / "game.zip";
         brimir::test::WriteTestZip(zipPath, {Text("game.iso")});
         const auto result = brimir::stv::DetectSTVContent(zipPath);
-        CHECK(result.kind == DetectKind::NotSTV);
+        CHECK(result.kind == DetectKind::SaturnDiscZip);
         CHECK(result.game == nullptr);
         CHECK(result.missing.empty());
     }
@@ -248,6 +280,192 @@ TEST_CASE("ST-V detect: other zips are not ST-V", "[stv]") {
         entries.resize(1);
         brimir::test::WriteTestZip(zipPath, entries);
         CHECK(brimir::stv::DetectSTVContent(zipPath).kind == DetectKind::NotSTV);
+    }
+}
+
+TEST_CASE("ST-V detect: a zip holding a disc sheet or image is a Saturn disc zip", "[stv]") {
+    TempDir dir("brimir_stv_detect_disc");
+    const auto detect = [&](const char *zipName, const std::vector<std::string> &names) {
+        const auto zipPath = dir.path / zipName;
+        brimir::test::WriteTestZip(zipPath, Names(names));
+        INFO(zipName);
+        return brimir::stv::DetectSTVContent(zipPath);
+    };
+
+    CHECK(detect("disc.zip", {"game.cue", "track01.bin"}).kind == DetectKind::SaturnDiscZip);
+    CHECK(detect("chd.zip", {"Game.CHD"}).kind == DetectKind::SaturnDiscZip);
+    CHECK(detect("img.zip", {"disc.img"}).kind == DetectKind::SaturnDiscZip);
+    CHECK(detect("mds.zip", {"a.mds", "a.mdf"}).kind == DetectKind::SaturnDiscZip);
+    CHECK(detect("ccd.zip", {"a.ccd"}).kind == DetectKind::SaturnDiscZip);
+    CHECK(detect("iso.zip", {"a.iso"}).kind == DetectKind::SaturnDiscZip);
+    // 105 MAME ST-V ROM files end in .bin: a .bin alone is no disc
+    CHECK(detect("bins.zip", {"track01.bin", "track02.bin"}).kind == DetectKind::NotSTV);
+
+    // A disc zip named after a set (the brief had "Incomplete (the name comes first)" here; changed on the controller's
+    // instruction, see the Task 5 report): the name alone does not make it a part of the set when the zip holds a disc
+    // and none of the set's files
+    const auto bakubakuDisc = detect("bakubaku.zip", {"game.cue"});
+    CHECK(bakubakuDisc.kind == DetectKind::SaturnDiscZip);
+    CHECK(bakubakuDisc.game == nullptr);
+    CHECK(detect("astrass.zip", {"game.cue", "game.bin"}).kind == DetectKind::SaturnDiscZip);
+    CHECK(detect("diehard.zip", {"Die Hard Arcade (Track 1).bin", "Die Hard Arcade.cue"}).kind ==
+          DetectKind::SaturnDiscZip);
+
+    // The name still comes first when the zip holds one of the set's files (name and CRC-32)
+    {
+        const auto zipPath = dir.path / "bakubaku.zip";
+        auto entries = TinyEntries(Game("bakubaku"));
+        entries.resize(1);
+        entries.push_back(Text("game.cue"));
+        brimir::test::WriteTestZip(zipPath, entries);
+        const auto result = brimir::stv::DetectSTVContent(zipPath);
+        CHECK(result.kind == DetectKind::Incomplete);
+        REQUIRE(result.game != nullptr);
+        CHECK(std::string(result.game->shortName) == "bakubaku");
+        CHECK(result.missing.size() == DistinctFiles(Game("bakubaku")) - 1);
+    }
+
+    // Files found only in a parent's zip never make a disc zip an ST-V set: a Saturn disc zipped as dnmtdeka.zip
+    // beside a real diehard.zip (which holds 4 of dnmtdeka's 5 files)
+    {
+        const auto split = dir.path / "split";
+        std::filesystem::create_directories(split);
+        brimir::test::WriteTestZip(split / "diehard.zip", TinyEntries(Game("diehard")));
+        const auto zipPath = split / "dnmtdeka.zip";
+        brimir::test::WriteTestZip(zipPath, Names({"game.cue", "game.bin"}));
+        const auto result = brimir::stv::DetectSTVContent(zipPath);
+        CHECK(result.kind == DetectKind::SaturnDiscZip);
+        CHECK(result.game == nullptr);
+        CHECK(result.missing.empty());
+    }
+
+    // A complete set with a stray cue sheet in it is the set
+    {
+        const auto zipPath = dir.path / "withcue.zip";
+        auto entries = TinyEntries(Game("bakubaku"));
+        entries.push_back(Text("game.cue"));
+        brimir::test::WriteTestZip(zipPath, entries);
+        const auto result = brimir::stv::DetectSTVContent(zipPath);
+        CHECK(result.kind == DetectKind::Known);
+        REQUIRE(result.game != nullptr);
+        CHECK(std::string(result.game->shortName) == "bakubaku");
+    }
+
+    // A clone complete on its own needs no parent's zip, even an unreadable one beside it
+    {
+        const auto merged = dir.path / "merged";
+        std::filesystem::create_directories(merged);
+        WriteBytes(merged / "diehard.zip", std::vector<uint8_t>(500, 'x'));
+        const auto zipPath = merged / "dnmtdeka.zip";
+        brimir::test::WriteTestZip(zipPath, TinyEntries(Game("dnmtdeka")));
+        const auto result = brimir::stv::DetectSTVContent(zipPath);
+        CHECK(result.kind == DetectKind::Known);
+        REQUIRE(result.game != nullptr);
+        CHECK(std::string(result.game->shortName) == "dnmtdeka");
+        CHECK(result.parentZip.empty());
+    }
+}
+
+TEST_CASE("ST-V detect: every database set is detected as itself", "[stv]") {
+    TempDir dir("brimir_stv_detect_every_set");
+    for (const GameInfo &game : brimir::stv::AllGames()) {
+        const std::string name = game.shortName;
+        const bool refused = name == "sfish2" || name == "sfish2j";
+        CHECK((game.refusal != nullptr) == refused);
+        for (const std::string &zipName : {name + ".zip", std::string("x.zip")}) {
+            INFO(name << " in " << zipName);
+            const auto zipPath = dir.path / zipName;
+            brimir::test::WriteTestZip(zipPath, TinyEntries(game));
+            const auto result = brimir::stv::DetectSTVContent(zipPath);
+            CHECK(result.kind == (refused ? DetectKind::Refused : DetectKind::Known));
+            REQUIRE(result.game != nullptr);
+            CHECK(std::string(result.game->shortName) == name);
+            CHECK(result.parentZip.empty());
+            std::filesystem::remove(zipPath);
+        }
+    }
+}
+
+TEST_CASE("ST-V detect: a set on the exceptions list is refused with its reason", "[stv]") {
+    TempDir dir("brimir_stv_detect_refused");
+    const auto zipPath = dir.path / "sfish2.zip";
+    const GameInfo &sfish2 = Game("sfish2");
+
+    SECTION("complete") {
+        brimir::test::WriteTestZip(zipPath, TinyEntries(sfish2));
+    }
+    SECTION("a file left out") {
+        brimir::test::WriteTestZip(zipPath, TinyEntries(sfish2, "mpr-18275.ic4"));
+    }
+
+    const auto result = brimir::stv::DetectSTVContent(zipPath);
+    CHECK(result.kind == DetectKind::Refused);
+    REQUIRE(result.game != nullptr);
+    CHECK(std::string(result.game->shortName) == "sfish2");
+
+    brimir::CoreWrapper core;
+    REQUIRE(core.Initialize());
+    const std::string folder = dir.path.string();
+    CHECK_FALSE(core.LoadGame(zipPath.string().c_str(), folder.c_str(), folder.c_str()));
+    CHECK(core.GetLastError() == "ST-V set sfish2 (Sport Fishing 2 (UET 951106 V1.10e)) cannot be loaded: it needs the "
+                                 "ST-V CD drive and its own BIOS, which Brimir does not emulate");
+    CHECK_FALSE(core.IsSTVLoaded());
+}
+
+TEST_CASE("ST-V detect: a split clone takes only CRC-matching files from its parent's zip", "[stv]") {
+    TempDir dir("brimir_stv_detect_split_clone");
+    const GameInfo &dnmtdeka = Game("dnmtdeka");
+    REQUIRE(std::string(dnmtdeka.parent) == "diehard");
+    const auto clone = dir.path / "dnmtdeka.zip";
+    const auto parent = dir.path / "diehard.zip";
+    const std::vector<std::string> shared{"mpr19115.2", "mpr19116.3", "mpr19117.4", "mpr19118.5"};
+    brimir::test::WriteTestZip(clone, TinyEntries(dnmtdeka, {}, DnmtdekaOwn));
+
+    SECTION("with the parent's zip") {
+        brimir::test::WriteTestZip(parent, TinyEntries(Game("diehard")));
+        const auto result = brimir::stv::DetectSTVContent(clone);
+        CHECK(result.kind == DetectKind::Known);
+        REQUIRE(result.game != nullptr);
+        CHECK(std::string(result.game->shortName) == "dnmtdeka");
+        CHECK(result.missing.empty());
+        CHECK(result.parentZip == parent);
+
+        // The parent's own zip is the parent
+        const auto own = brimir::stv::DetectSTVContent(parent);
+        CHECK(own.kind == DetectKind::Known);
+        REQUIRE(own.game != nullptr);
+        CHECK(std::string(own.game->shortName) == "diehard");
+        CHECK(own.parentZip.empty());
+    }
+    SECTION("without the parent's zip") {
+        const auto result = brimir::stv::DetectSTVContent(clone);
+        CHECK(result.kind == DetectKind::Incomplete);
+        REQUIRE(result.game != nullptr);
+        CHECK(std::string(result.game->shortName) == "dnmtdeka");
+        CHECK(result.missing == shared);
+        CHECK(result.parentZip.empty());
+    }
+    SECTION("a shared file of another CRC-32 in the parent's zip") {
+        auto entries = TinyEntries(Game("diehard"));
+        for (auto &entry : entries) {
+            if (entry.name == "mpr19117.4") entry.crcOverride = 0x12345678;
+        }
+        brimir::test::WriteTestZip(parent, entries);
+        const auto result = brimir::stv::DetectSTVContent(clone);
+        CHECK(result.kind == DetectKind::Incomplete);
+        REQUIRE(result.game != nullptr);
+        CHECK(std::string(result.game->shortName) == "dnmtdeka");
+        CHECK(result.missing == std::vector<std::string>{"mpr19117.4"});
+    }
+    SECTION("an unrelated set beside a garbage parent zip") {
+        WriteBytes(parent, std::vector<uint8_t>(500, 'x'));
+        const auto other = dir.path / "bakubaku.zip";
+        brimir::test::WriteTestZip(other, TinyEntries(Game("bakubaku")));
+        const auto result = brimir::stv::DetectSTVContent(other);
+        CHECK(result.kind == DetectKind::Known);
+        REQUIRE(result.game != nullptr);
+        CHECK(std::string(result.game->shortName) == "bakubaku");
+        CHECK(result.parentZip.empty());
     }
 }
 
@@ -306,35 +524,6 @@ TEST_CASE("ST-V detect: a zip with a non-ASCII name is detected", "[stv]") {
     const auto other = dir.path / std::filesystem::path(u8"\u3070\u304f.zip");
     brimir::test::WriteTestZip(other, {Text("readme.txt")});
     CHECK(brimir::stv::DetectSTVContent(other).kind == DetectKind::NotSTV);
-}
-
-TEST_CASE("ST-V game database: every game is well formed", "[stv]") {
-    const auto games = brimir::stv::AllGames();
-    REQUIRE(games.size() == 13);
-
-    std::set<std::string> names;
-    for (const GameInfo &game : games) {
-        INFO(game.shortName);
-        CHECK(names.insert(game.shortName).second);
-        CHECK(std::string(game.title) != "");
-        CHECK_FALSE(game.regions.empty());
-        CHECK_FALSE(game.roms.empty());
-        CHECK(brimir::stv::FindGame(game.shortName) == &game);
-
-        for (size_t i = 0; i < game.roms.size(); ++i) {
-            const auto &rom = game.roms[i];
-            INFO(rom.file);
-            CHECK(rom.size > 0);
-            CHECK(uint64_t(rom.offset) + rom.size <= ymir::cart::kSTVGameROMMaxSize);
-            if (rom.load == brimir::stv::Load::Reload) {
-                REQUIRE(i > 0);
-                CHECK(std::string(rom.file) == game.roms[i - 1].file);
-                CHECK(rom.crc32 == game.roms[i - 1].crc32);
-            }
-        }
-        CHECK(game.roms.front().load != brimir::stv::Load::Reload);
-    }
-    CHECK(brimir::stv::FindGame("nosuchgame") == nullptr);
 }
 
 TEST_CASE("ST-V game database: the games' details", "[stv]") {
@@ -418,9 +607,14 @@ TEST_CASE("ST-V game database: the games' details", "[stv]") {
     CHECK(dec.roms[2].load == Load::Plain);
     CHECK(dec.roms[2].offset == 0x300000);
     CHECK(dec.roms[7].offset == 0x1400000);
-    CHECK(brimir::stv::FindGame("decathlto") == nullptr);
-    // Only decathlt carries the 315-5838
+    // Decathlete V1.000: listed, untested, with the same chip
+    const GameInfo *decathlto = brimir::stv::FindGame("decathlto");
+    REQUIRE(decathlto != nullptr);
+    CHECK_FALSE(decathlto->tested);
+    CHECK(decathlto->chip == Chip::Comp315_5838);
+    // Among the tested games only decathlt carries the 315-5838
     for (const auto &game : brimir::stv::AllGames()) {
+        if (!game.tested) continue;
         INFO(game.shortName);
         CHECK((game.chip == Chip::Comp315_5838) == (std::string(game.shortName) == "decathlt"));
     }
@@ -461,11 +655,13 @@ TEST_CASE("ST-V detect: the developer's zips are recognized", "[.stv-rom][all-ga
     if (romDir == nullptr || *romDir == '\0') SKIP("BRIMIR_STV_ROM_DIR is not set");
 
     for (const GameInfo &game : brimir::stv::AllGames()) {
+        if (!game.tested) continue;
         const auto zipPath = std::filesystem::path(romDir) / (std::string(game.shortName) + ".zip");
         if (!std::filesystem::exists(zipPath)) SKIP("missing " << zipPath.string());
     }
 
     for (const GameInfo &game : brimir::stv::AllGames()) {
+        if (!game.tested) continue;
         const auto zipPath = std::filesystem::path(romDir) / (std::string(game.shortName) + ".zip");
         INFO(zipPath.string());
         const auto result = brimir::stv::DetectSTVContent(zipPath);
@@ -473,5 +669,63 @@ TEST_CASE("ST-V detect: the developer's zips are recognized", "[.stv-rom][all-ga
         REQUIRE(result.game != nullptr);
         CHECK(std::string(result.game->shortName) == game.shortName);
         CHECK(result.missing.empty());
+    }
+}
+
+TEST_CASE("ST-V detect: every zip in the developer's folder is a known set", "[.stv-rom][all-games]") {
+    const char *romDir = std::getenv("BRIMIR_STV_ROM_DIR");
+    if (romDir == nullptr || *romDir == '\0') SKIP("BRIMIR_STV_ROM_DIR is not set");
+
+    const auto kindName = [](DetectKind kind) {
+        switch (kind) {
+        case DetectKind::NotZip: return "NotZip";
+        case DetectKind::Unreadable: return "Unreadable";
+        case DetectKind::NotSTV: return "NotSTV";
+        case DetectKind::SaturnDiscZip: return "SaturnDiscZip";
+        case DetectKind::Incomplete: return "Incomplete";
+        case DetectKind::Refused: return "Refused";
+        case DetectKind::Known: return "Known";
+        }
+        return "?";
+    };
+
+    std::vector<std::filesystem::path> zips;
+    for (const auto &item : std::filesystem::directory_iterator(romDir)) {
+        if (item.is_regular_file() && Upper(item.path().extension().string()) == ".ZIP") zips.push_back(item.path());
+    }
+    std::sort(zips.begin(), zips.end());
+    REQUIRE_FALSE(zips.empty());
+
+    for (const auto &zipPath : zips) {
+        const std::string stem = zipPath.stem().string();
+        const auto result = brimir::stv::DetectSTVContent(zipPath);
+        std::string missing;
+        for (const std::string &file : result.missing) missing += (missing.empty() ? "" : ", ") + file;
+        const std::string parent = result.parentZip.empty() ? "" : " +" + result.parentZip.filename().string();
+        INFO(zipPath.filename().string() << ": " << kindName(result.kind) << " "
+                                         << (result.game ? result.game->shortName : "-") << parent
+                                         << (missing.empty() ? "" : " missing " + missing));
+
+        // Their files (e.g. rom1.128, CRC-32 25cd27f8) are in no ROM_START of the pinned stv.cpp
+        if (stem == "pclubys" || stem == "pclubysa") {
+            CHECK(result.kind == DetectKind::NotSTV);
+            continue;
+        }
+        // The local 2023 dump predates the pinned stv.cpp, which lists nclubdis.nv (stv.cpp:3285)
+        if (stem == "nclubdis") {
+            CHECK(result.kind == DetectKind::Incomplete);
+            REQUIRE(result.game != nullptr);
+            CHECK(std::string(result.game->shortName) == "nclubdis");
+            CHECK(result.missing == std::vector<std::string>{"nclubdis.nv"});
+            continue;
+        }
+        CHECK(result.game != nullptr);
+        if (result.game == nullptr) continue;
+        CHECK(result.kind == (result.game->refusal != nullptr ? DetectKind::Refused : DetectKind::Known));
+        // MAME renamed sandor to sandr (same files)
+        const std::string expected = stem == "sandor" ? "sandr" : stem;
+        if (brimir::stv::FindGame(expected) != nullptr) {
+            CHECK(std::string(result.game->shortName) == expected);
+        }
     }
 }

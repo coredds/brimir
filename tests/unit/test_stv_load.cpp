@@ -147,7 +147,7 @@ TEST_CASE("stv load: a zip that is not an ST-V set fails with the zip message", 
     entry.data = {'h', 'i'};
     test::WriteTestZip(zipPath, {entry});
 
-    CHECK(CoreWrapper::DetectContent(Str(zipPath).c_str()).kind == stv::DetectKind::NotSTV);
+    CHECK(CoreWrapper::DetectContent(Str(zipPath).c_str()).kind == stv::DetectKind::SaturnDiscZip);
 
     CoreWrapper core;
     REQUIRE(core.Initialize());
@@ -157,6 +157,57 @@ TEST_CASE("stv load: a zip that is not an ST-V set fails with the zip message", 
     CHECK_FALSE(core.IsSTVLoaded());
     CHECK_FALSE(core.IsGameLoaded());
     CHECK(core.GetSTVGame() == nullptr);
+}
+
+TEST_CASE("ST-V detect: an unknown zip names itself", "[stv]") {
+    TempDir dir("brimir_stv_load_unknown");
+    const auto zipPath = dir.path / "notes.zip";
+    test::TestZipEntry entry;
+    entry.name = "readme.txt";
+    entry.data = {'h', 'i'};
+    test::WriteTestZip(zipPath, {entry});
+
+    CHECK(CoreWrapper::DetectContent(Str(zipPath).c_str()).kind == stv::DetectKind::NotSTV);
+
+    CoreWrapper core;
+    REQUIRE(core.Initialize());
+    CHECK_FALSE(core.LoadGame(Str(zipPath).c_str(), Str(dir.path).c_str(), Str(dir.path).c_str()));
+    CHECK(core.GetLastError() == "notes.zip is not a known ST-V game (MAME set)");
+    CHECK_FALSE(core.IsSTVLoaded());
+    CHECK_FALSE(core.IsGameLoaded());
+}
+
+TEST_CASE("stv load: a split clone loads with its parent's zip beside it", "[stv]") {
+    TempDir dir("brimir_stv_load_split_clone");
+    const stv::GameInfo &clone = Game("dnmtdeka");
+    REQUIRE(std::string(clone.parent) == "diehard");
+    const stv::GameInfo &parent = Game("diehard");
+
+    // The clone's zip holds only the file diehard does not list (fpr19114.13); diehard.zip is complete
+    std::vector<test::TestZipEntry> own;
+    for (test::TestZipEntry &entry : SetEntries(clone)) {
+        const bool shared = std::any_of(parent.roms.begin(), parent.roms.end(), [&](const stv::RomEntry &rom) {
+            return entry.name == rom.file;
+        });
+        if (!shared) own.push_back(std::move(entry));
+    }
+    REQUIRE(own.size() == 1);
+    test::WriteTestZip(dir.path / "dnmtdeka.zip", own);
+    test::WriteTestZip(dir.path / "diehard.zip", SetEntries(parent));
+    test::WriteIdleSTVBios(dir.path / "epr-20091.ic8");
+
+    const auto zipPath = dir.path / "dnmtdeka.zip";
+    const stv::DetectResult detected = CoreWrapper::DetectContent(Str(zipPath).c_str());
+    CHECK(detected.kind == stv::DetectKind::Known);
+    CHECK(detected.parentZip == dir.path / "diehard.zip");
+
+    CoreWrapper core;
+    REQUIRE(core.Initialize());
+    REQUIRE(core.LoadGame(Str(zipPath).c_str(), Str(dir.path).c_str(), Str(dir.path).c_str()));
+    CHECK(core.IsSTVLoaded());
+    REQUIRE(core.GetSTVGame() != nullptr);
+    CHECK(std::string(core.GetSTVGame()->shortName) == "dnmtdeka");
+    core.UnloadGame();
 }
 
 TEST_CASE("stv load: an incomplete set fails naming the set and its missing files", "[stv]") {
@@ -371,6 +422,53 @@ TEST_CASE("stv load: LoadGame builds the board and UnloadGame takes it down agai
     // and it loads again
     REQUIRE(core.LoadGame(Str(zipPath).c_str(), Str(dir.path).c_str(), Str(dir.path).c_str()));
     CHECK(core.IsSTVLoaded());
+}
+
+TEST_CASE("stv load: an untested game's notice is set at load, kept through frames and states, cleared at unload",
+          "[stv]") {
+    TempDir dir("brimir_stv_load_notice");
+    test::WriteTestZip(dir.path / "astrass.zip", SetEntries(Game("astrass")));
+    test::WriteTestZip(dir.path / "bakubaku.zip", SetEntries(Game("bakubaku")));
+    test::TestZipEntry readme;
+    readme.name = "readme.txt";
+    readme.data = {'h', 'i'};
+    test::WriteTestZip(dir.path / "notes.zip", {readme});
+    test::WriteIdleSTVBios(dir.path / "epr-20091.ic8");
+    const std::string kAstrass =
+        "Untested ST-V game: Astra SuperStars (J 980514 V1.002). It may not run correctly.";
+
+    CoreWrapper core;
+    REQUIRE(core.Initialize());
+    CHECK(core.GetSTVNotice().empty());
+
+    REQUIRE(core.LoadGame(Str(dir.path / "astrass.zip").c_str(), Str(dir.path).c_str(), Str(dir.path).c_str()));
+    REQUIRE(core.IsSTVLoaded());
+    CHECK(core.GetSTVNotice() == kAstrass);
+    core.SetThreadedVDP1(false);
+    core.SetThreadedVDP2(false);
+    for (int i = 0; i < 5; ++i) {
+        core.RunFrame();
+    }
+    CHECK(core.GetSTVNotice() == kAstrass);
+    const size_t stateSize = core.GetStateSize();
+    REQUIRE(stateSize != 0);
+    std::vector<uint8_t> state(stateSize);
+    REQUIRE(core.SaveState(state.data(), stateSize));
+    REQUIRE(core.LoadState(state.data(), stateSize));
+    CHECK(core.GetSTVNotice() == kAstrass);
+
+    core.UnloadGame();
+    CHECK(core.GetSTVNotice().empty());
+
+    REQUIRE(core.LoadGame(Str(dir.path / "bakubaku.zip").c_str(), Str(dir.path).c_str(), Str(dir.path).c_str()));
+    CHECK(core.GetSTVNotice().empty());
+
+    // a failed load after an untested game leaves no notice behind
+    core.UnloadGame();
+    REQUIRE(core.LoadGame(Str(dir.path / "astrass.zip").c_str(), Str(dir.path).c_str(), Str(dir.path).c_str()));
+    CHECK(core.GetSTVNotice() == kAstrass);
+    CHECK_FALSE(core.LoadGame(Str(dir.path / "notes.zip").c_str(), Str(dir.path).c_str(), Str(dir.path).c_str()));
+    CHECK(core.GetSTVNotice().empty());
 }
 
 // MAME's stv_mem maps the IOGA at 0x00400000 and nothing else in its 64 KiB page: the rest reads the address space's

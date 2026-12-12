@@ -465,6 +465,7 @@ bool CoreWrapper::LoadGame(const char* path, const char* save_directory, const c
     m_lastError.clear();
     m_cartridgeMessage.clear();
     m_cartridgeDescription = "none";
+    m_stvNotice.clear();
 
     if (!m_initialized || !m_saturn) {
         m_lastError = "Core not initialized";
@@ -812,7 +813,16 @@ bool CoreWrapper::LoadSTVContent(const stv::DetectResult& detected, const std::f
         return false;
     }
     if (detected.kind == stv::DetectKind::NotSTV) {
+        m_lastError = PathToUtf8(gamePath.filename()) + " is not a known ST-V game (MAME set)";
+        return false;
+    }
+    if (detected.kind == stv::DetectKind::SaturnDiscZip) {
         m_lastError = "Zip files are only supported for ST-V games; unzip Saturn discs or convert them to CHD";
+        return false;
+    }
+    if (detected.kind == stv::DetectKind::Refused) {
+        m_lastError = std::string("ST-V set ") + detected.game->shortName + " (" + detected.game->title +
+                      ") cannot be loaded: it " + detected.game->refusal;
         return false;
     }
     if (detected.kind == stv::DetectKind::Incomplete) {
@@ -850,7 +860,17 @@ bool CoreWrapper::LoadSTVContent(const stv::DetectResult& detected, const std::f
             m_lastError = "Cannot read " + PathToUtf8(gamePath);
             return false;
         }
-        if (!stv::BuildCartImage(zip, game, cart, error) || !stv::ReadDefaultEEPROM(zip, game, eeprom, error)) {
+        // A split clone: the files it shares with its parent come from the parent's zip
+        std::unique_ptr<stv::ZipReader> parentZip;
+        if (!detected.parentZip.empty()) {
+            parentZip = std::make_unique<stv::ZipReader>(detected.parentZip);
+            if (!parentZip->IsOpen()) {
+                m_lastError = "Cannot read " + PathToUtf8(detected.parentZip);
+                return false;
+            }
+        }
+        stv::RomSource source(zip, parentZip.get());
+        if (!stv::BuildCartImage(source, game, cart, error) || !stv::ReadDefaultEEPROM(source, game, eeprom, error)) {
             m_lastError = error;
             return false;
         }
@@ -917,6 +937,7 @@ bool CoreWrapper::LoadSTVContent(const stv::DetectResult& detected, const std::f
     m_stvDescription = std::string("ST-V game ") + game.shortName + " (" + game.title + "), BIOS " +
                        PathToUtf8(choice->path.filename()) + " (" + choice->reason + "), SMPC area code " +
                        std::to_string(areaCode) + " (as MAME sets it for ST-V, whatever the BIOS region)";
+    m_stvNotice = stv::UntestedNotice(game);
     m_gameLoaded = true;
     UpdateWidescreenHack(); // none for ST-V
     ArmGameStartGate();     // open: no disc to boot
@@ -930,6 +951,7 @@ void CoreWrapper::ReturnToSaturn() {
     m_stv->Detach();
     m_stv.reset();
     m_stvDescription.clear();
+    m_stvNotice.clear();
     m_cartridgeDescription = "none";
     m_iplLoaded = false;
     m_stateScratchIsSaved = false; // the ST-V session's last state is not a Saturn one

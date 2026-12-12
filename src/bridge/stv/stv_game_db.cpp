@@ -2,12 +2,19 @@
 // Copyright (C) 2026 coredds
 // Licensed under GPL-3.0
 //
-// Transcribed from MAME's src/mame/sega/stv.cpp. Each ROM list follows the ROM_START block of its set line by line;
-// the region lists follow the country letters of the GAME title (A, J, U, E, T, L) in its order, and the key is
-// the set's ROM_PARAMETER( ":315_5881:key", ... ). All sets are ROT0 but shienryu, ROT270: MAME turns its picture a quarter
-// turn anticlockwise, which is CoreWrapper's rotation step at 270.
+// The tested games, transcribed from MAME's src/mame/sega/stv.cpp, then merged with the generated table (AllGames).
+// Each ROM list follows the ROM_START block of its set line by line; the region lists follow the country letters of
+// the GAME title (A, J, U, E, T, L) in its order, and the key is the set's ROM_PARAMETER( ":315_5881:key", ... ). All
+// these sets are ROT0 but shienryu, ROT270: MAME turns its picture a quarter turn anticlockwise, which is
+// CoreWrapper's rotation step at 270.
 
 #include "stv_game_db.hpp"
+
+#include "stv_game_db_generated.hpp"
+
+#include <algorithm>
+#include <iterator>
+#include <vector>
 
 namespace brimir::stv {
 
@@ -195,14 +202,52 @@ constexpr GameInfo kGames[] = {
 } // namespace
 
 std::span<const GameInfo> AllGames() {
-    return kGames;
+    static const std::vector<GameInfo> games = [] {
+        const auto generated = detail::GeneratedGames();
+        const auto generatedEntry = [&](std::string_view name) -> const GameInfo * {
+            for (const GameInfo &game : generated) {
+                if (name == game.shortName) return &game;
+            }
+            return nullptr;
+        };
+        const auto handWritten = [](std::string_view name) {
+            return std::any_of(std::begin(kGames), std::end(kGames),
+                               [&](const GameInfo &game) { return name == game.shortName; });
+        };
+
+        std::vector<GameInfo> all;
+        all.reserve(std::size(kGames) + generated.size());
+        for (GameInfo game : kGames) {
+            game.tested = true;
+            if (const GameInfo *mame = generatedEntry(game.shortName)) {
+                game.parent = mame->parent;
+                game.mameNotWorking = mame->mameNotWorking;
+            }
+            all.push_back(game);
+        }
+        for (const GameInfo &game : generated) {
+            if (!handWritten(game.shortName)) all.push_back(game);
+        }
+        return all;
+    }();
+    return games;
 }
 
 const GameInfo *FindGame(std::string_view shortName) {
-    for (const GameInfo &game : kGames) {
+    for (const GameInfo &game : AllGames()) {
         if (shortName == game.shortName) return &game;
     }
     return nullptr;
+}
+
+std::string UntestedNotice(const GameInfo &game) {
+    if (game.tested) return {};
+    std::string notice = std::string("Untested ST-V game: ") + game.title + ". It may not run correctly.";
+    if (game.mameNotWorking) notice += " MAME also lists it as not working.";
+    if (game.missingHardware != nullptr) {
+        notice += std::string(" Needs ") + game.missingHardware + ", which Brimir does not emulate.";
+    }
+    return notice;
 }
 
 } // namespace brimir::stv

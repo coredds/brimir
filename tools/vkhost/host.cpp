@@ -370,6 +370,7 @@ bool LibretroHost::Load(const HostConfig& config, const std::string& systemDir, 
     m_optionsUpdated = false;
     m_systemAvInfoCalls = 0;
     m_geometryCalls = 0;
+    m_messages = 0;
 
     auto api = std::make_unique<Api>();
     std::string error;
@@ -648,6 +649,7 @@ void LibretroHost::Unload() {
             m_vulkan->DestroyContext();
         }
         if (m_coreInitialized) {
+            std::fprintf(stderr, "vkhost: messages: %llu\n", static_cast<unsigned long long>(m_messages));
             m_api->deinit();
             m_coreInitialized = false;
         }
@@ -1156,6 +1158,16 @@ bool LibretroHost::Environment(unsigned rawCmd, void* data) {
     case kEnv(RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS):
         m_achievements = *static_cast<const bool*>(data);
         return true;
+    case kEnv(RETRO_ENVIRONMENT_SET_MESSAGE): {
+        const auto* message = static_cast<const retro_message*>(data);
+        if (message == nullptr) {
+            return false;
+        }
+        ++m_messages;
+        std::fprintf(stderr, "vkhost: message (%u frames): %s\n", message->frames,
+                     message->msg != nullptr ? message->msg : "");
+        return true;
+    }
     case kEnv(RETRO_ENVIRONMENT_GET_LOG_INTERFACE):
         static_cast<retro_log_callback*>(data)->log = m_slot == 0 ? &LogCallback<0> : &LogCallback<1>;
         return true;

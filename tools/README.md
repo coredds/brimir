@@ -449,6 +449,7 @@ frame the core outputs.
 | `--dump-ram-at F ADDR LEN` | after frame F print LEN bytes of work RAM from the Saturn address ADDR (`0x00200000`-`0x002FFFFF` or `0x06000000`-`0x060FFFFF`) in the Saturn's byte order, as `ram frame F 0xADDR: xx xx ...` (repeatable). Read through `RETRO_MEMORY_SYSTEM_RAM` with the view's 16-bit byte swap undone, so `--dump-ram-at 900 0x0601DBA4 2` shows the word a cheat `1601dba40900` writes as `09 00` |
 | `--cheat CODE` | after loading the content, `retro_cheat_reset` and then `retro_cheat_set(i, true, CODE)` for the i-th `--cheat`, as RetroArch applies a `.cht` file (repeatable): Action Replay codes such as `1601dba40900` or `D6033C60+270F+16033C60+0001` (vkhost checks `cheat_pins_ram`, `cheats_rollback_deterministic`) |
 | `--device PORT KIND` | test only: after loading the content, `retro_set_controller_port_device(PORT, ...)` with KIND's device type, as RetroArch sets the ports' device types (repeatable): PORT 0 or 1, KIND `pad`, `3dpad`, `wheel`, `missionstick`, `mouse`, `gun` or `none` |
+| (every run) | each `RETRO_ENVIRONMENT_SET_MESSAGE` call prints `vkhost: message (<frames> frames): <text>`, and the unload `vkhost: messages: <N>` (the calls over the run; Brimir shows an untested ST-V game's notice once, at `retro_load_game`) |
 | `--input-pattern SEED` | test only: scripted input on every port for every device type (RetroPad buttons, sticks, analog triggers, mouse movement and buttons, light gun position, off-screen, trigger, reload, start), a function of SEED and the frame index only: held 6 frames at a time, mouse movement every frame. The hidden and shown frames of an iteration (`--rollback`, `--runahead`) read the input of the plain run's frame with that index, as in RetroArch. Without it every input reads 0 (vkhost check `peripherals_rollback_deterministic`) |
 | `--input-offset N` | test only: with `--input-pattern`, frame i reads the scripted input of frame N + i: a run started with `--load-state` from a state saved after frame N - 1 of another run gets the input that run gave its following frames (a second instance, as in netplay; vkhost check `peripherals_rollback_deterministic`) |
 | `--press F BUTTON HOLD` | test only: port 1's RetroPad BUTTON (`b y select start up down left right a x l r l2 r2`) held for frames F .. F+HOLD-1, counting warmup frames from 0 as `--input-pattern` does (repeatable; not with `--input-pattern`). For input lag: two runs from the same `--load-state`, with and without the press, `--hash`; the first frame that differs minus F is the lag in frames (0: the frame of the press already shows it). With `--rollback` or `--runahead` the press reaches the same input frame, so the difference is what run-ahead removes |
@@ -669,8 +670,89 @@ Environment calls answered: `GET_CORE_OPTIONS_VERSION` (2), `SET_CORE_OPTIONS_V2
 `GET_SAVE_DIRECTORY`, `SET_SYSTEM_AV_INFO`, `SET_GEOMETRY`, `GET_LOG_INTERFACE`, `GET_INPUT_BITMASKS`,
 `GET_AUDIO_VIDEO_ENABLE`, `GET/SET_DISK_CONTROL_(EXT_)INTERFACE`, the hardware rendering calls above (with
 `--vulkan`; refused otherwise), `SET_MEMORY_MAPS` and `SET_SUPPORT_ACHIEVEMENTS` (kept for `--dump-view-at`'s log),
-and `SET_SUPPORT_NO_GAME` and `SET_INPUT_DESCRIPTORS` (accepted, ignored). Any other call returns false and is logged once
+`SET_MESSAGE` (returns true; each call is printed as `vkhost: message (<frames> frames): <text>` and the unload prints
+`vkhost: messages: <N>`, the number of calls), and `SET_SUPPORT_NO_GAME` and `SET_INPUT_DESCRIPTORS` (accepted,
+ignored). Any other call returns false and is logged once
 as `environment call N not supported`. Audio and input are no-ops.
+
+## stv_db_gen - the ST-V game table from MAME's driver
+
+`tools/stv_db_gen/` (plain C++20, no dependencies; built with the other tools, tests on or off) reads MAME's ST-V
+driver, vendored byte for byte in `vendor/mame/stv.cpp` at the commit in `vendor/mame/COMMIT` (see
+`vendor/mame/README.md`), and writes `src/bridge/stv/stv_game_db_generated.cpp`: one entry per `GAME` line (119 at
+`6743eb6`), with the cartridge ROM files, regions, title, controls, protection chip, rotation, EEPROM image, gap fill,
+MAME's not-working flag, the hardware Brimir lacks and, for the exceptions list, the refusal. The thirteen tested games
+keep their hand-written entries in `stv_game_db.cpp` (only MAME's parent set and not-working flag are taken from the
+generated ones of the same sets).
+
+```powershell
+brimir_stv_db_gen --input vendor\mame\stv.cpp --commit-file vendor\mame\COMMIT `
+                  --output src\bridge\stv\stv_game_db_generated.cpp [--check]
+```
+
+Exit 0: written (only when its text changed), or with `--check` up to date (CRLF read as LF); 1: `--check` and out of
+date; 2: usage, an unreadable file, or a construct the generator does not know. Every macro, machine, input, init, state
+class or rotation it has no row for is a hard error naming the set and the `stv.cpp` line: add the row to the hand table
+in `tools/stv_db_gen/stv_db_table.cpp` (the parser is `stv_db_parse.cpp`, the C++ text `stv_db_emit.cpp`) and
+regenerate. Never edit the generated file by hand.
+
+- `cmake --build build --target stv_db_generate` runs it with the paths above (after a hand-table change or a new
+  `stv.cpp`).
+- The ctest entry `stv_db_generated_current` runs it with `--check`, so a stale generated file fails the test suite
+  (building `brimir_tests` builds the tool). The `[stv-db-gen]` unit tests check the parser, table and emitter on
+  excerpts.
+
+## stv_sweep.ps1 - every ST-V zip of a folder through brimir_vkhost
+
+```powershell
+pwsh tools\stv_sweep.ps1 [-RomDir 'F:\OneDrive\Roms\saturn\stv roms'] [-BiosDir F:\OneDrive\Roms\BIOS] [-OutDir <dir>]
+    [-VkHost build-release\bin\brimir_vkhost.exe] [-Frames 4800] [-TimeoutMinutes 10] [-Only <wildcard>,...]
+    [-LogLimitKB 1024] [-LogFloodMB 64] [-Scratch <dir>] [-KeepScratch] [-SelfTest]
+```
+
+Runs one `brimir_vkhost` process per `*.zip` of `-RomDir` (the zip is read in place, so a split clone finds its
+parent's zip beside it), software renderer, default core options, `--warmup 0 --frames 4800 --hash`, with a coin
+(Select) at frame 1800 and Start at 1920, again at 3000 and 3120 (each held 5 frames), and the last frame dumped as PPM
+(`--dump-frame 4799`). The ST-V BIOS files the core accepts (`src/bridge/stv/stv_bios.cpp`) that exist in `-BiosDir`
+are copied into a fresh scratch system directory per zip, with a fresh save directory; nothing is written into
+`-BiosDir` or `-RomDir`. The scratch is the subfolder `sweep-work` of `-Scratch` (default
+`%LOCALAPPDATA%\Temp\opencode\stv-sweep`), marked with `.stv-sweep-scratch`; the script deletes only such a folder.
+Use a host from a build without tests (the default `build-release`, configured as in `COMPATIBILITY.md`, How to
+reproduce, and built with `--target brimir_vkhost`); with a build whose `CMakeCache.txt` has the developer log on the
+script warns, as `compat_sweep.ps1` does.
+
+Result per zip, K being the frame where the picture last changed (the first frame of the final run of identical
+frame hashes; 0 when it never changed):
+
+| Result | When |
+|---|---|
+| `refused: <error>` | the host exited 2 and the core logged `Failed to load game: <error>` (unknown zip, incomplete set, exceptions list, missing BIOS, ...) |
+| `freeze (at frame N of M)` | still running after `-TimeoutMinutes` (killed with `taskkill /T /F`; a frontend would hang). N is the number of frames whose hash reached `run.log` (the host's stdout buffer may hold about 110 more), M is `-Frames`: a `retro_run` that never returns stops N early, while a slow run reaches a higher N with a longer timeout |
+| `log flood (<n> MB)` | killed because `run.log` + `run.err` passed `-LogFloodMB` while it ran |
+| `host check failed: <text>; <picture>` | the host exited 3: the run completed, but `brimir_vkhost` recorded a libretro contract problem (its first `vkhost: FAILED: <text>` line, e.g. an `input_poll` count or an `.srm` it could not write); `<picture>` is one of the three picture results below, or `no frames`. Not a crash |
+| `crash (exit <code>)` | any other non-zero exit (a Windows exception as `0xC0000005`), or no `frame` line |
+| `no picture (black from frame K)` | over the last 1200 frames one distinct frame hash, and every byte of the dumped last frame below 0x10 |
+| `static picture (from frame K)` | over the last 1200 frames one distinct frame hash, the dumped frame not all below 0x10 |
+| `moving picture` | over the last 1200 frames more than one distinct frame hash |
+
+The picture results describe the last 1200 frames and K only, not whether the game plays. `result.json` also has
+`distinct_hashes_all` (over the whole run), `distinct_hashes_last` (the last 1200 frames), `last_change_frame` (K),
+`frames_hashed`, `dump_max_byte` and `host_failure`. `freeze`, `log flood` and `crash` are the candidates for the
+exceptions list (`kExceptions` in `tools/stv_db_gen/stv_db_table.cpp`; `sweep.log` names them at the end); `host check
+failed` is not. The title is the core's `ST-V game <set> (<title>), BIOS ...` line, the notice the `vkhost: message`
+line that starts with `Untested ST-V game:`. `pwsh tools\stv_sweep.ps1 -SelfTest` runs the classification on synthetic
+runs (one per result, black and dark thresholds, exit codes) and exits 0 when every one gives the expected text.
+
+`-OutDir` (default `docs\superpowers\records\<yyyy-MM-dd>-stv-sweep`, git-ignored) gets per zip a folder (the zip's
+name) with `run.log` (stdout: the frame hashes), `run.err` (the core log and the `vkhost:` lines), the dumped
+`frame_04799.ppm` and `result.json`; and `results.json`, `stv_sweep.md` (a header line with the date, Brimir's commit,
+the MAME commit and the run's settings, then `| MAME set | Title | Result | Notice |` sorted by set, a zip that did not
+load under its file name), `sweep.log` and `sweep.done` (written when the run has ended). The reports are built from
+every `result.json` in `-OutDir`, so `-Only` reruns into the same folder replace those zips and keep the others. Logs
+are cut to their first `-LogLimitKB` after the hashes are read.
+
+- `-Only 'bakubaku,pclub*'`: only the zips whose name (without `.zip`) matches one of the comma-separated wildcards
+  (a single string, as `pwsh tools\stv_sweep.ps1 -Only a,b` passes it, or an array inside PowerShell).
 
 ## bench/ - benchmark hosts (Linux devices)
 

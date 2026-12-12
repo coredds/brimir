@@ -161,6 +161,10 @@ add_executable(brimir_tests
     unit/test_stv_5838.cpp
     unit/test_stv_games.cpp
     unit/test_stv_rotation.cpp
+    # stv_db_gen: the parser, hand table and emitter of the ST-V game table (tools/stv_db_gen)
+    unit/test_stv_db_gen.cpp
+    # The ST-V game database: the generated table against the pinned stv.cpp and the hand-written tested games
+    unit/test_stv_game_db.cpp
 )
 
 target_link_libraries(brimir_tests PRIVATE
@@ -170,6 +174,7 @@ target_link_libraries(brimir_tests PRIVATE
     brimir-vdp2-front
     brimir-vdp1-front
     brimir-gpu-common
+    brimir_stv_db_gen_lib
     zlibstatic
 )
 if(ANDROID)
@@ -261,6 +266,28 @@ if(BRIMIR_VULKAN)
     set_tests_properties(brimir_tests_gpu_vdp1_upscaled PROPERTIES
         ENVIRONMENT "BRIMIR_VDP1_MODE=gpu;BRIMIR_VDP1_UPSCALING=1;BRIMIR_VDP2_SCALE=2"
         SKIP_REGULAR_EXPRESSION "test cases: +[0-9]+ [|] +0 passed [|] +[0-9]+ skipped")
+endif()
+
+# The generated ST-V game table is the generator's output for the vendored stv.cpp and the hand table (tools/stv_db_gen):
+# fails, naming the target to run, when a change to either was not regenerated or the file was edited by hand.
+if(NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME stv_db_generated_current
+        COMMAND brimir_stv_db_gen
+            --input ${PROJECT_SOURCE_DIR}/vendor/mame/stv.cpp
+            --commit-file ${PROJECT_SOURCE_DIR}/vendor/mame/COMMIT
+            --output ${PROJECT_SOURCE_DIR}/src/bridge/stv/stv_game_db_generated.cpp
+            --check
+    )
+    # ... and --check fails (exit 1) on a hand-edited copy of the file (tests/stv_db_check_stale.cmake).
+    add_test(NAME stv_db_check_stale
+        COMMAND ${CMAKE_COMMAND}
+            -DGEN=$<TARGET_FILE:brimir_stv_db_gen>
+            -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
+            -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/stv_db_check_stale
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/stv_db_check_stale.cmake
+    )
+    # CI builds named targets only (brimir_tests among them), not ALL: building the tests builds the tool the entry runs.
+    add_dependencies(brimir_tests brimir_stv_db_gen)
 endif()
 
 # The libretro Vulkan context through brimir_vkhost (tests/vkhost_checks.cmake): BIOS menu frames, software vs
