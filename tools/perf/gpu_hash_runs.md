@@ -91,3 +91,12 @@ keep a passing result for a case it did not run.
 - Hashes (`after-fix`, with `-Games`, 2026-12-11 13:34, after `88c2357`) against `baseline-a`: 25 cases compared,
   0 differences (run on the day, recorded on 2026-12-12).
 - `build-novk` (Vulkan off): `brimir_tests` and `brimir_libretro` build; `[gpu-common]`: all 25 test cases pass.
+
+## Audit of the merged refactor (2026-12-12)
+
+- The script of `ae4b9e7` with `-Games`: 51 cases on `7f6cb03` (master before the merge), `a8c72d5` (the merge) and
+  `d5a6a9a` (master), each run exit 0.
+- `7f6cb03` against `a8c72d5` and `a8c72d5` against `d5a6a9a`: 51 cases compared, 0 differences, the two `dump` lines
+  included.
+- The three `provenance.json` name three different builds (three commits, three core hashes, three host hashes).
+- The hashes and the case groups are in `regression_gate.md`, "Audit of the shared-layer refactor".
