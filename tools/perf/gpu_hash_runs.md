@@ -7,11 +7,20 @@ cases and writes one `<case>.txt` per case to `-Out`:
 - every stdout line `frame <i> <w>x<h> <hash>`: the hash of each recorded frame at internal resolution;
 - `sync <ops-only> <total> <reads> <saves> <detaches> <dumps>`: the submit counts of the core's
   `VDP1 on the GPU: ...` summary, one line per summary on stderr (one per renderer: none for the `--software-vdp1`
-  cases, two for the reset cases).
+  cases, two for the reset cases);
+- `dump <sha256>`, for a case with `--dump-vdp1-ops`: the SHA-256 of the dump file (the op lists and the FBRAM slices
+  before and after them). `dump missing` when the file was not written; the case then counts as failed.
 
 Times, fence waits and merge counts are left out: they depend on GPU timing. Raw stdout and stderr go to `<Out>-logs`.
 A refactor that changes no behaviour leaves every file the same: compare a run on the refactored code with the baseline
 recorded on master using `git diff --no-index --stat <baseline> <new>` (no output = identical).
+
+Two directories written by the same binaries are identical whatever the code under test, and the comparison cannot
+tell. So each run writes `<Out>-logs\provenance.json`: the full path and SHA-256 of `brimir_vkhost.exe` and of the
+`brimir_libretro.dll` next to it (the core it loads: the code under test), and the `commit` and `status` of
+`<Bin>\provenance.json` when `baseline.ps1` wrote one (`(no provenance.json)` otherwise; a `warning` names a binary
+whose hash is no longer the one recorded at build time). Check that the two sides of a comparison differ there. The
+file is not in `-Out`, so it is not compared.
 
 ```
 pwsh tools/perf/gpu_hash_runs.ps1 -Out <dir> [-Bin <dir> = build\bin]
@@ -29,7 +38,8 @@ BIOS cases: `--bios tests\fixtures\mpr-17933.bin --warmup 60 --frames 300` (US B
 every frame, runahead, rollback, every second frame hidden, a reset inside `retro_run` and a reset between runs at
 frame 150; live option changes (resolution 2, 4, upscaling off, resolution 1); and `bios_2x_dump`, 2x with
 `--dump-vdp1-ops 150 <Out>-logs\dump-bios_2x_dump`. The dump makes sync submits (`sync 0 2 0 0 0 2`: two submits,
-both dumps), which no other BIOS case does; the dump file (about 5 MB) is not compared by the `git diff`.
+both dumps), which no other BIOS case does. The dump file stays in `<Out>-logs` (4.7 MB; a `-Games` run leaves two,
+about 9.6 MB together) and its hash is the case's `dump` line.
 
 Boot cases (`-Games`): `<game>_1x`, `<game>_2x` and `<game>_4x` with
 `--gpu-vdp1 --game <Roms>\<file> --warmup 600 --frames 1200` for `rally`, `vf2`, `pdz`, `burning`, `gh` and `sfz3`
@@ -43,7 +53,7 @@ windows with a state: `rally`, `vf2`, `burning`, `pdz`, `megamix`, `gh`, `sfz3` 
 the performance windows (a race, the fights, a level), and three more cases use them:
 
 - `vf2_state_1x_dump`: `vf2_state_1x` with `--dump-vdp1-ops 300 <Out>-logs\dump-vf2_state_1x_dump` (sync submits on
-  in-game VDP1 work: `sync 0 2 0 0 0 2`);
+  in-game VDP1 work: `sync 0 2 0 0 0 2`, and the `dump` line of a fight's op lists);
 - `vf2_state_2x_roundtrip`: the vf2 state at 2x with `--state-roundtrip 1`, 300 frames (a state save and load after
   every frame);
 - `pdz_state_2x_runahead`: the pdz state at 2x with `--runahead`, 300 frames (a hidden frame before every frame).

@@ -1,16 +1,17 @@
 <#
 .SYNOPSIS
   Per-frame hash runs of brimir_vkhost on the Vulkan renderer, for checking that a refactor changes no output. Writes
-  one <case>.txt per case to -Out: the exit code, every 'frame <i> <w>x<h> <hash>' line and one
+  one <case>.txt per case to -Out: the exit code, every 'frame <i> <w>x<h> <hash>' line, one
   'sync <ops-only> <total> <reads> <saves> <detaches> <dumps>' line per "VDP1 on the GPU: ..." summary the core logs
-  (one per renderer: none with VDP1 in software, more than one after a reset). No times: compare two -Out directories
-  with `git diff --no-index`. Raw stdout and stderr go to <Out>-logs. Earlier *.txt files in -Out and everything in
-  <Out>-logs are deleted first. See tools/perf/gpu_hash_runs.md.
+  (one per renderer: none with VDP1 in software, more than one after a reset) and, for a case with --dump-vdp1-ops,
+  'dump <SHA-256 of the dump file>'. No times: compare two -Out directories with `git diff --no-index`. Raw stdout and
+  stderr go to <Out>-logs, with provenance.json: the host and core that ran (path, SHA-256) and the commit of the
+  build. Earlier *.txt files in -Out and everything in <Out>-logs are deleted first. See tools/perf/gpu_hash_runs.md.
   Without -Games: the BIOS cases. -Games adds each game from boot at 1x, 2x and 4x, and in-game scenes loaded from
   the recon states (-Records, <dir>\states\<window>.state) at 1x and 4x, with a VDP1 op dump, a state round-trip and
   runahead.
-  Exit 0 all cases ran; 1 a case exited non-zero or printed no frame, or (-Games) a game was skipped for a missing ROM,
-  BIOS or state; 2 a script error.
+  Exit 0 all cases ran; 1 a case exited non-zero, printed no frame or left no dump file, or (-Games) a game was skipped
+  for a missing ROM, BIOS or state; 2 a script error.
 .EXAMPLE
   tools\perf\gpu_hash_runs.ps1 -Out $env:TEMP\opencode\gpu-shared\baseline-a -Games -Roms F:\OneDrive\Roms\saturn
 .EXAMPLE
@@ -106,6 +107,25 @@ try {
     New-Item -ItemType Directory -Force $Out, $logs | Out-Null
     # Results of an earlier run into the same directory would pass a comparison for cases not run this time.
     Remove-Item -Path (Join-Path $Out '*.txt'), (Join-Path $logs '*') -Recurse -Force
+    # Which build ran: two result directories from the same binaries compare as identical whatever the code under test.
+    $prov = [ordered]@{ vkhost = $exe; vkhostSha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash }
+    $core = Join-Path (Split-Path $exe) 'brimir_libretro.dll'
+    if (Test-Path -LiteralPath $core) {
+        $prov.core = $core
+        $prov.coreSha256 = (Get-FileHash -LiteralPath $core -Algorithm SHA256).Hash
+    }
+    $built = Join-Path (Split-Path $exe) 'provenance.json'
+    if (Test-Path -LiteralPath $built) {
+        $p = Get-Content -LiteralPath $built -Raw | ConvertFrom-Json
+        $prov.commit = $p.commit
+        $prov.status = [string]$p.status # `git status --porcelain` of the source when it was built
+        $sha = @{ 'brimir_vkhost.exe' = $prov.vkhostSha256; 'brimir_libretro.dll' = $prov.coreSha256 }
+        $changed = @($sha.Keys | Sort-Object | Where-Object { $sha[$_] -and $p.files.$_ -and $p.files.$_ -ne $sha[$_] })
+        if ($changed.Count) { $prov.warning = "$($changed -join ', ') changed since provenance.json was written" }
+    } else {
+        $prov.commit = '(no provenance.json)'
+    }
+    $prov | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $logs 'provenance.json') -Encoding utf8
     $syncPattern = 'VDP1 on the GPU: (\d+) ops-only submits, (\d+) sync submits \(reads (\d+), saves (\d+), detaches (\d+), dumps (\d+);'
     $failed = @()
     foreach ($name in $runs.Keys) {
@@ -119,17 +139,25 @@ try {
         $sync = @(foreach ($line in Get-Content -LiteralPath $stderr) {
                 if ($line -match $syncPattern) { "sync $($Matches[1..6] -join ' ')" }
             })
-        @("exit $code") + $frames + $sync | Set-Content -LiteralPath (Join-Path $Out "$name.txt") -Encoding utf8
+        $dump = @()
+        $i = [array]::IndexOf($a, '--dump-vdp1-ops') # then the frame and the directory
+        if ($i -ge 0) {
+            $file = Join-Path $a[$i + 2] "vdp1ops_$($a[$i + 1]).bin"
+            $dump = @(if (Test-Path -LiteralPath $file) {
+                    "dump $((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLower())"
+                } else { 'dump missing' })
+        }
+        @("exit $code") + $frames + $sync + $dump | Set-Content -LiteralPath (Join-Path $Out "$name.txt") -Encoding utf8
         $s = [int]((Get-Date) - $t0).TotalSeconds
         Write-Host ("{0,-22} exit {1}  frames {2,4}  sync lines {3}  {4} s" -f $name, $code, $frames.Count, $sync.Count, $s)
-        if ($code -ne 0 -or $frames.Count -eq 0) { $failed += $name }
+        if ($code -ne 0 -or $frames.Count -eq 0 -or $dump -contains 'dump missing') { $failed += $name }
     }
     Write-Host "$($runs.Count) cases; results in $Out"
     if ($skipped.Count) {
         Write-Host "SKIPPED games (missing ROM, BIOS or state; their cases were not run): $($skipped -join ', ')" -ForegroundColor Red
     }
     if ($failed.Count) {
-        Write-Host "FAILED (non-zero exit or no frame): $($failed -join ', ')" -ForegroundColor Red
+        Write-Host "FAILED (non-zero exit, no frame or no dump file): $($failed -join ', ')" -ForegroundColor Red
     }
     if ($skipped.Count -or $failed.Count) { exit 1 }
     exit 0
