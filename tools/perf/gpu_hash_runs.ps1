@@ -65,6 +65,7 @@ try {
                 @('--gpu-vdp1', '--game', $rom, '--warmup', '600', '--frames', '1200')
             $runs["${g}_1x"] = $a
             $runs["${g}_2x"] = $a + @('--internal-resolution', '2')
+            $runs["${g}_4x"] = $a + @('--internal-resolution', '4')
         }
     }
 
