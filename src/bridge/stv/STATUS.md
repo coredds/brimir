@@ -54,8 +54,8 @@ attract mode runs without credits (two for the three below), one coin is one cre
 | `znpwfv` | Zen Nippon Pro-Wres Featuring Virtua | J | 3 buttons | Japan |
 
 **Known difference: two credits at boot.** Groove on Fight (`groovef`), Terra Diver (`sokyugrt`) and Suiko Enbu
-(`suikoenb`) start with two credits without a coin (the BIOS credit count at `0x06000740` reads 2 from about frame
-1300); MAME 0.289 starts them with none (`CREDIT 0` for `groovef` and `sokyugrt` at 31 seconds; `suikoenb` is still in
+(`suikoenb`) start with two credits without a coin (the BIOS credit count at `0x06000740` reads 2 from the handover,
+frame 1161 in Groove on Fight); MAME 0.289 starts them with none (`CREDIT 0` for `groovef` and `sokyugrt` at 31 seconds; `suikoenb` is still in
 its story intro after 60 seconds there, where Brimir already waits at the start screen with its two credits). A coin
 adds one credit as usual. Cause, traced against MAME's debugger: while flag `0x06000824` bit 0x80 is set, the BIOS's
 VBlank handler (`06001F48` → `06006258` → `060024B0`) reads the coin bits from the SCSP sound RAM byte `0x25A004F1`

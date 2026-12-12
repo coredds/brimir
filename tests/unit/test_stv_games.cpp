@@ -1,6 +1,7 @@
-// The ST-V games from real ROM sets, one [.stv-rom] case each: boot to the attract mode without phantom credits, one
-// coin is one credit, Start leads into the game, then a minute of scripted play for both players with sound. The ROM
-// sets and BIOS files are read from BRIMIR_STV_ROM_DIR and BRIMIR_STV_BIOS_DIR (the cases SKIP without them);
+// The ST-V games from real ROM sets, one [.stv-rom] case each: boot to the attract mode without phantom credits (two
+// for groovef, sokyugrt and suikoenb, a known difference), one coin is one credit more, Start leads into the game,
+// then a minute of scripted play for both players with sound. The ROM sets and BIOS files are read from
+// BRIMIR_STV_ROM_DIR and BRIMIR_STV_BIOS_DIR (the cases SKIP without them);
 // screenshots go to BRIMIR_STV_SCREENS_DIR/<set> when that is set, for comparison with MAME's.
 //
 // Every case carries the tag of its game ([colmns97]) and the quick cases, one per game that only boot to the attract
@@ -447,7 +448,8 @@ void CheckInputTest(GameSession &session, const std::vector<uint16_t> &buttons, 
 }
 
 // A quick case: the load picks `bios` (a file name in the load description), the BIOS's check and the attract mode run
-// with `bootCredits` credits (0: no phantom credits), and one coin is one more credit. `coinFrame` is where the game's
+// with `bootCredits` credits from frame 1300 on (0: no phantom credits; the two of groovef, sokyugrt and suikoenb come
+// at the handover, frame 1161 in Groove on Fight), and one coin is one more credit. `coinFrame` is where the game's
 // attract mode has been showing for a while; `minShown` distinct frames in its last 300 frames show it runs (a game
 // waiting at its start screen with credits shows fewer).
 void QuickBoot(const char *set, const char *bios, int coinFrame, uint8_t bootCredits = 0, size_t minShown = 5) {

@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stays mapped, a ruling kept); details in `src/bridge/stv/STATUS.md`.
 
 ### Fixed
-- **ST-V PDR2** - the SMPC's port 2 idle input pins read with bit 7 low, as in MAME (`0x7E | DO`, was `0xFE | DO`).
+- **ST-V PDR2** - the SMPC's port 2 idle input pins read with bit 7 low, as in MAME (`0x7E | DO`, was `0xFE | DO`); no visible change in the tested games.
 
 ## [0.15.0] - 2026-12-11
 
