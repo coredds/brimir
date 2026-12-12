@@ -8,10 +8,13 @@ Brimir is a libretro core that wraps Ymir's cycle-accurate hardware layer. It pr
 
 Compatibility: all 46 Saturn titles in the developer's collection (48 discs) work at the level the list states (2026-11-27 sweep; a small collection, not a percentage of the library). See [COMPATIBILITY.md](COMPATIBILITY.md).
 
-## What's New in 0.14.0
+## What's New in 0.15.0
 
-- **Less input lag: Input Read Timing** (Quick Menu > Core Options > Input), on by default. The core now takes your controller's state when the game first reads its controllers in a frame, not before the frame, so the input the game gets is a few milliseconds fresher: 4 to 7 ms on the developer's PC, more on slower machines. The emulation itself is unchanged (with the same input, the same frames and save states). It needs RetroArch's Settings > Input > Polling Behavior at Late (the default) or Normal. Light guns and ST-V games keep the old timing (Frame Start), which stays available for every game.
-- Save states and saves are unchanged from 0.13.0 (format 14). Netplay peers should use the same Brimir version.
+- **Every MAME ST-V set can be tried.** Besides the thirteen tested games, every other set of MAME's ST-V driver now loads from its MAME zip, as an untested game: the core says so on screen when it loads, and also when MAME lists the game as not working or it needs hardware Brimir does not emulate (mahjong panels, medal hoppers, the Print Club camera and printer...). Untested games may stop at a black screen; please report what you see. Sport Fishing 2 is refused (it needs the ST-V CD drive). A clone's zip can take its missing files from its parent's zip in the same folder. See [ST-V arcade games](#st-v-arcade-games) and the ST-V section of [COMPATIBILITY.md](COMPATIBILITY.md).
+- **Clearer messages for zips**: an incomplete set lists its missing files, a zipped Saturn disc says to unzip it or convert it to CHD, and any other zip says it is not a known ST-V game.
+- **SH-2 underclocking** (issue #12): the SH-2 CPU Clock option (Quick Menu > Core Options > System, formerly SH-2 CPU Overclock) now also goes down to 50%, to lower the load on slower devices in games with time to spare. Demanding scenes slow down in the game; graphics keep their normal speed.
+- **Updating by hand**: after copying a new `brimir_libretro.info`, create an empty `core_info.refresh` in RetroArch's `info/` folder (or delete `core_info.cache`) with RetroArch closed, or RetroArch keeps the old file's contents (see [Manual Install](#manual-install)).
+- Save states and saves are unchanged from 0.14.0 (format 14). Netplay peers should use the same Brimir version.
 
 The history of every release is in [CHANGELOG.md](CHANGELOG.md).
 

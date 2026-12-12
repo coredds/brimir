@@ -9,19 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-11
+
 ### Added
 - **SH-2 underclocking** (issue #12) - the SH-2 clock option, renamed "SH-2 CPU Clock" (key `brimir_sh2_overclock`
   unchanged), now also offers 50%, 60%, 70%, 80% and 90%. Underclocking lowers the load on the device in games with
   time to spare; demanding scenes slow down in game, and the gain is smaller with the SH-2 JIT. Below 100% the VDP1
   keeps its stock speed (drawing and VBlank erase), so graphics are not cut short. 100% and overclocked output is
-  unchanged.
+  unchanged. Checked in RetroArch with Sonic R at 50%.
 - **Every MAME ST-V set loads, untested** - besides the thirteen tested games (unchanged: same entries, boot, frames,
-  save states and `.srm`), the other 106 sets of MAME's ST-V driver can be tried (104; Sport Fishing 2's two are refused). On load the core shows once on
-  screen and logs: "Untested ST-V game: <title>. It may not run correctly.", with "MAME also lists it as not working."
+  save states and `.srm`), the other 106 sets of MAME's ST-V driver can be tried; 104 load and Sport Fishing 2's two are
+  refused. On load the core shows once on screen and logs: "Untested ST-V game: <title>. It may not run correctly.", with "MAME also lists it as not working."
   and "Needs <hardware>, which Brimir does not emulate." when they apply. Sport Fishing 2 (`sfish2`, `sfish2j`) is
   refused: "ST-V set <set> (<title>) cannot be loaded: it needs the ST-V CD drive and its own BIOS, which Brimir does
   not emulate". Untested games may stop at a black screen; please report what you see (README, ST-V arcade games;
-  `src/bridge/stv/STATUS.md`, Untested games).
+  `src/bridge/stv/STATUS.md`, Untested games). A sweep of the developer's 101 MAME ST-V zips (`COMPATIBILITY.md`,
+  ST-V) found no crash or freeze: 61 reach a moving picture, 18 a still one, 19 a black screen, 3 are refused; Virtua
+  Fighter Remix was also played in RetroArch.
 - **ST-V split sets** - a clone's zip that lacks files takes them from its parent's zip in the same folder, named
   `<parent>.zip` in lowercase (the exact name on case-sensitive file systems, Linux and Android); only files with the
   expected CRC-32 are used. MAME's non-merged sets work as before.
@@ -37,6 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   message (`vkhost: message (<n> frames): <text>`) and their count at unload.
 
 ### Changed
+- Save states and saves are unchanged from 0.14.0 (format 14): states load in either version. Netplay peers should use
+  the same Brimir version.
 - `brimir_state_diff` also reports the scheduler, SCU, SMPC, CD block and Brimir sections, the SCU DMA channels and DSP
   DMA registers, and where the SCSP differs (sound RAM offsets, CD-DA buffer, M68K, slots, DSP).
 - `deploy-retroarch.ps1` writes `core_info.refresh` into RetroArch's `info/` folder after copying the `.info`, so
