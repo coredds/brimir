@@ -299,7 +299,7 @@ is a one-player game: player 2's coin gives a credit, but player 2's Start does 
 
 **Untested games.** Every other set MAME's ST-V driver (`stv.cpp`) lists can be **tried**: 97 more sets (the two of
 Sport Fishing 2 below are refused). Groove on Fight, Terra Diver and Suiko Enbu play well but start with two credits
-without a coin (MAME starts with none), so they stay untested until that is fixed. The sets come from the
+without a coin (MAME starts the first two with none), so they stay untested until that is fixed. The sets come from the
 game list of MAME's driver at a pinned commit (`vendor/mame/`). The others have not been checked: an untested game may
 run, run with faults, or stop at a black screen. When one loads, the core shows a notice on screen once and writes it to the
 log: `Untested ST-V game: <title>. It may not run correctly.`, followed by `MAME also lists it as not working.` when

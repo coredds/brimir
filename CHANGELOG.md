@@ -18,8 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Known issues
 - Groove on Fight (`groovef`), Terra Diver (`sokyugrt`) and Suiko Enbu (`suikoenb`) start with two credits without a
-  coin (MAME starts with none), so they stay untested; the cause is open (boot cases pinned as
-  `[stv-phantom-credits]`).
+  coin (MAME starts Groove on Fight and Terra Diver with none), so they stay untested; the cause is open (boot cases
+  pinned as `[stv-phantom-credits]`).
 
 ## [0.15.0] - 2026-12-11
 

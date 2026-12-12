@@ -131,9 +131,9 @@ boot, attract mode, coins, Start and scripted play; how, and the known differenc
 (`ffrevng10`), Cotton Boomerang (`cottonbm`), Winter Heat (`winterht`), Virtua Fighter Kids (`vfkids`), Elan Doree
 (`elandore`) and Zen Nippon Pro-Wres Featuring Virtua (`znpwfv`): a 9000-frame run with coin, Start and button input,
 played in RetroArch, and a boot test each; not compared with MAME frame by frame. Groove on Fight (`groovef`), Terra
-Diver (`sokyugrt`) and Suiko Enbu (`suikoenb`) play well but start with two credits without a coin (MAME: none), so
-they stay untested until that is fixed. The sweep table below is the 2026-12-11 record and still shows them as
-untested.
+Diver (`sokyugrt`) and Suiko Enbu (`suikoenb`) play well but start with two credits without a coin (MAME starts the
+first two with none), so they stay untested until that is fixed. The sweep table below is the 2026-12-11 record: it
+still shows the seven promoted games with the untested notice.
 
 **Untested:** every other set of MAME's ST-V driver (`vendor/mame/stv.cpp`, MAME commit `6743eb6`) loads with an
 on-screen notice (see the README, [ST-V arcade games](README.md#st-v-arcade-games)), except the exceptions list:
