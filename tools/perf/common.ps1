@@ -1,5 +1,6 @@
-# Shared by baseline.ps1, prove.ps1 and measure.ps1 (dot-sourced): the recon windows, scratch system directories,
-# build provenance and the timing pieces (CPU load, affinity mask, paired verdict). See tools/perf/README.md.
+# Shared by baseline.ps1, prove.ps1, measure.ps1, gpu_measure.ps1 and gpu_hash_runs.ps1 (dot-sourced): the recon
+# windows, scratch system directories, build provenance and the timing pieces (CPU load, affinity mask, the pinned run
+# on a quiet machine, paired verdict). See tools/perf/README.md.
 
 # Decimal points in CSV and markdown whatever the host locale.
 [cultureinfo]::CurrentCulture = [cultureinfo]::InvariantCulture
@@ -107,6 +108,31 @@ function Get-PerfProvenance([string]$BinDir) {
     return [pscustomobject]$info
 }
 
+# Which build a brimir_vkhost run is: the host and the core it loads (beside it, else ..\lib, as the host looks for
+# it), each with its path and SHA-256, and the commit of the provenance.json written by baseline.ps1 when present.
+function Get-PerfHostProvenance([string]$Exe) {
+    $dir = Split-Path $Exe
+    $info = [ordered]@{ vkhost = $Exe; vkhostSha256 = (Get-FileHash -LiteralPath $Exe -Algorithm SHA256).Hash }
+    $core = Join-Path $dir 'brimir_libretro.dll'
+    if (-not (Test-Path -LiteralPath $core)) { $core = [IO.Path]::GetFullPath((Join-Path $dir '..\lib\brimir_libretro.dll')) }
+    if (Test-Path -LiteralPath $core) {
+        $info.core = $core
+        $info.coreSha256 = (Get-FileHash -LiteralPath $core -Algorithm SHA256).Hash
+    }
+    $built = Join-Path $dir 'provenance.json'
+    if (Test-Path -LiteralPath $built) {
+        $p = Get-Content -LiteralPath $built -Raw | ConvertFrom-Json
+        $info.commit = $p.commit
+        $info.status = [string]$p.status # `git status --porcelain` of the source when it was built
+        $sha = @{ 'brimir_vkhost.exe' = $info.vkhostSha256; 'brimir_libretro.dll' = $info.coreSha256 }
+        $changed = @($sha.Keys | Sort-Object | Where-Object { $sha[$_] -and $p.files.$_ -and $p.files.$_ -ne $sha[$_] })
+        if ($changed.Count) { $info.warning = "$($changed -join ', ') changed since provenance.json was written" }
+    } else {
+        $info.commit = '(no provenance.json)'
+    }
+    return [pscustomobject]$info
+}
+
 function Get-PerfMedian([double[]]$Values) {
     $s = @($Values | Where-Object { -not [double]::IsNaN($_) } | Sort-Object)
     if ($s.Count -eq 0) { return [double]::NaN }
@@ -149,6 +175,62 @@ function Get-PerfAffinityMask([string]$Affinity) {
     if ($logical -eq 2 * $cores) { for ($c = 1; $c -lt $cores; $c++) { $mask = $mask -bor (1L -shl (2 * $c)) } }
     else { for ($c = 1; $c -lt $logical; $c++) { $mask = $mask -bor (1L -shl $c) } }
     return $mask
+}
+
+# Waits for a quiet machine (other processes' CPU use <= MaxLoad %) for up to WaitSeconds, returns the last load sample.
+# -RequireQuiet: throws instead when the machine stays busy.
+function Wait-PerfQuiet([double]$MaxLoad, [int]$WaitSeconds, [switch]$RequireQuiet) {
+    $deadline = (Get-Date).AddSeconds($WaitSeconds)
+    while ($true) {
+        $load = [PerfCpu]::Load(1000)
+        if ($load -le $MaxLoad -or (Get-Date) -gt $deadline) { break }
+    }
+    if ($load -gt $MaxLoad -and $RequireQuiet) { throw ("Machine busy: {0:n1} % CPU used by other processes" -f $load) }
+    return $load
+}
+
+# One timed run: waits for a quiet machine (Wait-PerfQuiet), then runs $Exe pinned to $Mask at High priority. Returns
+# its exit code, stdout and stderr, the load sample before the start, the seconds waited and whether it started busy.
+function Invoke-PerfPinnedRun([string]$Exe, [string[]]$Arguments, [long]$Mask, [double]$MaxLoad, [int]$WaitSeconds, [switch]$RequireQuiet) {
+    $waitStart = Get-Date
+    $load = Wait-PerfQuiet $MaxLoad $WaitSeconds -RequireQuiet:$RequireQuiet
+    $wait = [math]::Round(((Get-Date) - $waitStart).TotalSeconds, 1)
+    $psi = [Diagnostics.ProcessStartInfo]::new($Exe, (($Arguments | ForEach-Object { Format-PerfArg $_ }) -join ' '))
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $proc = [Diagnostics.Process]::Start($psi)
+    try {
+        $proc.ProcessorAffinity = [IntPtr]$Mask
+        $proc.PriorityClass = [Diagnostics.ProcessPriorityClass]::High
+    } catch {
+        if (-not $proc.HasExited) { throw } # a process that has already exited is a failed run, not a script error
+    }
+    $stdout = $proc.StandardOutput.ReadToEndAsync()
+    $stderr = $proc.StandardError.ReadToEndAsync()
+    $proc.WaitForExit()
+    return [pscustomobject]@{
+        exit = $proc.ExitCode; stdout = $stdout.Result; stderr = $stderr.Result
+        load = [math]::Round($load, 1); wait = $wait; busy = $load -gt $MaxLoad
+    }
+}
+
+# Why the log (stderr) of a brimir_vkhost --vulkan run does not show the whole run on the GPU renderer with VDP1 on
+# the GPU at $Scale; '' when it does. A run that fell back still exits 0 with a timing line, and at 1x its frames are
+# the GPU renderer's, so only the log tells. The core logs "VDP1 on the GPU: ..." once per GPU renderer with VDP1 on
+# the GPU when it detaches (none: the software renderer or VDP1 in software; two: a second renderer after a context
+# reset), a line when the renderer leaves or cannot attach, and "Internal resolution: frames at Mx (requested Nx)" for
+# each scale its frames have (M below N: the scale could not be allocated).
+function Get-PerfGpuFallback([string]$Log, [int]$Scale) {
+    $left = [regex]::Match($Log, 'Vulkan VDP2 renderer (off|unavailable)[^\r\n]*|VDP1 on the GPU unavailable[^\r\n]*')
+    if ($left.Success) { return $left.Value }
+    $renderers = [regex]::Matches($Log, 'VDP1 on the GPU: \d+ ops-only submits').Count
+    if ($renderers -ne 1) { return "$renderers 'VDP1 on the GPU: ...' summary lines (1 for a run on one GPU renderer with VDP1 on the GPU)" }
+    $scales = @([regex]::Matches($Log, 'Internal resolution: frames at (\d+)x \(requested (\d+)x\)'))
+    if (-not $scales.Count) { return "no 'Internal resolution: frames at' line" }
+    $other = $scales | Where-Object { $_.Groups[1].Value -ne "$Scale" -or $_.Groups[2].Value -ne "$Scale" } | Select-Object -First 1
+    if ($other) { return "$($other.Value), not ${Scale}x" }
+    return ''
 }
 
 # The paired result of the rounds' B/A ratios: the median as a change in percent, its min..max over the rounds and a

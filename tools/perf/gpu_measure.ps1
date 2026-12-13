@@ -10,10 +10,15 @@
   host's wait for the GPU and its copy of every frame, and cpu, without that readback. Per case and round the ratio B/A
   is taken; the result is the median ratio with its min..max over the rounds and a verdict that needs the same sign in
   at least 80 % of the rounds. A case fails when total or cpu is SLOWER by -FailPercent or more, or when fewer than
-  -Rounds rounds have a valid A and B run. Writes gpu_measure.csv (every run), gpu_measure-summary.csv, gpu_measure.md,
-  rejected.csv, provenance.json and logs\ (each run's stderr).
-  Exit 0 no case fails; 1 a case fails by the slowdown rule; 2 a script error, a missing ROM, BIOS, state or
-  brimir_vkhost.exe, or a case with too few valid pairs (when none fails by the slowdown rule); 3 the self-check failed.
+  -Rounds rounds have a valid A and B run. A run is valid when the host exits 0, prints the timing line and its log
+  shows the GPU renderer with VDP1 on the GPU at the case's resolution for the whole run (Get-PerfGpuFallback: a run
+  that fell back to software also exits 0 with a timing line). Writes gpu_measure.csv (every run),
+  gpu_measure-summary.csv, gpu_measure.md, rejected.csv, provenance.json and logs\ (each run's stderr); its earlier
+  outputs in -Out are deleted first. The self-check fails when the A-vs-A spread of total or of cpu exceeds
+  -SelfCheckLimit, or when a round of it has no valid pair.
+  Exit 0 no case fails; 1 a case fails by the slowdown rule and every case was measured; 2 a script error, a missing
+  ROM, BIOS, state or brimir_vkhost.exe, or a case with too few valid pairs (whatever the other cases show); 3 the
+  self-check failed.
 .EXAMPLE
   tools\perf\gpu_measure.ps1 -A <base bin> -B <new bin> -SelfCheck
   tools\perf\gpu_measure.ps1 -A <base bin> -B <new bin> -Games vf2,burning -Scales 4 -Rounds 10
@@ -35,7 +40,7 @@ param(
     [switch]$SelfCheck,
     [string[]]$SelfCheckGames = @('gh'),
     [int]$SelfCheckRounds = 4,
-    [double]$SelfCheckLimit = 3,       # max paired spread of total (max - min of B/A, %) allowed in the self-check
+    [double]$SelfCheckLimit = 3,       # max paired spread (max - min of B/A, %) of total and of cpu in the self-check
     [string]$Records = $(if ($env:BRIMIR_PERF_RECORDS) { $env:BRIMIR_PERF_RECORDS } else { [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\docs\superpowers\records\2026-11-11-perf-recon')) }),
     [string]$Roms = 'F:\OneDrive\Roms\saturn',
     [string]$BiosDir = '',             # default: <repo>\tests\fixtures
@@ -67,29 +72,6 @@ try {
         return (Resolve-Path -LiteralPath $exe).Path
     }
 
-    # Which build ran: the host and the core beside it (path, SHA-256) and the commit of baseline.ps1's provenance.json.
-    function Get-GpuProvenance([string]$Exe) {
-        $dir = Split-Path $Exe
-        $info = [ordered]@{ binDir = $dir; vkhost = $Exe; vkhostSha256 = (Get-FileHash -LiteralPath $Exe -Algorithm SHA256).Hash }
-        $core = Join-Path $dir 'brimir_libretro.dll'
-        if (Test-Path -LiteralPath $core) {
-            $info.core = $core
-            $info.coreSha256 = (Get-FileHash -LiteralPath $core -Algorithm SHA256).Hash
-        }
-        $built = Join-Path $dir 'provenance.json'
-        if (Test-Path -LiteralPath $built) {
-            $p = Get-Content -LiteralPath $built -Raw | ConvertFrom-Json
-            $info.commit = $p.commit
-            $info.status = [string]$p.status # `git status --porcelain` of the source when it was built
-            $sha = @{ 'brimir_vkhost.exe' = $info.vkhostSha256; 'brimir_libretro.dll' = $info.coreSha256 }
-            $changed = @($sha.Keys | Sort-Object | Where-Object { $sha[$_] -and $p.files.$_ -and $p.files.$_ -ne $sha[$_] })
-            if ($changed.Count) { $info.warning = "$($changed -join ', ') changed since provenance.json was written" }
-        } else {
-            $info.commit = '(no provenance.json)'
-        }
-        return [pscustomobject]$info
-    }
-
     $gameList = @(Select-GpuGames $Games)
     $scGames = @(if ($SelfCheck) { Select-GpuGames $SelfCheckGames })
     $scaleList = @(Split-GpuList $Scales | ForEach-Object {
@@ -111,6 +93,10 @@ try {
     if (-not $Out) { $Out = Join-Path $PerfScratch ("perf-gpu-measure\" + (Get-Date -Format 'yyyyMMdd-HHmmss')) }
     New-Item -ItemType Directory -Force $Out, (Join-Path $Out 'logs') | Out-Null
     $Out = (Resolve-Path -LiteralPath $Out).Path
+    # Results of an earlier run into the same directory would read as this run's after an early exit.
+    Remove-Item -Path (Join-Path $Out 'logs\*') -Recurse -Force
+    'gpu_measure.csv', 'gpu_measure-summary.csv', 'gpu_measure.md', 'rejected.csv', 'selfcheck.csv', 'selfcheck-summary.csv', 'provenance.json' |
+        ForEach-Object { Join-Path $Out $_ } | Where-Object { Test-Path -LiteralPath $_ } | Remove-Item -Force
 
     $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
     $mask = Get-PerfAffinityMask $Affinity
@@ -118,7 +104,7 @@ try {
     $power = ((powercfg /getactivescheme) -join ' ').Trim()
 
     $prov = [ordered]@{
-        A = Get-GpuProvenance $vkhost.A; B = Get-GpuProvenance $vkhost.B
+        A = Get-PerfHostProvenance $vkhost.A; B = Get-PerfHostProvenance $vkhost.B
         cpu = "$($cpu.Name.Trim()) ($([int]$cpu.NumberOfCores) cores, $([int]$cpu.NumberOfLogicalProcessors) logical)"
         gpu = (@(Get-CimInstance Win32_VideoController | ForEach-Object { "$($_.Name) (driver $($_.DriverVersion))" }) -join '; ')
         affinity = ('0x{0:X}' -f $mask); affinityCpus = ($maskCpus -join ','); priority = 'High'
@@ -130,61 +116,50 @@ try {
         $p = $prov[$side]
         $note = if ($p.status) { '  DIRTY build (git status recorded in gpu_measure.md)' } else { '' }
         if ($p.warning) { $note += "  WARNING: $($p.warning)" }
-        Write-Host "${side}: $($p.commit)  vkhost $($p.vkhostSha256.Substring(0, 16))  core $(if ($p.coreSha256) { $p.coreSha256.Substring(0, 16) } else { '(not beside the host)' })  ($($p.binDir))$note"
+        Write-Host "${side}: $($p.commit)  vkhost $($p.vkhostSha256.Substring(0, 16))  core $(if ($p.coreSha256) { $p.coreSha256.Substring(0, 16) } else { '(none found)' })  ($(Split-Path $p.vkhost))$note"
     }
     Write-Host "CPU affinity $($prov.affinity) (CPUs $($prov.affinityCpus)), High priority; $power"
     Write-Host "out: $Out"
 
-    # Waits for a quiet machine (other processes' CPU use <= MaxLoad %), returns the last load sample.
-    function Wait-PerfQuiet {
-        $deadline = (Get-Date).AddSeconds($QuietWaitSeconds)
-        while ($true) {
-            $load = [PerfCpu]::Load(1000)
-            if ($load -le $MaxLoad -or (Get-Date) -gt $deadline) { break }
-        }
-        if ($load -gt $MaxLoad -and $RequireQuiet) { throw ("Machine busy: {0:n1} % CPU used by other processes" -f $load) }
-        return $load
-    }
-
-    # One pinned, High-priority vkhost run; returns its parsed row (total and cpu NaN without a timing line).
+    # One pinned, High-priority vkhost run on a quiet machine; returns its parsed row. total and cpu are NaN without a
+    # timing line, and for a run that did not stay on the GPU renderer at $Scale (rejected, with the reason): that run's
+    # times are another renderer's. The frame hashes on stdout are not kept.
     function Invoke-GpuRun([string]$Build, [string]$Exe, [string]$Game, [int]$Scale, [string]$Tag) {
         $w = $PerfWindows[$Game]
         $hostArgs = @('--bios', (Join-Path $BiosDir $BiosFiles[$w.region]), '--fixed-date', '--vulkan', '--gpu-vdp1', '--no-validation', '--hash',
             '--game', (Join-Path $Roms $w.game), '--load-state', (Join-Path $Records "states\$Game.state"),
             '--warmup', "$($w.warmup)", '--frames', "$Frames")
         if ($Scale -gt 1) { $hostArgs += @('--internal-resolution', "$Scale") }
-        $waitStart = Get-Date
-        $load = Wait-PerfQuiet
-        $wait = [math]::Round(((Get-Date) - $waitStart).TotalSeconds, 1)
-        $psi = [Diagnostics.ProcessStartInfo]::new($Exe, (($hostArgs | ForEach-Object { Format-PerfArg $_ }) -join ' '))
-        $psi.UseShellExecute = $false
-        $psi.RedirectStandardOutput = $true
-        $psi.RedirectStandardError = $true
-        $proc = [Diagnostics.Process]::Start($psi)
-        try {
-            $proc.ProcessorAffinity = [IntPtr]$mask
-            $proc.PriorityClass = [Diagnostics.ProcessPriorityClass]::High
-        } catch {
-            if (-not $proc.HasExited) { throw } # a host that has already exited is a failed run, not a script error
-        }
-        $stdout = $proc.StandardOutput.ReadToEndAsync() # the frame hashes: read so that the pipe never fills, not kept
-        $stderr = $proc.StandardError.ReadToEndAsync()
-        $proc.WaitForExit()
-        $null = $stdout.Result
-        $t = $stderr.Result
-        Set-Content -LiteralPath (Join-Path $Out "logs\$Tag.txt") -Value $t
-        $m = [regex]::Match($t, 'vkhost: timing: ([\d.]+) ms/frame \(([\d.]+) without the host readback\)')
+        $run = Invoke-PerfPinnedRun $Exe $hostArgs $mask $MaxLoad $QuietWaitSeconds -RequireQuiet:$RequireQuiet
+        $m = [regex]::Match($run.stderr, 'vkhost: timing: ([\d.]+) ms/frame \(([\d.]+) without the host readback\)')
+        $fallback = if ($run.exit -eq 0 -and $m.Success) { Get-PerfGpuFallback $run.stderr $Scale } else { '' }
+        $log = $run.stderr
+        if ($fallback) { $log += "gpu_measure: run rejected, not on the GPU renderer at ${Scale}x: $fallback`n" }
+        Set-Content -LiteralPath (Join-Path $Out "logs\$Tag.txt") -Value $log
+        $timed = $m.Success -and -not $fallback
         return [pscustomobject]@{
             tag = $Tag; game = $Game; scale = $Scale; build = $Build
-            total = if ($m.Success) { [double]$m.Groups[1].Value } else { [double]::NaN }
-            cpu = if ($m.Success) { [double]$m.Groups[2].Value } else { [double]::NaN }
-            load = [math]::Round($load, 1); wait = $wait; busy = $load -gt $MaxLoad; exit = $proc.ExitCode
+            total = if ($timed) { [double]$m.Groups[1].Value } else { [double]::NaN }
+            cpu = if ($timed) { [double]$m.Groups[2].Value } else { [double]::NaN }
+            load = $run.load; wait = $run.wait; busy = $run.busy; exit = $run.exit; fallback = $fallback
         }
     }
 
-    # A run that counts: exit 0 and both figures of the timing line.
+    # A run that counts: exit 0 and both figures of the timing line, on the GPU renderer.
     function Test-GpuRunValid($Row) {
         return $Row.exit -eq 0 -and $Row.total -gt 0 -and $Row.cpu -gt 0
+    }
+
+    # What is wrong with a run, for the progress lines.
+    function Get-GpuRunNote($Row) {
+        return $(if ($Row.busy) { "  BUSY $($Row.load) %" }) + $(if ($Row.exit) { "  EXIT $($Row.exit)" }) +
+            $(if ($Row.fallback) { "  REJECTED, not on the GPU renderer: $($Row.fallback)" })
+    }
+
+    # The slowdown rule on a summary row: total or cpu SLOWER by FailPercent or more.
+    function Test-GpuCaseSlower($Case) {
+        return (Test-PerfSlowdownFails $Case.total_verdict $Case.total_change $FailPercent) -or
+            (Test-PerfSlowdownFails $Case.cpu_verdict $Case.cpu_change $FailPercent)
     }
 
     function Write-GpuRow($Row, [string]$Csv) {
@@ -205,8 +180,8 @@ try {
                         $row | Add-Member status 'used'
                         $rows.Add($row)
                         Write-GpuRow $row $Csv
-                        Write-Host ("{0}r{1} {2,-8} {3}x {4}: total {5,7:n3}  cpu {6,7:n3} ms/frame{7}{8}" -f $Prefix, $r, $g, $sc, $side, $row.total, $row.cpu,
-                            $(if ($row.busy) { "  BUSY $($row.load) %" } else { '' }), $(if ($row.exit) { "  EXIT $($row.exit)" } else { '' }))
+                        Write-Host ("{0}r{1} {2,-8} {3}x {4}: total {5,7:n3}  cpu {6,7:n3} ms/frame{7}" -f $Prefix, $r, $g, $sc, $side, $row.total, $row.cpu,
+                            (Get-GpuRunNote $row))
                     }
                 }
             }
@@ -214,9 +189,10 @@ try {
         return ,$rows
     }
 
-    # Re-runs a run that failed (non-zero exit or no timing line), started on a busy machine (load above MaxLoad after
-    # QuietWaitSeconds), or lies more than OutlierPercent from its cell's median total (median of the cell's quiet
-    # runs), up to MaxReruns times each; the last try is used in its round. Rejected runs go to $Rejected.
+    # Re-runs a run that failed (non-zero exit, no timing line or not on the GPU renderer), started on a busy machine
+    # (load above MaxLoad after QuietWaitSeconds), or lies more than OutlierPercent from its cell's median total (median
+    # of the cell's quiet runs), up to MaxReruns times each; the last try is used in its round. Rejected runs go to
+    # $Rejected.
     function Invoke-GpuReruns($Rows, $Exes, [string[]]$GameSet, [int[]]$ScaleSet, [string]$Prefix, $Rejected) {
         foreach ($g in $GameSet) {
             foreach ($sc in $ScaleSet) {
@@ -236,9 +212,8 @@ try {
                             $redo | Add-Member round $run.round
                             $redo | Add-Member status 'used'
                             $Rows.Add($redo)
-                            Write-Host ("{0}rerun r{1} {2,-8} {3}x {4}: {5:n3}{6}{7} -> {8:n3}{9}{10} ms/frame (median {11:n3})" -f $Prefix, $run.round, $g, $sc, $side,
-                                $current.total, $(if ($current.busy) { ' (busy)' } else { '' }), $(if ($current.exit) { " (exit $($current.exit))" } else { '' }),
-                                $redo.total, $(if ($redo.busy) { ' (busy)' } else { '' }), $(if ($redo.exit) { " (exit $($redo.exit))" } else { '' }), $med)
+                            Write-Host ("{0}rerun r{1} {2,-8} {3}x {4}: {5:n3} -> {6:n3} ms/frame (median {7:n3}){8}" -f $Prefix, $run.round, $g, $sc, $side,
+                                $current.total, $redo.total, $med, (Get-GpuRunNote $redo))
                             $current = $redo
                         }
                     }
@@ -267,8 +242,7 @@ try {
                     foreach ($k in 'change', 'min', 'max', 'spread', 'sameSign', 'verdict') { $s["${metric}_$k"] = $v.$k }
                 }
                 $s.pairs = $pairs.Count
-                $s.fails = (Test-PerfSlowdownFails $s.total_verdict $s.total_change $FailPercent) -or
-                    (Test-PerfSlowdownFails $s.cpu_verdict $s.cpu_change $FailPercent) -or $pairs.Count -lt $RoundCount
+                $s.fails = (Test-GpuCaseSlower $s) -or $pairs.Count -lt $RoundCount
                 [pscustomobject]$s
             }
         }
@@ -279,8 +253,8 @@ try {
 
     # One discarded run per build (caches, disc image, shader and pipeline caches, clocks).
     foreach ($side in 'A', 'B') {
-        $null = Invoke-GpuRun $side $vkhost[$side] $gameList[0] $scaleList[0] "warmup-$side"
-        Write-Host "warm-up run $side done (discarded)"
+        $warm = Invoke-GpuRun $side $vkhost[$side] $gameList[0] $scaleList[0] "warmup-$side"
+        Write-Host "warm-up run $side done (discarded)$(Get-GpuRunNote $warm)"
     }
 
     $rejected = [System.Collections.Generic.List[object]]::new()
@@ -294,19 +268,21 @@ try {
         $scRows | ForEach-Object { Write-GpuRow $_ $scCsv }
         $selfCheckResult = @(Get-GpuSummary $scRows $scGames $scaleList $SelfCheckRounds)
         $selfCheckResult | Export-Csv (Join-Path $Out 'selfcheck-summary.csv') -NoTypeInformation
-        $selfCheckResult | Format-Table game, scale, A_total, total_change, total_min, total_max, total_spread, cpu_spread, pairs -AutoSize | Out-String | Write-Host
-        # A cell without a result (verdict n/a, spread NaN) must fail too: the maximum below skips NaN.
-        $scMissing = @($selfCheckResult | Where-Object { $_.total_verdict -eq 'n/a' -or [double]::IsNaN($_.total_spread) } | ForEach-Object { "$($_.game) $($_.scale)x" })
+        $selfCheckResult | Format-Table game, scale, A_total, total_change, total_min, total_max, total_spread, cpu_change, cpu_min, cpu_max, cpu_spread, pairs -AutoSize | Out-String | Write-Host
+        # A cell without a result (verdict n/a, spread NaN) or with a round missing must fail too: the maximum below
+        # skips NaN.
+        $scMissing = @($selfCheckResult | Where-Object { $_.pairs -lt $SelfCheckRounds -or $_.total_verdict -eq 'n/a' -or
+                [double]::IsNaN($_.total_spread) -or [double]::IsNaN($_.cpu_spread) } | ForEach-Object { "$($_.game) $($_.scale)x" })
         if ($scMissing.Count) {
-            Write-Host "SELF-CHECK FAILED: no A vs A result for $($scMissing -join ', ') (fewer than two paired rounds measured; see logs)" -ForegroundColor Red
+            Write-Host "SELF-CHECK FAILED: no complete A vs A result for $($scMissing -join ', ') (fewer than $SelfCheckRounds valid pairs, and at least two are needed; see logs)" -ForegroundColor Red
             exit 3
         }
-        $worst = ($selfCheckResult | Measure-Object total_spread -Maximum).Maximum
+        $worst = ($selfCheckResult | ForEach-Object { $_.total_spread; $_.cpu_spread } | Measure-Object -Maximum).Maximum
         if ($worst -gt $SelfCheckLimit) {
-            Write-Host ("SELF-CHECK FAILED: A vs A paired spread of total {0:n2} % > {1} %: the machine is too noisy to measure" -f $worst, $SelfCheckLimit) -ForegroundColor Red
+            Write-Host ("SELF-CHECK FAILED: A vs A paired spread {0:n2} % > {1} % (total or cpu): the machine is too noisy to measure" -f $worst, $SelfCheckLimit) -ForegroundColor Red
             exit 3
         }
-        Write-Host ("self-check OK: A vs A paired spread of total at most {0:n2} %" -f $worst) -ForegroundColor Green
+        Write-Host ("self-check OK: A vs A paired spread of total and of cpu at most {0:n2} %" -f $worst) -ForegroundColor Green
     }
 
     $rows = Invoke-GpuRounds $vkhost $gameList $scaleList $Rounds '' $csv
@@ -318,21 +294,21 @@ try {
 
     $summary = @(Get-GpuSummary $rows $gameList $scaleList $Rounds)
     $summary | Export-Csv (Join-Path $Out 'gpu_measure-summary.csv') -NoTypeInformation
-    $slow = @($summary | Where-Object { (Test-PerfSlowdownFails $_.total_verdict $_.total_change $FailPercent) -or (Test-PerfSlowdownFails $_.cpu_verdict $_.cpu_change $FailPercent) })
+    $slow = @($summary | Where-Object { Test-GpuCaseSlower $_ })
     $short = @($summary | Where-Object { $_.pairs -lt $Rounds })
     $f = { param($v) if ($v -is [double] -and [double]::IsNaN($v)) { '-' } else { '{0:n2}' -f $v } }
     $busy = @($rows | Where-Object { $_.status -eq 'used' -and $_.busy }).Count
     $md = @("# gpu_measure: A $($prov.A.commit) vs B $($prov.B.commit)", '',
         "$Rounds paired rounds (A,B / B,A alternating), Vulkan (``--vulkan --gpu-vdp1 --no-validation``), in game from the recon states, $Frames frames per case after the window's warmup, CPUs $($prov.affinityCpus) at High priority, $power. GPU: $($prov.gpu). Wall $([math]::Round($sw.Elapsed.TotalMinutes)) min; $($rejected.Count) runs rejected and re-run (failed, started above $MaxLoad % background load, or > $OutlierPercent % from the cell median; self-check included); $busy used runs still started above $MaxLoad %.", '',
-        "total = ms/frame of the recorded frames with the host's readback of every frame (its wait for the GPU and its copy), cpu = without the readback; both are the host's means, medians over the rounds in the A and B columns. Change = median over rounds of B/A - 1, [min..max] over the rounds. Verdict faster/SLOWER needs the same sign in >= 80 % of the rounds. A case fails (FAIL) when total or cpu is SLOWER by $FailPercent % or more, or with fewer than $Rounds valid pairs (rounds with a valid A and B run).", '')
+        "total = ms/frame of the recorded frames with the host's readback of every frame (its wait for the GPU and its copy), cpu = without the readback; both are the host's means, medians over the rounds in the A and B columns. Change = median over rounds of B/A - 1, [min..max] over the rounds. Verdict faster/SLOWER needs the same sign in >= 80 % of the rounds. A case fails (FAIL) when total or cpu is SLOWER by $FailPercent % or more, or with fewer than $Rounds valid pairs (rounds with a valid A and B run). A run is valid when the host exits 0, prints its timing line and its log shows the GPU renderer with VDP1 on the GPU at the case's scale for the whole run.", '')
     foreach ($side in 'A', 'B') {
         $p = $prov[$side]
         $st = if ($null -eq $p.status) { '(no provenance.json)' } elseif ($p.status) { 'DIRTY: ' + (($p.status -split "`r?`n" | Where-Object { $_ }) -join '; ') } else { 'clean' }
-        $md += "${side}: $($p.commit), ``git status --porcelain`` at build: $st$(if ($p.warning) { "; WARNING: $($p.warning)" }) ($($p.binDir)); brimir_vkhost.exe $($p.vkhostSha256), brimir_libretro.dll $(if ($p.coreSha256) { $p.coreSha256 } else { '(not beside the host)' })"
+        $md += "${side}: $($p.commit), ``git status --porcelain`` at build: $st$(if ($p.warning) { "; WARNING: $($p.warning)" }); $($p.vkhost) $($p.vkhostSha256); $(if ($p.coreSha256) { "$($p.core) $($p.coreSha256)" } else { 'no brimir_libretro.dll found beside the host or in ..\lib' })"
         $md += ''
     }
     if ($selfCheckResult) {
-        $md += "Self-check A vs A ($SelfCheckRounds rounds, total): " + (($selfCheckResult | ForEach-Object { "$($_.game) $($_.scale)x $(& $f $_.total_change) % [$(& $f $_.total_min)..$(& $f $_.total_max)]" }) -join '; ')
+        $md += "Self-check A vs A ($SelfCheckRounds rounds): " + (($selfCheckResult | ForEach-Object { "$($_.game) $($_.scale)x total $(& $f $_.total_change) % [$(& $f $_.total_min)..$(& $f $_.total_max)], cpu $(& $f $_.cpu_change) % [$(& $f $_.cpu_min)..$(& $f $_.cpu_max)]" }) -join '; ')
         $md += ''
     }
     $md += @('| game | scale | A total | B total | total change % [min..max] | same sign | total verdict | cpu change % [min..max] | same sign | cpu verdict | pairs | result |',
@@ -348,9 +324,10 @@ try {
     Write-Host ("{0} runs in {1:n1} min; results in {2}" -f $rows.Count, $sw.Elapsed.TotalMinutes, $Out)
     $case = { param($list) ($list | ForEach-Object { "$($_.game) $($_.scale)x" }) -join ', ' }
     if ($slow.Count) { Write-Host "FAILED: SLOWER by $FailPercent % or more: $(& $case $slow)" -ForegroundColor Red }
-    if ($short.Count) { Write-Host "NOT MEASURED: fewer than $Rounds valid pairs for $(& $case $short) (runs failed or printed no timing line; see logs)" -ForegroundColor Red }
-    if ($slow.Count) { exit 1 }
+    if ($short.Count) { Write-Host "NOT MEASURED: fewer than $Rounds valid pairs for $(& $case $short) (runs failed, printed no timing line or were not on the GPU renderer; see logs)" -ForegroundColor Red }
+    # An unmeasured case decides: the run is incomplete, whatever the measured cases show.
     if ($short.Count) { exit 2 }
+    if ($slow.Count) { exit 1 }
     exit 0
 } catch {
     Write-Host "gpu_measure.ps1 error: $_" -ForegroundColor Red

@@ -68,36 +68,13 @@ foreach ($side in 'A', 'B') {
 Write-Host "CPU affinity $($prov.affinity) (CPUs $($prov.affinityCpus)), High priority; $power"
 Write-Host "out: $Out"
 
-# Waits for a quiet machine (other processes' CPU use <= MaxLoad %), returns the last load sample.
-function Wait-PerfQuiet {
-    $deadline = (Get-Date).AddSeconds($QuietWaitSeconds)
-    while ($true) {
-        $load = [PerfCpu]::Load(1000)
-        if ($load -le $MaxLoad -or (Get-Date) -gt $deadline) { break }
-    }
-    if ($load -gt $MaxLoad -and $RequireQuiet) { throw ("Machine busy: {0:n1} % CPU used by other processes" -f $load) }
-    return $load
-}
-
-# One pinned, High-priority bench run; returns its parsed row.
+# One pinned, High-priority bench run on a quiet machine; returns its parsed row.
 function Invoke-PerfRun([string]$Build, [string]$Exe, [string]$Window, [string]$Mode, [string]$Tag) {
     $sys = Join-Path $Out 'sys'
     $bios = New-PerfSysDir $sys $Window $Records $BiosDir
     $benchArgs = (Get-PerfBenchArgs $Window $sys $bios $Records $Roms) + @('--frames', "$Frames") + $PerfModes[$Mode] + $Extra
-    $waitStart = Get-Date
-    $load = Wait-PerfQuiet
-    $wait = [math]::Round(((Get-Date) - $waitStart).TotalSeconds, 1)
-    $psi = [Diagnostics.ProcessStartInfo]::new($Exe, (($benchArgs | ForEach-Object { Format-PerfArg $_ }) -join ' '))
-    $psi.UseShellExecute = $false
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $proc = [Diagnostics.Process]::Start($psi)
-    $proc.ProcessorAffinity = [IntPtr]$mask
-    $proc.PriorityClass = [Diagnostics.ProcessPriorityClass]::High
-    $stdout = $proc.StandardOutput.ReadToEndAsync()
-    $stderr = $proc.StandardError.ReadToEndAsync()
-    $proc.WaitForExit()
-    $t = $stdout.Result + $stderr.Result
+    $run = Invoke-PerfPinnedRun $Exe $benchArgs $mask $MaxLoad $QuietWaitSeconds -RequireQuiet:$RequireQuiet
+    $t = $run.stdout + $run.stderr
     Set-Content -LiteralPath (Join-Path $Out "logs\$Tag.txt") -Value $t
     $num = { param($pattern) $x = [regex]::Match($t, $pattern); if ($x.Success) { [double]$x.Groups[1].Value } else { [double]::NaN } }
     $mf = [regex]::Match($t, 'ms/frame\s+: avg ([\d.]+)\s+p50 ([\d.]+)\s+p95 ([\d.]+)')
@@ -110,7 +87,7 @@ function Invoke-PerfRun([string]$Build, [string]$Exe, [string]$Window, [string]$
         p50 = if ($mf.Success) { [double]$mf.Groups[2].Value } else { [double]::NaN }
         p95 = if ($mf.Success) { [double]$mf.Groups[3].Value } else { [double]::NaN }
         ymir = $ymir; sh2 = $master + $slave; other = $ymir - $master - $slave
-        load = [math]::Round($load, 1); wait = $wait; busy = $load -gt $MaxLoad; exit = $proc.ExitCode
+        load = $run.load; wait = $run.wait; busy = $run.busy; exit = $run.exit
     }
 }
 
@@ -221,10 +198,12 @@ if ($SelfCheck) {
     $selfCheckResult | Export-Csv (Join-Path $Out 'selfcheck-summary.csv') -NoTypeInformation
     $selfCheckResult | Format-Table window, mode, A_p50, p50_change, p50_min, p50_max, p50_spread -AutoSize | Out-String | Write-Host
     $worst = ($selfCheckResult | Measure-Object p50_spread -Maximum).Maximum
-    # A cell without a result (verdict n/a, spread NaN) must fail too: the maximum above skips NaN.
-    $scMissing = @($selfCheckResult | Where-Object { $_.p50_verdict -eq 'n/a' -or [double]::IsNaN($_.p50_spread) } | ForEach-Object { "$($_.window) $($_.mode)" })
+    # A cell without a result (verdict n/a, spread NaN) must fail too: the maximum above skips NaN. So must a cell with
+    # a round missing (sameSign is "<same>/<paired rounds>").
+    $scMissing = @($selfCheckResult | Where-Object { $_.p50_verdict -eq 'n/a' -or [double]::IsNaN($_.p50_spread) -or
+            [int]($_.p50_sameSign -split '/')[1] -lt $SelfCheckRounds } | ForEach-Object { "$($_.window) $($_.mode)" })
     if ($scMissing.Count) {
-        Write-Host "SELF-CHECK FAILED: no A vs A result for $($scMissing -join ', ') (fewer than two paired rounds measured; see logs)" -ForegroundColor Red
+        Write-Host "SELF-CHECK FAILED: no complete A vs A result for $($scMissing -join ', ') (fewer than $SelfCheckRounds paired rounds measured, and at least two are needed; see logs)" -ForegroundColor Red
         exit 3
     }
     if ($worst -gt $SelfCheckLimit) {

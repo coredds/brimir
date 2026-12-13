@@ -17,7 +17,7 @@ recorded on master using `git diff --no-index --stat <baseline> <new>` (no outpu
 
 Two directories written by the same binaries are identical whatever the code under test, and the comparison cannot
 tell. So each run writes `<Out>-logs\provenance.json`: the full path and SHA-256 of `brimir_vkhost.exe` and of the
-`brimir_libretro.dll` next to it (the core it loads: the code under test), and the `commit` and `status` of
+`brimir_libretro.dll` it loads (next to it, else in `..\lib`: the code under test), and the `commit` and `status` of
 `<Bin>\provenance.json` when `baseline.ps1` wrote one (`(no provenance.json)` otherwise; a `warning` names a binary
 whose hash is no longer the one recorded at build time). Check that the two sides of a comparison differ there. The
 file is not in `-Out`, so it is not compared.

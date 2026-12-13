@@ -108,24 +108,7 @@ try {
     # Results of an earlier run into the same directory would pass a comparison for cases not run this time.
     Remove-Item -Path (Join-Path $Out '*.txt'), (Join-Path $logs '*') -Recurse -Force
     # Which build ran: two result directories from the same binaries compare as identical whatever the code under test.
-    $prov = [ordered]@{ vkhost = $exe; vkhostSha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash }
-    $core = Join-Path (Split-Path $exe) 'brimir_libretro.dll'
-    if (Test-Path -LiteralPath $core) {
-        $prov.core = $core
-        $prov.coreSha256 = (Get-FileHash -LiteralPath $core -Algorithm SHA256).Hash
-    }
-    $built = Join-Path (Split-Path $exe) 'provenance.json'
-    if (Test-Path -LiteralPath $built) {
-        $p = Get-Content -LiteralPath $built -Raw | ConvertFrom-Json
-        $prov.commit = $p.commit
-        $prov.status = [string]$p.status # `git status --porcelain` of the source when it was built
-        $sha = @{ 'brimir_vkhost.exe' = $prov.vkhostSha256; 'brimir_libretro.dll' = $prov.coreSha256 }
-        $changed = @($sha.Keys | Sort-Object | Where-Object { $sha[$_] -and $p.files.$_ -and $p.files.$_ -ne $sha[$_] })
-        if ($changed.Count) { $prov.warning = "$($changed -join ', ') changed since provenance.json was written" }
-    } else {
-        $prov.commit = '(no provenance.json)'
-    }
-    $prov | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $logs 'provenance.json') -Encoding utf8
+    Get-PerfHostProvenance $exe | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $logs 'provenance.json') -Encoding utf8
     $syncPattern = 'VDP1 on the GPU: (\d+) ops-only submits, (\d+) sync submits \(reads (\d+), saves (\d+), detaches (\d+), dumps (\d+);'
     $failed = @()
     foreach ($name in $runs.Keys) {
