@@ -70,3 +70,123 @@ The three benches differ (first 16 digits of their SHA-256, as `prove.ps1` print
 `A4273ED8D04773DD`, `5D3BD7D14E5412DC`), so neither run was a self-compare.
 
 Result: on these cases the refactor changed no output, and neither did the commits on master after it.
+
+### Speed
+
+Pre (`7f6cb03`) as A against post (`a8c72d5`) as B, measured on 2026-12-13 between 02:42 and 04:55 local time with
+the scripts of `a30cda6`, one run at a time. Rule: a case fails when its verdict is `SLOWER` (the same sign in at
+least 80 % of the rounds) and the median slowdown is 2 % or more; `noise` passes.
+
+Machine: Ryzen 7 5700G (8 cores, 16 logical), Radeon RX 9060 XT (driver 32.0.32029.2010), Balanced power plan; every
+run pinned to CPUs 2,4,6,8,10,12,14 (`0x5554`) at High priority. Open during the runs: Windows Terminal (the session
+that ran the scripts), Spotify (idle) and the Windows Settings window. The CPU load sampled before each run was at
+most 5.0 %, no run started above the limit, and the longest wait for a quiet machine was 3 s.
+
+The binaries are those of the output audit above. From the runs' `provenance.json` (`status` empty, no `warning`):
+
+- A, commit `7f6cb03b9cfaee1e9d53f49ac2ab875604cc7950`:
+  `brimir_vkhost.exe` `A6CD2C602933FEC19B0EDEF8456F67CEFAED66886E3B1FB068A17EBA786AE1A8`,
+  `brimir_libretro.dll` `675C75901A647A2BE6CE81F3B99D47F1873F613C45C7876B4D4098BC11AF9E60`,
+  `brimir_bench.exe` `1A1E98E16FFDBCAF7857B5BAABE22CB1B6E1F6F3EB815CA60E7673696ECACB06`
+- B, commit `a8c72d5bdcab42ce61aa1f46e5f205052b5def25`:
+  `brimir_vkhost.exe` `1E7E6D3200E31F9986FB1972A53D55E51C30395FDECEDE40080316BA9E632CB9`,
+  `brimir_libretro.dll` `5B939CFB3EF232B77E0FD3B9FE6A8FA21A14F26E37171A96CC25704F40FC9461`,
+  `brimir_bench.exe` `A4273ED8D04773DDA9E96C2AB865B33FD9C913CB90E78A519BCFCD6F63E829D3`
+
+#### Vulkan renderer
+
+`gpu_measure.ps1 -A <pre> -B <post> -SelfCheck` (02:42 to 03:39): exit 0. What was measured: the six games `rally`,
+`vf2`, `pdz`, `burning`, `gh` and `sfz3`, in game from the recon states (`states\<game>.state`, the window's warmup,
+then 1200 frames), at internal resolution 1x and 4x, with `brimir_vkhost --vulkan --gpu-vdp1 --no-validation`: 12
+cases, 6 paired rounds, 144 runs. No run was rejected or re-run; every case has 6 valid pairs. `total` is the ms/frame
+with the host's readback of every frame (its wait for the GPU and its copy), `cpu` the ms/frame without it; the A and
+B columns are the median `total`.
+
+Self-check (A against A on `gh`, 4 rounds, limit 3 %), spread of the paired ratios: `gh` 1x `total` 1.42 %
+[-0.97..0.45], `cpu` 1.35 % [-0.81..0.53]; `gh` 4x `total` 0.21 % [-0.22..-0.01], `cpu` 1.09 % [-0.32..0.77].
+
+| case | A total | B total | total change % [min..max] | total verdict | cpu change % [min..max] | cpu verdict |
+|---|---|---|---|---|---|---|
+| rally 1x | 8.540 | 8.459 | -0.39 [-3.01..0.15] | noise (4/6) | -0.55 [-4.68..0.35] | noise (4/6) |
+| rally 4x | 13.172 | 13.151 | -0.13 [-0.62..0.11] | faster (5/6) | -0.51 [-0.92..-0.29] | faster (6/6) |
+| vf2 1x | 10.223 | 10.227 | -0.13 [-0.69..0.41] | noise (3/6) | -0.29 [-0.53..-0.06] | faster (6/6) |
+| vf2 4x | 24.144 | 24.150 | 0.05 [-0.10..0.28] | SLOWER (5/6) | -0.01 [-0.15..0.86] | noise (3/6) |
+| pdz 1x | 9.093 | 9.103 | -0.02 [-0.54..5.18] | noise (4/6) | -0.12 [-0.44..7.07] | noise (3/6) |
+| pdz 4x | 12.354 | 12.410 | 0.30 [-0.10..1.20] | noise (4/6) | 0.19 [-0.81..0.83] | noise (4/6) |
+| burning 1x | 10.526 | 10.523 | 0.00 [-0.59..1.06] | noise (3/6) | -0.11 [-0.61..0.30] | noise (3/6) |
+| burning 4x | 14.730 | 14.724 | -0.09 [-1.08..0.94] | noise (4/6) | -0.61 [-0.91..0.06] | faster (5/6) |
+| gh 1x | 8.131 | 8.120 | -0.07 [-0.41..0.77] | noise (4/6) | -0.01 [-0.20..0.82] | noise (3/6) |
+| gh 4x | 11.280 | 11.238 | -0.24 [-0.78..0.06] | noise (4/6) | -0.51 [-0.68..0.12] | faster (5/6) |
+| sfz3 1x | 8.294 | 8.272 | -0.17 [-0.73..0.25] | noise (4/6) | -0.03 [-0.44..0.52] | noise (4/6) |
+| sfz3 4x | 12.067 | 12.080 | 0.12 [0.01..0.35] | SLOWER (6/6) | 0.14 [-0.17..1.32] | SLOWER (5/6) |
+
+No case fails. Two cases are `SLOWER` below 2 %:
+
+- `vf2` 4x: `total` 0.05 % (0.006 ms/frame) slower in 5 of 6 rounds, `cpu` `noise`; with 10 rounds it is `noise`.
+- `sfz3` 4x: `total` 0.12 % (0.013 ms/frame) slower in 6 of 6 rounds and `cpu` 0.14 % in 5 of 6; with 10 rounds both
+  are `noise`.
+
+Two `noise` cases have a range wider than the self-check limit, each from one run: `pdz` 1x (round 5, B at 9.597 ms
+against 9.02 to 9.38 for the other eleven runs) and `rally` 1x (round 3, A with `cpu` 5.706 ms against 5.41 to 5.48).
+
+These four cases were measured once more with 10 rounds: `gpu_measure.ps1 ... -Games vf2,sfz3 -Scales 4 -Rounds 10
+-SelfCheck` (03:39 to 04:08) and `... -Games rally,pdz -Scales 1 -Rounds 10 -SelfCheck` (04:08 to 04:21). Both exit 0,
+40 runs each, none rejected, 10 valid pairs per case. Self-checks: `gh` 4x `total` 0.57 %, `cpu` 1.33 %; `gh` 1x
+`total` 0.77 %, `cpu` 0.31 %.
+
+| case, 10 rounds | A total | B total | total change % [min..max] | total verdict | cpu change % [min..max] | cpu verdict |
+|---|---|---|---|---|---|---|
+| vf2 4x | 24.098 | 24.085 | -0.04 [-0.27..0.26] | noise (5/10) | -0.14 [-0.71..0.52] | noise (6/10) |
+| sfz3 4x | 12.068 | 12.078 | -0.02 [-0.45..0.41] | noise (5/10) | -0.24 [-0.97..0.41] | noise (7/10) |
+| rally 1x | 8.640 | 8.608 | -0.32 [-1.58..0.05] | faster (9/10) | -0.50 [-1.30..0.13] | faster (8/10) |
+| pdz 1x | 9.268 | 9.267 | 0.03 [-0.26..0.58] | noise (6/10) | 0.07 [-0.23..0.25] | noise (6/10) |
+
+The absolute times moved by 1 to 3 % between the sessions for both builds alike (`gh` 1x A: 8.03 ms in the first
+self-check, 8.28 ms in the last; `pdz` 1x 9.09 and 9.27 ms), so A and B are to be compared within one table only.
+
+#### Software renderer
+
+`measure.ps1 -A <pre> -B <post> -Windows 'gh,vf2,sfz3' -SelfCheck -SelfCheckWindows gh` (04:21 to 04:38): exit 0.
+What was measured: `brimir_bench` on the windows `gh`, `vf2` and `sfz3`, threaded (`thr`) and unthreaded (`unthr`,
+`--no-threaded-vdp`), 1200 frames after the window's warmup: 6 cells, 6 paired rounds, 72 runs and one re-run (`sfz3`
+`thr` B in round 6: p50 5.708 ms, more than 8 % from its cell's median of 4.876; the re-run gave 4.823). The A and B
+columns are the median p50 ms/frame; the SH-2 and "other" stages come from the bench's averages.
+
+Self-check (A against A on `gh`, 4 rounds, limit 3 %), spread of the paired p50 ratios: `gh` `thr` 0.17 %
+[0.00..0.17], `gh` `unthr` 1.45 % [-0.65..0.80].
+
+| window | mode | A p50 | B p50 | p50 change % [min..max] | p50 verdict | SH-2 change % [min..max] | other change % [min..max] |
+|---|---|---|---|---|---|---|---|
+| gh | thr | 5.174 | 5.107 | -1.28 [-2.64..-0.17] | faster (6/6) | -1.72 [-3.27..-0.56] faster | 0.17 [-2.75..1.83] noise |
+| gh | unthr | 6.838 | 6.807 | -0.44 [-1.02..0.41] | faster (5/6) | -1.48 [-2.28..-0.42] faster | 0.42 [-0.17..1.40] SLOWER |
+| vf2 | thr | 6.959 | 6.831 | -2.07 [-3.47..-0.47] | faster (6/6) | -4.32 [-5.82..0.05] faster | -1.11 [-3.45..1.24] faster |
+| vf2 | unthr | 16.060 | 16.066 | -0.10 [-1.04..0.88] | noise (3/6) | -1.46 [-3.23..-1.08] faster | 0.24 [-0.94..0.67] SLOWER |
+| sfz3 | thr | 4.914 | 4.855 | -1.23 [-1.75..2.20] | faster (5/6) | -1.57 [-1.98..2.94] faster | -0.35 [-1.64..0.83] noise |
+| sfz3 | unthr | 7.459 | 7.452 | -0.19 [-0.82..0.31] | noise (4/6) | -0.93 [-1.80..-0.82] faster | 0.26 [-0.95..0.99] SLOWER |
+
+No p50 verdict is `SLOWER`: four cells are `faster` (0.44 to 2.07 %) and two are `noise`. The rule is on the p50; of
+the stages, "other" (the frame without the SH-2 time) is `SLOWER` below 2 % in the three unthreaded cells, in 5 of 6
+rounds each:
+
+- `gh` `unthr`: "other" 0.42 % slower, SH-2 1.48 % faster, p50 0.44 % faster; with 10 rounds "other" is `noise`.
+- `vf2` `unthr`: "other" 0.24 % slower, SH-2 1.46 % faster, p50 `noise`; with 10 rounds "other" is `noise`.
+- `sfz3` `unthr`: "other" 0.26 % slower, SH-2 0.93 % faster, p50 `noise`; with 10 rounds "other" is `noise`.
+
+The unthreaded cells measured once more with 10 rounds, `measure.ps1 ... -Windows 'gh,vf2,sfz3' -Modes unthr -Rounds
+10 -SelfCheck -SelfCheckWindows gh` (04:38 to 04:54): exit 0, 60 runs, none rejected. Self-check: `gh` `unthr` 0.22 %
+[-0.03..0.19].
+
+| window, 10 rounds | mode | A p50 | B p50 | p50 change % [min..max] | p50 verdict | SH-2 change % [min..max] | other change % [min..max] |
+|---|---|---|---|---|---|---|---|
+| gh | unthr | 6.821 | 6.771 | -0.77 [-1.53..-0.34] | faster (10/10) | -1.57 [-2.04..-1.08] faster | 0.04 [-2.68..0.44] noise |
+| vf2 | unthr | 16.040 | 15.974 | -0.33 [-2.54..0.24] | faster (8/10) | -1.76 [-4.46..-1.19] faster | 0.10 [-3.89..0.82] noise |
+| sfz3 | unthr | 7.446 | 7.426 | -0.21 [-1.08..0.66] | noise (7/10) | -1.01 [-1.79..0.30] faster | 0.30 [-1.00..1.42] noise |
+
+The refactor changed no code of the software renderer, so `noise` was expected in every cell. What was measured is a
+p50 0.4 to 2.1 % lower in four cells (five with the 10 rounds) and an SH-2 time lower in all six. A and B are two
+different LTO builds (the benches differ); the cause was not looked for.
+
+Result: by the rule above no case is slower on either renderer. Vulkan: 12 cases, none failing; the largest
+consistent slowdown is 0.14 % (`sfz3` 4x), and it is `noise` with 10 rounds. Software: 6 cells, none `SLOWER` in the
+p50. The run directories (`gm-audit2`, `gm-audit2-r10-4x`, `gm-audit2-r10-1x`, `measure-audit2`,
+`measure-audit2-r10-unthr` under `%TEMP%\opencode\gpu-gate`) are not in git.
