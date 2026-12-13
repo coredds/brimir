@@ -1,6 +1,7 @@
 // The GPU renderers' output policies (gpu/common/output_policy.hpp, brimir-gpu-common): the output size equals the
 // software bridge's (CoreWrapper::OnFrameComplete through frame_path_cases.hpp's CpuFramePath), the crop guard and
-// rotation rules, the output image retry backoff and the scale restore schedule. No Vulkan: these run in every build.
+// rotation rules, the frame output pass's parameters, the output image retry backoff and the scale restore schedule. No
+// Vulkan: these run in every build.
 #include <gpu/common/output_policy.hpp>
 #if defined(VK_VERSION_1_0) || defined(VOLK_H_)
 #error "output_policy.hpp must not pull in Vulkan"
@@ -10,6 +11,7 @@
 
 #include "catch_amalgamated.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <string>
@@ -88,6 +90,57 @@ TEST_CASE("Effective rotation and the crop guard", "[gpu-common][frame-output]")
     CHECK_FALSE(CropApplies(320, 224, {.cropH = 288}));  // guard: needs > crop + 32 on both axes
     CHECK(CropApplies(320, 224, {.cropH = 287}));
     CHECK_FALSE(CropApplies(320, 224, {.cropH = 0x80000000u}));
+}
+
+TEST_CASE("Output policy: frame output parameters", "[gpu-common][frame-output]") {
+    // The fields as PresenterCore::RecordConversion computed them before MakeFrameOutputParams existed.
+    auto expected = [](uint32_t w, uint32_t h, const OutputSettings &settings) {
+        const uint32_t n = std::max<uint32_t>(settings.scale, 1);
+        const OutputSize size = ComputeOutputSize(w, h, settings);
+        const bool crop = CropApplies(w, h, settings);
+        return std::array<uint32_t, 7>{
+            n * w,
+            crop ? n * (settings.cropH / 2) : 0,
+            crop ? n * (settings.cropV / 2) : 0,
+            n * (crop ? w - settings.cropH : w),
+            size.width,
+            size.height,
+            EffectiveRotation(settings.rotation),
+        };
+    };
+    auto fields = [](const FrameOutputParams &p) {
+        return std::array<uint32_t, 7>{p.srcWidth, p.cropLeft, p.cropTop, p.cropWidth, p.outWidth, p.outHeight,
+                                       p.rotation};
+    };
+    for (const uint32_t scale : {1u, 3u}) {
+        for (const auto &c : AllCases()) {
+            OutputSettings settings = SettingsOf(c);
+            settings.scale = scale;
+            INFO(Describe(c) << " at " << scale << "x");
+            CHECK(fields(MakeFrameOutputParams(c.w, c.h, settings)) == expected(c.w, c.h, settings));
+        }
+    }
+
+    // The four rotations, the crop applied and not applied, scale 1 and 3, by value.
+    using Fields = std::array<uint32_t, 7>;
+    // 352 x 240, crop 48/16 applies (352 > 80, 240 > 48): left 24, top 8, 304 x 224.
+    CHECK(fields(MakeFrameOutputParams(352, 240, {.cropH = 48, .cropV = 16, .rotation = 0})) ==
+          Fields{352, 24, 8, 304, 304, 224, 0});
+    CHECK(fields(MakeFrameOutputParams(352, 240, {.cropH = 48, .cropV = 16, .rotation = 90})) ==
+          Fields{352, 24, 8, 304, 224, 304, 90});
+    CHECK(fields(MakeFrameOutputParams(352, 240, {.cropH = 48, .cropV = 16, .rotation = 180, .scale = 3})) ==
+          Fields{1056, 72, 24, 912, 912, 672, 180});
+    CHECK(fields(MakeFrameOutputParams(352, 240, {.cropH = 48, .cropV = 16, .rotation = 270, .scale = 3})) ==
+          Fields{1056, 72, 24, 912, 672, 912, 270});
+    // Odd crops: left/top get half, rounded down.
+    CHECK(fields(MakeFrameOutputParams(320, 224, {.cropH = 21, .cropV = 9})) == Fields{320, 10, 4, 299, 299, 215, 0});
+    // The guard rejects the crop (320 is not > 300 + 32): no offsets, the whole width.
+    CHECK(fields(MakeFrameOutputParams(320, 224, {.cropH = 300, .rotation = 90})) ==
+          Fields{320, 0, 0, 320, 224, 320, 90});
+    CHECK(fields(MakeFrameOutputParams(320, 224, {.cropH = 300, .rotation = 270, .scale = 3})) ==
+          Fields{960, 0, 0, 960, 672, 960, 270});
+    // Unknown rotations are 0, scale 0 is 1.
+    CHECK(fields(MakeFrameOutputParams(320, 224, {.rotation = 45, .scale = 0})) == Fields{320, 0, 0, 320, 320, 224, 0});
 }
 
 TEST_CASE("Output image retry backoff: 1, 2, 4 ... 120 frames between tries of the same failed request",

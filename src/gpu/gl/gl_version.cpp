@@ -1,10 +1,29 @@
 #include "gl_version.hpp"
 
+#include "gl_program_list.hpp"
+
+#include "gpu/vdp1/vdp1_bindings.hpp"
+#include "gpu/vdp2/vdp2_bindings.hpp"
+
+#include <algorithm>
 #include <charconv>
 #include <cstring>
 #include <system_error>
 
 namespace brimir::gpu::gl {
+
+// The minimums are the renderer programs' largest needs (their binding tables and workgroup sizes), and those are the
+// values the research lists (docs/superpowers/research/2026-12-13-opengl-stage2-research.md §2.4).
+static_assert(kRequiredGlStorageBuffers == kRendererGlUsage.storageBuffers && kRequiredGlStorageBuffers == 7);
+static_assert(kRequiredGlImages == kRendererGlUsage.images && kRequiredGlImages == 3);
+static_assert(kRequiredGlTextures == kRendererGlUsage.textures && kRequiredGlTextures == 5);
+static_assert(kRequiredGlOutputResources == kRendererGlUsage.outputResources && kRequiredGlOutputResources == 10);
+static_assert(kRequiredGlWorkgroupInvocations == kRendererGlUsage.invocations && kRequiredGlWorkgroupInvocations == 64);
+// Shared memory is not in the generated tables: the shaders' own constants (test_gl_programs.cpp sums the GLSL's).
+static_assert(kRequiredGlSharedMemorySize ==
+                  std::max(vdp2::kMaxComputeSharedMemorySize, vdp1::kMaxComputeSharedMemorySize) &&
+              kRequiredGlSharedMemorySize == 14208);
+static_assert(kRequiredGlStorageBlockSize == vdp2::kNBGCharBufferSize);
 
 namespace {
 
@@ -42,8 +61,8 @@ std::string UnmetGlRequirement(const GlFunctions &gl) {
     }
 
     for (const RequiredGlLimit &limit : kRequiredGlLimits) {
-        GLint value = 0;
-        gl.glGetIntegerv(limit.pname, &value);
+        GLint64 value = 0;
+        gl.glGetInteger64v(limit.pname, &value);
         if (value < limit.minimum) {
             return std::string(limit.name) + " " + std::to_string(value) + " < " + std::to_string(limit.minimum);
         }

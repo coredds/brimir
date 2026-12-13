@@ -5,6 +5,7 @@ add_library(brimir-gl STATIC
     gl_functions.cpp
     gl_context_probe.cpp
     gl_version.cpp
+    gl_program.cpp
 )
 
 # Consumers include "gpu/gl/...", and through gl_functions.hpp the Khronos <GL/glcorearb.h>

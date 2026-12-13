@@ -21,11 +21,13 @@ inline bool RequireGl() {
     return env && std::strcmp(env, "1") == 0;
 }
 
-// What the debug output of the open context reported: errors (GL_DEBUG_TYPE_ERROR) are counted, and every message
-// above notification severity is kept for the test's log.
+// What the debug output of the open context reported: errors (GL_DEBUG_TYPE_ERROR) are counted, those of the shader
+// compiler (a failed compile, which some drivers report there too) apart, and every message above notification severity
+// is kept for the test's log.
 struct GlDebugLog {
     std::mutex mutex;
     uint32_t errors = 0;
+    uint32_t compilerErrors = 0;
     std::vector<std::string> messages;
 };
 
@@ -36,7 +38,6 @@ inline GlDebugLog &DebugLog() {
 
 inline void BRIMIR_GL_APIENTRY RecordGlDebugMessage(GLenum source, GLenum type, GLuint id, GLenum severity,
                                                      GLsizei length, const GLchar *message, const void *userParam) {
-    (void)source;
     (void)length;
     if (severity == GL_DEBUG_SEVERITY_NOTIFICATION) {
         return;
@@ -44,7 +45,7 @@ inline void BRIMIR_GL_APIENTRY RecordGlDebugMessage(GLenum source, GLenum type, 
     auto &log = *static_cast<GlDebugLog *>(const_cast<void *>(userParam));
     std::lock_guard lock{log.mutex};
     if (type == GL_DEBUG_TYPE_ERROR) {
-        ++log.errors;
+        ++(source == GL_DEBUG_SOURCE_SHADER_COMPILER ? log.compilerErrors : log.errors);
     }
     log.messages.push_back((type == GL_DEBUG_TYPE_ERROR ? "error " : "message ") + std::to_string(id) + ": " +
                            message);
@@ -70,6 +71,7 @@ inline std::unique_ptr<gpu::gl::HeadlessGlContext> OpenGlContext() {
         GlDebugLog &log = DebugLog();
         std::lock_guard lock{log.mutex};
         log.errors = 0;
+        log.compilerErrors = 0;
         log.messages.clear();
     }
     gl.glEnable(GL_DEBUG_OUTPUT);
@@ -79,7 +81,9 @@ inline std::unique_ptr<gpu::gl::HeadlessGlContext> OpenGlContext() {
 }
 
 // Finishes the context's work, destroys it, and checks that its debug output reported no error and glGetError has none.
-inline void CloseAndCheckGlErrors(std::unique_ptr<gpu::gl::HeadlessGlContext> &context) {
+// With compileErrorsExpected (a test of a failed compile), the shader compiler's errors are not counted.
+inline void CloseAndCheckGlErrors(std::unique_ptr<gpu::gl::HeadlessGlContext> &context,
+                                  bool compileErrorsExpected = false) {
     REQUIRE(context->MakeCurrent());
     const gpu::gl::GlFunctions &gl = context->Gl();
     gl.glFinish();
@@ -93,6 +97,9 @@ inline void CloseAndCheckGlErrors(std::unique_ptr<gpu::gl::HeadlessGlContext> &c
     }
     CHECK(error == GL_NO_ERROR);
     CHECK(log.errors == 0);
+    if (!compileErrorsExpected) {
+        CHECK(log.compilerErrors == 0);
+    }
 }
 
 } // namespace brimir::test

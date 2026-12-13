@@ -70,7 +70,7 @@ using GlGetProcAddress = void *(*)(const char *name);
     X(PFNGLCLEARBUFFERSUBDATAPROC, glClearBufferSubData)                                                             \
     X(PFNGLBINDBUFFERBASEPROC, glBindBufferBase)                                                                     \
     X(PFNGLBINDBUFFERRANGEPROC, glBindBufferRange)                                                                   \
-    /* Textures and images: storage, sampling, uploads, image units, copies */                                       \
+    /* Textures and images: storage, sampling, uploads, readbacks, image units, copies */                            \
     X(PFNGLGENTEXTURESPROC, glGenTextures)                                                                           \
     X(PFNGLDELETETEXTURESPROC, glDeleteTextures)                                                                     \
     X(PFNGLBINDTEXTUREPROC, glBindTexture)                                                                           \
@@ -79,6 +79,8 @@ using GlGetProcAddress = void *(*)(const char *name);
     X(PFNGLTEXSTORAGE3DPROC, glTexStorage3D)                                                                         \
     X(PFNGLTEXPARAMETERIPROC, glTexParameteri)                                                                       \
     X(PFNGLTEXSUBIMAGE2DPROC, glTexSubImage2D)                                                                       \
+    X(PFNGLGETTEXIMAGEPROC, glGetTexImage)                                                                           \
+    X(PFNGLPIXELSTOREIPROC, glPixelStorei)                                                                           \
     X(PFNGLBINDIMAGETEXTUREPROC, glBindImageTexture)                                                                 \
     X(PFNGLCOPYIMAGESUBDATAPROC, glCopyImageSubData)                                                                 \
     /* Compute and sync: dispatches, barriers, fences */                                                             \

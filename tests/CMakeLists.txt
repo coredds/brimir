@@ -215,6 +215,11 @@ if(BRIMIR_OPENGL)
         # Headless GL 4.3 core contexts ([gl]: SKIP without one, FAIL with BRIMIR_REQUIRE_GL=1), the version and
         # limit check
         unit/test_gl_context.cpp
+        # The generated GL programs: every one compiles and links ([gl]); binding tables, push arrays and the derived
+        # limits ([gl-loader])
+        unit/test_gl_programs.cpp
+        # The frame output pass on GL against the software bridge and the N x reference
+        unit/test_gl_frame_output.cpp
     )
     target_link_libraries(brimir_tests PRIVATE brimir-gl brimir-gl-headless)
 endif()

@@ -27,12 +27,12 @@ const char *GlString(const GlFunctions &gl, GLenum name) {
     return value != nullptr ? reinterpret_cast<const char *>(value) : "(null)";
 }
 
-// The fake context's answers: its GL_VERSION, its GL_CONTEXT_PROFILE_MASK, and one limit answered with
-// g_overrideValue instead of its minimum (0: none).
+// The fake context's answers: its GL_VERSION, its GL_CONTEXT_PROFILE_MASK (glGetIntegerv), and the limits
+// (glGetInteger64v) at their minimums but one answered with g_overrideValue (g_overrideLimit 0: none).
 const char *g_version = "4.6.0";
 GLint g_profileMask = GL_CONTEXT_CORE_PROFILE_BIT;
 GLenum g_overrideLimit = 0;
-GLint g_overrideValue = 0;
+GLint64 g_overrideValue = 0;
 
 const GLubyte *BRIMIR_GL_APIENTRY FakeGetString(GLenum name) {
     return name == GL_VERSION ? reinterpret_cast<const GLubyte *>(g_version) : nullptr;
@@ -41,8 +41,10 @@ const GLubyte *BRIMIR_GL_APIENTRY FakeGetString(GLenum name) {
 void BRIMIR_GL_APIENTRY FakeGetIntegerv(GLenum pname, GLint *data) {
     if (pname == GL_CONTEXT_PROFILE_MASK) {
         *data = g_profileMask;
-        return;
     }
+}
+
+void BRIMIR_GL_APIENTRY FakeGetInteger64v(GLenum pname, GLint64 *data) {
     if (pname == g_overrideLimit) {
         *data = g_overrideValue;
         return;
@@ -59,6 +61,7 @@ GlFunctions FakeGl() {
     GlFunctions gl;
     gl.glGetString = FakeGetString;
     gl.glGetIntegerv = FakeGetIntegerv;
+    gl.glGetInteger64v = FakeGetInteger64v;
     return gl;
 }
 
@@ -164,7 +167,19 @@ TEST_CASE("GL limits: an unmet minimum is named", "[gl-loader]") {
     SECTION("a limit below its minimum") {
         g_overrideLimit = GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS;
         g_overrideValue = 4;
-        CHECK(UnmetGlRequirement(gl) == "GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS 4 < 8");
+        CHECK(UnmetGlRequirement(gl) == "GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS 4 < 7");
+    }
+    SECTION("GL 4.3's guaranteed 8 combined output resources are below the background pass's 10") {
+        g_overrideLimit = GL_MAX_COMBINED_SHADER_OUTPUT_RESOURCES;
+        g_overrideValue = 8;
+        CHECK(UnmetGlRequirement(gl) == "GL_MAX_COMBINED_SHADER_OUTPUT_RESOURCES 8 < 10");
+    }
+    SECTION("the storage block size is compared in 64 bits") {
+        g_overrideLimit = GL_MAX_SHADER_STORAGE_BLOCK_SIZE;
+        g_overrideValue = GLint64{1} << 32; // 4 GiB: 0 in 32 bits
+        CHECK(UnmetGlRequirement(gl).empty());
+        g_overrideValue = 4 << 20;
+        CHECK(UnmetGlRequirement(gl) == "GL_MAX_SHADER_STORAGE_BLOCK_SIZE 4194304 < 5767168");
     }
     SECTION("a version below 4.3") {
         g_version = "4.1.0";
