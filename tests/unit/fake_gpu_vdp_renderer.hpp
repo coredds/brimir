@@ -37,6 +37,8 @@ public:
     ~FakeGpuVdpRenderer() override { DestroyGpuVdp1(); }
 
     // Test API
+    using BackendCreateResult = GpuVdpRendererCore::BackendCreateResult;
+
     void Attach(uint32_t frameContexts, bool gpuVdp1) {
         vdp2 = true;
         SetFrameContexts(frameContexts);
@@ -45,6 +47,10 @@ public:
             SetVdp1Mode(Vdp1Mode::Gpu);
             BeginGpuVdp1(frameContexts + 1);
         }
+    }
+    // The core's attach loop, through the create hooks (vdp2MaxScale, vdp2CreateOk, vdp1Results).
+    bool AttachWithFallback(uint32_t frameContexts, uint32_t maxScale) {
+        return AttachBackHalves(frameContexts, maxScale);
     }
     bool Record(uint32_t context) { return RecordPending(context); }
     bool RecordOps(uint32_t context) { return RecordPendingVdp1(context); }
@@ -61,6 +67,8 @@ public:
         ForgetWork(); // no hook says so
     }
     void Detach(bool discard) { LeaveGpuVdp1(!discard); }
+    // The core's detach: both back halves go (Detach leaves the VDP2 one).
+    void DetachBoth(bool discard) { DetachBackHalves(discard); }
     void Grow(uint32_t frameContexts) { GrowFrameContexts(frameContexts); }
 
     // What SubmitSync answers: the work completed; refused (`record` not called); issued, the wait for it failed.
@@ -81,6 +89,14 @@ public:
     mutable uint32_t completionViolations = 0;                        // see the top of this file
     uint32_t finalViolations = 0;
     bool vdp2 = false; // Vdp2Attached
+    // The create hooks. Vdp2CreateBackend creates `scale` if it fits (at most vdp2MaxScale), else `fallbackScale` if
+    // it fits, else 1; nothing when !vdp2CreateOk.
+    uint32_t vdp2MaxScale = 4;
+    bool vdp2CreateOk = true;
+    uint32_t vdp2Scale = 0;                              // Vdp2Scale: the scale created (0: none, or Attach's)
+    std::vector<BackendCreateResult> vdp1Results;        // Vdp1CreateBackend's answers, front to back (empty: Ok)
+    std::vector<std::array<uint32_t, 3>> vdp2Creates;    // contexts, scale, fallbackScale per Vdp2CreateBackend
+    std::vector<uint32_t> vdp1Creates;                   // contexts per Vdp1CreateBackend
 
 private:
     // The completion model. submittedFence: per context, the fence of its last submitted work (0: completed).
@@ -118,9 +134,24 @@ protected:
         calls.emplace_back("Vdp2Ok");
         return true;
     }
+    bool Vdp2CreateBackend(uint32_t contexts, uint32_t scale, uint32_t fallbackScale) override {
+        calls.emplace_back("Vdp2CreateBackend");
+        vdp2Creates.push_back({contexts, scale, fallbackScale});
+        if (!vdp2CreateOk) {
+            return false;
+        }
+        vdp2Scale = scale <= vdp2MaxScale ? scale : fallbackScale <= vdp2MaxScale ? fallbackScale : 1;
+        vdp2 = true;
+        return true;
+    }
+    void Vdp2DestroyBackend() override {
+        calls.emplace_back("Vdp2DestroyBackend");
+        vdp2 = false;
+        vdp2Scale = 0;
+    }
     uint32_t Vdp2Scale() const override {
         calls.emplace_back("Vdp2Scale");
-        return 0;
+        return vdp2Scale;
     }
     bool Vdp2Record(const vdp2::Vdp2FrameRecord &, uint32_t) override {
         calls.emplace_back("Vdp2Record");
@@ -141,6 +172,19 @@ protected:
     }
 
     // VDP1
+    BackendCreateResult Vdp1CreateBackend(uint32_t contexts) override {
+        calls.emplace_back("Vdp1CreateBackend");
+        vdp1Creates.push_back(contexts);
+        BackendCreateResult result = BackendCreateResult::Ok;
+        if (!vdp1Results.empty()) {
+            result = vdp1Results.front();
+            vdp1Results.erase(vdp1Results.begin());
+        }
+        if (result == BackendCreateResult::Ok) {
+            BeginGpuVdp1(contexts);
+        }
+        return result;
+    }
     bool Vdp1BeginContext(uint32_t context) override {
         calls.emplace_back("Vdp1BeginContext");
         if (Incomplete(context)) {

@@ -59,6 +59,58 @@ GpuVdpRendererCore::~GpuVdpRendererCore() = default;
 // -----------------------------------------------------------------------------
 // Attach and detach (for the back halves)
 
+bool GpuVdpRendererCore::AttachBackHalves(uint32_t frameContexts, uint32_t maxScale) {
+    if (Vdp2Attached()) {
+        LeaveGpuVdp1(true);
+    }
+    Vdp2DestroyBackend();
+    // The requested scale (capped), else the previous effective one, else 1: the back half tries them in that order,
+    // each allocated directly (failures logged by it).
+    const uint32_t cap = std::clamp<uint32_t>(maxScale, 1, vdp2::kMaxRenderScale);
+    uint32_t wanted = std::min(RequestedInternalScale(), cap);
+    const uint32_t previous = std::min(InternalScale(), cap);
+    const bool gpuVdp1 = RequestedVdp1Mode() == Vdp1Mode::Gpu;
+    // Gpu VDP1 mode: one more upload context, the sync submits'
+    const uint32_t contexts = frameContexts + (gpuVdp1 ? 1u : 0u);
+    for (;;) {
+        if (!Vdp2CreateBackend(contexts, wanted, previous < wanted ? previous : 1)) {
+            return false;
+        }
+        SetEffectiveInternalScale(Vdp2Scale());
+        SetFrameContexts(frameContexts);
+        // A new back half has none of the state: everything is uploaded with the next frame, and its composite starts
+        // cleared (the back half clears it on first use).
+        ResetVdp2Front();
+        const BackendCreateResult vdp1 = gpuVdp1 ? Vdp1CreateBackend(contexts) : BackendCreateResult::Ok;
+        if (vdp1 == BackendCreateResult::Ok) {
+            break;
+        }
+        // Only a GPU short of memory tries a lower internal resolution; any other failure keeps this one with VDP1 in
+        // software
+        if (InternalScale() <= 1 || vdp1 != BackendCreateResult::OutOfMemory) {
+            Log("VDP1 on the GPU unavailable; VDP1 stays in software");
+            break;
+        }
+        // The VDP1 back half did not fit next to this internal resolution's resources (a GPU short of memory): a lower
+        // internal resolution, so VDP1 stays on the GPU (nothing was recorded with this back half yet)
+        Log("VDP1 on the GPU unavailable at " + std::to_string(InternalScale()) + "x; trying " +
+            std::to_string(InternalScale() - 1) + "x");
+        wanted = InternalScale() - 1;
+        Vdp2DestroyBackend();
+    }
+    if (InternalScale() != RequestedInternalScale()) {
+        Log("VDP2 internal resolution: requested " + std::to_string(RequestedInternalScale()) + "x, using " +
+            std::to_string(InternalScale()) + "x");
+    }
+    return true;
+}
+
+void GpuVdpRendererCore::DetachBackHalves(bool discardState) {
+    LeaveGpuVdp1(!discardState);
+    ResetVdp2Front();
+    Vdp2DestroyBackend();
+}
+
 void GpuVdpRendererCore::ResetVdp2Front() {
     m_front.ConsumeFrame();
     m_front.MarkAllDirty();

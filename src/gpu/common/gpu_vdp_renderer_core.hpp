@@ -348,6 +348,24 @@ protected:
     // -------------------------------------------------------------------------
     // For the back halves: attach and detach
 
+    // What Vdp1CreateBackend answers. OutOfMemory is the only failure a lower internal resolution can cure.
+    enum class BackendCreateResult { Ok, OutOfMemory, Failed };
+    // Attaches the back halves through the create hooks (e.g. Vulkan: AttachDevice). Over an attached renderer it
+    // first leaves Gpu VDP1 mode with a sync (LeaveGpuVdp1, which waits for the outstanding work itself) and destroys
+    // the VDP2 back half (Vdp2DestroyBackend). Then it creates the VDP2 back half (Vdp2CreateBackend) at the requested
+    // internal resolution (RequestedInternalScale, at most maxScale: what the caller can present), else at the
+    // previous effective one (if lower), else at 1; the next frame uploads everything. With Vdp1Mode::Gpu requested
+    // it creates the VDP1 back half next (Vdp1CreateBackend), and both get one more context than `frameContexts`,
+    // the sync submits'. While the VDP1 back half is out of memory the VDP2 back half is destroyed and both are
+    // created again one internal resolution lower, so VDP1 stays on the GPU; at 1, or after any other failure, the
+    // VDP2 back half stays and VDP1 stays in software (logged). The request is kept (the next attach tries it again)
+    // and an effective scale other than it is logged. False when no VDP2 back half could be created (Attached() is
+    // false).
+    bool AttachBackHalves(uint32_t frameContexts, uint32_t maxScale);
+    // Detaches (e.g. Vulkan: DetachDevice), in the order the back halves need: Gpu VDP1 mode is left (LeaveGpuVdp1:
+    // with a sync, unless `discardState`: the emulation state is being thrown away), the pending frame is dropped,
+    // and only then the VDP2 back half is destroyed (Vdp2DestroyBackend).
+    void DetachBackHalves(bool discardState);
     // A new VDP2 back half has none of the state: everything is uploaded with the next frame (ConsumeFrame and
     // MarkAllDirty).
     void ResetVdp2Front();
@@ -388,10 +406,12 @@ protected:
 
     // -------------------------------------------------------------------------
     // Back-half hooks: the core calls only these for GPU work. The Vdp1* hooks are called only while GpuVdp1(), except
-    // Vdp1DestroyBackend, which DestroyGpuVdp1 calls in every mode (it must tolerate no VDP1 back half). The Vdp2*
-    // hooks are called only while attached, except Vdp2Attached. Vdp2Attached, BackendLogChanged and ReportPassProfile
-    // are called while detached too: they are cheap and make no GPU call. The record hooks (Vdp2Record,
-    // Vdp1BeginContext, Vdp1Record*) run inside a RecordPending, RecordPendingVdp1 or SubmitSync call.
+    // Vdp1CreateBackend, which starts it, and Vdp1DestroyBackend, which DestroyGpuVdp1 calls in every mode (it must
+    // tolerate no VDP1 back half). The Vdp2* hooks are called only while attached, except Vdp2Attached and the two
+    // that attach and detach (Vdp2CreateBackend, Vdp2DestroyBackend). Vdp2Attached, BackendLogChanged and
+    // ReportPassProfile are called while detached too: they are cheap and make no GPU call. The record hooks
+    // (Vdp2Record, Vdp1BeginContext, Vdp1Record*) run inside a RecordPending, RecordPendingVdp1 or SubmitSync call;
+    // the create hooks inside AttachBackHalves.
     //
     // Outside retro_run and the context callbacks the core can still call FenceSignaled, WaitFence, Vdp1ReadbackData
     // and SubmitSync (a save: PreSaveStateSync in retro_serialize) and Vdp1DestroyBackend (the back half's destructor).
@@ -402,8 +422,10 @@ protected:
     //
     // Duties of the back half:
     // - Its destructor calls DestroyGpuVdp1(): the core's destructor calls no hook.
-    // - BeginGpuVdp1 needs an attached VDP2 back half (Vdp2Attached()). Gpu VDP1 mode is left (LeaveGpuVdp1 or
-    //   DestroyGpuVdp1; AbandonGpuState when the device is lost) before the VDP2 back half goes away.
+    // - It attaches with AttachBackHalves and detaches with DetachBackHalves. They keep the order of the two halves:
+    //   BeginGpuVdp1 (in Vdp1CreateBackend) needs an attached VDP2 back half (Vdp2Attached()), and Gpu VDP1 mode is
+    //   left before the VDP2 back half goes away. Only a lost device goes around them: AbandonGpuState, then the back
+    //   half forgets its objects.
     // - On an API that executes work when it is issued (e.g. OpenGL) a record call is the submit, and issued work
     //   cannot be taken back. The back half calls Submitted(context, fence) right after every RecordPending and
     //   RecordPendingVdp1, with a fence created after the call returned, so that it covers the readback copies, and
@@ -420,6 +442,13 @@ protected:
 
     // VDP2
     virtual bool Vdp2Attached() const = 0;
+    // Creates the VDP2 back half for `contexts` upload contexts at internal resolution `scale`, else at
+    // `fallbackScale`, else at 1 (failures logged by the back half). True: Vdp2Attached(), and Vdp2Scale() is the
+    // scale created; its composite starts cleared. False: none (Vdp2Attached() stays false). Called only without a
+    // VDP2 back half.
+    virtual bool Vdp2CreateBackend(uint32_t contexts, uint32_t scale, uint32_t fallbackScale) = 0;
+    // Destroys the VDP2 back half (it must tolerate none). Gpu VDP1 mode has been left.
+    virtual void Vdp2DestroyBackend() = 0;
     virtual bool Vdp2Ok() const = 0;
     virtual uint32_t Vdp2Scale() const = 0;
     virtual bool Vdp2Record(const vdp2::Vdp2FrameRecord &frame, uint32_t context) = 0;
@@ -437,6 +466,14 @@ protected:
     // because the core keeps the item and replays it in a later command buffer. Vdp2Record is the exception: on false
     // the frame is dropped and everything is uploaded again.
 
+    // Creates the VDP1 back half next to the VDP2 one (called only while attached, in Software VDP1 mode) for
+    // `contexts` upload contexts: AttachBackHalves' count, the caller's frame contexts plus the sync context, which
+    // Vdp2CreateBackend got too. On Ok it has entered Gpu VDP1 mode with BeginGpuVdp1(contexts), the same `contexts`.
+    // Otherwise nothing of it is left and the mode stays Software: OutOfMemory when the GPU or the host is short of
+    // memory (AttachBackHalves tries a lower internal resolution), Failed for anything else. An API that reports a
+    // memory shortage late (e.g. OpenGL: GL_OUT_OF_MEMORY at first use) will mostly answer Ok or Failed; a late
+    // shortage then surfaces as record hooks that fail (the work stays pending; TakeVdp1RecordFailed).
+    virtual BackendCreateResult Vdp1CreateBackend(uint32_t contexts) = 0;
     // Begins a command buffer of `context`. Its previous one has completed, and the core has forgotten that one's
     // fence: the back half may reset or delete it from here on.
     virtual bool Vdp1BeginContext(uint32_t context) = 0;

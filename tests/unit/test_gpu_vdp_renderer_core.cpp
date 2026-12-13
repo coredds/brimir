@@ -10,6 +10,7 @@
 #include "catch_amalgamated.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -903,4 +904,210 @@ TEST_CASE("GPU VDP core: a record that failed at the wait keeps the VDP2 frame, 
     CHECK_FALSE(fake.HasPendingFrame());
     fake.Submit(0, 0);
     CHECK_FALSE(fake.HasPendingVdp1Work());
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The attach loop: the core creates the back halves, and steps the internal resolution down while the VDP1 back half
+// is out of memory
+
+namespace {
+
+using brimir::gpu::Vdp1Mode;
+using CreateResult = FakeGpuVdpRenderer::BackendCreateResult;
+using Vdp2Create = std::array<uint32_t, 3>; // contexts, scale, fallbackScale
+
+const char *const kVdp1SoftwareLine = "VDP1 on the GPU unavailable; VDP1 stays in software";
+
+// A detached fake whose log lines are kept. As on GpuVdp1Rig, every test ends with the completion model checked.
+struct AttachRig {
+    std::unique_ptr<vdp::VDPState> state = std::make_unique<vdp::VDPState>();
+    vdp::config::VDP2DebugRender debug{};
+    vdp::config::VDP2AccessPatternsConfig access{};
+    std::vector<std::string> log;
+    std::unique_ptr<FakeGpuVdpRenderer> fake = std::make_unique<FakeGpuVdpRenderer>(*state, debug, access);
+
+    AttachRig() {
+        fake->SetLog([this](const std::string &line) { log.push_back(line); });
+    }
+    ~AttachRig() {
+        if (std::uncaught_exceptions() == 0) {
+            CHECK(fake->completionViolations == 0);
+        }
+    }
+    AttachRig(const AttachRig &) = delete;
+    AttachRig &operator=(const AttachRig &) = delete;
+    size_t Calls(const char *name) const {
+        return static_cast<size_t>(std::count(fake->calls.begin(), fake->calls.end(), name));
+    }
+    // The index of the first call of `name` in fake->calls (-1: none).
+    std::ptrdiff_t FirstCall(const char *name) const {
+        const auto it = std::find(fake->calls.begin(), fake->calls.end(), name);
+        return it == fake->calls.end() ? -1 : it - fake->calls.begin();
+    }
+};
+
+} // namespace
+
+TEST_CASE("GPU VDP core: attach: the requested scale when everything fits", "[gpu-common][core-renderer]") {
+    AttachRig rig;
+    auto &fake = *rig.fake;
+    fake.SetInternalScale(4);
+    fake.SetVdp1Mode(Vdp1Mode::Gpu);
+    CHECK(fake.AttachWithFallback(1, 4));
+    CHECK(fake.vdp2Creates == std::vector<Vdp2Create>{Vdp2Create{2, 4, 1}}); // the sync context with the caller's
+    CHECK(fake.vdp1Creates == std::vector<uint32_t>{2});
+    CHECK(fake.Attached());
+    CHECK(fake.InternalScale() == 4);
+    CHECK(fake.GpuVdp1());
+    CHECK(rig.log.empty());
+}
+
+TEST_CASE("GPU VDP core: attach: steps down while the VDP1 back half is out of memory",
+          "[gpu-common][core-renderer]") {
+    AttachRig rig;
+    auto &fake = *rig.fake;
+    fake.SetInternalScale(4);
+    fake.SetVdp1Mode(Vdp1Mode::Gpu);
+    fake.vdp1Results = {CreateResult::OutOfMemory, CreateResult::OutOfMemory};
+    CHECK(fake.AttachWithFallback(1, 4));
+    CHECK(fake.vdp2Creates ==
+          std::vector<Vdp2Create>{Vdp2Create{2, 4, 1}, Vdp2Create{2, 3, 1}, Vdp2Create{2, 2, 1}});
+    CHECK(fake.vdp1Creates == std::vector<uint32_t>{2, 2, 2});
+    CHECK(rig.Calls("Vdp2DestroyBackend") == 3); // one before the first create
+    CHECK(fake.InternalScale() == 2);
+    CHECK(fake.RequestedInternalScale() == 4);
+    CHECK(fake.GpuVdp1());
+    CHECK(rig.log == std::vector<std::string>{"VDP1 on the GPU unavailable at 4x; trying 3x",
+                                              "VDP1 on the GPU unavailable at 3x; trying 2x",
+                                              "VDP2 internal resolution: requested 4x, using 2x"});
+}
+
+TEST_CASE("GPU VDP core: attach: another VDP1 failure keeps the scale with VDP1 in software",
+          "[gpu-common][core-renderer]") {
+    AttachRig rig;
+    auto &fake = *rig.fake;
+    fake.SetInternalScale(4);
+    fake.SetVdp1Mode(Vdp1Mode::Gpu);
+    fake.vdp1Results = {CreateResult::Failed};
+    CHECK(fake.AttachWithFallback(1, 4));
+    CHECK(fake.vdp2Creates.size() == 1);
+    CHECK(fake.InternalScale() == 4);
+    CHECK_FALSE(fake.GpuVdp1());
+    CHECK(fake.Attached());
+    CHECK(rig.log == std::vector<std::string>{kVdp1SoftwareLine});
+}
+
+TEST_CASE("GPU VDP core: attach: out of memory at 1x keeps VDP1 in software", "[gpu-common][core-renderer]") {
+    AttachRig rig;
+    auto &fake = *rig.fake;
+    fake.SetInternalScale(1);
+    fake.SetVdp1Mode(Vdp1Mode::Gpu);
+    fake.vdp1Results = {CreateResult::OutOfMemory};
+    CHECK(fake.AttachWithFallback(1, 4));
+    CHECK(fake.vdp2Creates.size() == 1);
+    CHECK_FALSE(fake.GpuVdp1());
+    CHECK(fake.Attached());
+    CHECK(rig.log == std::vector<std::string>{kVdp1SoftwareLine});
+}
+
+TEST_CASE("GPU VDP core: attach: no VDP2 back half: not attached, VDP1 not tried", "[gpu-common][core-renderer]") {
+    AttachRig rig;
+    auto &fake = *rig.fake;
+    fake.SetInternalScale(4);
+    fake.SetVdp1Mode(Vdp1Mode::Gpu);
+    fake.vdp2CreateOk = false;
+    CHECK_FALSE(fake.AttachWithFallback(1, 4));
+    CHECK(fake.vdp2Creates.size() == 1);
+    CHECK_FALSE(fake.Attached());
+    CHECK(fake.vdp1Creates.empty());
+    CHECK_FALSE(fake.GpuVdp1());
+    CHECK(rig.log.empty());
+}
+
+TEST_CASE("GPU VDP core: attach: the cap limits the requested scale", "[gpu-common][core-renderer]") {
+    AttachRig rig;
+    auto &fake = *rig.fake;
+    fake.SetInternalScale(4);
+    fake.SetVdp1Mode(Vdp1Mode::Gpu);
+    CHECK(fake.AttachWithFallback(1, 2));
+    REQUIRE(fake.vdp2Creates.size() == 1);
+    CHECK(fake.vdp2Creates[0][1] == 2);
+    CHECK(fake.InternalScale() == 2);
+    CHECK(fake.RequestedInternalScale() == 4);
+    CHECK(rig.log == std::vector<std::string>{"VDP2 internal resolution: requested 4x, using 2x"});
+}
+
+TEST_CASE("GPU VDP core: attach: software VDP1 mode asks for no sync context and no VDP1 back half",
+          "[gpu-common][core-renderer]") {
+    AttachRig rig;
+    auto &fake = *rig.fake;
+    fake.SetInternalScale(2);
+    fake.SetVdp1Mode(Vdp1Mode::Software);
+    CHECK(fake.AttachWithFallback(3, 4));
+    REQUIRE(fake.vdp2Creates.size() == 1);
+    CHECK(fake.vdp2Creates[0][0] == 3);
+    CHECK(fake.vdp1Creates.empty());
+    CHECK(fake.Attached());
+    CHECK_FALSE(fake.GpuVdp1());
+    CHECK(rig.log.empty());
+}
+
+TEST_CASE("GPU VDP core: attach: the previous effective scale is the VDP2 back half's fallback, and what it "
+          "creates is the effective scale",
+          "[gpu-common][core-renderer]") {
+    AttachRig rig;
+    auto &fake = *rig.fake;
+    fake.SetInternalScale(4);
+    fake.FallBackInternalScale(2); // detached: the last effective scale
+    fake.vdp2MaxScale = 3;
+    CHECK(fake.AttachWithFallback(1, 4));
+    CHECK(fake.vdp2Creates == std::vector<Vdp2Create>{Vdp2Create{1, 4, 2}});
+    CHECK(fake.InternalScale() == 2);
+    CHECK(fake.RequestedInternalScale() == 4);
+    CHECK(rig.log == std::vector<std::string>{"VDP2 internal resolution: requested 4x, using 2x"});
+}
+
+TEST_CASE("GPU VDP core: attach: attaching again leaves Gpu VDP1 mode first", "[gpu-common][core-renderer]") {
+    AttachRig rig;
+    auto &fake = *rig.fake;
+    rig.state->fbIndex.draw = rig.state->fbIndex.display = 0;
+    fake.SetVdp1Mode(Vdp1Mode::Gpu);
+    REQUIRE(fake.AttachWithFallback(1, 4));
+    REQUIRE(fake.GpuVdp1());
+    fake.VDP1EraseFramebuffer(100000); // the GPU holds newer data: leaving with a sync makes a sync submit
+
+    fake.calls.clear();
+    CHECK(fake.AttachWithFallback(1, 4));
+    const std::ptrdiff_t sync = rig.FirstCall("SubmitSync");
+    const std::ptrdiff_t vdp1Destroyed = rig.FirstCall("Vdp1DestroyBackend");
+    const std::ptrdiff_t vdp2Destroyed = rig.FirstCall("Vdp2DestroyBackend");
+    const std::ptrdiff_t created = rig.FirstCall("Vdp2CreateBackend");
+    REQUIRE(sync >= 0);
+    REQUIRE(vdp1Destroyed >= 0);
+    REQUIRE(vdp2Destroyed >= 0);
+    REQUIRE(created >= 0);
+    CHECK(sync < vdp1Destroyed);
+    CHECK(vdp1Destroyed < vdp2Destroyed);
+    CHECK(vdp2Destroyed < created);
+    CHECK(fake.GpuVdp1());
+    CHECK(rig.log.empty());
+}
+
+TEST_CASE("GPU VDP core: detach: Gpu VDP1 mode is left before the VDP2 back half goes away",
+          "[gpu-common][core-renderer]") {
+    AttachRig rig;
+    auto &fake = *rig.fake;
+    fake.SetVdp1Mode(Vdp1Mode::Gpu);
+    REQUIRE(fake.AttachWithFallback(1, 4));
+    REQUIRE(fake.GpuVdp1());
+
+    fake.calls.clear();
+    fake.DetachBoth(false);
+    const std::ptrdiff_t vdp1Destroyed = rig.FirstCall("Vdp1DestroyBackend");
+    const std::ptrdiff_t vdp2Destroyed = rig.FirstCall("Vdp2DestroyBackend");
+    REQUIRE(vdp1Destroyed >= 0);
+    REQUIRE(vdp2Destroyed >= 0);
+    CHECK(vdp1Destroyed < vdp2Destroyed);
+    CHECK_FALSE(fake.Attached());
+    CHECK_FALSE(fake.GpuVdp1());
 }
