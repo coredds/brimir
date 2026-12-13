@@ -90,9 +90,10 @@ public:
     uint32_t finalViolations = 0;
     bool vdp2 = false; // Vdp2Attached
     // The create hooks. Vdp2CreateBackend creates `scale` if it fits (at most vdp2MaxScale), else `fallbackScale` if
-    // it fits, else 1; nothing when !vdp2CreateOk.
+    // it fits, else 1; nothing when !vdp2CreateOk, or when vdp2Results says so for that call.
     uint32_t vdp2MaxScale = 4;
     bool vdp2CreateOk = true;
+    std::vector<bool> vdp2Results;                       // Vdp2CreateBackend's answers, front to back (empty: Ok)
     uint32_t vdp2Scale = 0;                              // Vdp2Scale: the scale created (0: none, or Attach's)
     std::vector<BackendCreateResult> vdp1Results;        // Vdp1CreateBackend's answers, front to back (empty: Ok)
     std::vector<std::array<uint32_t, 3>> vdp2Creates;    // contexts, scale, fallbackScale per Vdp2CreateBackend
@@ -137,7 +138,12 @@ protected:
     bool Vdp2CreateBackend(uint32_t contexts, uint32_t scale, uint32_t fallbackScale) override {
         calls.emplace_back("Vdp2CreateBackend");
         vdp2Creates.push_back({contexts, scale, fallbackScale});
-        if (!vdp2CreateOk) {
+        bool ok = vdp2CreateOk;
+        if (!vdp2Results.empty()) {
+            ok = ok && vdp2Results.front();
+            vdp2Results.erase(vdp2Results.begin());
+        }
+        if (!ok) {
             return false;
         }
         vdp2Scale = scale <= vdp2MaxScale ? scale : fallbackScale <= vdp2MaxScale ? fallbackScale : 1;

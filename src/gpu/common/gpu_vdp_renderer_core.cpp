@@ -648,8 +648,9 @@ void GpuVdpRendererCore::Submitted(uint32_t context, GpuFence fence) {
     }
     if (ContextOutstanding(context)) {
         // No record call has begun `context` since its last command buffer was submitted (a record call forgets the
-        // fence before it begins the context): the last one failed at the wait for that command buffer and recorded
-        // nothing. Its fence stays the context's: `fence`, or None, would have its readbacks merged unwaited.
+        // fence before it begins the context): the last one had nothing pending (RecordPendingVdp1 returns before it
+        // looks at the fence) or failed at the wait for that command buffer, and recorded nothing. That command
+        // buffer's fence stays the context's: `fence`, or None, would have its readbacks merged unwaited.
         return;
     }
     if (context >= m_contextFences.size()) {

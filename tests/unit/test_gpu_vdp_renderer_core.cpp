@@ -742,6 +742,16 @@ TEST_CASE("GPU VDP core: leaving Gpu VDP1 mode waits for outstanding work", "[gp
         CHECK(log[0] == kWaitFailedLine);
         CHECK(log[1] == kDetachFailedLine);
     }
+    SECTION("with a sync, work that has completed is merged after a poll: no wait, counted or timed") {
+        fake.signaled.insert(9); // the owner waited for the device, not for this fence (Vulkan at context_destroy)
+        fake.Detach(false);
+        CHECK(rig.Calls("WaitFence") == 0);
+        CHECK(fake.Vdp1Sync().fenceWaits[Kind(Vdp1SyncKind::Detach)] == 0);
+        CHECK(fake.Vdp1Sync().waitSeconds == 0.0);
+        CHECK(rig.Calls("SubmitSync") == 0);
+        CHECK(rig.state->mem1.FBRAM[0][0] == 0x5A);
+        CHECK(log.empty());
+    }
     SECTION("the same detach, when the wait succeeds, makes the sync submit for the pending op") {
         rig.Erase();
         const size_t recorded = fake.recordedOps.size();
@@ -1024,6 +1034,21 @@ TEST_CASE("GPU VDP core: attach: no VDP2 back half: not attached, VDP1 not tried
     CHECK(rig.log.empty());
 }
 
+TEST_CASE("GPU VDP core: attach: no VDP2 back half after a step down: not attached", "[gpu-common][core-renderer]") {
+    AttachRig rig;
+    auto &fake = *rig.fake;
+    fake.SetInternalScale(4);
+    fake.SetVdp1Mode(Vdp1Mode::Gpu);
+    fake.vdp1Results = {CreateResult::OutOfMemory};
+    fake.vdp2Results = {true, false};
+    CHECK_FALSE(fake.AttachWithFallback(1, 4));
+    CHECK(fake.vdp2Creates == std::vector<Vdp2Create>{Vdp2Create{2, 4, 1}, Vdp2Create{2, 3, 1}});
+    CHECK(fake.vdp1Creates == std::vector<uint32_t>{2});
+    CHECK_FALSE(fake.Attached());
+    CHECK_FALSE(fake.GpuVdp1());
+    CHECK(rig.log == std::vector<std::string>{"VDP1 on the GPU unavailable at 4x; trying 3x"});
+}
+
 TEST_CASE("GPU VDP core: attach: the cap limits the requested scale", "[gpu-common][core-renderer]") {
     AttachRig rig;
     auto &fake = *rig.fake;
@@ -1097,17 +1122,34 @@ TEST_CASE("GPU VDP core: detach: Gpu VDP1 mode is left before the VDP2 back half
           "[gpu-common][core-renderer]") {
     AttachRig rig;
     auto &fake = *rig.fake;
+    rig.state->fbIndex.draw = rig.state->fbIndex.display = 0;
     fake.SetVdp1Mode(Vdp1Mode::Gpu);
     REQUIRE(fake.AttachWithFallback(1, 4));
     REQUIRE(fake.GpuVdp1());
+    fake.VDP1EraseFramebuffer(100000); // the GPU holds newer data: only a detach that keeps the state reads it back
+    fake.VDP2BeginFrame();
+    fake.VDP2RenderLine(0);
+    fake.VDP2EndFrame();
+    REQUIRE(fake.HasPendingFrame());
 
     fake.calls.clear();
-    fake.DetachBoth(false);
+    SECTION("keeping the state: one sync submit") {
+        fake.DetachBoth(false);
+        CHECK(rig.Calls("SubmitSync") == 1);
+        CHECK(fake.Vdp1Sync().syncSubmits[Kind(Vdp1SyncKind::Detach)] == 1);
+    }
+    SECTION("discarding the state: no sync submit") {
+        fake.DetachBoth(true);
+        CHECK(rig.Calls("SubmitSync") == 0);
+    }
     const std::ptrdiff_t vdp1Destroyed = rig.FirstCall("Vdp1DestroyBackend");
     const std::ptrdiff_t vdp2Destroyed = rig.FirstCall("Vdp2DestroyBackend");
     REQUIRE(vdp1Destroyed >= 0);
     REQUIRE(vdp2Destroyed >= 0);
     CHECK(vdp1Destroyed < vdp2Destroyed);
+    CHECK(rig.Calls("Vdp2Record") == 0);
+    CHECK_FALSE(fake.FrontEnd().HasFrame()); // the pending frame is dropped, not kept for the next attach
     CHECK_FALSE(fake.Attached());
     CHECK_FALSE(fake.GpuVdp1());
+    CHECK(rig.log.empty());
 }
