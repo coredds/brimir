@@ -237,7 +237,15 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: 1
           MESA_GL_VERSION_OVERRIDE: 4.3
           MESA_EXTENSION_OVERRIDE: -GL_ARB_buffer_storage
-        run: ./build/bin/brimir_tests "[gl]"
+        # The tests print the renderer but not the version: eglinfo checks that the version override took.
+        run: |
+          version=$(eglinfo -B | grep -m 1 'OpenGL core profile version' || true)
+          echo "$version"
+          case "$version" in
+            *"version: 4.3 "*) ;;
+            *) echo "MESA_GL_VERSION_OVERRIDE=4.3 did not give an OpenGL 4.3 core context"; exit 1 ;;
+          esac
+          ./build/bin/brimir_tests "[gl]"
 
   # The committed SPIR-V, layout and GLSL headers (src/gpu/shaders/generated, generated_gl) must match the HLSL sources.
   # Uses DXC, spirv-val, spirv-cross and glslangValidator from the LunarG Vulkan SDK the headers were generated with; the
