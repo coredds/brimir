@@ -6,7 +6,8 @@
 // mesh[alt][fb] 4 + 2 * alt + fb). Every GPU op and CPU write is an emission (Seq). The renderer records the readbacks
 // and owns the fences: it proposes a command buffer's readbacks (BeginProposal, ProposeReadback), commits them when it
 // is submitted (Commit) and merges a context's readback once its command buffer has completed (Merge*), reading the
-// bytes through a ReadbackSource. Nothing here includes a graphics API header.
+// bytes through a ReadbackSource (command buffer, submitted and completed: as defined at the top of that file). Nothing
+// here includes a graphics API header.
 
 #include "gpu/vdp1/vdp1_hw_params.hpp"
 

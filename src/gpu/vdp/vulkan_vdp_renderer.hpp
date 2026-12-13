@@ -84,8 +84,9 @@ public:
     // The command buffer of the last RecordPendingFrame or RecordPendingVdp1Work for `context` was submitted; `fence`
     // signals its completion (VK_NULL_HANDLE: it has already completed). The caller must call this for every such
     // command buffer it submits (Gpu VDP1 mode: it commits the command buffer's readbacks, rule 2). The fence must stay
-    // valid, and not be reset, until the context's next command buffer begins (the next record call with `context`) or
-    // OwnWorkCompleted.
+    // valid, and not be reset, until the next record call with `context` has returned or OwnWorkCompleted
+    // (GpuVdpRendererCore::Submitted). That record call polls the fence, and waits for it if it has not signaled: the
+    // caller resets it only after the call.
     void FrameSubmitted(uint32_t context, VkFence fence);
 
     // Gpu VDP1 mode: the caller's sync submit (rules 4, 5 and 8 of gpu/common/gpu_vdp_renderer_core.hpp). `submit`
