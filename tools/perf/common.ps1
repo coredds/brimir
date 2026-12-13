@@ -1,6 +1,7 @@
-# Shared by baseline.ps1, prove.ps1, measure.ps1, gpu_measure.ps1 and gpu_hash_runs.ps1 (dot-sourced): the recon
-# windows, scratch system directories, build provenance and the timing pieces (CPU load, affinity mask, the pinned run
-# on a quiet machine, paired verdict). See tools/perf/README.md.
+# Shared by baseline.ps1, prove.ps1, measure.ps1, gpu_measure.ps1, gpu_hash_runs.ps1 and regression_gate.ps1
+# (dot-sourced; gate_lib.ps1 and tests\perf.Tests.ps1 use it too): the recon windows, scratch system directories, build
+# provenance, the timing pieces (CPU load, affinity mask, the pinned run on a quiet machine, paired verdict, the
+# slowdown rule) and the check that a brimir_vkhost run stayed on the GPU renderer. See tools/perf/README.md.
 
 # Decimal points in CSV and markdown whatever the host locale.
 [cultureinfo]::CurrentCulture = [cultureinfo]::InvariantCulture
