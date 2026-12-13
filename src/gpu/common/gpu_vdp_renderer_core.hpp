@@ -340,7 +340,9 @@ protected:
     // its completion (None: it has already completed). Gpu VDP1 mode: it commits the command buffer's readbacks
     // (rule 2), and the core keeps the fence to ask about it (FenceSignaled, WaitFence). The fence must stay valid,
     // and must not be reset, until the context's next Vdp1BeginContext (the record call has polled or waited for it
-    // by then, and the core has forgotten it), or OwnWorkCompleted, DestroyGpuVdp1 or AbandonGpuState.
+    // by then, and the core has forgotten it), or OwnWorkCompleted, DestroyGpuVdp1 or AbandonGpuState. So a record
+    // call that failed at that wait changes nothing: the context was not begun, and a Submitted for it is ignored
+    // (the earlier command buffer's fence stays the context's, and `fence` is never asked about).
     void Submitted(uint32_t context, GpuFence fence);
 
     // -------------------------------------------------------------------------
@@ -365,10 +367,12 @@ protected:
     // Leaves Gpu VDP1 mode (when in it), then DestroyGpuVdp1. The caller need not have waited for the submitted
     // command buffers: the core polls every context's fence and merges the readbacks of those that have completed.
     // With `sync` it waits for the others too, then reads the GPU's framebuffers back (a sync submit), and VDP1
-    // continues in software from them; once a wait fails it makes no further wait and no sync submit (logged), and
-    // VDP1 continues from the shadow as of the last merge. Without `sync` nothing is waited for and nothing logged:
-    // VDP1 continues from the shadow as it is. Either way it needs GPU access (the hooks, below), and the fences must
-    // still be valid.
+    // continues in software from them. When an outstanding context cannot be waited for (a lost device or context)
+    // it makes no further wait and no sync submit: that context's readbacks stay unread, the pending VDP1 ops are
+    // dropped, and VDP1 continues from the shadow as of the last merge (logged: the wait's line, then the detach's).
+    // Without `sync` nothing is waited for and nothing logged: VDP1 continues from the shadow as it is. Either way it
+    // needs GPU access (the hooks, below), the fences must still be valid, and Vdp1DestroyBackend follows whether or
+    // not the submitted work has completed.
     void LeaveGpuVdp1(bool sync);
     // Vdp1DestroyBackend, then the VDP1 work, fences and proposal are dropped.
     void DestroyGpuVdp1();
@@ -402,12 +406,17 @@ protected:
     //   DestroyGpuVdp1; AbandonGpuState when the device is lost) before the VDP2 back half goes away.
     // - On an API that executes work when it is issued (e.g. OpenGL) a record call is the submit, and issued work
     //   cannot be taken back. The back half calls Submitted(context, fence) right after every RecordPending and
-    //   RecordPendingVdp1 (harmless when the call recorded nothing), with a fence created after the call returned, so
-    //   that it covers the readback copies, and never calls RecordedFrameDropped.
+    //   RecordPendingVdp1, with a fence created after the call returned, so that it covers the readback copies, and
+    //   never calls RecordedFrameDropped. It may do so whatever the call recorded: nothing recorded leaves nothing to
+    //   commit, and after a call that did not begin the context the core ignores `fence` (Submitted), so the fence
+    //   given before must still be kept valid then.
     //
-    // Not a duty: waiting for a context's previous command buffer before the context is reused, or for the submitted
-    // work before LeaveGpuVdp1. The core holds those fences and polls or waits for them itself (RecordPending,
-    // LeaveGpuVdp1); a back half that has waited already only makes those polls succeed.
+    // Not a duty, as far as the readbacks go: waiting for a context's previous command buffer before the context is
+    // reused, or for the submitted work before LeaveGpuVdp1. The core holds those fences and polls or waits for them
+    // itself (RecordPending, LeaveGpuVdp1); a back half that has waited already only makes those polls succeed. The
+    // back half's objects are its own concern: Vdp1DestroyBackend can come while submitted work has not completed
+    // (LeaveGpuVdp1 without a sync, or after a wait that failed), so a back half whose API cannot destroy objects in
+    // use (e.g. Vulkan) has its owner wait for that work before the detach.
 
     // VDP2
     virtual bool Vdp2Attached() const = 0;

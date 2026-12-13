@@ -48,9 +48,12 @@ public:
     }
     bool Record(uint32_t context) { return RecordPending(context); }
     bool RecordOps(uint32_t context) { return RecordPendingVdp1(context); }
-    // The last record call's work was submitted with fence `id` (0: it has completed).
+    // The last record call's work was submitted with fence `id` (0: it has completed). After a record call that did
+    // not begin `context` nothing was issued: the context's earlier work, and that work's fence, are still its last.
     void Submit(uint32_t context, uint64_t id) {
-        WorkIssued(context, id);
+        if (begunContexts.erase(context) != 0) {
+            WorkIssued(context, id);
+        }
         Submitted(context, GpuFence{id});
     }
     void Abandon() {
@@ -87,7 +90,8 @@ private:
     // may get the same address. Op counts or contents would not do: two lists can hold the same ops.
     std::map<uint32_t, uint64_t> submittedFence;
     std::set<const vdp1::Vdp1Op *> recordedLists;
-    uint32_t begunContext = 0; // the last Vdp1BeginContext's
+    uint32_t begunContext = 0;        // the last Vdp1BeginContext's
+    std::set<uint32_t> begunContexts; // begun, and not submitted since
 
     void WorkIssued(uint32_t context, uint64_t fence) {
         submittedFence[context] = fence;
@@ -96,6 +100,7 @@ private:
     void ForgetWork() {
         submittedFence.clear();
         recordedLists.clear();
+        begunContexts.clear();
     }
     // `context`'s last submitted work has not completed: its fence has not signaled (a successful wait signals it).
     bool Incomplete(uint32_t context) const {
@@ -142,6 +147,7 @@ protected:
             ++completionViolations;
         }
         begunContext = context;
+        begunContexts.insert(context);
         return true;
     }
     bool Vdp1RecordOps(const vdp1::Vdp1OpList &ops, uint32_t) override {
@@ -238,6 +244,7 @@ protected:
             return {SyncSubmitResult::NotIssued};
         }
         // `record` began the sync context
+        begunContexts.erase(begunContext);
         if (syncMode == SyncMode::IssueOnly) {
             WorkIssued(begunContext, syncFence);
             return {SyncSubmitResult::IssuedIncomplete, GpuFence{syncFence}};
