@@ -148,7 +148,7 @@ private:
     void Vdp1DestroyBackend() override;
     NxRecordStats CollectNxRecordStats(bool frameRecorded) const override;
     void BackendsFrameDropped(bool vdp2FrameRecorded) override;
-    bool SubmitSync(const std::function<bool()> &record) override;
+    SyncSubmitOutcome SubmitSync(const std::function<bool()> &record) override;
     bool FenceSignaled(GpuFence fence) override;
     bool WaitFence(GpuFence fence) override;
     void BackendLogChanged() override;

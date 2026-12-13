@@ -619,28 +619,41 @@ void GpuVdpRendererCore::PollVdp1Readbacks() {
     m_shadow.MergeCompleted(std::ref(completed), m_readbackSource); // the newest completed readback of each slice
 }
 
+bool GpuVdpRendererCore::SyncContextOutstanding() const {
+    return m_frameContexts < m_contextFences.size() && m_contextFences[m_frameContexts] != GpuFence::None;
+}
+
 bool GpuVdpRendererCore::SyncSubmit(Vdp1SyncKind kind, FramePolicy policy, uint32_t extra) {
     if (!GpuVdp1()) {
         ++m_shadow.Stats().refusedSyncs;
         return false;
     }
+    const uint32_t context = m_frameContexts; // the sync context
+    // An earlier sync submit was issued but is not known to have completed (IssuedIncomplete): the record below merges
+    // its readbacks and reuses their buffer, so it completes first, or this sync is refused without calling the hook.
+    if (SyncContextOutstanding()) {
+        WaitContext(context, kind);
+        if (SyncContextOutstanding()) {
+            ++m_shadow.Stats().refusedSyncs; // the wait failed (logged)
+            return false;
+        }
+    }
     const auto start = std::chrono::steady_clock::now();
-    const uint32_t context = m_frameContexts; // the sync context: its previous command buffer has completed
     bool frameRecorded = false;
     bool called = false;
     bool recorded = false;
-    const bool submitted = SubmitSync([&]() {
+    const SyncSubmitOutcome outcome = SubmitSync([&]() {
         called = true;
         (void)RecordVdp1Work(context, policy, frameRecorded, extra);
         // A partial failure still submits what was recorded (in order; the rest stays queued).
         recorded = frameRecorded || RecordedVdp1Work();
         return recorded;
     });
-    if (!submitted) {
+    if (outcome.result == SyncSubmitResult::NotIssued) {
         if (recorded) {
-            // Not submitted (refused, or a failed submit): the ops are queued again. A submit whose wait then failed
-            // also lands here and would replay its ops twice; that only happens with a lost device, whose work is
-            // gone anyway.
+            // Not submitted (refused, or a failed submit): the ops are queued again. Vulkan answers this for a submit
+            // whose wait then failed too, which replays its ops twice; that only happens with a lost device, whose
+            // work is gone anyway.
             RecordedFrameDropped();
         }
         if (!called || recorded) {
@@ -649,6 +662,13 @@ bool GpuVdpRendererCore::SyncSubmit(Vdp1SyncKind kind, FramePolicy policy, uint3
         return false;
     }
     m_frameRecordedBySync |= frameRecorded;
+    if (outcome.result == SyncSubmitResult::IssuedIncomplete) {
+        // Issued, and the wait for it failed: submitted with its fence. Nothing is replayed; its readbacks are Pending
+        // and merged once the fence has signaled (PollVdp1Readbacks, a fence wait, the wait above).
+        Submitted(context, outcome.fence);
+        ++m_shadow.Stats().incompleteSyncs;
+        return false;
+    }
     Submitted(context, GpuFence::None); // complete: commits and merges its readbacks
     ++m_shadow.Stats().syncSubmits[static_cast<uint32_t>(kind)];
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
@@ -665,16 +685,16 @@ bool GpuVdpRendererCore::SyncShadow(uint32_t mask, Vdp1SyncKind kind, FramePolic
     if (behind == 0) {
         return true;
     }
-    if (needSubmit) {
-        (void)SyncSubmit(kind, policy, behind);
-    }
+    // A sync submit that left the sync context's fence outstanding waited for it in vain (issued but not complete, or
+    // refused behind an earlier one): that fence is not waited for a second time in this call.
+    const bool syncWaitFailed = needSubmit && !SyncSubmit(kind, policy, behind) && SyncContextOutstanding();
     bool current = true;
     for (uint32_t slice = 0; slice < 8; ++slice) {
         if (((behind >> slice) & 1u) == 0 || m_shadow.Valid(slice)) {
             continue;
         }
         const int32_t covering = m_shadow.CoveringContext(slice);
-        if (covering >= 0) {
+        if (covering >= 0 && !(syncWaitFailed && static_cast<uint32_t>(covering) == m_frameContexts)) {
             WaitContext(static_cast<uint32_t>(covering), kind);
         }
         current = current && m_shadow.Valid(slice);

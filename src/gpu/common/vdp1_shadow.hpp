@@ -28,6 +28,7 @@ struct Vdp1SyncStats {
     std::array<uint64_t, kVdp1SyncKinds> syncSubmits{}; // a submit and a fence wait, by kind
     std::array<uint64_t, kVdp1SyncKinds> fenceWaits{};  // a wait for a submitted readback (no submit), by kind
     uint64_t refusedSyncs = 0;    // a sync submit was needed but refused or failed (older data used)
+    uint64_t incompleteSyncs = 0; // a sync submit was issued but its wait failed (older data used until it completes)
     uint64_t readbackSlices = 0;  // slices read back at the end of committed command buffers
     uint64_t mergedSlices = 0;    // readback slices merged into the shadow
     double syncSeconds = 0, maxSyncSeconds = 0; // sync submits: record, submit, wait and merge

@@ -367,14 +367,16 @@ void VulkanVDPRenderer::BackendsFrameDropped(bool vdp2FrameRecorded) {
     }
 }
 
-bool VulkanVDPRenderer::SubmitSync(const std::function<bool()> &record) {
+SyncSubmitOutcome VulkanVDPRenderer::SubmitSync(const std::function<bool()> &record) {
     if (!m_syncSubmit) {
-        return false; // refused: no sync submits
+        return {SyncSubmitResult::NotIssued}; // refused: no sync submits
     }
-    return m_syncSubmit([&](VkCommandBuffer cmd) {
+    const bool completed = m_syncSubmit([&](VkCommandBuffer cmd) {
         CommandBufferScope scope(m_cmd, cmd);
         return record();
     });
+    // Never IssuedIncomplete: a submit whose wait failed is false too (a lost device, whose work is gone anyway)
+    return {completed ? SyncSubmitResult::Completed : SyncSubmitResult::NotIssued};
 }
 
 bool VulkanVDPRenderer::FenceSignaled(GpuFence fence) {

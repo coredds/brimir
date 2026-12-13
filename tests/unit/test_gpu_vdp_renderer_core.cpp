@@ -150,7 +150,7 @@ TEST_CASE("GPU VDP core: a refused sync fails the save and logs once", "[gpu-com
     auto &fake = *rig.fake;
     std::vector<std::string> log;
     fake.SetLog([&](const std::string &line) { log.push_back(line); });
-    fake.syncAllowed = false;
+    fake.syncMode = FakeGpuVdpRenderer::SyncMode::Refuse;
     rig.Erase();
 
     fake.PreSaveStateSync();
@@ -159,6 +159,122 @@ TEST_CASE("GPU VDP core: a refused sync fails the save and logs once", "[gpu-com
     CHECK(fake.Vdp1Sync().refusedSyncs == 2);
     REQUIRE(log.size() == 1);
     CHECK(log[0].find("could not be read back before a save") != std::string::npos);
+}
+
+TEST_CASE("GPU VDP core: an issued sync whose wait failed is neither replayed nor merged",
+          "[gpu-common][core-renderer]") {
+    GpuVdp1Rig rig;
+    auto &fake = *rig.fake;
+    std::vector<std::string> log;
+    fake.SetLog([&](const std::string &line) { log.push_back(line); });
+    rig.SubmitEntryUpload();
+    std::fill(fake.gpu[0].begin(), fake.gpu[0].end(), uint8_t{0x5A});
+    rig.Erase();
+    fake.syncMode = FakeGpuVdpRenderer::SyncMode::IssueOnly;
+    fake.waitOk = false;
+    const size_t recorded = fake.recordedOps.size();
+
+    fake.VDP1SyncFB();
+    CHECK(rig.Calls("SubmitSync") == 1);
+    CHECK(fake.recordedOps.size() == recorded + 1);      // issued once
+    CHECK_FALSE(fake.HasPendingVdp1Work());              // not queued for a replay
+    CHECK(rig.state->mem1.FBRAM[0][0] != 0x5A);          // not merged
+    CHECK(fake.Vdp1Sync().incompleteSyncs == 1);
+    CHECK(fake.Vdp1Sync().syncSubmits[Kind(Vdp1SyncKind::Read)] == 0);
+    CHECK(fake.Vdp1Sync().refusedSyncs == 0);
+    CHECK(std::any_of(log.begin(), log.end(), [](const std::string &line) {
+        return line.find("could not be read back here") != std::string::npos;
+    }));
+
+    // Its readback is merged once its fence signals
+    fake.signaled.insert(fake.syncFence);
+    fake.PollVdp1Readbacks();
+    CHECK(rig.state->mem1.FBRAM[0][0] == 0x5A);
+    CHECK(fake.recordedOps.size() == recorded + 1);
+}
+
+TEST_CASE("GPU VDP core: the next sync waits for an incomplete one, and is refused while that wait fails",
+          "[gpu-common][core-renderer]") {
+    GpuVdp1Rig rig;
+    auto &fake = *rig.fake;
+    fake.SetLog([](const std::string &) {});
+    rig.SubmitEntryUpload();
+    rig.Erase();
+    fake.syncMode = FakeGpuVdpRenderer::SyncMode::IssueOnly;
+    fake.waitOk = false;
+    fake.VDP1SyncFB();
+    CHECK(rig.Calls("WaitFence") == 0);                  // the fence whose wait just failed is not waited for again
+
+    fake.syncMode = FakeGpuVdpRenderer::SyncMode::Complete;
+    std::fill(fake.gpu[0].begin(), fake.gpu[0].end(), uint8_t{0x77});
+    rig.Erase();
+    fake.VDP1SyncFB();
+    CHECK(rig.Calls("SubmitSync") == 1);                 // refused before the hook
+    CHECK(fake.Vdp1Sync().refusedSyncs == 1);
+    CHECK(rig.Calls("WaitFence") == 1);
+
+    fake.waitOk = true;
+    fake.VDP1SyncFB();
+    CHECK(rig.Calls("SubmitSync") == 2);
+    CHECK(fake.Vdp1Sync().syncSubmits[Kind(Vdp1SyncKind::Read)] == 1);
+    CHECK(rig.state->mem1.FBRAM[0][0] == 0x77);
+}
+
+TEST_CASE("GPU VDP core: a save after an incomplete sync fails", "[gpu-common][core-renderer]") {
+    GpuVdp1Rig rig;
+    auto &fake = *rig.fake;
+    fake.SetLog([](const std::string &) {});
+    fake.syncMode = FakeGpuVdpRenderer::SyncMode::IssueOnly;
+    fake.waitOk = false;
+    rig.Erase();
+    fake.PreSaveStateSync();
+    CHECK(fake.SaveSyncFailed());
+    CHECK(fake.Vdp1Sync().incompleteSyncs == 1);
+}
+
+TEST_CASE("GPU VDP core: a state load after an incomplete sync keeps the loaded bytes", "[gpu-common][core-renderer]") {
+    GpuVdp1Rig rig;
+    auto &fake = *rig.fake;
+    fake.SetLog([](const std::string &) {});
+    rig.SubmitEntryUpload();
+    std::fill(fake.gpu[0].begin(), fake.gpu[0].end(), uint8_t{0x5A});
+    rig.Erase();
+    fake.syncMode = FakeGpuVdpRenderer::SyncMode::IssueOnly;
+    fake.waitOk = false;
+    fake.VDP1SyncFB();
+    REQUIRE(fake.Vdp1Sync().incompleteSyncs == 1);
+
+    auto saved = std::make_unique<ymir::savestate::VDPSaveState::VDPRendererSaveState>();
+    fake.SaveState(*saved);
+
+    fake.PreLoadState();
+    rig.state->mem1.FBRAM[0].fill(0x33);
+    fake.LoadState(*saved);
+    fake.PostLoadStateSync();
+
+    // The readback issued before the load is not merged over the loaded framebuffer
+    fake.signaled.insert(fake.syncFence);
+    fake.PollVdp1Readbacks();
+    CHECK(rig.state->mem1.FBRAM[0][0] == 0x33);
+}
+
+TEST_CASE("GPU VDP core: abandoning with an incomplete sync outstanding calls no hook", "[gpu-common][core-renderer]") {
+    GpuVdp1Rig rig;
+    auto &fake = *rig.fake;
+    fake.SetLog([](const std::string &) {});
+    rig.SubmitEntryUpload();
+    std::fill(fake.gpu[0].begin(), fake.gpu[0].end(), uint8_t{0x5A});
+    rig.Erase();
+    fake.syncMode = FakeGpuVdpRenderer::SyncMode::IssueOnly;
+    fake.waitOk = false;
+    fake.VDP1SyncFB();
+    REQUIRE(fake.Vdp1Sync().incompleteSyncs == 1);
+
+    fake.calls.clear();
+    fake.Abandon();
+    CHECK(fake.calls.empty());
+    CHECK_FALSE(fake.GpuVdp1());
+    CHECK(rig.state->mem1.FBRAM[0][0] != 0x5A); // its readback was never merged
 }
 
 TEST_CASE("GPU VDP core: a dropped command buffer's VDP1 work is replayed before newer work",

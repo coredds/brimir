@@ -45,14 +45,18 @@ public:
     void Abandon() { AbandonGpuState(); }
     void Detach(bool discard) { LeaveGpuVdp1(!discard); }
 
+    // What SubmitSync answers: the work completed; refused (`record` not called); issued, the wait for it failed.
+    enum class SyncMode { Complete, Refuse, IssueOnly };
+
     mutable std::vector<std::string> calls;
     std::array<std::vector<uint8_t>, 8> gpu;                          // the fake GPU FBRAM
     std::map<uint32_t, std::array<std::vector<uint8_t>, 8>> readbacks; // per context: the slices read back
     std::vector<size_t> recordedOps;                                  // ops.ops.size() per Vdp1RecordOps
     std::vector<uint32_t> uploads;                                    // sliceMask per Vdp1RecordFbramUpload
     std::set<uint64_t> signaled;                                      // fences FenceSignaled reports complete
-    bool waitOk = true;
-    bool syncAllowed = true;
+    bool waitOk = true;                                               // WaitFence succeeds (and signals the fence)
+    SyncMode syncMode = SyncMode::Complete;
+    uint64_t syncFence = 100;                                         // IssueOnly: the issued work's fence
     bool vdp2 = false; // Vdp2Attached
 
 protected:
@@ -166,12 +170,15 @@ protected:
         return {};
     }
     void BackendsFrameDropped(bool) override { calls.emplace_back("BackendsFrameDropped"); }
-    bool SubmitSync(const std::function<bool()> &record) override {
+    SyncSubmitOutcome SubmitSync(const std::function<bool()> &record) override {
         calls.emplace_back("SubmitSync");
-        if (!syncAllowed) {
-            return false;
+        if (syncMode == SyncMode::Refuse || !record()) {
+            return {SyncSubmitResult::NotIssued};
         }
-        return record();
+        if (syncMode == SyncMode::IssueOnly) {
+            return {SyncSubmitResult::IssuedIncomplete, GpuFence{syncFence}};
+        }
+        return {SyncSubmitResult::Completed};
     }
     bool FenceSignaled(GpuFence fence) override {
         calls.emplace_back("FenceSignaled");
@@ -179,7 +186,9 @@ protected:
     }
     bool WaitFence(GpuFence fence) override {
         calls.emplace_back("WaitFence");
-        signaled.insert(static_cast<uint64_t>(fence));
+        if (waitOk) {
+            signaled.insert(static_cast<uint64_t>(fence));
+        }
         return waitOk;
     }
     void BackendLogChanged() override { calls.emplace_back("BackendLogChanged"); }
