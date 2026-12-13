@@ -1,5 +1,7 @@
-# Tests of the timing pieces in common.ps1 (Pester 3.4 syntax): Invoke-Pester tools/perf/tests
+# Tests of the timing pieces in common.ps1 and of the regression gate's decisions in gate_lib.ps1 (Pester 3.4 syntax):
+# Invoke-Pester tools/perf/tests
 . (Join-Path $PSScriptRoot '..\common.ps1')
+. (Join-Path $PSScriptRoot '..\gate_lib.ps1')
 
 Describe 'Get-PerfRatioVerdict' {
     It 'is SLOWER when at least 80 % of the rounds are slower' {
@@ -152,5 +154,95 @@ Describe 'Get-PerfGpuFallback' {
     It 'rejects a run at another scale than the case, or without the scale line' {
         Get-PerfGpuFallback ($active + (& $at 1 1) + $summary + $end) 4 | Should Match 'frames at 1x'
         Get-PerfGpuFallback ($active + $summary + $end) 1 | Should Match 'Internal resolution'
+    }
+    # src/gpu/common/gpu_vdp_renderer_core.cpp: SuspendVdp1Upscaling, ApplyVdp1NxScale, SyncVdp2NxSprites. Such a run
+    # keeps both renderers and 'frames at 4x', with VDP1 drawn at 1x.
+    $surface = "[core warn] [Brimir] VDP1 upscaling: sprite surface at 4x (80 MiB)`n"
+    $shown = "[core info] [Brimir] VDP1 upscaling: N x sprite frames shown 720, hidden 0; N x VDP1 passes shown 1526, hidden 0`n"
+    It 'accepts a run with VDP1 upscaling on for the whole run' {
+        Get-PerfGpuFallback ($surface + $active + (& $at 4 4) + $summary + $shown + $end) 4 | Should Be ''
+    }
+    It 'rejects a run whose VDP1 upscaling was suspended for lack of GPU memory' {
+        $log = $surface + $active + (& $at 4 4) + "[core warn] [Brimir] VDP1 upscaling off at 4x: the GPU is short of memory`n" + $summary + $shown + $end
+        Get-PerfGpuFallback $log 4 | Should Match 'VDP1 upscaling off at 4x: the GPU is short of memory'
+    }
+    It 'rejects a run whose N x sprite surface could not be allocated' {
+        $log = "[core warn] [Brimir] VDP1 upscaling: the 4x sprite surface could not be allocated (out of device memory); VDP1 upscaling off at this internal resolution`n" +
+            $active + (& $at 4 4) + $summary + $shown + $end
+        Get-PerfGpuFallback $log 4 | Should Match 'the 4x sprite surface could not be allocated'
+    }
+    It 'rejects a run whose N x sprite layers could not be shown' {
+        $log = $surface + $active + (& $at 4 4) + "[core warn] [Brimir] VDP1 upscaling off at this internal resolution`n" + $summary + $shown + $end
+        Get-PerfGpuFallback $log 4 | Should Match 'VDP1 upscaling off at this internal resolution'
+    }
+}
+Describe 'Compare-GateHashDirs' {
+    BeforeEach {
+        $b = Join-Path $TestDrive 'b'; $n = Join-Path $TestDrive 'n'
+        Remove-Item $b, $n -Recurse -Force -ErrorAction SilentlyContinue
+        New-Item -ItemType Directory $b, $n | Out-Null
+        foreach ($d in $b, $n) { "exit 0`nframe 0 320x224 aa" | Set-Content (Join-Path $d 'bios_1x.txt'); "exit 0`nframe 0 320x224 bb" | Set-Content (Join-Path $d 'vf2_4x.txt') }
+    }
+    It 'passes identical directories' { $r = Compare-GateHashDirs $b $n; $r.ok | Should Be $true; $r.cases | Should Be 2 }
+    It 'names a differing case' {
+        "exit 0`nframe 0 320x224 cc" | Set-Content (Join-Path $n 'vf2_4x.txt')
+        $r = Compare-GateHashDirs $b $n; $r.ok | Should Be $false; $r.differing | Should Be 'vf2_4x'
+    }
+    It 'fails a case missing on one side' {
+        Remove-Item (Join-Path $n 'vf2_4x.txt')
+        $r = Compare-GateHashDirs $b $n; $r.ok | Should Be $false; $r.missing | Should Be 'vf2_4x'
+    }
+    It 'fails two empty directories' {
+        Remove-Item (Join-Path $b '*'), (Join-Path $n '*')
+        (Compare-GateHashDirs $b $n).ok | Should Be $false
+    }
+    It 'fails a directory that does not exist' {
+        Remove-Item $n -Recurse -Force
+        $r = Compare-GateHashDirs $b $n; $r.ok | Should Be $false; $r.cases | Should Be 2; $r.missing.Count | Should Be 2
+        (Compare-GateHashDirs $n $n).ok | Should Be $false
+    }
+}
+Describe 'Get-GateSpeedFailures' {
+    It 'lists only consistent slowdowns of the limit or more' {
+        $rows = @(
+            [pscustomobject]@{ game = 'vf2'; scale = 4; total_verdict = 'SLOWER'; total_change = 2.4; cpu_verdict = 'noise'; cpu_change = 3.0 },
+            [pscustomobject]@{ game = 'gh'; scale = 1; total_verdict = 'SLOWER'; total_change = 1.2; cpu_verdict = 'faster'; cpu_change = -1.0 })
+        $f = @(Get-GateSpeedFailures $rows @('total', 'cpu') 2)
+        $f.Count | Should Be 1
+        $f[0] | Should Match '^vf2 4 total 2\.4'
+    }
+    It 'lists a metric that was not measured' {
+        $rows = @([pscustomobject]@{ window = 'gh'; mode = 'thr'; p50_verdict = 'n/a'; p50_change = [double]::NaN })
+        $f = @(Get-GateSpeedFailures $rows @('p50') 2)
+        $f.Count | Should Be 1
+        $f[0] | Should Be 'gh thr p50 not measured'
+    }
+    It 'reads the rows of a summary CSV (every value a string)' {
+        $csv = Join-Path $TestDrive 'summary.csv'
+        @([pscustomobject]@{ window = 'gh'; mode = 'thr'; p50_change = 2.5; p50_verdict = 'SLOWER' },
+            [pscustomobject]@{ window = 'gh'; mode = 'unthr'; p50_change = -0.4; p50_verdict = 'noise' }) | Export-Csv $csv -NoTypeInformation
+        $f = @(Get-GateSpeedFailures @(Import-Csv $csv) @('p50') 2)
+        $f.Count | Should Be 1
+        $f[0] | Should Be 'gh thr p50 2.5 %'
+    }
+    It 'lists a metric without a verdict or a change as not measured' {
+        $rows = @([pscustomobject]@{ window = 'gh'; mode = 'thr'; p50_change = 2.5 },
+            [pscustomobject]@{ window = 'vf2'; mode = 'thr'; p50_verdict = 'SLOWER'; p50_change = '' },
+            [pscustomobject]@{ window = 'sfz3'; mode = 'thr'; p50_verdict = 'slower'; p50_change = 2.5 })
+        $f = @(Get-GateSpeedFailures $rows @('p50') 2)
+        ($f -join '; ') | Should Be 'gh thr p50 not measured; vf2 thr p50 not measured; sfz3 thr p50 not measured'
+    }
+}
+Describe 'Get-GateExitCode' {
+    It 'is 0 when every check passed'      { Get-GateExitCode @(@{ name = 'a'; status = 'pass' }, @{ name = 'b'; status = 'pass' }) | Should Be 0 }
+    It 'is 1 on a failure'                 { Get-GateExitCode @(@{ name = 'a'; status = 'pass' }, @{ name = 'b'; status = 'fail' }) | Should Be 1 }
+    It 'is 1 when a check was not measured' { Get-GateExitCode @(@{ name = 'a'; status = 'not-measured' }) | Should Be 1 }
+    It 'is 3, never 0, with a skipped check' { Get-GateExitCode @(@{ name = 'a'; status = 'pass' }, @{ name = 'b'; status = 'skipped' }) | Should Be 3 }
+    It 'is 2 on an error, whatever else'   { Get-GateExitCode @(@{ name = 'a'; status = 'fail' }, @{ name = 'b'; status = 'error' }) | Should Be 2 }
+    It 'is 1, not 3, with a failure and a skipped check' { Get-GateExitCode @(@{ name = 'a'; status = 'skipped' }, @{ name = 'b'; status = 'fail' }) | Should Be 1 }
+    It 'is 2, never 0, without a check or with a status it does not know' {
+        Get-GateExitCode @() | Should Be 2
+        Get-GateExitCode @(@{ name = 'a'; status = 'pass' }, @{ name = 'b'; status = 'passed' }) | Should Be 2
+        Get-GateExitCode @(@{ name = 'a'; status = 'pass' }, @{ name = 'b' }) | Should Be 2
     }
 }

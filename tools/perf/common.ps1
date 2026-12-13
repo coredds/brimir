@@ -220,9 +220,13 @@ function Invoke-PerfPinnedRun([string]$Exe, [string[]]$Arguments, [long]$Mask, [
 # the GPU renderer's, so only the log tells. The core logs "VDP1 on the GPU: ..." once per GPU renderer with VDP1 on
 # the GPU when it detaches (none: the software renderer or VDP1 in software; two: a second renderer after a context
 # reset), a line when the renderer leaves or cannot attach, and "Internal resolution: frames at Mx (requested Nx)" for
-# each scale its frames have (M below N: the scale could not be allocated).
+# each scale its frames have (M below N: the scale could not be allocated). A run whose VDP1 upscaling went off (the
+# N x sprite surface or layers could not be allocated, or were freed when the GPU ran short of memory) keeps both
+# renderers and its "frames at Nx" with VDP1 drawn at 1x: the core logs "VDP1 upscaling off at ..." or "VDP1 upscaling:
+# the Nx sprite surface could not be allocated ..." (gpu_vdp_renderer_core.cpp).
 function Get-PerfGpuFallback([string]$Log, [int]$Scale) {
-    $left = [regex]::Match($Log, 'Vulkan VDP2 renderer (off|unavailable)[^\r\n]*|VDP1 on the GPU unavailable[^\r\n]*')
+    $left = [regex]::Match($Log, 'Vulkan VDP2 renderer (off|unavailable)[^\r\n]*|VDP1 on the GPU unavailable[^\r\n]*|' +
+        'VDP1 upscaling(: the \d+x sprite surface could not be allocated| off at)[^\r\n]*')
     if ($left.Success) { return $left.Value }
     $renderers = [regex]::Matches($Log, 'VDP1 on the GPU: \d+ ops-only submits').Count
     if ($renderers -ne 1) { return "$renderers 'VDP1 on the GPU: ...' summary lines (1 for a run on one GPU renderer with VDP1 on the GPU)" }
