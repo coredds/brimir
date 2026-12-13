@@ -212,8 +212,11 @@ if(BRIMIR_OPENGL)
     target_sources(brimir_tests PRIVATE
         # The GL function loader with a fake get_proc_address, and the current-context probe (no GL needed)
         unit/test_gl_functions.cpp
+        # Headless GL 4.3 core contexts ([gl]: SKIP without one, FAIL with BRIMIR_REQUIRE_GL=1), the version and
+        # limit check
+        unit/test_gl_context.cpp
     )
-    target_link_libraries(brimir_tests PRIVATE brimir-gl)
+    target_link_libraries(brimir_tests PRIVATE brimir-gl brimir-gl-headless)
 endif()
 
 target_include_directories(brimir_tests PRIVATE

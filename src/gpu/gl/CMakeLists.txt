@@ -4,6 +4,7 @@
 add_library(brimir-gl STATIC
     gl_functions.cpp
     gl_context_probe.cpp
+    gl_version.cpp
 )
 
 # Consumers include "gpu/gl/...", and through gl_functions.hpp the Khronos <GL/glcorearb.h>
@@ -27,4 +28,19 @@ endif()
 
 if(MSVC)
     set_target_properties(brimir-gl PROPERTIES FOLDER "Brimir")
+endif()
+
+# Headless GL 4.3 core contexts for tests and tools (decision 5), never linked into the core: a hidden window with WGL
+# on Windows (links opengl32), EGL surfaceless on Linux (libEGL.so.1 loaded with dlopen).
+add_library(brimir-gl-headless STATIC
+    headless_gl_context.cpp
+)
+target_link_libraries(brimir-gl-headless PUBLIC brimir-gl)
+if(WIN32)
+    target_link_libraries(brimir-gl-headless PRIVATE opengl32 user32 gdi32)
+elseif(UNIX)
+    target_link_libraries(brimir-gl-headless PRIVATE ${CMAKE_DL_LIBS})
+endif()
+if(MSVC)
+    set_target_properties(brimir-gl-headless PROPERTIES FOLDER "Brimir")
 endif()

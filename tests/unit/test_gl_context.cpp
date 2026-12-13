@@ -1,0 +1,182 @@
+// brimir-gl headless contexts: a real GL 4.3 core context ([gl]: SKIP without one, FAIL with BRIMIR_REQUIRE_GL=1),
+// and the version and limit check against fake queries ([gl-loader], no GL needed).
+#include "catch_amalgamated.hpp"
+
+#include "gl_test_context.hpp"
+
+#include <gpu/gl/gl_context_probe.hpp>
+#include <gpu/gl/gl_functions.hpp>
+#include <gpu/gl/gl_version.hpp>
+#include <gpu/gl/headless_gl_context.hpp>
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+using brimir::gpu::gl::GlContextCurrent;
+using brimir::gpu::gl::GlFunctions;
+using brimir::gpu::gl::kRequiredGlLimits;
+using brimir::gpu::gl::UnmetGlRequirement;
+using brimir::test::CloseAndCheckGlErrors;
+using brimir::test::OpenGlContext;
+
+namespace {
+
+const char *GlString(const GlFunctions &gl, GLenum name) {
+    const GLubyte *value = gl.glGetString(name);
+    return value != nullptr ? reinterpret_cast<const char *>(value) : "(null)";
+}
+
+// The fake context's answers: its GL_VERSION, its GL_CONTEXT_PROFILE_MASK, and one limit answered with
+// g_overrideValue instead of its minimum (0: none).
+const char *g_version = "4.6.0";
+GLint g_profileMask = GL_CONTEXT_CORE_PROFILE_BIT;
+GLenum g_overrideLimit = 0;
+GLint g_overrideValue = 0;
+
+const GLubyte *BRIMIR_GL_APIENTRY FakeGetString(GLenum name) {
+    return name == GL_VERSION ? reinterpret_cast<const GLubyte *>(g_version) : nullptr;
+}
+
+void BRIMIR_GL_APIENTRY FakeGetIntegerv(GLenum pname, GLint *data) {
+    if (pname == GL_CONTEXT_PROFILE_MASK) {
+        *data = g_profileMask;
+        return;
+    }
+    if (pname == g_overrideLimit) {
+        *data = g_overrideValue;
+        return;
+    }
+    for (const auto &limit : kRequiredGlLimits) {
+        if (pname == limit.pname) {
+            *data = limit.minimum;
+            return;
+        }
+    }
+}
+
+GlFunctions FakeGl() {
+    GlFunctions gl;
+    gl.glGetString = FakeGetString;
+    gl.glGetIntegerv = FakeGetIntegerv;
+    return gl;
+}
+
+} // namespace
+
+TEST_CASE("GL context: a headless 4.3 core context loads every function", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    INFO("GL_VERSION " << GlString(gl, GL_VERSION));
+    INFO("GL_RENDERER " << GlString(gl, GL_RENDERER));
+#define BRIMIR_GL_CHECK_LOADED(type, name) CHECK(gl.name != nullptr);
+    BRIMIR_GL_FUNCTIONS(BRIMIR_GL_CHECK_LOADED)
+#undef BRIMIR_GL_CHECK_LOADED
+    CHECK(UnmetGlRequirement(gl).empty());
+
+    CHECK(GlContextCurrent());
+    context->ReleaseCurrent();
+    CHECK_FALSE(GlContextCurrent());
+    REQUIRE(context->MakeCurrent());
+    CHECK(GlContextCurrent());
+
+    CloseAndCheckGlErrors(context);
+    // The destructor released the context.
+    CHECK_FALSE(GlContextCurrent());
+}
+
+TEST_CASE("GL context: a compute shader writes a storage buffer", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+
+    static constexpr const char *kSource = R"(#version 430
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) buffer Values {
+    uint values[];
+};
+void main() {
+    values[gl_GlobalInvocationID.x] = gl_GlobalInvocationID.x * 3u;
+}
+)";
+    const GLuint shader = gl.glCreateShader(GL_COMPUTE_SHADER);
+    gl.glShaderSource(shader, 1, &kSource, nullptr);
+    gl.glCompileShader(shader);
+    GLint status = GL_FALSE;
+    gl.glGetShaderiv(shader, GL_COMPILE_STATUS, &status);
+    if (status != GL_TRUE) {
+        char log[1024] = {};
+        gl.glGetShaderInfoLog(shader, sizeof(log), nullptr, log);
+        FAIL("compile: " << log);
+    }
+    const GLuint program = gl.glCreateProgram();
+    gl.glAttachShader(program, shader);
+    gl.glLinkProgram(program);
+    gl.glDeleteShader(shader);
+    gl.glGetProgramiv(program, GL_LINK_STATUS, &status);
+    if (status != GL_TRUE) {
+        char log[1024] = {};
+        gl.glGetProgramInfoLog(program, sizeof(log), nullptr, log);
+        FAIL("link: " << log);
+    }
+
+    static constexpr uint32_t kCount = 256;
+    const std::vector<uint32_t> initial(kCount, 0xDEADBEEFu);
+    GLuint buffer = 0;
+    gl.glGenBuffers(1, &buffer);
+    gl.glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffer);
+    gl.glBufferData(GL_SHADER_STORAGE_BUFFER, kCount * sizeof(uint32_t), initial.data(), GL_DYNAMIC_READ);
+    gl.glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, buffer);
+
+    gl.glUseProgram(program);
+    gl.glDispatchCompute(kCount / 64, 1, 1);
+    gl.glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+
+    const auto *values = static_cast<const uint32_t *>(
+        gl.glMapBufferRange(GL_SHADER_STORAGE_BUFFER, 0, kCount * sizeof(uint32_t), GL_MAP_READ_BIT));
+    REQUIRE(values != nullptr);
+    uint32_t wrong = 0;
+    for (uint32_t i = 0; i < kCount; ++i) {
+        if (values[i] != i * 3u) {
+            ++wrong;
+            UNSCOPED_INFO("values[" << i << "] = " << values[i]);
+        }
+    }
+    CHECK(wrong == 0);
+    CHECK(gl.glUnmapBuffer(GL_SHADER_STORAGE_BUFFER) == GL_TRUE);
+
+    gl.glUseProgram(0);
+    gl.glDeleteProgram(program);
+    gl.glDeleteBuffers(1, &buffer);
+    CloseAndCheckGlErrors(context);
+}
+
+TEST_CASE("GL limits: an unmet minimum is named", "[gl-loader]") {
+    const GlFunctions gl = FakeGl();
+
+    SECTION("every requirement met") {
+        CHECK(UnmetGlRequirement(gl).empty());
+        // Mesa's and AMD's version strings: <major>.<minor>[.<release>] and vendor text after a space.
+        g_version = "4.5 (Core Profile) Mesa 24.0.5-1ubuntu1";
+        CHECK(UnmetGlRequirement(gl).empty());
+        g_version = "4.6.0 Core Profile Context 25.10.1.251001";
+        CHECK(UnmetGlRequirement(gl).empty());
+    }
+    SECTION("a limit below its minimum") {
+        g_overrideLimit = GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS;
+        g_overrideValue = 4;
+        CHECK(UnmetGlRequirement(gl) == "GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS 4 < 8");
+    }
+    SECTION("a version below 4.3") {
+        g_version = "4.1.0";
+        CHECK(UnmetGlRequirement(gl) == "OpenGL 4.1 < 4.3");
+    }
+    SECTION("a compatibility-profile context") {
+        g_profileMask = GL_CONTEXT_COMPATIBILITY_PROFILE_BIT;
+        CHECK(UnmetGlRequirement(gl) == "not a core profile context");
+    }
+
+    g_version = "4.6.0";
+    g_profileMask = GL_CONTEXT_CORE_PROFILE_BIT;
+    g_overrideLimit = 0;
+    g_overrideValue = 0;
+}
