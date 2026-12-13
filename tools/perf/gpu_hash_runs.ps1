@@ -10,8 +10,10 @@
   Without -Games: the BIOS cases. -Games adds each game from boot at 1x, 2x and 4x, and in-game scenes loaded from
   the recon states (-Records, <dir>\states\<window>.state) at 1x and 4x, with a VDP1 op dump, a state round-trip and
   runahead.
-  Exit 0 all cases ran; 1 a case exited non-zero, printed no frame or left no dump file, or (-Games) a game was skipped
-  for a missing ROM, BIOS or state; 2 a script error.
+  Exit 0 all cases ran; 1 a case exited non-zero, printed no frame, left no dump file or was not on the GPU renderer
+  with VDP1 on the GPU at its internal resolution for the whole run (its log, by Get-PerfGpuFallback: a run that fell
+  back to software exits 0 too; five BIOS cases that leave it by design are not judged), or (-Games) a game was
+  skipped for a missing ROM, BIOS or state; 2 a script error.
 .EXAMPLE
   tools\perf\gpu_hash_runs.ps1 -Out $env:TEMP\opencode\gpu-shared\baseline-a -Games -Roms F:\OneDrive\Roms\saturn
 .EXAMPLE
@@ -56,6 +58,17 @@ try {
             '--set-option-at', '240', 'brimir_internal_resolution=1')
         bios_2x_dump         = @('--gpu-vdp1', '--internal-resolution', '2',
             '--dump-vdp1-ops', '150', (Join-Path $logs 'dump-bios_2x_dump'))
+    }
+    # A case must run on the GPU renderer with VDP1 on the GPU at its internal resolution for the whole run, by its log
+    # (Get-PerfGpuFallback in common.ps1), or it fails: a case that fell back to software or lost VDP1 upscaling on
+    # both sides of a comparison would compare software with software, and pass. These cases are not judged, because
+    # the function rejects what they do by design; every other case is, the game cases included.
+    $notJudged = @{
+        bios_1x_swvdp1       = 'VDP1 in software (--software-vdp1): no "VDP1 on the GPU" summary line'
+        bios_2x_swvdp1       = 'VDP1 in software (--software-vdp1): no "VDP1 on the GPU" summary line'
+        bios_2x_reset_in_run = 'a context reset: two renderers, two "VDP1 on the GPU" summary lines'
+        bios_2x_reset_at     = 'a context reset: two renderers, two "VDP1 on the GPU" summary lines'
+        bios_live            = 'the internal resolution is changed in the run: frames at 1x, 2x and 4x'
     }
     $runs = [ordered]@{}
     foreach ($name in $cases.Keys) { $runs[$name] = $biosArgs + $cases[$name] }
@@ -131,16 +144,24 @@ try {
                 } else { 'dump missing' })
         }
         @("exit $code") + $frames + $sync + $dump | Set-Content -LiteralPath (Join-Path $Out "$name.txt") -Encoding utf8
+        # Not part of <case>.txt: the same fallback on both sides must fail the run, not compare as identical.
+        $fallback = ''
+        if ($code -eq 0 -and -not $notJudged.ContainsKey($name)) {
+            $r = [array]::IndexOf($a, '--internal-resolution') # then the scale; 1x without it
+            $fallback = Get-PerfGpuFallback (Get-Content -LiteralPath $stderr -Raw) $(if ($r -ge 0) { [int]$a[$r + 1] } else { 1 })
+        }
         $s = [int]((Get-Date) - $t0).TotalSeconds
-        Write-Host ("{0,-22} exit {1}  frames {2,4}  sync lines {3}  {4} s" -f $name, $code, $frames.Count, $sync.Count, $s)
-        if ($code -ne 0 -or $frames.Count -eq 0 -or $dump -contains 'dump missing') { $failed += $name }
+        Write-Host ("{0,-22} exit {1}  frames {2,4}  sync lines {3}  {4} s{5}" -f $name, $code, $frames.Count, $sync.Count, $s,
+            $(if ($fallback) { "  NOT ON THE GPU RENDERER: $fallback" }))
+        if ($fallback) { $failed += "$name [not on the GPU renderer: $fallback]" }
+        elseif ($code -ne 0 -or $frames.Count -eq 0 -or $dump -contains 'dump missing') { $failed += $name }
     }
     Write-Host "$($runs.Count) cases; results in $Out"
     if ($skipped.Count) {
         Write-Host "SKIPPED games (missing ROM, BIOS or state; their cases were not run): $($skipped -join ', ')" -ForegroundColor Red
     }
     if ($failed.Count) {
-        Write-Host "FAILED (non-zero exit, no frame or no dump file): $($failed -join ', ')" -ForegroundColor Red
+        Write-Host "FAILED (non-zero exit, no frame, no dump file or not on the GPU renderer): $($failed -join ', ')" -ForegroundColor Red
     }
     if ($skipped.Count -or $failed.Count) { exit 1 }
     exit 0

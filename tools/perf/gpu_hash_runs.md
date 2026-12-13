@@ -15,6 +15,20 @@ Times, fence waits and merge counts are left out: they depend on GPU timing. Raw
 A refactor that changes no behaviour leaves every file the same: compare a run on the refactored code with the baseline
 recorded on master using `git diff --no-index --stat <baseline> <new>` (no output = identical).
 
+A case fails (it is listed under `FAILED`, and the script exits 1) when the host exits non-zero, prints no frame,
+leaves no dump file, or did not stay on the GPU renderer. For the last, the case's log (stderr) must show one GPU
+renderer with VDP1 on the GPU, frames at the case's internal resolution only, and no VDP1 upscaling switched off for
+lack of GPU memory (`Get-PerfGpuFallback` in `common.ps1`, the rule `gpu_measure.ps1` applies to its runs). A host run
+that fell back to the software renderer or to a lower scale still exits 0 and prints its frames, and on a machine short
+of GPU memory both sides of a comparison would fall back alike and compare as identical. The reason is printed on the
+case's line and in the `FAILED` line (`<case> [not on the GPU renderer: <reason>]`); it is not written to `<case>.txt`,
+so the compared files are what they were.
+
+Five BIOS cases are not judged, because they do by design what the rule rejects (`$notJudged` in the script, with the
+reasons): `bios_1x_swvdp1` and `bios_2x_swvdp1` (VDP1 in software), `bios_2x_reset_in_run` and `bios_2x_reset_at` (a
+context reset, so two renderers) and `bios_live` (the internal resolution changes during the run). A fallback in one of
+these five is not detected. The other 46 cases are judged, `bios_2x_noup` at 2x and every game case among them.
+
 Two directories written by the same binaries are identical whatever the code under test, and the comparison cannot
 tell. So each run writes `<Out>-logs\provenance.json`: the full path and SHA-256 of `brimir_vkhost.exe` and of the
 `brimir_libretro.dll` it loads (next to it, else in `..\lib`: the code under test), and the `commit` and `status` of
@@ -100,3 +114,14 @@ keep a passing result for a case it did not run.
   included.
 - The three `provenance.json` name three different builds (three commits, three core hashes, three host hashes).
 - The hashes and the case groups are in `regression_gate.md`, "Audit of the shared-layer refactor".
+
+## The GPU-renderer rule (2026-12-13)
+
+- The rule applied to the recorded logs of the audit's three runs (the script's own case table and judgement, with
+  the host call replaced by the recorded stdout and stderr): 51 cases each, no judged case rejected, exit 0, and every
+  `<case>.txt` identical to the recorded one. So the audit's runs were on the GPU renderer in all 46 judged cases.
+- A real run of the 14 BIOS cases on `a8c72d5`: exit 0, the 14 files identical to the audit's.
+- A real run with two more cases forced to fall back by the host's fault injection, both with host exit 0 and 300
+  frames: `--internal-resolution 2 --fail-alloc-above 8` (`Vulkan VDP2 renderer unavailable ...; software renderer
+  with the GPU frame output`) and `--internal-resolution 4 --fail-alloc-above 64` (`frames at 1x (requested 4x)`).
+  Both were listed under `FAILED` with the reason, and the script exited 1.
