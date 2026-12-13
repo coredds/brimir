@@ -214,10 +214,12 @@ runs beside another check):
   of 2026-12-13 and the runs made after it, the DLL needed about 1 % more CPU time per frame on the development
   machine, on both renderers, and the bench did not. Those runs point to the position of code in the DLL as the
   cause (a change in the size of code linked ahead of the emulator had moved the code behind it), without showing
-  which code is sensitive or why. One tested position was 2.48 % slower than `master` in one game, above the limit:
-  `vk-speed` can fail a branch whose logic costs nothing, and a move to a faster position can hide a slowdown of
-  that size. A consistent slowdown below the limit is listed in the gate run's record with what is known of its
-  cause (`regression_gate.md`, "Gate runs").
+  which code is sensitive or why. The slowdown was accepted and stays in the DLL until a later change moves the code
+  again. One tested position was 2.48 % slower than `master` in one game on the software renderer through the DLL,
+  above the limit; it was not run on Vulkan. If Vulkan follows, as it did for the 1 %, `vk-speed` can fail a branch
+  whose logic costs nothing, and a move to a faster position can hide a slowdown of that size. A consistent slowdown
+  below the limit is listed in the gate run's record with what is known of its cause (`regression_gate.md`, "Gate
+  runs").
 - **`gate.md`** in `-Out` (default `%TEMP%\opencode\gate\<timestamp>`): the two builds (commit, `git status --porcelain`
   at build, `DIRTY` with its lines for uncommitted changes, the SHA-256 of bench, core and host), the parameters that
   are not at their defaults, one line per check, and the verdict: `GATE: PASS`, `GATE: PASS (reduced: ...)`,
