@@ -1,14 +1,16 @@
 # Compiles src/gpu/shaders/*.hlsl and src/gpu/shaders/<subdir>/*.hlsl to SPIR-V and writes
 # src/gpu/shaders/generated/<name>.spv.h, plus src/gpu/shaders/generated/<name>.layout.h with the reflected layout of
-# the shader's buffer and push-constant blocks. <name> is the file name without extension; in a subdirectory, without
-# a leading "cs_" too (vdp2/cs_vdp2_compose.hlsl -> vdp2_compose.spv.h, kVdp2ComposeSpv). Names must be unique.
+# the shader's buffer and push-constant blocks, plus src/gpu/shaders/generated_gl/<name>.glsl.h with its OpenGL GLSL.
+# <name> is the file name without extension; in a subdirectory, without a leading "cs_" too
+# (vdp2/cs_vdp2_compose.hlsl -> vdp2_compose.spv.h, kVdp2ComposeSpv). Names must be unique.
 #
 #   cmake -P tools/shaders/build_shaders.cmake                          regenerate the headers
 #   cmake -DBRIMIR_SHADERS_CHECK=ON -P tools/shaders/build_shaders.cmake  fail if a header is out of date
 #
-# Needs DXC with SPIR-V support, spirv-val and spirv-cross: from $VULKAN_SDK (Bin/ or bin/), from PATH, or passed as
-# -DDXC=<path> -DSPIRV_VAL=<path> -DSPIRV_CROSS=<path>. The generated headers are committed, so a normal build needs
-# none of them. Every shader is a compute shader with entry point CSMain. Includes are searched in
+# Needs DXC with SPIR-V support, spirv-val, spirv-cross and glslangValidator: from $VULKAN_SDK (Bin/ or bin/), from
+# PATH, or passed as -DDXC=<path> -DSPIRV_VAL=<path> -DSPIRV_CROSS=<path> -DGLSLANG_VALIDATOR=<path>. The generated
+# headers are committed, so a normal build needs none of them. Every shader is a compute shader with entry point
+# CSMain. Includes are searched in
 # src/gpu/shaders/include, src/gpu/shaders/vdp2/include and src/gpu/shaders/vdp1/include. Register bindings are shifted per class (all spaces):
 # t -> binding 0+n, u -> binding 16+n, b -> binding 32+n. Declared bindings are kept even when unused
 # (-fspv-preserve-bindings), so a module's interface is what its source declares. Output depends only on the DXC and
@@ -22,6 +24,14 @@
 #   k<Shader>_<Struct>_size             std430 size (end of the last member rounded up to the struct's alignment; for a
 #                                       StructuredBuffer element it is checked to equal the array stride)
 # A push-constant or cbuffer block is named after its HLSL type (type.PushConstant.Foo -> Foo).
+#
+# OpenGL headers (a GlProgramSource, src/gpu/shaders/gl_program_source.hpp): the Vulkan module's resources (set 0 only;
+# storage buffers, storage images and sampled textures, no uniform buffers) are numbered per program and per kind from 0
+# in ascending Vulkan-binding order; a second DXC compile binds every register to its GL unit with -fvk-bind-register
+# instead of the shifts (DXC rejects a register left out), and spirv-cross turns it into GLSL 430 with the push-constant
+# block flattened to `uniform uvec4 <name>[n]`, validated with glslangValidator -S comp. The source is stored as
+# raw-string chunks of at most 16,000 bytes split after a newline, with the binding table, the push array's name and
+# size and the workgroup size.
 
 cmake_minimum_required(VERSION 3.28)
 
@@ -30,6 +40,7 @@ option(BRIMIR_SHADERS_CHECK "Compare against the committed headers instead of wr
 get_filename_component(repo_root "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
 set(shader_dir "${repo_root}/src/gpu/shaders")
 set(generated_dir "${shader_dir}/generated")
+set(generated_gl_dir "${shader_dir}/generated_gl")
 
 set(sdk_hints)
 if(DEFINED ENV{VULKAN_SDK})
@@ -38,6 +49,7 @@ endif()
 find_program(DXC NAMES dxc HINTS ${sdk_hints})
 find_program(SPIRV_VAL NAMES spirv-val HINTS ${sdk_hints})
 find_program(SPIRV_CROSS NAMES spirv-cross HINTS ${sdk_hints})
+find_program(GLSLANG_VALIDATOR NAMES glslangValidator HINTS ${sdk_hints})
 if(NOT DXC)
     message(FATAL_ERROR "dxc not found: install the Vulkan SDK and set VULKAN_SDK, put dxc on PATH, or pass -DDXC=<path>")
 endif()
@@ -47,12 +59,16 @@ endif()
 if(NOT SPIRV_CROSS)
     message(FATAL_ERROR "spirv-cross not found: install the Vulkan SDK and set VULKAN_SDK, put spirv-cross on PATH, or pass -DSPIRV_CROSS=<path>")
 endif()
+if(NOT GLSLANG_VALIDATOR)
+    message(FATAL_ERROR "glslangValidator not found: install the Vulkan SDK and set VULKAN_SDK, put glslangValidator on PATH, or pass -DGLSLANG_VALIDATOR=<path>")
+endif()
 
 execute_process(COMMAND "${DXC}" --version OUTPUT_VARIABLE dxc_version ERROR_VARIABLE dxc_version)
 string(STRIP "${dxc_version}" dxc_version)
 message(STATUS "dxc: ${DXC} (${dxc_version})")
 message(STATUS "spirv-val: ${SPIRV_VAL}")
 message(STATUS "spirv-cross: ${SPIRV_CROSS}")
+message(STATUS "glslangValidator: ${GLSLANG_VALIDATOR}")
 
 if(DEFINED ENV{RUNNER_TEMP})
     set(tmp_root "$ENV{RUNNER_TEMP}")
@@ -318,24 +334,272 @@ function(brimir_layout_header json_file source_name symbol out_var)
     set(${out_var} "${out}" PARENT_SCOPE)
 endfunction()
 
-# Compares a generated header with the committed one; writes it, or with BRIMIR_SHADERS_CHECK adds it to `stale`.
-function(brimir_sync_header source_name file_name text)
-    set(header "${generated_dir}/${file_name}")
+# Fails the generator, removing the work directory first.
+function(brimir_fail text)
+    file(REMOVE_RECURSE "${work_dir}")
+    message(FATAL_ERROR "${text}")
+endfunction()
+
+# The OpenGL binding table from a Vulkan module's spirv-cross --reflect output (decision 2 of
+# docs/superpowers/specs/2026-12-13-opengl-stage2-decisions.md). Sets, in the caller's scope:
+#   <prefix>_table      "<Vulkan binding>|<kind>|<unit>" per resource, sorted by Vulkan binding; units numbered per
+#                       kind (StorageBuffer, Image, Texture) from 0 in ascending Vulkan-binding order
+#   <prefix>_bind_args  -fvk-bind-register <register> 0 <unit> 0 for every resource
+#   <prefix>_push       the number of push-constant blocks (0 or 1)
+#   <prefix>_StorageBuffer_count, <prefix>_Image_count, <prefix>_Texture_count
+function(brimir_gl_bindings json_file source_name prefix)
+    file(READ "${json_file}" json)
+    set(entries)
+    set(push 0)
+    string(JSON key_count LENGTH "${json}")
+    math(EXPR last_key "${key_count} - 1")
+    foreach(k RANGE ${last_key})
+        string(JSON key MEMBER "${json}" ${k})
+        if(key STREQUAL "entryPoints" OR key STREQUAL "types")
+            continue()
+        elseif(key STREQUAL "push_constants")
+            string(JSON push LENGTH "${json}" push_constants)
+            continue()
+        elseif(key STREQUAL "ssbos")
+            set(kind StorageBuffer)
+        elseif(key STREQUAL "images")
+            set(kind Image)
+        elseif(key STREQUAL "separate_images" OR key STREQUAL "textures")
+            set(kind Texture)
+        elseif(key STREQUAL "ubos")
+            brimir_fail("${source_name}: has a uniform buffer (b register); the OpenGL generation supports none")
+        else()
+            brimir_fail("${source_name}: has '${key}' resources; the OpenGL generation supports none")
+        endif()
+        string(JSON count LENGTH "${json}" ${key})
+        if(count EQUAL 0)
+            continue()
+        endif()
+        math(EXPR last "${count} - 1")
+        foreach(i RANGE ${last})
+            string(JSON name GET "${json}" ${key} ${i} name)
+            string(JSON descriptor_set GET "${json}" ${key} ${i} set)
+            string(JSON binding GET "${json}" ${key} ${i} binding)
+            if(NOT descriptor_set EQUAL 0)
+                brimir_fail("${source_name}: ${name} is in descriptor set ${descriptor_set}; OpenGL needs set 0")
+            endif()
+            # The inverse of the shifts: t -> 0+n, u -> 16+n (b -> 32+n is a uniform buffer, refused above).
+            if(binding LESS 16)
+                set(register "t${binding}")
+            elseif(binding LESS 32)
+                math(EXPR n "${binding} - 16")
+                set(register "u${n}")
+            else()
+                brimir_fail("${source_name}: ${name} has binding ${binding}, not a t or u register")
+            endif()
+            if((kind STREQUAL "Image" AND NOT register MATCHES "^u")
+               OR (kind STREQUAL "Texture" AND NOT register MATCHES "^t"))
+                brimir_fail("${source_name}: ${name} is a ${kind} in register ${register}")
+            endif()
+            list(APPEND entries "${binding}|${kind}|${register}")
+        endforeach()
+    endforeach()
+    if(push GREATER 1)
+        brimir_fail("${source_name}: ${push} push-constant blocks")
+    endif()
+    list(SORT entries COMPARE NATURAL)
+
+    set(table)
+    set(bind_args)
+    set(previous "")
+    foreach(kind IN ITEMS StorageBuffer Image Texture)
+        set(units_${kind} 0)
+    endforeach()
+    foreach(entry IN LISTS entries)
+        string(REPLACE "|" ";" parts "${entry}")
+        list(GET parts 0 binding)
+        list(GET parts 1 kind)
+        list(GET parts 2 register)
+        if(binding STREQUAL previous)
+            brimir_fail("${source_name}: two resources at binding ${binding}")
+        endif()
+        set(previous "${binding}")
+        set(unit ${units_${kind}})
+        math(EXPR units_${kind} "${unit} + 1")
+        list(APPEND table "${binding}|${kind}|${unit}")
+        list(APPEND bind_args -fvk-bind-register ${register} 0 ${unit} 0)
+    endforeach()
+
+    set(${prefix}_table "${table}" PARENT_SCOPE)
+    set(${prefix}_bind_args "${bind_args}" PARENT_SCOPE)
+    set(${prefix}_push ${push} PARENT_SCOPE)
+    foreach(kind IN ITEMS StorageBuffer Image Texture)
+        set(${prefix}_${kind}_count ${units_${kind}} PARENT_SCOPE)
+    endforeach()
+endfunction()
+
+# OpenGL header text from spirv-cross's GLSL (format at the top of this file and in gl_program_source.hpp). `table`,
+# `push` and the counts are brimir_gl_bindings' results. LF line endings.
+function(brimir_gl_header glsl_file source_name stem symbol table push ssbo_count image_count texture_count out_var)
+    file(READ "${glsl_file}" glsl)
+    string(REPLACE "\r\n" "\n" glsl "${glsl}") # spirv-cross writes CRLF on Windows
+    if(glsl MATCHES "[^\t\n -~]")
+        brimir_fail("${source_name}: the GLSL has a character other than printable ASCII, tab and newline")
+    endif()
+    string(FIND "${glsl}" ")glsl\"" pos)
+    if(NOT pos EQUAL -1)
+        brimir_fail("${source_name}: the GLSL contains the raw-string terminator )glsl\"")
+    endif()
+    # The header is written with file(CONFIGURE ... @ONLY), which would substitute these.
+    string(FIND "${glsl}" "@" pos)
+    string(FIND "${glsl}" "#cmakedefine" define_pos)
+    if(NOT pos EQUAL -1 OR NOT define_pos EQUAL -1)
+        brimir_fail("${source_name}: the GLSL contains '@' or '#cmakedefine'")
+    endif()
+
+    # A copy to scan with list operations: no ';' (list separator) and no brackets (which suspend list splitting).
+    string(REPLACE ";" "," scan "\n${glsl}")
+    string(REPLACE "[" "<" scan "${scan}")
+    string(REPLACE "]" ">" scan "${scan}")
+
+    # Every line with the word "uniform": the push array, storage images and samplers, nothing else.
+    string(REGEX MATCHALL "\n([^\n]*[^A-Za-z0-9_\n])?uniform([^A-Za-z0-9_\n][^\n]*)?" uniform_lines "${scan}")
+    set(image_regex "^layout\\(binding = ([0-9]+)(, [a-z0-9]+)?\\) uniform ")
+    string(APPEND image_regex "((readonly|writeonly|coherent|volatile|restrict) )*")
+    string(APPEND image_regex "[iu]?image[A-Za-z0-9]+ [A-Za-z_][A-Za-z0-9_]*,$")
+    set(push_name "")
+    set(push_count 0)
+    set(push_arrays 0)
+    foreach(line IN LISTS uniform_lines)
+        string(STRIP "${line}" line)
+        if(line MATCHES "^uniform uvec4 ([A-Za-z_][A-Za-z0-9_]*)<([0-9]+)>,$")
+            set(push_name "${CMAKE_MATCH_1}")
+            set(push_count "${CMAKE_MATCH_2}")
+            math(EXPR push_arrays "${push_arrays} + 1")
+        elseif(line MATCHES "${image_regex}")
+            if(NOT CMAKE_MATCH_1 LESS image_count)
+                brimir_fail("${source_name}: image unit ${CMAKE_MATCH_1} in the GLSL, but ${image_count} images")
+            endif()
+        elseif(line MATCHES "^layout\\(binding = ([0-9]+)\\) uniform [iu]?sampler[A-Za-z0-9]+ [A-Za-z_][A-Za-z0-9_]*,$")
+            if(NOT CMAKE_MATCH_1 LESS texture_count)
+                brimir_fail("${source_name}: texture unit ${CMAKE_MATCH_1} in the GLSL, but ${texture_count} textures")
+            endif()
+        else()
+            brimir_fail("${source_name}: unexpected uniform declaration in the GLSL: ${line}")
+        endif()
+    endforeach()
+    if(NOT push_arrays EQUAL push)
+        brimir_fail("${source_name}: ${push} push-constant blocks, ${push_arrays} 'uniform uvec4' arrays in the GLSL")
+    endif()
+    string(REGEX MATCHALL "\nlayout\\(binding = [0-9]+, std430\\)" ssbo_lines "${scan}")
+    foreach(line IN LISTS ssbo_lines)
+        string(REGEX MATCH "[0-9]+" unit "${line}")
+        if(NOT unit LESS ssbo_count)
+            brimir_fail("${source_name}: storage buffer binding ${unit} in the GLSL, but ${ssbo_count} storage buffers")
+        endif()
+    endforeach()
+
+    set(size_regex "\nlayout\\(local_size_x = ([0-9]+)(, local_size_y = ([0-9]+))?(, local_size_z = ([0-9]+))?\\) in,")
+    if(NOT scan MATCHES "${size_regex}")
+        brimir_fail("${source_name}: no workgroup size in the GLSL")
+    endif()
+    set(local_size "${CMAKE_MATCH_1}")
+    foreach(group IN ITEMS 3 5)
+        if("${CMAKE_MATCH_${group}}" STREQUAL "")
+            string(APPEND local_size ", 1")
+        else()
+            string(APPEND local_size ", ${CMAKE_MATCH_${group}}")
+        endif()
+    endforeach()
+
+    # Raw-string chunks of at most 16,000 bytes (MSVC's string literal limit is 16,380), each ending after a newline.
+    set(chunks_text "")
+    set(rebuilt "")
+    set(chunk_count 0)
+    set(pos 0)
+    string(LENGTH "${glsl}" remaining)
+    while(remaining GREATER 0)
+        if(remaining GREATER 16000)
+            string(SUBSTRING "${glsl}" ${pos} 16000 piece)
+            string(FIND "${piece}" "\n" cut REVERSE)
+            if(cut EQUAL -1)
+                brimir_fail("${source_name}: a GLSL line longer than 16,000 bytes")
+            endif()
+            math(EXPR length "${cut} + 1")
+            string(SUBSTRING "${piece}" 0 ${length} piece)
+        else()
+            string(SUBSTRING "${glsl}" ${pos} -1 piece)
+            set(length ${remaining})
+        endif()
+        string(APPEND chunks_text "    R\"glsl(${piece})glsl\",\n")
+        string(APPEND rebuilt "${piece}")
+        math(EXPR pos "${pos} + ${length}")
+        math(EXPR remaining "${remaining} - ${length}")
+        math(EXPR chunk_count "${chunk_count} + 1")
+    endwhile()
+    if(NOT rebuilt STREQUAL glsl)
+        brimir_fail("${source_name}: the GLSL chunks do not reassemble to the GLSL")
+    endif()
+
+    set(bindings_text "")
+    set(binding_count 0)
+    foreach(entry IN LISTS table)
+        string(REPLACE "|" ";" parts "${entry}")
+        list(GET parts 0 binding)
+        list(GET parts 1 kind)
+        list(GET parts 2 unit)
+        string(APPEND bindings_text "    {${binding}, GlResourceKind::${kind}, ${unit}},\n")
+        math(EXPR binding_count "${binding_count} + 1")
+    endforeach()
+
+    set(out "// Generated by tools/shaders/build_shaders.cmake from src/gpu/shaders/${source_name} ")
+    string(APPEND out "(GLSL 430 for OpenGL). Do not edit.\n")
+    string(APPEND out "#pragma once\n\n#include \"gpu/shaders/gl_program_source.hpp\"\n\n")
+    string(APPEND out "namespace brimir::gpu::shaders {\n\n")
+    string(APPEND out "inline constexpr const char *k${symbol}GlslChunks[] = {\n${chunks_text}};\n\n")
+    if(binding_count EQUAL 0)
+        set(bindings_ref "nullptr")
+    else()
+        string(APPEND out "inline constexpr GlBinding k${symbol}GlBindings[] = {\n${bindings_text}};\n\n")
+        set(bindings_ref "k${symbol}GlBindings")
+    endif()
+    if(push_arrays EQUAL 0)
+        set(push_ref "nullptr")
+    else()
+        set(push_ref "\"${push_name}\"")
+    endif()
+    string(APPEND out "inline constexpr GlProgramSource k${symbol}Gl{\n")
+    string(APPEND out "    .name = \"${stem}\",\n")
+    string(APPEND out "    .chunks = k${symbol}GlslChunks,\n")
+    string(APPEND out "    .chunkCount = ${chunk_count},\n")
+    string(APPEND out "    .bindings = ${bindings_ref},\n")
+    string(APPEND out "    .bindingCount = ${binding_count},\n")
+    string(APPEND out "    .pushName = ${push_ref},\n")
+    string(APPEND out "    .pushVec4Count = ${push_count},\n")
+    string(APPEND out "    .localSize = {${local_size}},\n")
+    string(APPEND out "};\n\n")
+    string(APPEND out "} // namespace brimir::gpu::shaders\n")
+    set(${out_var} "${out}" PARENT_SCOPE)
+endfunction()
+
+# Compares a generated header in src/gpu/shaders/<dir_name> with the committed one; writes it, or with
+# BRIMIR_SHADERS_CHECK adds it to `stale`.
+function(brimir_sync_header dir_name source_name file_name text)
+    set(header "${shader_dir}/${dir_name}/${file_name}")
     set(current "")
     if(EXISTS "${header}")
         file(READ "${header}" current)
         string(REPLACE "\r\n" "\n" current "${current}") # a CRLF checkout is not a difference
     endif()
     if(current STREQUAL text)
-        message(STATUS "${source_name}: generated/${file_name} up to date")
+        message(STATUS "${source_name}: ${dir_name}/${file_name} up to date")
     elseif(BRIMIR_SHADERS_CHECK)
-        list(APPEND stale "${file_name}")
+        list(APPEND stale "${dir_name}/${file_name}")
         set(stale "${stale}" PARENT_SCOPE)
-        message(STATUS "${source_name}: generated/${file_name} is out of date")
+        message(STATUS "${source_name}: ${dir_name}/${file_name} is out of date")
     else()
         # file(WRITE) emits CRLF on Windows; the headers are LF everywhere (.gitattributes).
         file(CONFIGURE OUTPUT "${header}" CONTENT "${text}" @ONLY NEWLINE_STYLE LF)
-        message(STATUS "${source_name}: wrote generated/${file_name}")
+        file(READ "${header}" written)
+        if(NOT written STREQUAL text)
+            brimir_fail("${source_name}: ${dir_name}/${file_name} does not read back as written")
+        endif()
+        message(STATUS "${source_name}: wrote ${dir_name}/${file_name}")
     endif()
 endfunction()
 
@@ -345,6 +609,10 @@ list(SORT shader_sources)
 if(NOT shader_sources)
     message(FATAL_ERROR "no shaders found in ${shader_dir}")
 endif()
+
+set(dxc_flags -T cs_6_0 -E CSMain -HV 2021 -WX
+              -spirv -fspv-target-env=vulkan1.2 -fvk-use-gl-layout -fspv-preserve-bindings)
+set(dxc_includes -I "${shader_dir}/include" -I "${shader_dir}/vdp2/include" -I "${shader_dir}/vdp1/include")
 
 set(expected_headers)
 set(stale)
@@ -363,10 +631,7 @@ foreach(source_name IN LISTS shader_sources)
     set(spv "${work_dir}/${stem}.spv")
 
     execute_process(
-        COMMAND "${DXC}" -T cs_6_0 -E CSMain -HV 2021 -WX
-                -spirv -fspv-target-env=vulkan1.2 -fvk-use-gl-layout -fspv-preserve-bindings
-                -fvk-t-shift 0 all -fvk-u-shift 16 all -fvk-b-shift 32 all
-                -I "${shader_dir}/include" -I "${shader_dir}/vdp2/include" -I "${shader_dir}/vdp1/include"
+        COMMAND "${DXC}" ${dxc_flags} -fvk-t-shift 0 all -fvk-u-shift 16 all -fvk-b-shift 32 all ${dxc_includes}
                 -Fo "${spv}" "${shader_dir}/${source_name}"
         RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE out)
     if(NOT rc EQUAL 0)
@@ -392,30 +657,74 @@ foreach(source_name IN LISTS shader_sources)
     endif()
 
     brimir_spirv_header("${spv}" "${source_name}" "${symbol}" text)
-    list(APPEND expected_headers "${stem}.spv.h")
-    brimir_sync_header("${source_name}" "${stem}.spv.h" "${text}")
+    list(APPEND expected_headers "generated/${stem}.spv.h")
+    brimir_sync_header("generated" "${source_name}" "${stem}.spv.h" "${text}")
 
     brimir_layout_header("${json}" "${source_name}" "${symbol}" text)
-    list(APPEND expected_headers "${stem}.layout.h")
-    brimir_sync_header("${source_name}" "${stem}.layout.h" "${text}")
+    list(APPEND expected_headers "generated/${stem}.layout.h")
+    brimir_sync_header("generated" "${source_name}" "${stem}.layout.h" "${text}")
+
+    # OpenGL: the same compile with every register bound to its GL unit instead of the shifts.
+    brimir_gl_bindings("${json}" "${source_name}" gl)
+    set(gl_spv "${work_dir}/${stem}.gl.spv")
+    execute_process(
+        COMMAND "${DXC}" ${dxc_flags} ${gl_bind_args} ${dxc_includes} -Fo "${gl_spv}" "${shader_dir}/${source_name}"
+        RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE out)
+    if(NOT rc EQUAL 0)
+        brimir_fail("dxc failed on ${source_name} (OpenGL bindings):\n${out}")
+    endif()
+
+    execute_process(
+        COMMAND "${SPIRV_VAL}" --target-env vulkan1.2 "${gl_spv}"
+        RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE out)
+    if(NOT rc EQUAL 0)
+        brimir_fail("spirv-val rejected ${source_name} (OpenGL bindings):\n${out}")
+    endif()
+
+    set(glsl "${work_dir}/${stem}.comp")
+    execute_process(
+        COMMAND "${SPIRV_CROSS}" "${gl_spv}" --version 430 --no-es --glsl-emit-push-constant-as-ubo --flatten-ubo
+                --combined-samplers-inherit-bindings --output "${glsl}"
+        RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE out)
+    if(NOT rc EQUAL 0)
+        brimir_fail("spirv-cross failed to write GLSL for ${source_name}:\n${out}")
+    endif()
+
+    execute_process(
+        COMMAND "${GLSLANG_VALIDATOR}" -S comp "${glsl}"
+        RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE out)
+    if(NOT rc EQUAL 0)
+        brimir_fail("glslangValidator rejected the GLSL of ${source_name}:\n${out}")
+    endif()
+
+    brimir_gl_header("${glsl}" "${source_name}" "${stem}" "${symbol}" "${gl_table}" ${gl_push} ${gl_StorageBuffer_count}
+                     ${gl_Image_count} ${gl_Texture_count} text)
+    list(APPEND expected_headers "generated_gl/${stem}.glsl.h")
+    brimir_sync_header("generated_gl" "${source_name}" "${stem}.glsl.h" "${text}")
 endforeach()
 
 file(REMOVE_RECURSE "${work_dir}")
 
 # Headers whose shader was removed or renamed.
-file(GLOB existing_headers LIST_DIRECTORIES false RELATIVE "${generated_dir}" "${generated_dir}/*.spv.h"
-     "${generated_dir}/*.layout.h")
-list(SORT existing_headers)
-foreach(header IN LISTS existing_headers)
-    if(NOT header IN_LIST expected_headers)
-        if(BRIMIR_SHADERS_CHECK)
-            list(APPEND stale "${header}")
-            message(STATUS "generated/${header} has no shader source")
-        else()
-            file(REMOVE "${generated_dir}/${header}")
-            message(STATUS "removed generated/${header} (no shader source)")
-        endif()
+foreach(dir_name IN ITEMS generated generated_gl)
+    if(dir_name STREQUAL "generated")
+        set(patterns "${generated_dir}/*.spv.h" "${generated_dir}/*.layout.h")
+    else()
+        set(patterns "${generated_gl_dir}/*.glsl.h")
     endif()
+    file(GLOB existing_headers LIST_DIRECTORIES false RELATIVE "${shader_dir}/${dir_name}" ${patterns})
+    list(SORT existing_headers)
+    foreach(header IN LISTS existing_headers)
+        if(NOT "${dir_name}/${header}" IN_LIST expected_headers)
+            if(BRIMIR_SHADERS_CHECK)
+                list(APPEND stale "${dir_name}/${header}")
+                message(STATUS "${dir_name}/${header} has no shader source")
+            else()
+                file(REMOVE "${shader_dir}/${dir_name}/${header}")
+                message(STATUS "removed ${dir_name}/${header} (no shader source)")
+            endif()
+        endif()
+    endforeach()
 endforeach()
 
 if(stale)
