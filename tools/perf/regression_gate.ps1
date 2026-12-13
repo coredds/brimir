@@ -124,13 +124,14 @@ try {
     $bins = @{}
     $builds = [ordered]@{}
     $buildError = ''
+    $sideName = @{ base = 'base'; new = 'tree' }
     foreach ($side in 'base', 'new') {
         $r = Invoke-GateScript "build-$side" 'baseline.ps1' $(if ($side -eq 'base') { @('-Commit', $Base) } else { @('-Tree', $PerfRepo) })
         # The bin directory is baseline.ps1's last output line; taken as the last line that names a build, since a
         # line of the script's error stream may arrive after it.
         $bin = @($r.lines | ForEach-Object { $_.Trim() } | Where-Object { $_ -and [IO.File]::Exists([IO.Path]::Combine($_, 'provenance.json')) }) | Select-Object -Last 1
         if ($r.exit -ne 0 -or -not $bin) {
-            $buildError = "the $side build failed: $(Get-GateReason $r)"
+            $buildError = "the $($sideName[$side]) build failed: $(Get-GateReason $r)"
             break
         }
         $bins[$side] = $bin
@@ -140,7 +141,7 @@ try {
     if (-not $buildError) {
         if ($builds.base.bench.benchSha256 -eq $builds.new.bench.benchSha256) { $same += 'brimir_bench.exe' }
         if ($builds.base.vkhost.vkhostSha256 -eq $builds.new.vkhost.vkhostSha256) { $same += 'brimir_vkhost.exe' }
-        if ($builds.base.vkhost.coreSha256 -eq $builds.new.vkhost.coreSha256) { $same += 'brimir_libretro.dll' }
+        if ($builds.base.vkhost.coreSha256 -and $builds.base.vkhost.coreSha256 -eq $builds.new.vkhost.coreSha256) { $same += 'brimir_libretro.dll' }
     }
 
     # 2.-5. The checks, each returning its status (pass, fail, error, not-measured) and the details of its line.
@@ -216,7 +217,7 @@ try {
     foreach ($side in $builds.Keys) {
         $b = $builds[$side]
         $st = if ($b.bench.status) { 'DIRTY: ' + ((($b.bench.status -split "`r?`n") | Where-Object { $_ } | ForEach-Object { "``$_``" }) -join '; ') } else { 'clean' }
-        $md += "- $(if ($side -eq 'base') { "base (``-Base $Base``)" } else { 'tree' }): commit $($b.bench.commit), ``git status --porcelain`` at build: $st; " +
+        $md += "- $($sideName[$side])$(if ($side -eq 'base') { " (``-Base $Base``)" }): commit $($b.bench.commit), ``git status --porcelain`` at build: $st; " +
             "bench $(& $sha $b.bench.benchSha256), core $(& $sha $b.vkhost.coreSha256), vkhost $(& $sha $b.vkhost.vkhostSha256) (SHA-256); $($b.bench.binDir)" +
             $(foreach ($w in @($b.bench.warning, $b.vkhost.warning | Where-Object { $_ } | Select-Object -Unique)) { "; WARNING: $w" })
     }
