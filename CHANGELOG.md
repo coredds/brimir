@@ -19,6 +19,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   two credits without a coin (MAME: none). The BIOS's VBlank coin poll reads the sound RAM byte the game has just
   cleared at the handover, which comes at another point of the frame because Brimir's boot is shorter (the CD block
   stays mapped, a ruling kept); details in `src/bridge/stv/STATUS.md`.
+- Internal: a regression gate for renderer branches, `tools/perf/regression_gate.ps1`. It builds a base commit and the
+  working tree and checks that the tree's software and Vulkan renderers draw the same frames as the base's and are not
+  consistently slower by 2 % or more; a branch that changes a renderer must pass it before it merges
+  (`tools/perf/README.md`, "The bar for a renderer branch"). The GPU renderers' shared layer (`src/gpu/common/`) also
+  got the interface an OpenGL renderer needs: a sync submit reports whether its work was issued and has completed, the
+  layer itself waits for a context's earlier GPU work before it reuses the context or leaves GPU VDP1 mode, attaching
+  (with the step down in internal resolution when the GPU is short of memory) and detaching moved into it, and the
+  duties of a second graphics API's renderer are written down in `gpu_vdp_renderer_core.hpp`. No change in what the
+  renderers draw: frames, save states and options are the same.
+- **Vulkan, after a lost device** - when the core then leaves GPU VDP1 mode, the VDP1 framebuffers stay as of the last
+  readback the GPU completed (it used to merge readbacks the GPU may not have written). The one intended difference of
+  the work above on Vulkan.
 
 ### Fixed
 - **ST-V PDR2** - the SMPC's port 2 idle input pins read with bit 7 low, as in MAME (`0x7E | DO`, was `0xFE | DO`); no visible change in the tested games.
