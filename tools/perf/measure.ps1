@@ -8,7 +8,7 @@
   averages). Writes measure.csv (every run), measure-summary.csv, measure.md, provenance.json.
 .EXAMPLE
   tools\perf\measure.ps1 -A <base bin> -B <new bin> -SelfCheck
-  tools\perf\measure.ps1 -A <base bin> -B <new bin> -Windows vf2,megamix -Modes unthr -Rounds 8
+  tools\perf\measure.ps1 -A <base bin> -B <new bin> -Windows 'vf2,megamix' -Modes unthr -Rounds 8
 #>
 param(
     [Parameter(Mandatory)][string]$A,
@@ -36,26 +36,10 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
 
-Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public static class PerfCpu {
-    [DllImport("kernel32.dll")] static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
-    // Share of all logical CPUs busy over `ms` milliseconds (kernel time includes idle time).
-    public static double Load(int ms) {
-        long i0, k0, u0, i1, k1, u1;
-        GetSystemTimes(out i0, out k0, out u0);
-        System.Threading.Thread.Sleep(ms);
-        GetSystemTimes(out i1, out k1, out u1);
-        double total = (k1 - k0) + (u1 - u0);
-        return total > 0 ? 100.0 * (1.0 - (i1 - i0) / total) : 0.0;
-    }
-}
-'@
-
 $windowList = @(Select-PerfWindows $Windows)
 $modeList = @(Select-PerfModes $Modes)
 if ($Rounds -lt 2) { throw '-Rounds must be at least 2' }
+if ($SelfCheckRounds -lt 2) { throw '-SelfCheckRounds must be at least 2: a result needs two paired rounds' }
 if ($Rounds -lt 5) { Write-Warning "Only $Rounds rounds: the verdict needs 5 or more to be meaningful" }
 Assert-PerfInputs $Records $Roms $BiosDir ($windowList + (Select-PerfWindows $SelfCheckWindows))
 $bench = @{ A = Get-PerfBench $A; B = Get-PerfBench $B }
@@ -63,17 +47,10 @@ if (-not $Out) { $Out = Join-Path $PerfScratch ("perf-measure\" + (Get-Date -For
 New-Item -ItemType Directory -Force $Out, (Join-Path $Out 'logs') | Out-Null
 $Out = (Resolve-Path -LiteralPath $Out).Path
 
-# Affinity: Windows numbers SMT siblings next to each other, so even CPUs are one per physical core.
 $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
 $logical = [int]$cpu.NumberOfLogicalProcessors
 $cores = [int]$cpu.NumberOfCores
-if ($Affinity) {
-    $mask = [Convert]::ToInt64($Affinity, 16)
-} else {
-    $mask = 0L
-    if ($logical -eq 2 * $cores) { for ($c = 1; $c -lt $cores; $c++) { $mask = $mask -bor (1L -shl (2 * $c)) } }
-    else { for ($c = 1; $c -lt $logical; $c++) { $mask = $mask -bor (1L -shl $c) } }
-}
+$mask = Get-PerfAffinityMask $Affinity
 $maskCpus = @(for ($c = 0; $c -lt 64; $c++) { if ($mask -band (1L -shl $c)) { $c } })
 $power = ((powercfg /getactivescheme) -join ' ').Trim()
 
@@ -92,41 +69,13 @@ foreach ($side in 'A', 'B') {
 Write-Host "CPU affinity $($prov.affinity) (CPUs $($prov.affinityCpus)), High priority; $power"
 Write-Host "out: $Out"
 
-function Format-PerfArg([string]$s) {
-    if ($s -match '[\s"]') { return '"' + ($s -replace '"', '\"') + '"' }
-    return $s
-}
-
-# Waits for a quiet machine (other processes' CPU use <= MaxLoad %), returns the last load sample.
-function Wait-PerfQuiet {
-    $deadline = (Get-Date).AddSeconds($QuietWaitSeconds)
-    while ($true) {
-        $load = [PerfCpu]::Load(1000)
-        if ($load -le $MaxLoad -or (Get-Date) -gt $deadline) { break }
-    }
-    if ($load -gt $MaxLoad -and $RequireQuiet) { throw ("Machine busy: {0:n1} % CPU used by other processes" -f $load) }
-    return $load
-}
-
-# One pinned, High-priority bench run; returns its parsed row.
+# One pinned, High-priority bench run on a quiet machine; returns its parsed row.
 function Invoke-PerfRun([string]$Build, [string]$Exe, [string]$Window, [string]$Mode, [string]$Tag) {
     $sys = Join-Path $Out 'sys'
     $bios = New-PerfSysDir $sys $Window $Records $BiosDir
     $benchArgs = (Get-PerfBenchArgs $Window $sys $bios $Records $Roms) + @('--frames', "$Frames") + $PerfModes[$Mode] + $Extra
-    $waitStart = Get-Date
-    $load = Wait-PerfQuiet
-    $wait = [math]::Round(((Get-Date) - $waitStart).TotalSeconds, 1)
-    $psi = [Diagnostics.ProcessStartInfo]::new($Exe, (($benchArgs | ForEach-Object { Format-PerfArg $_ }) -join ' '))
-    $psi.UseShellExecute = $false
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $proc = [Diagnostics.Process]::Start($psi)
-    $proc.ProcessorAffinity = [IntPtr]$mask
-    $proc.PriorityClass = [Diagnostics.ProcessPriorityClass]::High
-    $stdout = $proc.StandardOutput.ReadToEndAsync()
-    $stderr = $proc.StandardError.ReadToEndAsync()
-    $proc.WaitForExit()
-    $t = $stdout.Result + $stderr.Result
+    $run = Invoke-PerfPinnedRun $Exe $benchArgs $mask $MaxLoad $QuietWaitSeconds -RequireQuiet:$RequireQuiet
+    $t = $run.stdout + $run.stderr
     Set-Content -LiteralPath (Join-Path $Out "logs\$Tag.txt") -Value $t
     $num = { param($pattern) $x = [regex]::Match($t, $pattern); if ($x.Success) { [double]$x.Groups[1].Value } else { [double]::NaN } }
     $mf = [regex]::Match($t, 'ms/frame\s+: avg ([\d.]+)\s+p50 ([\d.]+)\s+p95 ([\d.]+)')
@@ -139,7 +88,7 @@ function Invoke-PerfRun([string]$Build, [string]$Exe, [string]$Window, [string]$
         p50 = if ($mf.Success) { [double]$mf.Groups[2].Value } else { [double]::NaN }
         p95 = if ($mf.Success) { [double]$mf.Groups[3].Value } else { [double]::NaN }
         ymir = $ymir; sh2 = $master + $slave; other = $ymir - $master - $slave
-        load = [math]::Round($load, 1); wait = $wait; busy = $load -gt $MaxLoad; exit = $proc.ExitCode
+        load = $run.load; wait = $run.wait; busy = $run.busy; exit = $run.exit
     }
 }
 
@@ -186,23 +135,8 @@ function Get-PerfSummary($Rows, [string[]]$WindowSet, [string[]]$ModeSet) {
                     $rb = $used | Where-Object { $_.round -eq $r -and $_.build -eq 'B' } | Select-Object -First 1
                     if ($ra -and $rb -and $ra.$metric -gt 0) { $rb.$metric / $ra.$metric }
                 })
-                $med = Get-PerfMedian $ratios
-                $change = 100 * ($med - 1)
-                $sign = [math]::Sign($med - 1)
-                $same = @($ratios | Where-Object { [math]::Sign($_ - 1) -eq $sign -and $sign -ne 0 }).Count
-                $need = [math]::Ceiling(0.8 * $ratios.Count)
-                $verdict = if ($ratios.Count -lt 2 -or [double]::IsNaN($med)) { 'n/a' }
-                    elseif ($same -ge $need -and $sign -lt 0) { 'faster' }
-                    elseif ($same -ge $need -and $sign -gt 0) { 'SLOWER' }
-                    else { 'noise' }
-                $min = if ($ratios.Count) { 100 * (($ratios | Measure-Object -Minimum).Minimum - 1) } else { [double]::NaN }
-                $max = if ($ratios.Count) { 100 * (($ratios | Measure-Object -Maximum).Maximum - 1) } else { [double]::NaN }
-                $s["${metric}_change"] = [math]::Round($change, 2)
-                $s["${metric}_min"] = [math]::Round($min, 2)
-                $s["${metric}_max"] = [math]::Round($max, 2)
-                $s["${metric}_spread"] = [math]::Round($max - $min, 2)
-                $s["${metric}_sameSign"] = "$same/$($ratios.Count)"
-                $s["${metric}_verdict"] = $verdict
+                $v = Get-PerfRatioVerdict $ratios
+                foreach ($k in 'change', 'min', 'max', 'spread', 'sameSign', 'verdict') { $s["${metric}_$k"] = $v.$k }
             }
             $s.keep3 = $s.p50_verdict -eq 'faster' -and $s.p50_change -le -3
             [pscustomobject]$s
@@ -265,6 +199,14 @@ if ($SelfCheck) {
     $selfCheckResult | Export-Csv (Join-Path $Out 'selfcheck-summary.csv') -NoTypeInformation
     $selfCheckResult | Format-Table window, mode, A_p50, p50_change, p50_min, p50_max, p50_spread -AutoSize | Out-String | Write-Host
     $worst = ($selfCheckResult | Measure-Object p50_spread -Maximum).Maximum
+    # A cell without a result (verdict n/a, spread NaN) must fail too: the maximum above skips NaN. So must a cell with
+    # a round missing (sameSign is "<same>/<paired rounds>").
+    $scMissing = @($selfCheckResult | Where-Object { $_.p50_verdict -eq 'n/a' -or [double]::IsNaN($_.p50_spread) -or
+            [int]($_.p50_sameSign -split '/')[1] -lt $SelfCheckRounds } | ForEach-Object { "$($_.window) $($_.mode)" })
+    if ($scMissing.Count) {
+        Write-Host "SELF-CHECK FAILED: no complete A vs A result for $($scMissing -join ', ') (fewer than $SelfCheckRounds paired rounds measured, and at least two are needed; see logs)" -ForegroundColor Red
+        exit 3
+    }
     if ($worst -gt $SelfCheckLimit) {
         Write-Host ("SELF-CHECK FAILED: A vs A paired spread {0:n2} % > {1} %: the machine is too noisy to measure" -f $worst, $SelfCheckLimit) -ForegroundColor Red
         exit 3
@@ -308,5 +250,9 @@ if ($rejected.Count) {
 $md | Set-Content (Join-Path $Out 'measure.md') -Encoding utf8
 $md | Write-Host
 Write-Host ("{0} runs in {1:n1} min; results in {2}" -f $rows.Count, $sw.Elapsed.TotalMinutes, $Out)
-if (@($rows | Where-Object { $_.status -eq 'used' -and $_.exit -ne 0 }).Count) { Write-Host 'Some runs failed (see logs)' -ForegroundColor Red; exit 2 }
+$failedRuns = @($rows | Where-Object { $_.status -eq 'used' -and $_.exit -ne 0 }).Count
+$missing = @($summary | Where-Object { $_.p50_verdict -eq 'n/a' } | ForEach-Object { "$($_.window) $($_.mode)" })
+if ($failedRuns) { Write-Host 'Some runs failed (see logs)' -ForegroundColor Red }
+if ($missing.Count) { Write-Host "No result for $($missing -join ', ') (fewer than two paired rounds measured; see logs)" -ForegroundColor Red }
+if ($failedRuns -or $missing.Count) { exit 2 }
 exit 0

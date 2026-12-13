@@ -6,7 +6,8 @@
 // mesh[alt][fb] 4 + 2 * alt + fb). Every GPU op and CPU write is an emission (Seq). The renderer records the readbacks
 // and owns the fences: it proposes a command buffer's readbacks (BeginProposal, ProposeReadback), commits them when it
 // is submitted (Commit) and merges a context's readback once its command buffer has completed (Merge*), reading the
-// bytes through a ReadbackSource. Nothing here includes a graphics API header.
+// bytes through a ReadbackSource (command buffer, submitted and completed: as defined at the top of that file). Nothing
+// here includes a graphics API header.
 
 #include "gpu/vdp1/vdp1_hw_params.hpp"
 
@@ -26,8 +27,12 @@ enum class Vdp1SyncKind : uint32_t { Read, Save, Detach, Dump };
 inline constexpr uint32_t kVdp1SyncKinds = 4;
 struct Vdp1SyncStats {
     std::array<uint64_t, kVdp1SyncKinds> syncSubmits{}; // a submit and a fence wait, by kind
-    std::array<uint64_t, kVdp1SyncKinds> fenceWaits{};  // a wait for a submitted readback (no submit), by kind
+    // A sync's wait for submitted work (no submit), by kind. Detach: the waits made when Gpu VDP1 mode is left and
+    // before the frame contexts grow. The wait for a context's earlier work when the context is reused is no sync's
+    // (its owner would have made it): not counted, here or in waitSeconds.
+    std::array<uint64_t, kVdp1SyncKinds> fenceWaits{};
     uint64_t refusedSyncs = 0;    // a sync submit was needed but refused or failed (older data used)
+    uint64_t incompleteSyncs = 0; // a sync submit was issued but its wait failed (older data used until it completes)
     uint64_t readbackSlices = 0;  // slices read back at the end of committed command buffers
     uint64_t mergedSlices = 0;    // readback slices merged into the shadow
     double syncSeconds = 0, maxSyncSeconds = 0; // sync submits: record, submit, wait and merge

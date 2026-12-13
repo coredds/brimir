@@ -1,8 +1,5 @@
 #include "vulkan_vdp_renderer.hpp"
 
-#include "gpu/vdp2/vdp2_bindings.hpp"
-
-#include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
@@ -62,58 +59,15 @@ VulkanVDPRenderer::~VulkanVDPRenderer() {
 // Device
 
 void VulkanVDPRenderer::AttachDevice(VulkanDevice &device, uint32_t frameContexts, uint32_t maxScale) {
-    if (m_backend) {
-        LeaveGpuVdp1(true);
-    }
-    m_backend.reset();
-    // The requested scale (capped), else the previous effective one, else 1: the back half tries them in that order,
-    // each allocated directly (failures logged by it).
-    const uint32_t cap = std::clamp<uint32_t>(maxScale, 1, vdp2::kMaxRenderScale);
-    uint32_t wanted = std::min(RequestedInternalScale(), cap);
-    const uint32_t previous = std::min(InternalScale(), cap);
-    const bool gpuVdp1 = RequestedVdp1Mode() == Vdp1Mode::Gpu;
-    // Gpu VDP1 mode: one more upload context, the sync submits'
-    const uint32_t contexts = frameContexts + (gpuVdp1 ? 1u : 0u);
-    for (;;) {
-        auto backend = std::make_unique<vdp2::Vdp2VulkanBackend>(device, contexts, wanted, m_scaleAllocationLimit,
-                                                                 LogSink(), previous < wanted ? previous : 1);
-        if (!backend->Ok()) {
-            return;
-        }
-        SetEffectiveInternalScale(backend->Scale());
-        m_backend = std::move(backend);
-        SetFrameContexts(frameContexts);
-        // A new back half has none of the state: everything is uploaded with the next frame, and its composite starts
-        // cleared (Vdp2VulkanBackend clears it on first use).
-        ResetVdp2Front();
-        VkResult failure = VK_SUCCESS;
-        if (!gpuVdp1 || EnterGpuVdp1(device, contexts, failure)) {
-            break;
-        }
-        // Only a GPU short of memory tries a lower internal resolution; any other failure keeps this one with VDP1 in
-        // software
-        const bool outOfMemory = failure == VK_ERROR_OUT_OF_DEVICE_MEMORY || failure == VK_ERROR_OUT_OF_HOST_MEMORY;
-        if (InternalScale() <= 1 || !outOfMemory) {
-            Log("VDP1 on the GPU unavailable; VDP1 stays in software");
-            break;
-        }
-        // The VDP1 back half did not fit next to this internal resolution's resources (a GPU short of memory): a lower
-        // internal resolution, so VDP1 stays on the GPU (nothing was recorded with this back half yet)
-        Log("VDP1 on the GPU unavailable at " + std::to_string(InternalScale()) + "x; trying " +
-            std::to_string(InternalScale() - 1) + "x");
-        wanted = InternalScale() - 1;
-        m_backend.reset();
-    }
-    if (InternalScale() != RequestedInternalScale()) {
-        Log("VDP2 internal resolution: requested " + std::to_string(RequestedInternalScale()) + "x, using " +
-            std::to_string(InternalScale()) + "x");
-    }
+    // For the create hooks only: until Gpu VDP1 mode is left, the fences are still asked about on m_device (the
+    // device attached so far)
+    m_attachDevice = &device;
+    AttachBackHalves(frameContexts, maxScale);
+    m_attachDevice = nullptr;
 }
 
 void VulkanVDPRenderer::DetachDevice(bool discardState) {
-    LeaveGpuVdp1(!discardState);
-    ResetVdp2Front();
-    m_backend.reset();
+    DetachBackHalves(discardState);
 }
 
 bool VulkanVDPRenderer::EnsureFrameContexts(uint32_t frameContexts) {
@@ -228,6 +182,20 @@ bool VulkanVDPRenderer::Vdp2Attached() const {
     return m_backend != nullptr;
 }
 
+bool VulkanVDPRenderer::Vdp2CreateBackend(uint32_t contexts, uint32_t scale, uint32_t fallbackScale) {
+    auto backend = std::make_unique<vdp2::Vdp2VulkanBackend>(*m_attachDevice, contexts, scale, m_scaleAllocationLimit,
+                                                             LogSink(), fallbackScale);
+    if (!backend->Ok()) {
+        return false;
+    }
+    m_backend = std::move(backend);
+    return true;
+}
+
+void VulkanVDPRenderer::Vdp2DestroyBackend() {
+    m_backend.reset();
+}
+
 bool VulkanVDPRenderer::Vdp2Ok() const {
     return m_backend != nullptr && m_backend->Ok();
 }
@@ -262,7 +230,16 @@ bool VulkanVDPRenderer::Vdp2ShowsNxSprites() const {
 }
 
 // -----------------------------------------------------------------------------
-// GpuVdpRendererCore hooks: VDP1 (only in Gpu mode: the back half exists)
+// GpuVdpRendererCore hooks: VDP1 (only in Gpu mode: the back half exists; Vdp1CreateBackend creates it)
+
+GpuVdpRendererCore::BackendCreateResult VulkanVDPRenderer::Vdp1CreateBackend(uint32_t contexts) {
+    VkResult failure = VK_SUCCESS;
+    if (EnterGpuVdp1(*m_attachDevice, contexts, failure)) {
+        return BackendCreateResult::Ok;
+    }
+    const bool outOfMemory = failure == VK_ERROR_OUT_OF_DEVICE_MEMORY || failure == VK_ERROR_OUT_OF_HOST_MEMORY;
+    return outOfMemory ? BackendCreateResult::OutOfMemory : BackendCreateResult::Failed;
+}
 
 bool VulkanVDPRenderer::Vdp1BeginContext(uint32_t context) {
     if (!m_vdp1Backend->BeginContext(context)) {
@@ -367,14 +344,16 @@ void VulkanVDPRenderer::BackendsFrameDropped(bool vdp2FrameRecorded) {
     }
 }
 
-bool VulkanVDPRenderer::SubmitSync(const std::function<bool()> &record) {
+SyncSubmitOutcome VulkanVDPRenderer::SubmitSync(const std::function<bool()> &record) {
     if (!m_syncSubmit) {
-        return false; // refused: no sync submits
+        return {SyncSubmitResult::NotIssued}; // refused: no sync submits
     }
-    return m_syncSubmit([&](VkCommandBuffer cmd) {
+    const bool completed = m_syncSubmit([&](VkCommandBuffer cmd) {
         CommandBufferScope scope(m_cmd, cmd);
         return record();
     });
+    // Never IssuedIncomplete: a submit whose wait failed is false too (a lost device, whose work is gone anyway)
+    return {completed ? SyncSubmitResult::Completed : SyncSubmitResult::NotIssued};
 }
 
 bool VulkanVDPRenderer::FenceSignaled(GpuFence fence) {

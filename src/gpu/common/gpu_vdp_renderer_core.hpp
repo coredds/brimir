@@ -6,6 +6,10 @@
 // VulkanVDPRenderer) derives from it and implements the back-half hooks (the protected pure virtuals): the core calls
 // only those for GPU work. Nothing here includes a graphics API header.
 //
+// Three words mean the same for every graphics API here. A command buffer is the GPU work one record call issues, in
+// order. It is submitted when it is handed to the GPU (on an API that executes work when it is issued, e.g. OpenGL:
+// when it is issued). It has completed when its fence has signaled.
+//
 // GPU-authoritative FBRAM with a lazily synchronised CPU shadow (stage2-vdp1-research.md section 3.5; m_shadow,
 // gpu/common/vdp1_shadow.hpp). The shadow is VDPState's main fb0/fb1 (which the CPU reads and the save state stores),
 // m_shadow.Mesh() (the save state's meshFBRAM) and, while the deinterlace enhancement is on, m_shadow.Alt() (the save
@@ -19,7 +23,7 @@
 //    framebuffer, alt too with deinterlacing; an erase: the same of the display framebuffer) makes its slices
 //    GpuNewer when it is emitted.
 // 2. Every command buffer the renderer records (frame, hidden, ops-only, sync) ends with a copy of each GpuNewer
-//    shadowed slice whose ops (and CPU writes) it covers into the context's host-cached readback buffer;
+//    shadowed slice whose ops (and CPU writes) it covers into the context's readback buffer (CPU-readable);
 //    Submitted (called by the back half; e.g. Vulkan: VulkanVDPRenderer::FrameSubmitted) commits it (Pending, with
 //    the context's fence). A slice keeps every committed readback not merged yet (one per context at most), each with
 //    the CPU writes made since its commit (its write mask), so the newest one that has completed can always be merged.
@@ -29,7 +33,9 @@
 // 4. VDP1SyncFB (a CPU read of the draw framebuffer): Valid returns at once; Pending waits for the newest readback's
 //    fence and merges (byte i keeps the CPU's value when the readback's write mask has it, else takes the
 //    readback's); GpuNewer makes a sync submit (every pending op, the pending VDP2 frame ordered with them, the
-//    readbacks), waits and merges. So a burst of reads costs one sync submit, the first.
+//    readbacks), waits and merges. So a burst of reads costs one sync submit, the first. A sync submit whose work was
+//    issued but whose wait failed leaves its readbacks Pending on the sync context (the SubmitSync hook's contract,
+//    IssuedIncomplete): the read gets the older copy, and nothing is replayed.
 // 5. PreSaveStateSync: rule 4 for main and mesh. Between retro_run calls every slice is Valid or Pending (rule 2 and
 //    the ops-only submit), so retro_serialize only waits for fences.
 // 6. PostLoadStateSync: main and mesh uploaded from the loaded state, Valid; alt left as it is (as software). A slice
@@ -37,14 +43,18 @@
 //    already holds those bytes (after the queued ops), and the N x surface keeps its detail instead of being rebuilt
 //    from native (run-ahead and netplay load a state every frame).
 // 7. Reset: main (hard reset), alt and mesh uploaded as the reset left them, after the ops so far.
-// 8. Detaching (LeaveGpuVdp1 with a sync; e.g. Vulkan: VulkanVDPRenderer::DetachDevice) syncs (every slice, alt
-//    included) and hands the framebuffers to the inner renderer (SetAltFBRAM, SetMeshFBRAM). AbandonGpuState (the
-//    device lost) makes no GPU API call (no hook): the inner renderer continues from the shadow (main, mesh, and alt
-//    while deinterlacing) as of the last merge. Merges happen at PollVdp1Readbacks (the start of each retro_run: every
-//    readback whose command buffer has completed, no wait) and whenever a context is reused (its previous command
-//    buffer has completed: the caller waited for it), so what is lost is the VDP1 work of every retro_run the GPU had
-//    not completed when last polled: at most as many runs as the caller has frame contexts (sync slots plus hidden
-//    contexts; typically 1-3 frames). Avoiding it would need waits.
+// 8. Detaching (LeaveGpuVdp1 with a sync; e.g. Vulkan: VulkanVDPRenderer::DetachDevice) waits for every command buffer
+//    that has not completed, syncs (every slice, alt included) and hands the framebuffers to the inner renderer
+//    (SetAltFBRAM, SetMeshFBRAM). AbandonGpuState (the device lost) makes no GPU API call (no hook): the inner
+//    renderer continues from the shadow (main, mesh, and alt while deinterlacing) as of the last merge. Merges happen
+//    at PollVdp1Readbacks (the start of each retro_run: every readback whose command buffer has completed, no wait)
+//    and whenever a context is reused (its previous command buffer has completed: the core polls its fence, and waits
+//    for it if its owner did not), so what is lost is the VDP1 work of every retro_run the GPU had not completed when
+//    last polled: at most as many runs as the caller has frame contexts (e.g. Vulkan: sync slots plus hidden contexts;
+//    typically 1-3 frames). Avoiding it would need waits.
+// Completion is checked, not assumed: the core keeps the fence of each context's last submitted command buffer and
+// reads a readback only once that fence has signaled (a poll, or a wait), the command buffer was submitted as
+// completed (GpuFence::None; a sync submit that answered Completed) or the owner said so (OwnWorkCompleted).
 
 #include "gpu/common/vdp1_shadow.hpp"
 #include "gpu/vdp1/vdp1_front.hpp"
@@ -58,6 +68,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -67,8 +78,16 @@ namespace brimir::gpu {
 enum class Vdp1Mode { Software, Gpu };
 
 // An opaque per-context completion token of the graphics API (e.g. Vulkan: a VkFence). None: completed, or nothing
-// outstanding.
+// outstanding. The core merges the readbacks of a command buffer submitted with None at once, so a back half that
+// cannot create a fence waits for the work to complete before it calls Submitted(context, None).
 enum class GpuFence : uint64_t { None = 0 };
+
+// What a back half's sync submit did with the work it recorded (the SubmitSync hook, which has the contract).
+enum class SyncSubmitResult { NotIssued, Completed, IssuedIncomplete };
+struct SyncSubmitOutcome {
+    SyncSubmitResult result = SyncSubmitResult::NotIssued;
+    GpuFence fence = GpuFence::None; // IssuedIncomplete only: the issued work's fence, never None
+};
 
 class GpuVdpRendererCore : public ymir::vdp::HardwareVDPRendererBase {
 public:
@@ -125,13 +144,21 @@ public:
     // The command buffer of the last successful RecordPending (or RecordPendingVdp1) will not be submitted (submission
     // failed, or the frame was abandoned): its uploads and one-time work (composite clear) are redone with the next
     // frame, and the VDP1 ops it carried are pending again (replayed before any later op). The caller must call this
-    // whenever a recorded command buffer does not reach the queue.
+    // whenever a recorded command buffer does not reach the queue. Never on an API that executes work when it is
+    // issued (the back half's duties, below): the ops have run, and the replay would run them a second time.
     void RecordedFrameDropped();
-    // Every command buffer the caller submitted has completed (it waited for their fences, and may destroy them now).
+    // Every command buffer whose fence the core holds has completed: those the caller submitted, and a sync submit
+    // the back half answered IssuedIncomplete (the SubmitSync hook). So the caller has waited for that sync's fence
+    // too, not only for its own (e.g. Vulkan never answers IssuedIncomplete: its owner waits for its frame fences).
+    // It may destroy or reset the fences now. The core takes the caller's word: it forgets every fence and merges
+    // every readback without a poll.
     void OwnWorkCompleted();
     // Gpu VDP1 mode: merges the readbacks whose command buffers have completed (FenceSignaled, no wait) into the CPU
-    // shadow. The caller calls it at the start of each retro_run, which bounds what AbandonGpuState (e.g. Vulkan:
-    // AbandonDevice) loses.
+    // shadow. The owner's duties in each retro_run:
+    // - At its start it calls this, which bounds what AbandonGpuState (e.g. Vulkan: AbandonDevice) loses.
+    // - At its end no VDP1 work is left pending (HasPendingVdp1Work): what no frame's command buffer took goes in an
+    //   ops-only submit (RecordPendingVdp1). Rule 5 rests on it: between runs a save only waits. Where it is missed, a
+    //   save between runs needs a sync submit and fails (SaveSyncFailed) if that is refused: never a wrong state.
     void PollVdp1Readbacks();
 
     // Why the renderer made a sync submit or a fence wait, and the counts (gpu/common/vdp1_shadow.hpp).
@@ -159,8 +186,8 @@ public:
     // call: the composite holds it (the caller presents the composite as it is).
     bool TakeFrameRecordedBySync();
     // Gpu VDP1 mode: the last PreSaveStateSync could not bring the CPU copy of main and mesh current (the sync submit
-    // refused or failed, the readback buffer not allocated, ops left pending): a state saved now would hold older
-    // framebuffers, and the caller must not use it (CoreWrapper::SaveState fails). Logged once per renderer.
+    // refused, failed or not complete, the readback buffer not allocated, ops left pending): a state saved now would
+    // hold older framebuffers, and the caller must not use it (CoreWrapper::SaveState fails). Logged once per renderer.
     bool SaveSyncFailed() const { return m_saveSyncFailed; }
     // Test hook: every PreSaveStateSync fails as above.
     void FailSaveSyncForTest(bool fail) { m_failSaveSync = fail; }
@@ -304,32 +331,74 @@ protected:
     // fails, the next frame uploads everything again. Returns false when there was nothing to record or recording
     // failed. In Gpu VDP1 mode it also replays the pending VDP1 ops (whether or not a frame is pending): those before
     // the frame's end first, then the frame, then the ops after it (RecordedVdp1Work says whether any were recorded).
+    // Gpu VDP1 mode, for both record calls: `context`'s previous command buffer must have completed before the
+    // context is reused. The core checks it with that command buffer's fence: a poll (FenceSignaled), and a wait
+    // (WaitFence) only if it has not signaled. If that wait fails the call records nothing (false, logged; no
+    // Vdp1BeginContext) and the pending work stays pending.
     bool RecordPending(uint32_t context);
     // Gpu mode: replays the pending VDP1 ops without a VDP2 frame (the ops-only submit; with a frame pending, only the
     // ops before its end). False when nothing was recorded or recording failed (the ops stay pending).
     bool RecordPendingVdp1(uint32_t context);
     // The command buffer of the last RecordPending or RecordPendingVdp1 for `context` was submitted; `fence` signals
     // its completion (None: it has already completed). Gpu VDP1 mode: it commits the command buffer's readbacks
-    // (rule 2). The fence must stay valid until the context's next command buffer begins or OwnWorkCompleted.
+    // (rule 2), and the core keeps the fence to ask about it (FenceSignaled, WaitFence). One rule for every fence
+    // passed here, whatever the record call did: it must stay valid, and must not be reset, until the context's next
+    // Vdp1BeginContext (the record call has polled or waited for the context's fence by then, and the core has
+    // forgotten it), or OwnWorkCompleted, DestroyGpuVdp1 or AbandonGpuState. A context that still carries an earlier
+    // fence has not been begun since (RecordPendingVdp1 had nothing pending, or the record call failed at that wait):
+    // this call then changes nothing, the earlier fence stays the context's and `fence` is never asked about. The
+    // caller is not told which of the two the core holds, so both stay valid until one of those calls.
     void Submitted(uint32_t context, GpuFence fence);
 
     // -------------------------------------------------------------------------
     // For the back halves: attach and detach
 
+    // What Vdp1CreateBackend answers. OutOfMemory is the only failure a lower internal resolution can cure.
+    enum class BackendCreateResult { Ok, OutOfMemory, Failed };
+    // Attaches the back halves through the create hooks (e.g. Vulkan: AttachDevice). Over an attached renderer it
+    // first leaves Gpu VDP1 mode with a sync (LeaveGpuVdp1, which waits for the outstanding work itself) and destroys
+    // the VDP2 back half (Vdp2DestroyBackend). Then it creates the VDP2 back half (Vdp2CreateBackend) at the requested
+    // internal resolution (RequestedInternalScale, at most maxScale: what the caller can present), else at the
+    // previous effective one (if lower), else at 1; the next frame uploads everything. With Vdp1Mode::Gpu requested
+    // it creates the VDP1 back half next (Vdp1CreateBackend), and both get one more context than `frameContexts`,
+    // the sync submits'. While the VDP1 back half is out of memory the VDP2 back half is destroyed and both are
+    // created again one internal resolution lower, so VDP1 stays on the GPU; at 1, or after any other failure, the
+    // VDP2 back half stays and VDP1 stays in software (logged). The request is kept (the next attach tries it again)
+    // and an effective scale other than it is logged. False when no VDP2 back half could be created (Attached() is
+    // false).
+    bool AttachBackHalves(uint32_t frameContexts, uint32_t maxScale);
+    // Detaches (e.g. Vulkan: DetachDevice), in the order the back halves need: Gpu VDP1 mode is left (LeaveGpuVdp1:
+    // with a sync, unless `discardState`: the emulation state is being thrown away), the pending frame is dropped,
+    // and only then the VDP2 back half is destroyed (Vdp2DestroyBackend).
+    void DetachBackHalves(bool discardState);
     // A new VDP2 back half has none of the state: everything is uploaded with the next frame (ConsumeFrame and
     // MarkAllDirty).
     void ResetVdp2Front();
     // The caller's frame contexts (Gpu mode adds the sync context, index n).
     void SetFrameContexts(uint32_t n);
-    // The frame contexts grow to at least `frameContexts` (with the sync context's fence slot in Gpu mode).
+    // The frame contexts grow to at least `frameContexts` (with the sync context's fence slot in Gpu mode). The sync
+    // context moves up with them, so a sync submit that was issued but is not complete (SubmitSync's IssuedIncomplete)
+    // is completed first: the core polls its fence and waits for it if it has not signaled (FenceSignaled, WaitFence),
+    // then merges its readbacks. It reads them inside this call, under the sync context's index before the growth
+    // (Vdp1ReadbackData): the back half calls this before that index's readback buffer is reused or stands for
+    // another context (contexts it has added above the existing ones do not matter). Precondition: that wait
+    // succeeds. A back half that cannot wait for the fence does not grow the frame contexts: it abandons the GPU
+    // state (AbandonGpuState). Asserted in debug builds.
     void GrowFrameContexts(uint32_t frameContexts);
     // The effective internal resolution of a new VDP2 back half.
     void SetEffectiveInternalScale(uint32_t n);
     // The VDP1 back half exists: the software VDP1 state becomes the GPU's (FBRAM uploaded with the next command buffer)
     // and Gpu VDP1 mode starts, with `contexts` upload contexts (the caller's plus the sync context).
     void BeginGpuVdp1(uint32_t contexts);
-    // Leaves Gpu VDP1 mode (when in it): with `sync` the GPU's framebuffers are read back first (a sync submit), then
-    // VDP1 continues in software from the shadow; then DestroyGpuVdp1.
+    // Leaves Gpu VDP1 mode (when in it), then DestroyGpuVdp1. The caller need not have waited for the submitted
+    // command buffers: the core polls every context's fence and merges the readbacks of those that have completed.
+    // With `sync` it waits for the others too, then reads the GPU's framebuffers back (a sync submit), and VDP1
+    // continues in software from them. When an outstanding context cannot be waited for (a lost device or context)
+    // it makes no further wait and no sync submit: that context's readbacks stay unread, the pending VDP1 ops are
+    // dropped, and VDP1 continues from the shadow as of the last merge (logged: the wait's line, then the detach's).
+    // Without `sync` nothing is waited for and nothing logged: VDP1 continues from the shadow as it is. Either way it
+    // needs GPU access (the hooks, below), the fences must still be valid, and Vdp1DestroyBackend follows whether or
+    // not the submitted work has completed.
     void LeaveGpuVdp1(bool sync);
     // Vdp1DestroyBackend, then the VDP1 work, fences and proposal are dropped.
     void DestroyGpuVdp1();
@@ -345,16 +414,53 @@ protected:
 
     // -------------------------------------------------------------------------
     // Back-half hooks: the core calls only these for GPU work. The Vdp1* hooks are called only while GpuVdp1(), except
-    // Vdp1DestroyBackend, which DestroyGpuVdp1 calls in every mode (it must tolerate no VDP1 back half). The record hooks
-    // (Vdp2Record, Vdp1BeginContext, Vdp1Record*) run inside a RecordPending, RecordPendingVdp1 or SubmitSync call.
+    // Vdp1CreateBackend, which starts it, and Vdp1DestroyBackend, which DestroyGpuVdp1 calls in every mode (it must
+    // tolerate no VDP1 back half). The Vdp2* hooks are called only while attached, except Vdp2Attached and the two
+    // that attach and detach (Vdp2CreateBackend, Vdp2DestroyBackend). Vdp2Attached, BackendLogChanged and
+    // ReportPassProfile are called while detached too: they are cheap and make no GPU call. The record hooks
+    // (Vdp2Record, Vdp1BeginContext, Vdp1Record*) run inside a RecordPending, RecordPendingVdp1 or SubmitSync call;
+    // the create hooks inside AttachBackHalves.
+    //
+    // Outside retro_run and the context callbacks the core can still call FenceSignaled, WaitFence, Vdp1ReadbackData
+    // and SubmitSync (a save: PreSaveStateSync in retro_serialize) and Vdp1DestroyBackend (the back half's destructor).
+    // Where the graphics API cannot be used then (e.g. OpenGL: no context is current) they make no GPU call and answer
+    // false, false, nullptr and NotIssued (`record` not called), and Vdp1DestroyBackend only forgets its objects. The
+    // core then fails the save (SaveSyncFailed) rather than store older framebuffers. A detach (LeaveGpuVdp1, with or
+    // without a sync) needs GPU access wherever it is called; an owner without it uses AbandonGpuState.
     //
     // Duties of the back half:
     // - Its destructor calls DestroyGpuVdp1(): the core's destructor calls no hook.
-    // - BeginGpuVdp1 needs an attached VDP2 back half (Vdp2Attached()). Gpu VDP1 mode is left (LeaveGpuVdp1 or
-    //   DestroyGpuVdp1; AbandonGpuState when the device is lost) before the VDP2 back half goes away.
+    // - It attaches with AttachBackHalves and detaches with DetachBackHalves. They keep the order of the two halves:
+    //   BeginGpuVdp1 (in Vdp1CreateBackend) needs an attached VDP2 back half (Vdp2Attached()), and Gpu VDP1 mode is
+    //   left before the VDP2 back half goes away. Two things go around them: the destructor's DestroyGpuVdp1 (above),
+    //   and a lost device: AbandonGpuState, then the back half forgets its objects.
+    // - On an API that executes work when it is issued (e.g. OpenGL) a record call is the submit, and issued work
+    //   cannot be taken back. The back half never calls RecordedFrameDropped. Right after every record call that
+    //   issued work (RecordPending, RecordPendingVdp1) it calls Submitted(context, fence), with a fence created after
+    //   the call returned, so that it covers the readback copies. It may call it after a record call that issued
+    //   nothing too, but Submitted's rule holds for that fence as for any other: the core may keep it, or keep the
+    //   context's earlier one instead. The simplest way to meet the rule in Gpu VDP1 mode: call Submitted only when
+    //   Vdp1BeginContext ran for `context` in that record call. Without it nothing was issued, and the context's
+    //   earlier fence stays its last. With it the core has forgotten that fence before the hook, so the back half
+    //   holds one fence per context: the earlier one may be deleted in the hook, and the one passed to Submitted
+    //   replaces it. (In Software VDP1 mode Submitted keeps no fence and commits nothing.)
+    //
+    // Not a duty, as far as the readbacks go: waiting for a context's previous command buffer before the context is
+    // reused, or for the submitted work before LeaveGpuVdp1. The core holds those fences and polls or waits for them
+    // itself (RecordPending, LeaveGpuVdp1); a back half that has waited already only makes those polls succeed. The
+    // back half's objects are its own concern: Vdp1DestroyBackend can come while submitted work has not completed
+    // (LeaveGpuVdp1 without a sync, or after a wait that failed), so a back half whose API cannot destroy objects in
+    // use (e.g. Vulkan) has its owner wait for that work before the detach.
 
     // VDP2
     virtual bool Vdp2Attached() const = 0;
+    // Creates the VDP2 back half for `contexts` upload contexts at internal resolution `scale`, else at
+    // `fallbackScale`, else at 1 (failures logged by the back half). True: Vdp2Attached(), and Vdp2Scale() is the
+    // scale created; its composite starts cleared. False: none (Vdp2Attached() stays false). Called only without a
+    // VDP2 back half.
+    virtual bool Vdp2CreateBackend(uint32_t contexts, uint32_t scale, uint32_t fallbackScale) = 0;
+    // Destroys the VDP2 back half (it must tolerate none). Gpu VDP1 mode has been left.
+    virtual void Vdp2DestroyBackend() = 0;
     virtual bool Vdp2Ok() const = 0;
     virtual uint32_t Vdp2Scale() const = 0;
     virtual bool Vdp2Record(const vdp2::Vdp2FrameRecord &frame, uint32_t context) = 0;
@@ -367,15 +473,31 @@ protected:
     virtual bool Vdp2ShowsNxSprites() const = 0;
 
     // VDP1
-    // Begins a command buffer of `context` (its previous one has completed).
+    // The record hooks (Vdp1RecordOps, Vdp1RecordFbramUpload, Vdp1RecordReadback, Vdp1RecordNxWork) are all or
+    // nothing: one that returns false has issued nothing of its item (check capacity before the first GPU call),
+    // because the core keeps the item and replays it in a later command buffer. Vdp2Record is the exception: on false
+    // the frame is dropped and everything is uploaded again.
+
+    // Creates the VDP1 back half next to the VDP2 one (called only while attached, in Software VDP1 mode) for
+    // `contexts` upload contexts: AttachBackHalves' count, the caller's frame contexts plus the sync context, which
+    // Vdp2CreateBackend got too. On Ok it has entered Gpu VDP1 mode with BeginGpuVdp1(contexts), the same `contexts`.
+    // Otherwise nothing of it is left and the mode stays Software: OutOfMemory when the GPU or the host is short of
+    // memory (AttachBackHalves tries a lower internal resolution), Failed for anything else. An API that reports a
+    // memory shortage late (e.g. OpenGL: GL_OUT_OF_MEMORY at first use) will mostly answer Ok or Failed; a late
+    // shortage then surfaces as record hooks that fail (the work stays pending; TakeVdp1RecordFailed).
+    virtual BackendCreateResult Vdp1CreateBackend(uint32_t contexts) = 0;
+    // Begins a command buffer of `context`. Its previous one has completed, and the core has forgotten that one's
+    // fence: the back half may reset or delete it from here on.
     virtual bool Vdp1BeginContext(uint32_t context) = 0;
     // The whole list as one segment.
     virtual bool Vdp1RecordOps(const vdp1::Vdp1OpList &ops, uint32_t context) = 0;
     virtual bool Vdp1RecordFbramUpload(std::span<const uint8_t> fbram, uint32_t sliceMask, uint32_t context) = 0;
     virtual bool Vdp1RecordReadback(uint32_t context, uint32_t sliceMask) = 0;
-    // The bytes of `slice` in `context`'s last readback (nullptr: none). Called only after the context's work has
-    // completed; the core copies them at once, and the pointer must stay valid until the context's next
-    // Vdp1BeginContext.
+    // The bytes of `slice` in `context`'s last readback (nullptr: none, or they cannot be handed out now). Called
+    // only after the context's work has completed. The core copies the bytes inside the call and never keeps the
+    // pointer; the back half may release it (e.g. unmap the buffer) no earlier than the context's next
+    // Vdp1BeginContext. After a nullptr the core drops that pending readback, and the slice is read back again with
+    // the next record call.
     virtual const uint8_t *Vdp1ReadbackData(uint32_t context, uint32_t slice) const = 0;
     // One-time work (zero fills, the rebuild of a new N x surface) waits for the next command buffer.
     virtual bool Vdp1NxWorkPending() const = 0;
@@ -395,16 +517,27 @@ protected:
     // The last record call's command buffer will not be submitted (`vdp2FrameRecorded`: it holds a VDP2 frame).
     virtual void BackendsFrameDropped(bool vdp2FrameRecorded) = 0;
     // One sync submit: begins a command buffer, calls `record` (false: nothing to submit, end it without submitting),
-    // submits it and waits for it. What the core does with the result:
-    // - true: the work has completed. The core merges its readbacks at once (Vdp1ReadbackData), so return true only
-    //   after the wait succeeded.
-    // - false when `record` was not called (refused) or returned false: nothing was issued; nothing is replayed.
-    // - false after `record` returned true: the core calls RecordedFrameDropped and replays the recorded ops later.
-    //   Right when the submit itself failed (nothing issued). If the work was issued and only the wait failed, neither
-    //   answer is right: false runs the ops twice on an API that cannot take issued work back (e.g. OpenGL), true
-    //   merges readbacks that are not complete. Vulkan returns false there (VulkanOutput's sync submit): a failed wait
-    //   means a lost device, whose work is gone anyway.
-    virtual bool SubmitSync(const std::function<bool()> &record) = 0;
+    // submits it and waits for it. The results, and what the core does with each:
+    // - Completed: the work was issued and has completed. The core merges its readbacks at once (Vdp1ReadbackData), so
+    //   answer it only after the wait succeeded.
+    // - NotIssued: none of the recorded work will run. When `record` was not called (refused) or returned false,
+    //   nothing is replayed. After `record` returned true the core calls RecordedFrameDropped and replays the recorded
+    //   ops later: right when the submit itself failed.
+    // - IssuedIncomplete: the work was issued but the wait for it failed; `fence` (never None) signals its completion.
+    //   The core counts the work as submitted with that fence (Submitted for the sync context): nothing is replayed,
+    //   and its readbacks are merged once the fence has signaled, not before. The sync's caller (a CPU read, a save, a
+    //   detach) gets the older CPU copy, as after NotIssued. The fence must stay valid as Submitted's: until the next
+    //   sync submit begins (the next call of this hook), or OwnWorkCompleted, DestroyGpuVdp1 or AbandonGpuState.
+    //   Before the next sync submit the core polls it and, if it has not signaled, waits for it (FenceSignaled,
+    //   WaitFence); while that wait fails, sync submits are refused without a call of this hook. GrowFrameContexts
+    //   does the same before the sync context moves, and there the wait must succeed: the back half must not grow the
+    //   frame contexts while an IssuedIncomplete fence cannot be waited for; it abandons the GPU state instead.
+    // The rule for a back half whose API cannot take issued work back (e.g. OpenGL: a replay would run the ops
+    // twice): NotIssued only when `record` was not called or returned false; after `record` returned true it answers
+    // Completed or IssuedIncomplete. A back half whose submit can fail with nothing issued (e.g. Vulkan) answers
+    // NotIssued for that too, as the NotIssued bullet says. Vulkan keeps answering it for a failed wait as well
+    // (VulkanOutput's sync submit): there it means a lost device, whose work is gone anyway.
+    virtual SyncSubmitOutcome SubmitSync(const std::function<bool()> &record) = 0;
     // `fence` has signaled (no wait).
     virtual bool FenceSignaled(GpuFence fence) = 0;
     // Waits for `fence` (blocking); false on failure.
@@ -448,12 +581,24 @@ private:
     void QueueFbramUpload(uint32_t sliceMask, const ymir::vdp::SpriteFB *alt0, const ymir::vdp::SpriteFB *alt1);
     // CPU shadow (the top of this file)
     void MergeContext(uint32_t context);                 // its command buffer has completed (Gpu mode only)
-    void WaitContext(uint32_t context, Vdp1SyncKind kind);
+    // Waits for `context`'s fence (none: no wait), forgets it and merges the context's readbacks. A sync's wait is
+    // counted and timed as `kind`'s; without a kind it is the wait a context's owner would have made (not counted).
+    // False when the wait failed (logged; the fence stays and nothing is merged).
+    bool WaitContext(uint32_t context, std::optional<Vdp1SyncKind> kind);
+    // `context` carries the fence of submitted work that is not known to have completed.
+    bool ContextOutstanding(uint32_t context) const;
+    // `context`'s submitted work has completed: nothing outstanding, or its fence has signaled (FenceSignaled, no
+    // wait), which forgets the fence. Nothing is merged.
+    bool ContextCompleted(uint32_t context);
+    // Completes `context`'s submitted work and merges its readbacks: a poll (ContextCompleted), and a wait
+    // (WaitContext with `kind`) only if the fence has not signaled. False when that wait failed.
+    bool CompleteContext(uint32_t context, std::optional<Vdp1SyncKind> kind);
     // Makes the slices in `mask` Valid (rule 4): fence waits, or a sync submit when the GPU holds newer data. False
-    // when one stays behind (sync refused or failed; logged).
+    // when one stays behind (sync refused, failed or not complete; logged).
     bool SyncShadow(uint32_t mask, Vdp1SyncKind kind, FramePolicy policy);
     // One sync submit of the pending work with the readbacks, plus `extra` (alt slices for the inner renderer); its
-    // readback buffer holds them until the next sync submit. False when refused or failed.
+    // readback buffer holds them until the next sync submit. False when refused or failed, and when the work was
+    // issued but is not complete (SyncSubmitResult::IssuedIncomplete: its readbacks are Pending on the sync context).
     bool SyncSubmit(Vdp1SyncKind kind, FramePolicy policy, uint32_t extra);
     // Hands VDP1 to the inner renderer: doubleV, mesh and alt from the shadow (VDPState holds main).
     void HandToSoftware();

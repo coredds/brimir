@@ -23,8 +23,9 @@
 //     CPU's FBRAM (VDPState main, the inner renderer's alt and mesh); leaving it (DetachDevice) syncs the GPU into
 //     VDPState and the inner renderer (main, alt, mesh, doubleV).
 //
-// The API-neutral part (the front halves, the work queue, the CPU shadow, save states, scales) is GpuVdpRendererCore;
-// this class implements its back-half hooks with the Vulkan back halves.
+// The API-neutral part (the front halves, the work queue, the CPU shadow, save states, scales, and the order of the
+// attach, with its internal resolution fallback, and of the detach) is GpuVdpRendererCore; this class implements its
+// back-half hooks with the Vulkan back halves.
 // rules 1-8: gpu/common/gpu_vdp_renderer_core.hpp
 
 #include "gpu/common/gpu_vdp_renderer_core.hpp"
@@ -49,21 +50,26 @@ public:
     // -------------------------------------------------------------------------
     // Device
 
-    // Creates the back half on `device` (frameContexts upload contexts, see Vdp2VulkanBackend) at the requested
-    // internal resolution (RequestedInternalScale, at most maxScale: what the caller can present), allocated for it
-    // directly. When that cannot be allocated it tries the previous effective scale (if lower), then 1, each allocated
-    // directly (never 1 then another), and logs the effective one; the request is kept (the next attach tries it
-    // again). The next frame uploads all of VRAM and CRAM and starts from a cleared composite. Attached() is false if
-    // the back half failed. When already attached, the old back half is destroyed immediately: the caller must have
-    // waited for the device to be idle first (as for DetachDevice).
+    // The core's attach (GpuVdpRendererCore::AttachBackHalves) with the back halves on `device`. It creates the back
+    // half (frameContexts upload contexts, see Vdp2VulkanBackend) at the requested internal resolution
+    // (RequestedInternalScale, at most maxScale: what the caller can present), allocated for it directly. When that
+    // cannot be allocated it tries the previous effective scale (if lower), then 1, each allocated directly (never 1
+    // then another), and logs the effective one; the request is kept (the next attach tries it again). The next frame
+    // uploads all of VRAM and CRAM and starts from a cleared composite. Attached() is false if the back half failed.
+    // When already attached, Gpu VDP1 mode is left first (with a sync, as DetachDevice) and the old back half is
+    // destroyed immediately: Vulkan objects in use cannot be destroyed, so the caller must have waited for the device
+    // to be idle first (as for DetachDevice).
     // With Vdp1Mode::Gpu requested it also creates the VDP1 back half (one more upload context, the sync submits')
-    // and enters Gpu mode, uploading the CPU's FBRAM with the next command buffer; if that fails VDP1 stays in software.
+    // and enters Gpu mode, uploading the CPU's FBRAM with the next command buffer. While the VDP1 back half is out of
+    // memory (VK_ERROR_OUT_OF_DEVICE_MEMORY, VK_ERROR_OUT_OF_HOST_MEMORY) both back halves are created again one
+    // internal resolution lower; at 1, or after any other failure, VDP1 stays in software.
     void AttachDevice(VulkanDevice &device, uint32_t frameContexts, uint32_t maxScale = 4);
-    // Drops the pending frame and destroys the GPU resources. The caller has waited for the device to be idle. In Gpu
-    // VDP1 mode the pending VDP1 ops are replayed and FBRAM is read back first (a sync submit, see SetSyncSubmit, on the
-    // still valid device), so VDP1 continues in software from the GPU's framebuffers. With `discardState` (the
-    // emulation state is being thrown away, as when the content is unloaded) there is no sync submit: VDP1 continues
-    // from the shadow as of the last merge, and nothing is logged about it.
+    // The core's detach (GpuVdpRendererCore::DetachBackHalves): drops the pending frame and destroys the GPU
+    // resources. The caller has waited for the device to be idle. In Gpu VDP1 mode the pending VDP1 ops are replayed
+    // and FBRAM is read back first (a sync submit, see SetSyncSubmit, on the still valid device), so VDP1 continues in
+    // software from the GPU's framebuffers. With `discardState` (the emulation state is being thrown away, as when the
+    // content is unloaded) there is no sync submit: VDP1 continues from the shadow as of the last merge, and nothing
+    // is logged about it.
     void DetachDevice(bool discardState = false);
     // Grows the back half's frame contexts to at least `frameContexts` in place (a larger sync index mask): the
     // composite (the other field when weaving), the GPU copies of VRAM/CRAM and the pending frame are kept. The work of
@@ -84,8 +90,10 @@ public:
     // The command buffer of the last RecordPendingFrame or RecordPendingVdp1Work for `context` was submitted; `fence`
     // signals its completion (VK_NULL_HANDLE: it has already completed). The caller must call this for every such
     // command buffer it submits (Gpu VDP1 mode: it commits the command buffer's readbacks, rule 2). The fence must stay
-    // valid, and not be reset, until the context's next command buffer begins (the next record call with `context`) or
-    // OwnWorkCompleted.
+    // valid, and not be reset, until the context's next Vdp1BeginContext or OwnWorkCompleted
+    // (GpuVdpRendererCore::Submitted). The next record call with `context` polls the fence first, and waits for it if
+    // it has not signaled; only then does it begin the context. If that wait fails the call records nothing (false,
+    // and RecordedVdp1Work() is false) and the fence is still the renderer's: it must not be reset then either.
     void FrameSubmitted(uint32_t context, VkFence fence);
 
     // Gpu VDP1 mode: the caller's sync submit (rules 4, 5 and 8 of gpu/common/gpu_vdp_renderer_core.hpp). `submit`
@@ -120,11 +128,13 @@ public:
     void SetScaleAllocationLimitForTest(VkDeviceSize bytes);
 
 private:
-    // False (failure: the VDP1 back half's VkResult) when the back half cannot be created.
+    // Vdp1CreateBackend's work. False (failure: the VDP1 back half's VkResult) when the back half cannot be created.
     bool EnterGpuVdp1(VulkanDevice &device, uint32_t contexts, VkResult &failure);
 
     // GpuVdpRendererCore hooks
     bool Vdp2Attached() const override;
+    bool Vdp2CreateBackend(uint32_t contexts, uint32_t scale, uint32_t fallbackScale) override;
+    void Vdp2DestroyBackend() override;
     bool Vdp2Ok() const override;
     uint32_t Vdp2Scale() const override;
     bool Vdp2Record(const vdp2::Vdp2FrameRecord &frame, uint32_t context) override;
@@ -132,6 +142,7 @@ private:
     void Vdp2ReleaseSpriteSurfaceNx() override;
     bool Vdp2ShowSpriteSurfaceNx(bool show) override;
     bool Vdp2ShowsNxSprites() const override;
+    BackendCreateResult Vdp1CreateBackend(uint32_t contexts) override;
     bool Vdp1BeginContext(uint32_t context) override;
     bool Vdp1RecordOps(const vdp1::Vdp1OpList &ops, uint32_t context) override;
     bool Vdp1RecordFbramUpload(std::span<const uint8_t> fbram, uint32_t sliceMask, uint32_t context) override;
@@ -148,7 +159,7 @@ private:
     void Vdp1DestroyBackend() override;
     NxRecordStats CollectNxRecordStats(bool frameRecorded) const override;
     void BackendsFrameDropped(bool vdp2FrameRecorded) override;
-    bool SubmitSync(const std::function<bool()> &record) override;
+    SyncSubmitOutcome SubmitSync(const std::function<bool()> &record) override;
     bool FenceSignaled(GpuFence fence) override;
     bool WaitFence(GpuFence fence) override;
     void BackendLogChanged() override;
@@ -157,7 +168,8 @@ private:
     std::unique_ptr<vdp2::Vdp2VulkanBackend> m_backend;
     std::unique_ptr<vdp1::Vdp1VulkanBackend> m_vdp1Backend;
     std::unique_ptr<GpuPassProfile> m_passProfile; // PassProfileProbe, with the VDP1 back half
-    VulkanDevice *m_device = nullptr;
+    VulkanDevice *m_device = nullptr;       // the VDP1 back half's (the fences'): set while it exists
+    VulkanDevice *m_attachDevice = nullptr; // AttachDevice's, for the create hooks: set for its duration
     std::function<bool(const SyncRecord &record)> m_syncSubmit;
     VkDeviceSize m_vdp1NxAllocationLimit = 0;
     bool m_vdp1OverwritePath = true;

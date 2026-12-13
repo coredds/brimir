@@ -4,9 +4,11 @@
 
 #include <algorithm>
 #include <bit>
+#include <cassert>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 #include <span>
 
 namespace brimir::gpu {
@@ -57,6 +59,58 @@ GpuVdpRendererCore::~GpuVdpRendererCore() = default;
 // -----------------------------------------------------------------------------
 // Attach and detach (for the back halves)
 
+bool GpuVdpRendererCore::AttachBackHalves(uint32_t frameContexts, uint32_t maxScale) {
+    if (Vdp2Attached()) {
+        LeaveGpuVdp1(true);
+    }
+    Vdp2DestroyBackend();
+    // The requested scale (capped), else the previous effective one, else 1: the back half tries them in that order,
+    // each allocated directly (failures logged by it).
+    const uint32_t cap = std::clamp<uint32_t>(maxScale, 1, vdp2::kMaxRenderScale);
+    uint32_t wanted = std::min(RequestedInternalScale(), cap);
+    const uint32_t previous = std::min(InternalScale(), cap);
+    const bool gpuVdp1 = RequestedVdp1Mode() == Vdp1Mode::Gpu;
+    // Gpu VDP1 mode: one more upload context, the sync submits'
+    const uint32_t contexts = frameContexts + (gpuVdp1 ? 1u : 0u);
+    for (;;) {
+        if (!Vdp2CreateBackend(contexts, wanted, previous < wanted ? previous : 1)) {
+            return false;
+        }
+        SetEffectiveInternalScale(Vdp2Scale());
+        SetFrameContexts(frameContexts);
+        // A new back half has none of the state: everything is uploaded with the next frame, and its composite starts
+        // cleared (the back half clears it on first use).
+        ResetVdp2Front();
+        const BackendCreateResult vdp1 = gpuVdp1 ? Vdp1CreateBackend(contexts) : BackendCreateResult::Ok;
+        if (vdp1 == BackendCreateResult::Ok) {
+            break;
+        }
+        // Only a GPU short of memory tries a lower internal resolution; any other failure keeps this one with VDP1 in
+        // software
+        if (InternalScale() <= 1 || vdp1 != BackendCreateResult::OutOfMemory) {
+            Log("VDP1 on the GPU unavailable; VDP1 stays in software");
+            break;
+        }
+        // The VDP1 back half did not fit next to this internal resolution's resources (a GPU short of memory): a lower
+        // internal resolution, so VDP1 stays on the GPU (nothing was recorded with this back half yet)
+        Log("VDP1 on the GPU unavailable at " + std::to_string(InternalScale()) + "x; trying " +
+            std::to_string(InternalScale() - 1) + "x");
+        wanted = InternalScale() - 1;
+        Vdp2DestroyBackend();
+    }
+    if (InternalScale() != RequestedInternalScale()) {
+        Log("VDP2 internal resolution: requested " + std::to_string(RequestedInternalScale()) + "x, using " +
+            std::to_string(InternalScale()) + "x");
+    }
+    return true;
+}
+
+void GpuVdpRendererCore::DetachBackHalves(bool discardState) {
+    LeaveGpuVdp1(!discardState);
+    ResetVdp2Front();
+    Vdp2DestroyBackend();
+}
+
 void GpuVdpRendererCore::ResetVdp2Front() {
     m_front.ConsumeFrame();
     m_front.MarkAllDirty();
@@ -68,6 +122,14 @@ void GpuVdpRendererCore::SetFrameContexts(uint32_t n) {
 
 void GpuVdpRendererCore::GrowFrameContexts(uint32_t frameContexts) {
     const uint32_t extra = m_gpuVdp1 ? 1u : 0u;
+    if (m_gpuVdp1 && frameContexts > m_frameContexts) {
+        // The sync context moves up. A sync submit that was issued but is not complete would stay behind on an index
+        // that becomes a frame context, with a fence the back half gives up at its next sync submit: it completes
+        // first (a wait counted as a detach's: the owner is changing its contexts). That it can is the caller's
+        // precondition.
+        [[maybe_unused]] const bool completed = CompleteContext(m_frameContexts, Vdp1SyncKind::Detach);
+        assert(completed);
+    }
     m_frameContexts = std::max(m_frameContexts, frameContexts);
     if (m_contextFences.size() < m_frameContexts + extra) {
         m_contextFences.resize(m_frameContexts + extra, GpuFence::None);
@@ -356,11 +418,23 @@ void GpuVdpRendererCore::BeginGpuVdp1(uint32_t contexts) {
 
 void GpuVdpRendererCore::LeaveGpuVdp1(bool sync) {
     if (m_gpuVdp1) {
-        // The caller waited for the device: every committed readback is complete. Then one sync submit for what the
+        // Every context's submitted work completes first. The core holds the fences: each is polled and, for a sync,
+        // waited for if it has not signaled (counted as a detach's). A wait that fails ends the waiting: the GPU
+        // cannot be relied on to complete work, so that context's readbacks stay unread and no sync submit is made
+        // (the shadow stays as of the last merge, as after AbandonGpuState).
+        bool completed = true;
+        bool wait = sync;
+        for (uint32_t context = 0; context < m_contextFences.size(); ++context) {
+            if (!ContextCompleted(context) && !(wait && WaitContext(context, Vdp1SyncKind::Detach))) {
+                completed = false;
+                wait = false;
+            }
+        }
+        // The newest completed readback of each slice (the others are behind it). Then one sync submit for what the
         // GPU holds beyond them (alt included, shadowed or not), so software continues from the GPU's framebuffers.
-        OwnWorkCompleted();
-        if (sync && !SyncShadow(Vdp1Shadow::kMainSlices | Vdp1Shadow::kMeshSlices | Vdp1Shadow::kAltSlices,
-                                Vdp1SyncKind::Detach, FramePolicy::Ignore)) {
+        m_shadow.MergeCompleted([this](uint32_t context) { return !ContextOutstanding(context); }, m_readbackSource);
+        const uint32_t every = Vdp1Shadow::kMainSlices | Vdp1Shadow::kMeshSlices | Vdp1Shadow::kAltSlices;
+        if (sync && !(completed && SyncShadow(every, Vdp1SyncKind::Detach, FramePolicy::Ignore))) {
             Log("VDP1: reading the GPU framebuffers back failed; VDP1 continues in software from older ones");
         }
         HandToSoftware();
@@ -455,8 +529,12 @@ bool GpuVdpRendererCore::RecordVdp1Work(uint32_t context, FramePolicy policy, bo
         Log("VDP1 probe: no GPU timestamps on this queue; the VDP1 GPU time is not measured");
         m_timestampsLogged = true;
     }
-    // This context's previous command buffer has completed: its readbacks can be merged before the buffer is reused.
-    MergeContext(context);
+    // This context's previous command buffer must have completed before its readbacks are merged and their buffer is
+    // reused. The core holds its fence: a poll, and a wait only when the owner did not wait for it (no sync's wait:
+    // not counted). The fence is forgotten with the merge, so the back half may reset or delete it from here on.
+    if (!CompleteContext(context, std::nullopt)) {
+        return false; // logged; nothing is recorded and the pending work stays pending
+    }
     if (!Vdp1BeginContext(context)) {
         return false;
     }
@@ -540,27 +618,39 @@ void GpuVdpRendererCore::MergeContext(uint32_t context) {
     m_shadow.MergeContext(context, m_readbackSource);
 }
 
-void GpuVdpRendererCore::WaitContext(uint32_t context, Vdp1SyncKind kind) {
+bool GpuVdpRendererCore::WaitContext(uint32_t context, std::optional<Vdp1SyncKind> kind) {
     const auto start = std::chrono::steady_clock::now();
     const GpuFence fence = context < m_contextFences.size() ? m_contextFences[context] : GpuFence::None;
     if (fence != GpuFence::None && GpuVdp1()) {
         const bool waited = WaitFence(fence); // polled, then blocking
-        ++m_shadow.Stats().fenceWaits[static_cast<uint32_t>(kind)];
+        if (kind) {
+            ++m_shadow.Stats().fenceWaits[static_cast<uint32_t>(*kind)];
+        }
         if (!waited) {
             Log("VDP1: waiting for a framebuffer readback failed; the CPU copy stays behind");
-            return;
+            return false;
         }
         m_contextFences[context] = GpuFence::None;
     }
     MergeContext(context);
-    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-    m_shadow.Stats().waitSeconds += seconds;
-    m_shadow.Stats().maxWaitSeconds = std::max(m_shadow.Stats().maxWaitSeconds, seconds);
+    if (kind) {
+        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        m_shadow.Stats().waitSeconds += seconds;
+        m_shadow.Stats().maxWaitSeconds = std::max(m_shadow.Stats().maxWaitSeconds, seconds);
+    }
+    return true;
 }
 
 void GpuVdpRendererCore::Submitted(uint32_t context, GpuFence fence) {
     m_vdp2FrameRecorded = false;
     if (!m_gpuVdp1) {
+        return;
+    }
+    if (ContextOutstanding(context)) {
+        // No record call has begun `context` since its last command buffer was submitted (a record call forgets the
+        // fence before it begins the context): the last one had nothing pending (RecordPendingVdp1 returns before it
+        // looks at the fence) or failed at the wait for that command buffer, and recorded nothing. That command
+        // buffer's fence stays the context's: `fence`, or None, would have its readbacks merged unwaited.
         return;
     }
     if (context >= m_contextFences.size()) {
@@ -619,28 +709,55 @@ void GpuVdpRendererCore::PollVdp1Readbacks() {
     m_shadow.MergeCompleted(std::ref(completed), m_readbackSource); // the newest completed readback of each slice
 }
 
+bool GpuVdpRendererCore::ContextOutstanding(uint32_t context) const {
+    return context < m_contextFences.size() && m_contextFences[context] != GpuFence::None;
+}
+
+bool GpuVdpRendererCore::ContextCompleted(uint32_t context) {
+    if (ContextOutstanding(context) && FenceSignaled(m_contextFences[context])) {
+        m_contextFences[context] = GpuFence::None;
+    }
+    return !ContextOutstanding(context);
+}
+
+bool GpuVdpRendererCore::CompleteContext(uint32_t context, std::optional<Vdp1SyncKind> kind) {
+    if (ContextCompleted(context)) {
+        // Nothing outstanding, or completed since (PollVdp1Readbacks may have merged it already): no wait to count
+        MergeContext(context);
+        return true;
+    }
+    return WaitContext(context, kind); // forgets the fence and merges, unless the wait fails (logged)
+}
+
 bool GpuVdpRendererCore::SyncSubmit(Vdp1SyncKind kind, FramePolicy policy, uint32_t extra) {
     if (!GpuVdp1()) {
         ++m_shadow.Stats().refusedSyncs;
         return false;
     }
+    const uint32_t context = m_frameContexts; // the sync context
+    // An earlier sync submit was issued but is not known to have completed (IssuedIncomplete): the record below reuses
+    // its readback buffer, so it completes first (a wait counted as this sync's), or this sync is refused without
+    // calling the hook.
+    if (!CompleteContext(context, kind)) {
+        ++m_shadow.Stats().refusedSyncs; // the wait failed (logged)
+        return false;
+    }
     const auto start = std::chrono::steady_clock::now();
-    const uint32_t context = m_frameContexts; // the sync context: its previous command buffer has completed
     bool frameRecorded = false;
     bool called = false;
     bool recorded = false;
-    const bool submitted = SubmitSync([&]() {
+    const SyncSubmitOutcome outcome = SubmitSync([&]() {
         called = true;
         (void)RecordVdp1Work(context, policy, frameRecorded, extra);
         // A partial failure still submits what was recorded (in order; the rest stays queued).
         recorded = frameRecorded || RecordedVdp1Work();
         return recorded;
     });
-    if (!submitted) {
+    if (outcome.result == SyncSubmitResult::NotIssued) {
         if (recorded) {
-            // Not submitted (refused, or a failed submit): the ops are queued again. A submit whose wait then failed
-            // also lands here and would replay its ops twice; that only happens with a lost device, whose work is
-            // gone anyway.
+            // Not submitted (refused, or a failed submit): the ops are queued again. Vulkan answers this for a submit
+            // whose wait then failed too, which replays its ops twice; that only happens with a lost device, whose
+            // work is gone anyway.
             RecordedFrameDropped();
         }
         if (!called || recorded) {
@@ -649,6 +766,14 @@ bool GpuVdpRendererCore::SyncSubmit(Vdp1SyncKind kind, FramePolicy policy, uint3
         return false;
     }
     m_frameRecordedBySync |= frameRecorded;
+    if (outcome.result == SyncSubmitResult::IssuedIncomplete) {
+        // Issued, and the wait for it failed: submitted with its fence. Nothing is replayed; its readbacks are Pending
+        // and merged once the fence has signaled (PollVdp1Readbacks, a fence wait, CompleteContext).
+        assert(outcome.fence != GpuFence::None); // None would merge them at once, complete or not
+        Submitted(context, outcome.fence);
+        ++m_shadow.Stats().incompleteSyncs;
+        return false;
+    }
     Submitted(context, GpuFence::None); // complete: commits and merges its readbacks
     ++m_shadow.Stats().syncSubmits[static_cast<uint32_t>(kind)];
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
@@ -665,17 +790,21 @@ bool GpuVdpRendererCore::SyncShadow(uint32_t mask, Vdp1SyncKind kind, FramePolic
     if (behind == 0) {
         return true;
     }
+    bool submitted = true;
     if (needSubmit) {
-        (void)SyncSubmit(kind, policy, behind);
+        submitted = SyncSubmit(kind, policy, behind);
     }
+    // A sync submit that left the sync context's fence outstanding waited for it in vain (issued but not complete, or
+    // refused behind an earlier one): that fence is not waited for a second time in this call.
+    const bool syncWaitFailed = !submitted && ContextOutstanding(m_frameContexts);
     bool current = true;
     for (uint32_t slice = 0; slice < 8; ++slice) {
         if (((behind >> slice) & 1u) == 0 || m_shadow.Valid(slice)) {
             continue;
         }
         const int32_t covering = m_shadow.CoveringContext(slice);
-        if (covering >= 0) {
-            WaitContext(static_cast<uint32_t>(covering), kind);
+        if (covering >= 0 && !(syncWaitFailed && static_cast<uint32_t>(covering) == m_frameContexts)) {
+            (void)WaitContext(static_cast<uint32_t>(covering), kind); // the slice's state says whether it merged
         }
         current = current && m_shadow.Valid(slice);
     }

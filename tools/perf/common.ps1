@@ -1,5 +1,7 @@
-# Shared by baseline.ps1, prove.ps1 and measure.ps1 (dot-sourced): the recon windows, scratch system directories and
-# build provenance. See tools/perf/README.md.
+# Shared by baseline.ps1, prove.ps1, measure.ps1, gpu_measure.ps1, gpu_hash_runs.ps1 and regression_gate.ps1
+# (dot-sourced; gate_lib.ps1 and tests\perf.Tests.ps1 use it too): the recon windows, scratch system directories, build
+# provenance, the timing pieces (CPU load, affinity mask, the pinned run on a quiet machine, paired verdict, the
+# slowdown rule) and the check that a brimir_vkhost run stayed on the GPU renderer. See tools/perf/README.md.
 
 # Decimal points in CSV and markdown whatever the host locale.
 [cultureinfo]::CurrentCulture = [cultureinfo]::InvariantCulture
@@ -107,9 +109,160 @@ function Get-PerfProvenance([string]$BinDir) {
     return [pscustomobject]$info
 }
 
+# Which build a brimir_vkhost run is: the host and the core it loads (beside it, else ..\lib, as the host looks for
+# it), each with its path and SHA-256, and the commit of the provenance.json written by baseline.ps1 when present.
+function Get-PerfHostProvenance([string]$Exe) {
+    $dir = Split-Path $Exe
+    $info = [ordered]@{ vkhost = $Exe; vkhostSha256 = (Get-FileHash -LiteralPath $Exe -Algorithm SHA256).Hash }
+    $core = Join-Path $dir 'brimir_libretro.dll'
+    if (-not (Test-Path -LiteralPath $core)) { $core = [IO.Path]::GetFullPath((Join-Path $dir '..\lib\brimir_libretro.dll')) }
+    if (Test-Path -LiteralPath $core) {
+        $info.core = $core
+        $info.coreSha256 = (Get-FileHash -LiteralPath $core -Algorithm SHA256).Hash
+    }
+    $built = Join-Path $dir 'provenance.json'
+    if (Test-Path -LiteralPath $built) {
+        $p = Get-Content -LiteralPath $built -Raw | ConvertFrom-Json
+        $info.commit = $p.commit
+        $info.status = [string]$p.status # `git status --porcelain` of the source when it was built
+        $sha = @{ 'brimir_vkhost.exe' = $info.vkhostSha256; 'brimir_libretro.dll' = $info.coreSha256 }
+        $changed = @($sha.Keys | Sort-Object | Where-Object { $sha[$_] -and $p.files.$_ -and $p.files.$_ -ne $sha[$_] })
+        if ($changed.Count) { $info.warning = "$($changed -join ', ') changed since provenance.json was written" }
+    } else {
+        $info.commit = '(no provenance.json)'
+    }
+    return [pscustomobject]$info
+}
+
 function Get-PerfMedian([double[]]$Values) {
     $s = @($Values | Where-Object { -not [double]::IsNaN($_) } | Sort-Object)
     if ($s.Count -eq 0) { return [double]::NaN }
     if ($s.Count % 2) { return $s[[int][math]::Floor($s.Count / 2)] }
     return ($s[$s.Count / 2 - 1] + $s[$s.Count / 2]) / 2
+}
+
+if (-not ('PerfCpu' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class PerfCpu {
+    [DllImport("kernel32.dll")] static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
+    // Share of all logical CPUs busy over `ms` milliseconds (kernel time includes idle time).
+    public static double Load(int ms) {
+        long i0, k0, u0, i1, k1, u1;
+        GetSystemTimes(out i0, out k0, out u0);
+        System.Threading.Thread.Sleep(ms);
+        GetSystemTimes(out i1, out k1, out u1);
+        double total = (k1 - k0) + (u1 - u0);
+        return total > 0 ? 100.0 * (1.0 - (i1 - i0) / total) : 0.0;
+    }
+}
+'@
+}
+
+function Format-PerfArg([string]$s) {
+    if ($s -match '[\s"]') { return '"' + ($s -replace '"', '\"') + '"' }
+    return $s
+}
+
+# The affinity mask of a timed run: the hex mask given, else one logical CPU per physical core without CPU 0's core
+# (Windows numbers SMT siblings next to each other, so even CPUs are one per physical core).
+function Get-PerfAffinityMask([string]$Affinity) {
+    if ($Affinity) { return [Convert]::ToInt64($Affinity, 16) }
+    $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+    $logical = [int]$cpu.NumberOfLogicalProcessors
+    $cores = [int]$cpu.NumberOfCores
+    $mask = 0L
+    if ($logical -eq 2 * $cores) { for ($c = 1; $c -lt $cores; $c++) { $mask = $mask -bor (1L -shl (2 * $c)) } }
+    else { for ($c = 1; $c -lt $logical; $c++) { $mask = $mask -bor (1L -shl $c) } }
+    return $mask
+}
+
+# Waits for a quiet machine (other processes' CPU use <= MaxLoad %) for up to WaitSeconds, returns the last load sample.
+# -RequireQuiet: throws instead when the machine stays busy.
+function Wait-PerfQuiet([double]$MaxLoad, [int]$WaitSeconds, [switch]$RequireQuiet) {
+    $deadline = (Get-Date).AddSeconds($WaitSeconds)
+    while ($true) {
+        $load = [PerfCpu]::Load(1000)
+        if ($load -le $MaxLoad -or (Get-Date) -gt $deadline) { break }
+    }
+    if ($load -gt $MaxLoad -and $RequireQuiet) { throw ("Machine busy: {0:n1} % CPU used by other processes" -f $load) }
+    return $load
+}
+
+# One timed run: waits for a quiet machine (Wait-PerfQuiet), then runs $Exe pinned to $Mask at High priority. Returns
+# its exit code, stdout and stderr, the load sample before the start, the seconds waited and whether it started busy.
+function Invoke-PerfPinnedRun([string]$Exe, [string[]]$Arguments, [long]$Mask, [double]$MaxLoad, [int]$WaitSeconds, [switch]$RequireQuiet) {
+    $waitStart = Get-Date
+    $load = Wait-PerfQuiet $MaxLoad $WaitSeconds -RequireQuiet:$RequireQuiet
+    $wait = [math]::Round(((Get-Date) - $waitStart).TotalSeconds, 1)
+    $psi = [Diagnostics.ProcessStartInfo]::new($Exe, (($Arguments | ForEach-Object { Format-PerfArg $_ }) -join ' '))
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $proc = [Diagnostics.Process]::Start($psi)
+    try {
+        $proc.ProcessorAffinity = [IntPtr]$Mask
+        $proc.PriorityClass = [Diagnostics.ProcessPriorityClass]::High
+    } catch {
+        if (-not $proc.HasExited) { throw } # a process that has already exited is a failed run, not a script error
+    }
+    $stdout = $proc.StandardOutput.ReadToEndAsync()
+    $stderr = $proc.StandardError.ReadToEndAsync()
+    $proc.WaitForExit()
+    return [pscustomobject]@{
+        exit = $proc.ExitCode; stdout = $stdout.Result; stderr = $stderr.Result
+        load = [math]::Round($load, 1); wait = $wait; busy = $load -gt $MaxLoad
+    }
+}
+
+# Why the log (stderr) of a brimir_vkhost --vulkan run does not show the whole run on the GPU renderer with VDP1 on
+# the GPU at $Scale; '' when it does. A run that fell back still exits 0 with a timing line, and at 1x its frames are
+# the GPU renderer's, so only the log tells. The core logs "VDP1 on the GPU: ..." once per GPU renderer with VDP1 on
+# the GPU when it detaches (none: the software renderer or VDP1 in software; two: a second renderer after a context
+# reset), a line when the renderer leaves or cannot attach, and "Internal resolution: frames at Mx (requested Nx)" for
+# each scale its frames have (M below N: the scale could not be allocated). A run whose VDP1 upscaling went off (the
+# N x sprite surface or layers could not be allocated, or were freed when the GPU ran short of memory) keeps both
+# renderers and its "frames at Nx" with VDP1 drawn at 1x: the core logs "VDP1 upscaling off at ..." or "VDP1 upscaling:
+# the Nx sprite surface could not be allocated ..." (gpu_vdp_renderer_core.cpp).
+function Get-PerfGpuFallback([string]$Log, [int]$Scale) {
+    $left = [regex]::Match($Log, 'Vulkan VDP2 renderer (off|unavailable)[^\r\n]*|VDP1 on the GPU unavailable[^\r\n]*|' +
+        'VDP1 upscaling(: the \d+x sprite surface could not be allocated| off at)[^\r\n]*')
+    if ($left.Success) { return $left.Value }
+    $renderers = [regex]::Matches($Log, 'VDP1 on the GPU: \d+ ops-only submits').Count
+    if ($renderers -ne 1) { return "$renderers 'VDP1 on the GPU: ...' summary lines (1 for a run on one GPU renderer with VDP1 on the GPU)" }
+    $scales = @([regex]::Matches($Log, 'Internal resolution: frames at (\d+)x \(requested (\d+)x\)'))
+    if (-not $scales.Count) { return "no 'Internal resolution: frames at' line" }
+    $other = $scales | Where-Object { $_.Groups[1].Value -ne "$Scale" -or $_.Groups[2].Value -ne "$Scale" } | Select-Object -First 1
+    if ($other) { return "$($other.Value), not ${Scale}x" }
+    return ''
+}
+
+# The paired result of the rounds' B/A ratios: the median as a change in percent, its min..max over the rounds and a
+# verdict that is faster/SLOWER only when at least 80 % of the ratios have the median's sign (n/a below two ratios).
+function Get-PerfRatioVerdict([double[]]$Ratios) {
+    $med = Get-PerfMedian $Ratios
+    $change = 100 * ($med - 1)
+    $sign = if ([double]::IsNaN($med)) { 0 } else { [math]::Sign($med - 1) } # [math]::Sign throws on NaN
+    $same = @($Ratios | Where-Object { [math]::Sign($_ - 1) -eq $sign -and $sign -ne 0 }).Count
+    $need = [math]::Ceiling(0.8 * $Ratios.Count)
+    $verdict = if ($Ratios.Count -lt 2 -or [double]::IsNaN($med)) { 'n/a' }
+        elseif ($same -ge $need -and $sign -lt 0) { 'faster' }
+        elseif ($same -ge $need -and $sign -gt 0) { 'SLOWER' }
+        else { 'noise' }
+    $min = if ($Ratios.Count) { 100 * (($Ratios | Measure-Object -Minimum).Minimum - 1) } else { [double]::NaN }
+    $max = if ($Ratios.Count) { 100 * (($Ratios | Measure-Object -Maximum).Maximum - 1) } else { [double]::NaN }
+    return [pscustomobject]@{
+        change = [math]::Round($change, 2)
+        min = [math]::Round($min, 2)
+        max = [math]::Round($max, 2)
+        spread = [math]::Round($max - $min, 2)
+        sameSign = "$same/$($Ratios.Count)"
+        verdict = $verdict
+    }
+}
+
+# The regression gate's rule: only a consistent slowdown (verdict SLOWER) of FailPercent or more fails.
+function Test-PerfSlowdownFails([string]$Verdict, [double]$ChangePercent, [double]$FailPercent = 2) {
+    return $Verdict -ceq 'SLOWER' -and $ChangePercent -ge $FailPercent
 }

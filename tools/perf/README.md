@@ -1,8 +1,12 @@
 # tools/perf - proof and measurement harness (Windows, PowerShell 7)
 
-Three scripts that every speed-up uses: build the base, prove the output is byte-identical, measure the gain. They run
+The scripts that every speed-up and every renderer branch uses. Three run the software renderer with `brimir_bench` on
 the windows of the performance recon (`docs/superpowers/records/2026-11-11-perf-recon/report.md`, "Content and
-windows") with `brimir_bench`.
+windows"): build the base (`baseline.ps1`), prove the output is byte-identical (`prove.ps1`), measure the gain
+(`measure.ps1`). Two run the Vulkan renderer with `brimir_vkhost`: `gpu_hash_runs.ps1` hashes its frames (described in
+`gpu_hash_runs.md`) and `gpu_measure.ps1` times it. `regression_gate.ps1` runs all five as one gate with a pass/fail
+verdict: see "The bar for a renderer branch" below. The results of audits and gate runs are recorded in
+`regression_gate.md`.
 
 | window | BIOS | content | warmup |
 |---|---|---|---|
@@ -24,6 +28,16 @@ Each window runs threaded (`thr`, the default) and with `--no-threaded-vdp` (`un
 - `tools\perf\vsrun.cmd` (used by `baseline.ps1`): runs a command inside the VS x64 developer environment (vswhere +
   vcvarsall).
 
+The Vulkan scripts differ: `gpu_measure.ps1` has the same `-Records` and `-Roms` defaults; `gpu_hash_runs.ps1` has the
+same `-Records` default but no `-Roms` default (`-Games` needs `-Roms <dir>`, or the script ends with exit 2). The
+`-BiosDir` of both defaults to `tests\fixtures`.
+
+**Quote lists.** A list parameter (`-Windows`, `-Modes`, `-SelfCheckWindows`, and the gate's `-Skip`, `-SwWindows`,
+`-VkGames`, `-VkScales`) is one comma-separated string. Typed in a PowerShell session, an unquoted `gh,vf2` is an
+array, and the parameter receives it as `gh vf2` (`Unknown window 'gh vf2'`): write `-Windows 'gh,vf2'`. Started as
+`pwsh -File <script> -Windows gh,vf2` the list is one argument and needs no quotes. `gpu_measure.ps1`'s `-Games`,
+`-Scales` and `-SelfCheckGames` take either form.
+
 ## baseline.ps1 - Release+LTO build with provenance
 
 ```powershell
@@ -37,13 +51,14 @@ adds a detached `git worktree` at `%TEMP%\opencode\perf-base-<sha7>` and reuses 
 `provenance.json` matches the commit and the binaries' SHA-256 (`-Rebuild` to force). `bin\provenance.json` holds the
 commit, `git status --porcelain`, the SHA-256 of `git diff HEAD --binary` and of each untracked file (so a `-Tree` build
 of uncommitted work is identifiable), the CMake flags, the compiler and each binary's SHA-256. The last output line is
-the bin directory. About 1.5 min from scratch on the development machine (16 threads). Remove a base worktree with
+the bin directory. About 2.5 min from scratch with the four targets on the development machine (16 threads; 134 to
+160 s in four builds on 2026-12-12); a tree that is already built takes seconds. Remove a base worktree with
 `git worktree remove --force <dir>`.
 
 ## prove.ps1 - byte-identical output
 
 ```powershell
-tools\perf\prove.ps1 -Base <bin dir> -New <bin dir> [-States] [-NoAudio] [-Frames 600] [-Windows gh,vf2] [-Modes thr,unthr] [-AllowSame]
+tools\perf\prove.ps1 -Base <bin dir> -New <bin dir> [-States] [-NoAudio] [-Frames 600] [-Windows 'gh,vf2'] [-Modes 'thr,unthr'] [-AllowSame]
 ```
 
 - Every frame from the state load (or the boot, for the bios window) is checked: `--warmup 0 --frames <the window's
@@ -70,13 +85,13 @@ tools\perf\prove.ps1 -Base <bin dir> -New <bin dir> [-States] [-NoAudio] [-Frame
 - Base and new run one after the other per window x mode; `-Jobs` (default 6) pairs run at once.
 - Output (`-Out`, default `%TEMP%\opencode\perf-prove\<timestamp>`): `prove.md`, `prove.csv`, `provenance.json`,
   `logs\<window>-<mode>-<base|new>.txt`.
-- Time (16 threads): frames + audio about 2.5 min; with `-States` about 3 min.
+- Time (16 threads): about 2 min with `-States` (2.2 min measured, as the gate's `sw-output`); no more without it.
 
 ## measure.ps1 - paired timing
 
 ```powershell
-tools\perf\measure.ps1 -A <bin dir> -B <bin dir> -SelfCheck                                   # all windows, 6 rounds
-tools\perf\measure.ps1 -A <bin dir> -B <bin dir> -Windows vf2,megamix -Modes unthr -Rounds 8  # a task's target
+tools\perf\measure.ps1 -A <bin dir> -B <bin dir> -SelfCheck                                     # all windows, 6 rounds
+tools\perf\measure.ps1 -A <bin dir> -B <bin dir> -Windows 'vf2,megamix' -Modes unthr -Rounds 8  # a task's target
 ```
 
 - **Isolation.** Each bench is started with `ProcessorAffinity` = one logical CPU per physical core, leaving out
@@ -85,7 +100,9 @@ tools\perf\measure.ps1 -A <bin dir> -B <bin dir> -Windows vf2,megamix -Modes unt
   `-MaxLoad` (5 %); a run started above that is flagged busy (`-RequireQuiet` fails instead). The affinity, priority
   and active power scheme are recorded in `provenance.json`. One discarded warm-up run per build starts the session.
 - **Self-check** (`-SelfCheck`): A against A on `-SelfCheckWindows` (gh, vf2) x the modes for `-SelfCheckRounds` (4)
-  rounds first; aborts (exit 3) if any paired spread exceeds `-SelfCheckLimit` (3 %).
+  rounds first; aborts (exit 3) if any paired spread exceeds `-SelfCheckLimit` (3 %), or if a self-check cell has no
+  result or fewer than `-SelfCheckRounds` paired rounds. A result needs two ratios, so `-SelfCheckRounds` below 2 is
+  refused at the start, like `-Rounds` below 2.
 - **Pairing.** Rounds are the outer loop; inside a round every window x mode runs A then B (B then A in even rounds).
   Default 6 rounds (even, so both orders count equally; use at least 5). For each round the ratio B/A of the p50
   ms/frame is taken (p50, not the average: single slow frames and stalls do not move it); the result is the median
@@ -104,12 +121,166 @@ tools\perf\measure.ps1 -A <bin dir> -B <bin dir> -Windows vf2,megamix -Modes unt
   so only the change under test differs.
 - **Keep/drop decisions:** measure the windows and mode the task targets with `-Windows ... -Modes ... -Rounds 8` or
   more on a quiet machine (nothing else running: no ctest, WSL or builds), after a `-SelfCheck`.
+- **Exit codes.** 0: every window x mode has a result. 2 (after the outputs are written): a used run failed, or a cell
+  has no p50 result (verdict `n/a`: fewer than two paired rounds). 3: the self-check failed; nothing was measured. 1:
+  the script stopped on an error (a wrong parameter, a missing input) when run with `pwsh -File`. There is no exit
+  code for a slowdown: read `p50_verdict` and `p50_change` in `measure-summary.csv` (`regression_gate.ps1` does).
 - Output: `measure.md`, `measure-summary.csv`, `measure.csv` (every run with load, wait and status), `rejected.csv`,
   `selfcheck*.csv`, `logs\`, `provenance.json`. Time: about 25 s per run (1200 frames); the full default (6 rounds x 9
   windows x 2 modes x 2 builds = 216 runs) takes about 1.5 h, so split it by `-Windows` to stay under 2 h shells.
 
 - **Self-check window.** Threaded vf2 can't serve as a self-check window on a busy desktop: its deinterlacer threads
   gave a 13 % A-vs-A spread in the final round. Use `-SelfCheckWindows gh` (1-2 % spread).
+
+## gpu_measure.ps1 - paired timing of the Vulkan renderer
+
+```powershell
+tools\perf\gpu_measure.ps1 -A <bin dir> -B <bin dir> -SelfCheck                               # 6 games at 1x and 4x, 6 rounds
+tools\perf\gpu_measure.ps1 -A <bin dir> -B <bin dir> -Games 'vf2,burning' -Scales 4 -Rounds 10
+```
+
+- **A run** is one game at one internal resolution on `brimir_vkhost`, in game from the recon state:
+  `--bios <bios> --fixed-date --vulkan --gpu-vdp1 --no-validation --hash --game <rom> --load-state
+  <Records>\states\<game>.state --warmup <the window's warmup> --frames <Frames> [--internal-resolution <N>]`
+  (`-Frames` 1200). A case is a game x scale: `-Games` (rally, vf2, pdz, burning, gh, sfz3) x `-Scales` (1, 4).
+- **Two metrics**, both from the host's `vkhost: timing:` line (means over the recorded frames): `total`, the ms/frame
+  with the host's readback of every frame (its wait for the GPU and its copy), and `cpu`, the ms/frame without that
+  readback.
+- **Method**: `measure.ps1`'s. The same isolation (affinity, High priority, the wait for a quiet machine), one discarded
+  run per build, rounds as the outer loop with A then B (B then A in even rounds), and for each metric the median B/A
+  ratio as a change % with [min..max] and the verdict that needs the same sign in 80 % of the rounds. A run more than
+  `-OutlierPercent` (8 %) from its cell's median total is re-run (`-MaxReruns`, 3).
+- **A valid run** exits 0, prints the timing line and was on the GPU for the whole run: its log shows one GPU renderer
+  with VDP1 on the GPU, frames at the case's scale only, and no VDP1 upscaling switched off for lack of GPU memory
+  (`Get-PerfGpuFallback` in `common.ps1`; a run that fell back to software also exits 0 with a timing line). Any other
+  run is re-run and never enters a ratio.
+- **A case fails** when total or cpu is `SLOWER` by `-FailPercent` (2 %) or more, or when fewer than `-Rounds` rounds
+  have a valid A and B run.
+- **Self-check** (`-SelfCheck`): A against A on `-SelfCheckGames` (gh) x the scales for `-SelfCheckRounds` (4) rounds
+  first; it fails when the paired spread of total or of cpu exceeds `-SelfCheckLimit` (3 %), or when a round has no
+  valid pair. `-SelfCheckRounds` below 2 is refused at the start, like `-Rounds` below 2 (exit 2).
+- **Exit codes.** 0: no case fails. 1: a case is slower by the rule, and every case was measured. 2: a script error, a
+  missing ROM, BIOS, state or `brimir_vkhost.exe` (all checked before the first run), or a case with too few valid
+  pairs (2 wins over 1). 3: the self-check failed; nothing was measured.
+- Output (`-Out`, default `%TEMP%\opencode\perf-gpu-measure\<timestamp>`; the script's earlier outputs there are
+  deleted first): `gpu_measure.md`, `gpu_measure-summary.csv`, `gpu_measure.csv` (every run), `rejected.csv`,
+  `selfcheck*.csv`, `logs\` (each run's stderr), `provenance.json` (host and core SHA-256, commit, GPU and driver).
+- Time: a gh run at 1x takes about 15 s; the default (6 rounds x 6 games x 2 scales x 2 builds, with the self-check:
+  162 runs) took 56 min as the gate's `vk-speed` on 2026-12-13.
+
+## regression_gate.ps1 - the gate of a renderer branch
+
+```powershell
+tools\perf\regression_gate.ps1 -Base <commit>    # the working tree against <commit>: the four checks at their defaults
+tools\perf\regression_gate.ps1 -Base <commit> [-Out <dir>] [-Skip 'sw-speed,vk-speed'] [-Rounds 6] [-FailPercent 2]
+    [-SwWindows 'gh,vf2,sfz3'] [-VkGames 'rally,vf2,pdz,burning,gh,sfz3'] [-VkScales '1,4']
+```
+
+Builds the base (`baseline.ps1 -Commit <Base>`) and the working tree with its uncommitted changes (`baseline.ps1 -Tree`,
+into `.\build-lto\bin`), then runs four checks of the tree against the base, one after the other (a timing check never
+runs beside another check):
+
+| check | what runs | passes when |
+|---|---|---|
+| `sw-output` | `prove.ps1 -States` | frames, audio and states are identical on the 9 windows x 2 modes |
+| `vk-output` | `gpu_hash_runs.ps1 -Games` on each build | both runs exit 0 (no case failed or left the GPU renderer), each has a `<case>.txt` for every case of its `cases.txt` and no other (51 cases, the same list on both sides), and the files are the same on both sides |
+| `sw-speed` | `measure.ps1 -SelfCheck -SelfCheckWindows gh` on `-SwWindows`, `-Rounds` rounds | no window x mode is `SLOWER` by `-FailPercent` or more in p50 |
+| `vk-speed` | `gpu_measure.ps1 -SelfCheck` on `-VkGames` x `-VkScales`, `-Rounds` rounds | no game x scale is `SLOWER` by `-FailPercent` or more in total or cpu |
+
+- **A check ends as** `pass`; `FAIL` (a difference or a slowdown, with the cases); `NOT MEASURED` (the self-check of a
+  timing check failed, exit 3 of its script: one build against itself differed by more than the self-check's limit,
+  so the machine could not measure then; run the gate again); `ERROR` (a build or a script failed, a script left no
+  result or a short one, a Vulkan case has no file because its game was skipped, or a timing case ended without a
+  result, exit 2 of its script); or `skipped` (`-Skip`). `NOT MEASURED` does not need a busy machine: in the first
+  gate run of 2026-12-13 no run of the failed self-check started above 3.7 % load.
+- **How a status is decided.** `gate_lib.ps1` maps each script's exit code and the rows of its result to the status
+  (`Get-GateProveStatus`, `Get-GateHashStatus`, `Get-GateSpeedStatus`), and the statuses to the exit code and the
+  verdict (`Test-GateSameSource`, `Get-GateExitCode`, `Get-GateVerdict`; all tested in `tests\perf.Tests.ps1`). A
+  result must have exactly one row for every case the check asked for: 18 window x mode pairs in `prove.csv`,
+  `-SwWindows` x 2 modes in `measure-summary.csv`, `-VkGames` x `-VkScales` in `gpu_measure-summary.csv`. For
+  `vk-output` each `gpu_hash_runs.ps1` run writes the cases it set out to run to `<Out>-logs\cases.txt`, the cases of
+  a skipped game included; its `<case>.txt` files must be exactly that list, and the two runs' lists the same, so two
+  runs that are short alike do not compare as identical. An exit code that is not listed, no exit code at all, a
+  missing result or a short one is `ERROR`, never `pass`.
+- **A Vulkan case that left the GPU renderer fails.** `gpu_hash_runs.ps1` fails a case whose log shows a fallback to
+  software, a lower scale or VDP1 upscaling switched off (`gpu_hash_runs.md`): otherwise the same fallback on both
+  builds would compare as identical. Five BIOS cases are exempt by design.
+- **The timing rule** is `Test-PerfSlowdownFails`: only a consistent slowdown fails, verdict `SLOWER` (the same sign in
+  80 % of the rounds) with a median of `-FailPercent` (2 %) or more. `noise` passes, and so does a consistent slowdown
+  below the limit (it is in `measure.md` or `gpu_measure.md`; explain it in the results).
+- **What the timing checks cannot see or tell.** `sw-speed` times `brimir_bench.exe`, not the `brimir_libretro.dll` a
+  frontend loads. `vk-speed` runs the DLL, on the Vulkan renderer only. No check times the software renderer in the
+  DLL, and the gate cannot tell a slower renderer from an effect of where the linker placed the code. In the gate run
+  of 2026-12-13 and the runs made after it, the DLL needed about 1 % more CPU time per frame on the development
+  machine, on both renderers, and the bench did not. Those runs point to the position of code in the DLL as the
+  cause (a change in the size of code linked ahead of the emulator had moved the code behind it), without showing
+  which code is sensitive or why. The slowdown was accepted and stays in the DLL until a later change moves the code
+  again. One tested position was 2.48 % slower than `master` in one game on the software renderer through the DLL,
+  above the limit; it was not run on Vulkan. If Vulkan follows, as it did for the 1 %, `vk-speed` can fail a branch
+  whose logic costs nothing, and a move to a faster position can hide a slowdown of that size. A consistent slowdown
+  below the limit is listed in the gate run's record with what is known of its cause (`regression_gate.md`, "Gate
+  runs").
+- **`gate.md`** in `-Out` (default `%TEMP%\opencode\gate\<timestamp>`): the two builds (commit, `git status --porcelain`
+  at build, `DIRTY` with its lines for uncommitted changes, the SHA-256 of bench, core and host), the parameters that
+  are not at their defaults, one line per check, and the verdict: `GATE: PASS`, `GATE: PASS (reduced: ...)`,
+  `GATE: FAIL` or `GATE: INCOMPLETE (...)`. The scripts' output is in `logs\<name>.log`, their results in `sw-output`,
+  `hash-base`, `hash-new` (with `hash-base-logs` and `hash-new-logs`), `sw-speed` and `vk-speed`. An earlier `gate.md`
+  in `-Out` is deleted as soon as the gate starts; the gate's other earlier results there are deleted once the
+  parameters are checked, so a typo on a rerun costs only the old `gate.md`.
+- **Base and tree the same commit.** When `-Base` is the tree's own commit and the tree's `git status --porcelain` at
+  build has no line other than untracked files (`??`), both builds are of one source and there is nothing to compare:
+  the gate says so after the builds, still runs its checks, and ends with
+  `GATE: INCOMPLETE (nothing to compare: base and tree are the same commit)` and exit 3, unless a check failed or
+  ended with an error (two builds of one source that differ are a finding: `GATE: FAIL`). This is what `-Base master`
+  gives on `master`, or
+  after the branch is merged. A tree with a change to a tracked file is a real comparison with its HEAD and can pass;
+  `gate.md` then says in a line of its own that it compared the commit with the tree's uncommitted changes, which says
+  nothing about a branch. `-Base` must be the commit the branch started from. A branch whose commit differs from its
+  base is compared like any other, also when its binaries equal the base's (docs or scripts only).
+- **Exit codes.** 0: every check passed (`GATE: PASS`, or `GATE: PASS (reduced: ...)`). 1: a check failed or was not
+  measured (`GATE: FAIL`). 2: a build or a check ended with an error (`GATE: FAIL`), or the gate stopped before its
+  report and wrote no `gate.md`: a wrong parameter value, an unknown argument, or an error of the gate itself outside a
+  check. 3: nothing failed, but a check was skipped or there was nothing to compare (`GATE: INCOMPLETE`, with the
+  reason). 2 wins over 1, and 1 over 3.
+- **Exit 1 without a new `gate.md`.** Started with `pwsh -File`, a parameter PowerShell cannot bind (`-Rounds abc`)
+  ends with exit 1 before the script runs: nothing is written, and an earlier `gate.md` in `-Out` stays as it was.
+  The verdict of a run is the `gate.md` with that run's date.
+- **`-Skip` never passes.** It is for working on the gate itself, or for the output checks alone on a machine in use
+  (`-Skip 'sw-speed,vk-speed'`): the best such a run can end with is exit 3.
+- **Other parameters than the defaults** (fewer rounds, windows, games or scales, another limit) are named in
+  `gate.md`, and in the verdict when the run passes: `GATE: PASS (reduced: -Rounds 2 -SwWindows gh)`, exit 0. Every
+  parameter that is not at its default is named so, whichever way it differs. Such a run is not the bar below, which
+  is the plain `GATE: PASS`.
+- **The same binaries on both sides.** When both `brimir_bench.exe` have the same SHA-256, the gate passes `-AllowSame`
+  to `prove.ps1`, which otherwise refuses to compare a bench with itself, and `gate.md` names every binary that is the
+  same file on both sides. Two builds of one commit in two directories were not byte-identical (the gate of a tree
+  against its own HEAD: three different SHA-256 on each side), so this is rare.
+- Each script runs in a child PowerShell, so the exit code the gate reads is the script's own.
+- Time (the development machine): the gate run of 2026-12-13 that passed took 95 min at the defaults, with the base
+  build reused and the tree's build up to date: `sw-output` 1.7 min, `vk-output` 20.5 min (two runs of 51 cases), so
+  about 23 min before the timing checks, then `sw-speed` 16 min (90 `measure.ps1` runs) and `vk-speed` 56 min (162
+  `gpu_measure.ps1` runs). A build from scratch adds about 2.5 min for each side (a base already built is reused, an
+  unchanged tree takes seconds), and runs that wait for a quiet machine add their waits (3 s at most in that run).
+
+## The bar for a renderer branch
+
+A branch that changes a renderer, or code a renderer shares, is ready to merge when all four hold:
+
+1. `tools\perf\regression_gate.ps1 -Base <the branch's base>` at its default parameters ends with `GATE: PASS`
+   (exit 0; not `GATE: PASS (reduced: ...)`). The base is `master` at the branch point, and the tree is the branch
+   head without changes to tracked files: `gate.md`'s tree line names the head commit, what it lists after `DIRTY`,
+   if anything, is only untracked files (`??`) that are not part of the build, and there is no "base and tree are the
+   same commit" line. The gate does not pass a clean tree compared with its own commit (`GATE: INCOMPLETE`, exit 3).
+   It reports a tree with changes to tracked files, also against its own HEAD, but does not fail it: that is for
+   whoever reads `gate.md` to see.
+2. `ctest --test-dir build` with `BRIMIR_REQUIRE_VULKAN=1` is 100 % green (with it a missing Vulkan device fails
+   instead of skipping).
+3. CI is green on the pushed branch (lavapipe, the `BRIMIR_VULKAN=OFF` TSan job, Android, macOS).
+4. An intended output change is named, explained and approved by the maintainer before a baseline moves. The gate
+   reports it as a `FAIL` of `sw-output` or `vk-output` like any other difference; it is not settled with `-Skip`.
+
+The gate needs the ROMs, the BIOS images, the perf records and a GPU, so it runs locally, not in CI. Each gate run is
+recorded in `regression_gate.md`.
 
 ## Against a release older than the harness
 
@@ -152,4 +323,10 @@ $base = tools\perf\baseline.ps1 -Commit <task base> | Select-Object -Last 1
 $new  = tools\perf\baseline.ps1 -Tree . | Select-Object -Last 1
 tools\perf\prove.ps1 -Base $base -New $new -States
 tools\perf\measure.ps1 -A $base -B $new -SelfCheck -Windows <targets> -Rounds 8
+```
+
+A renderer branch, before it merges (on a quiet machine):
+
+```powershell
+tools\perf\regression_gate.ps1 -Base <master at the branch point>; "exit $LASTEXITCODE"
 ```
