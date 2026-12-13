@@ -201,6 +201,174 @@ Describe 'Compare-GateHashDirs' {
         $r = Compare-GateHashDirs $b $n; $r.ok | Should Be $false; $r.cases | Should Be 2; $r.missing.Count | Should Be 2
         (Compare-GateHashDirs $n $n).ok | Should Be $false
     }
+    It 'counts the case files of each side' {
+        Remove-Item (Join-Path $n 'vf2_4x.txt')
+        $r = Compare-GateHashDirs $b $n; $r.baseCases | Should Be 2; $r.newCases | Should Be 1
+    }
+}
+Describe 'Get-GateRowGap' {
+    $cases = 'gh thr', 'gh unthr'
+    $row = { param($w, $m) [pscustomobject]@{ window = $w; mode = $m } }
+    It 'is empty with one row per case' { Get-GateRowGap @((& $row gh thr), (& $row gh unthr)) $cases | Should Be '' }
+    It 'names a case without a row' { Get-GateRowGap @((& $row gh thr)) $cases | Should Match '1 rows for 2 cases.*no row for gh unthr' }
+    It 'names a row of another case' { Get-GateRowGap @((& $row gh thr), (& $row gh unthr), (& $row vf2 thr)) $cases | Should Match 'unexpected vf2 thr' }
+    It 'does not take a doubled row for the missing one' { Get-GateRowGap @((& $row gh thr), (& $row gh thr)) $cases | Should Match 'no row for gh unthr' }
+    It 'does not take a doubled row as complete' { Get-GateRowGap @((& $row gh thr), (& $row gh thr), (& $row gh unthr)) $cases | Should Match '3 rows for 2 cases' }
+    It 'reads game x scale rows' {
+        Get-GateRowGap @([pscustomobject]@{ game = 'vf2'; scale = '4' }) @('vf2 4') | Should Be ''
+        Get-GateRowGap @([pscustomobject]@{ game = 'vf2'; scale = '4' }) @('vf2 1', 'vf2 4') | Should Match 'no row for vf2 1'
+    }
+    It 'is never empty without rows or without cases' {
+        Get-GateRowGap @() $cases | Should Match 'no row'
+        Get-GateRowGap @() @() | Should Not Be ''
+    }
+}
+Describe 'Get-GateProveStatus' {
+    $cases = 'gh thr', 'gh unthr', 'vf2 thr', 'vf2 unthr'
+    $rows = { param($bad) foreach ($c in $cases) { $w, $m = $c -split ' '
+            [pscustomobject]@{ window = $w; mode = $m; result = $(if ($c -eq 'vf2 unthr' -and $bad) { $bad } else { 'same' }); first = $(if ($c -eq 'vf2 unthr' -and $bad) { 'frame at frame 130' } else { '' }) } } }
+    It 'passes on exit 0 with every pair the same' {
+        $s = Get-GateProveStatus 0 @(& $rows) $cases
+        $s.status | Should Be 'pass'; $s.detail | Should Be '4 window x mode pairs identical'
+    }
+    It 'fails on exit 1 with a differing pair, and names it' {
+        $s = Get-GateProveStatus 1 @(& $rows 'DIFF') $cases
+        $s.status | Should Be 'fail'; $s.detail | Should Be 'vf2 unthr: frame at frame 130'
+    }
+    It 'is an error on exit 2' { (Get-GateProveStatus 2 @(& $rows 'ERROR') $cases).status | Should Be 'error' }
+    It 'is an error on exit 2 even with every pair the same' { (Get-GateProveStatus 2 @(& $rows) $cases).status | Should Be 'error' }
+    It 'is an error on an exit code it does not know' { (Get-GateProveStatus 5 @(& $rows) $cases).status | Should Be 'error' }
+    It 'is an error without a result, whatever the exit code' {
+        (Get-GateProveStatus 0 @() $cases).status | Should Be 'error'
+        (Get-GateProveStatus 1 @() $cases).status | Should Be 'error'
+        (Get-GateProveStatus 0 $null $cases).detail | Should Match 'no result'
+    }
+    It 'is an error when the exit code and the rows disagree' {
+        (Get-GateProveStatus 0 @(& $rows 'DIFF') $cases).status | Should Be 'error'
+        (Get-GateProveStatus 1 @(& $rows) $cases).status | Should Be 'error'
+    }
+    It 'is an error on a short result' {
+        $s = Get-GateProveStatus 0 @(& $rows | Select-Object -First 3) $cases
+        $s.status | Should Be 'error'; $s.detail | Should Match 'no row for vf2 unthr'
+    }
+    It 'is an error on a row without a result column' {
+        (Get-GateProveStatus 0 @(& $rows | Select-Object window, mode) $cases).status | Should Be 'error'
+    }
+}
+Describe 'Get-GateHashStatus' {
+    # A result of Compare-GateHashDirs.
+    $c = { param($cases, $base, $new, $differing, $missing)
+        $d = @($differing | Where-Object { $_ }); $m = @($missing | Where-Object { $_ })
+        [pscustomobject]@{ cases = $cases; baseCases = $base; newCases = $new; differing = $d; missing = $m; ok = $cases -gt 0 -and -not $d.Count -and -not $m.Count } }
+    It 'passes two complete runs with the same files' {
+        $s = Get-GateHashStatus 0 0 (& $c 51 51 51)
+        $s.status | Should Be 'pass'; $s.detail | Should Be '51 cases identical'
+    }
+    It 'fails a differing case, and names it' {
+        $s = Get-GateHashStatus 0 0 (& $c 51 51 51 'vf2_4x')
+        $s.status | Should Be 'fail'; $s.detail | Should Match 'differing: vf2_4x'
+    }
+    It 'fails a case on one side only' {
+        $s = Get-GateHashStatus 0 0 (& $c 51 51 50 $null 'vf2_4x')
+        $s.status | Should Be 'fail'; $s.detail | Should Match 'on one side only: vf2_4x'
+    }
+    It 'fails two runs without a case' {
+        $s = Get-GateHashStatus 0 0 (& $c 0 0 0)
+        $s.status | Should Be 'fail'; $s.detail | Should Match 'no case to compare'
+    }
+    It 'fails a run that exits 1 (a case failed or was skipped), even with the same files' {
+        (Get-GateHashStatus 1 0 (& $c 51 51 51)).status | Should Be 'fail'
+        $s = Get-GateHashStatus 0 1 (& $c 51 51 51)
+        $s.status | Should Be 'fail'; $s.detail | Should Match 'new run: exit 1'
+    }
+    It 'is an error when a run exits with another code' {
+        (Get-GateHashStatus 2 0 (& $c 51 51 51)).status | Should Be 'error'
+        (Get-GateHashStatus 0 5 (& $c 51 51 51)).status | Should Be 'error'
+        (Get-GateHashStatus 2 1 (& $c 51 51 51)).status | Should Be 'error'
+    }
+    It 'is an error when a run exits 1 and left no case file' {
+        $s = Get-GateHashStatus 0 1 (& $c 51 51 0 $null (1..51))
+        $s.status | Should Be 'error'; $s.detail | Should Match 'new run: exit 1, no case file'
+    }
+}
+Describe 'Get-GateSpeedStatus' {
+    $sw = 'gh thr', 'gh unthr'
+    $swRows = { param($verdict = 'noise', $change = 0.3) @(
+            [pscustomobject]@{ window = 'gh'; mode = 'thr'; p50_change = 0.3; p50_verdict = 'noise' },
+            [pscustomobject]@{ window = 'gh'; mode = 'unthr'; p50_change = $change; p50_verdict = $verdict }) }
+    $vk = 'vf2 1', 'vf2 4'
+    $vkRows = { param($totalVerdict = 'noise', $total = 0.2, $cpuVerdict = 'noise', $cpu = -0.4) @(
+            [pscustomobject]@{ game = 'vf2'; scale = 1; total_change = 0.2; total_verdict = 'noise'; cpu_change = -0.4; cpu_verdict = 'faster' },
+            [pscustomobject]@{ game = 'vf2'; scale = 4; total_change = $total; total_verdict = $totalVerdict; cpu_change = $cpu; cpu_verdict = $cpuVerdict }) }
+    # measure.ps1: only exit 0 leaves a result; gpu_measure.ps1: 0 and 1.
+    $measure = { param($exit, $rows, $limit = 2) Get-GateSpeedStatus -Exit $exit -Rows $rows -Cases $sw -Metrics 'p50' -FailPercent $limit -ResultCodes 0 }
+    $gpu = { param($exit, $rows) Get-GateSpeedStatus -Exit $exit -Rows $rows -Cases $vk -Metrics 'total', 'cpu' -FailPercent 2 -ResultCodes 0, 1 }
+    It 'passes a complete measurement without a slowdown' {
+        $s = & $measure 0 (& $swRows)
+        $s.status | Should Be 'pass'; $s.detail | Should Be '2 cases, none SLOWER by 2 % or more in p50'
+        (& $gpu 0 (& $vkRows)).detail | Should Be '2 cases, none SLOWER by 2 % or more in total or cpu'
+    }
+    It 'passes faster, and a consistent slowdown below the limit' {
+        (& $measure 0 (& $swRows 'faster' -5.2)).status | Should Be 'pass'
+        (& $measure 0 (& $swRows 'SLOWER' 1.5)).status | Should Be 'pass'
+        (& $gpu 0 (& $vkRows 'SLOWER' 1.9)).status | Should Be 'pass'
+    }
+    It 'fails a consistent slowdown of the limit or more, and names it' {
+        $s = & $measure 0 (& $swRows 'SLOWER' 2.6)
+        $s.status | Should Be 'fail'; $s.detail | Should Be 'gh unthr p50 2.6 %'
+        $s = & $gpu 1 (& $vkRows 'SLOWER' 3.1)
+        $s.status | Should Be 'fail'; $s.detail | Should Be 'vf2 4 total 3.1 %'
+        (& $gpu 1 (& $vkRows 'noise' 0.2 'SLOWER' 2)).detail | Should Be 'vf2 4 cpu 2 %'
+    }
+    It 'takes the limit it is given' {
+        (& $measure 0 (& $swRows 'SLOWER' 2.6) 3).status | Should Be 'pass'
+        (& $measure 0 (& $swRows 'SLOWER' 1.5) 1).status | Should Be 'fail'
+    }
+    It 'fails a slower row although the script exited 0' { (& $gpu 0 (& $vkRows 'SLOWER' 3.1)).status | Should Be 'fail' }
+    It 'fails on exit 1 of a script that reports a slowdown so, although no row is slower' { (& $gpu 1 (& $vkRows)).status | Should Be 'fail' }
+    It 'is not measured when the self-check failed (exit 3), whatever the rows' {
+        (& $measure 3 @()).status | Should Be 'not-measured'
+        (& $gpu 3 (& $vkRows)).status | Should Be 'not-measured'
+    }
+    It 'is not measured when a metric has no verdict although the script exited 0' {
+        $s = & $measure 0 (& $swRows 'n/a' ([double]::NaN))
+        $s.status | Should Be 'not-measured'; $s.detail | Should Be 'gh unthr p50 not measured'
+        (& $gpu 0 (& $vkRows 'noise' 0.2 'n/a' ([double]::NaN))).status | Should Be 'not-measured'
+    }
+    It 'is an error on exit 2 (a case without a result), whatever the rows' {
+        (& $measure 2 (& $swRows 'n/a' ([double]::NaN))).status | Should Be 'error'
+        (& $gpu 2 (& $vkRows)).status | Should Be 'error'
+    }
+    It 'is an error on exit 1 of a script that has no such result code' { (& $measure 1 (& $swRows)).status | Should Be 'error' }
+    It 'is an error on an exit code it does not know' { (& $gpu 4 (& $vkRows)).status | Should Be 'error' }
+    It 'is an error without a result' {
+        (& $measure 0 @()).status | Should Be 'error'
+        (& $measure 0 $null).detail | Should Match 'no result'
+        (& $gpu 1 @()).status | Should Be 'error'
+    }
+    It 'is an error on a short result' {
+        $s = & $measure 0 @(& $swRows | Select-Object -First 1)
+        $s.status | Should Be 'error'; $s.detail | Should Match 'no row for gh unthr'
+        (& $gpu 0 @(& $vkRows | Select-Object -Last 1)).detail | Should Match 'no row for vf2 1'
+    }
+}
+Describe 'Get-GateVerdict' {
+    $checks = { param([string[]]$status) $i = 0; foreach ($s in $status) { @{ name = ('sw-output', 'vk-output', 'sw-speed', 'vk-speed')[$i++]; status = $s } } }
+    It 'is PASS only when every check passed' { Get-GateVerdict @(& $checks pass, pass, pass, pass) | Should Be 'GATE: PASS' }
+    It 'is FAIL on a failure, an error or a check that was not measured' {
+        Get-GateVerdict @(& $checks pass, fail, pass, pass) | Should Be 'GATE: FAIL'
+        Get-GateVerdict @(& $checks pass, pass, error, pass) | Should Be 'GATE: FAIL'
+        Get-GateVerdict @(& $checks pass, pass, pass, not-measured) | Should Be 'GATE: FAIL'
+    }
+    It 'is INCOMPLETE with the skipped checks named' {
+        Get-GateVerdict @(& $checks pass, pass, skipped, skipped) | Should Be 'GATE: INCOMPLETE (skipped: sw-speed, vk-speed)'
+        Get-GateVerdict @(& $checks skipped, skipped, skipped, skipped) | Should Be 'GATE: INCOMPLETE (skipped: sw-output, vk-output, sw-speed, vk-speed)'
+    }
+    It 'is FAIL, not INCOMPLETE, with a failure and a skipped check' { Get-GateVerdict @(& $checks fail, pass, pass, skipped) | Should Be 'GATE: FAIL' }
+    It 'is FAIL without a check or with a status it does not know' {
+        Get-GateVerdict @() | Should Be 'GATE: FAIL'
+        Get-GateVerdict @(& $checks pass, pass, pass, passed) | Should Be 'GATE: FAIL'
+    }
 }
 Describe 'Get-GateSpeedFailures' {
     It 'lists only consistent slowdowns of the limit or more' {
@@ -224,6 +392,13 @@ Describe 'Get-GateSpeedFailures' {
         $f = @(Get-GateSpeedFailures @(Import-Csv $csv) @('p50') 2)
         $f.Count | Should Be 1
         $f[0] | Should Be 'gh thr p50 2.5 %'
+    }
+    It 'takes the limit it is given' {
+        $rows = @([pscustomobject]@{ window = 'gh'; mode = 'thr'; p50_verdict = 'SLOWER'; p50_change = 2.6 },
+            [pscustomobject]@{ window = 'gh'; mode = 'unthr'; p50_verdict = 'SLOWER'; p50_change = 1.5 })
+        @(Get-GateSpeedFailures $rows @('p50') 3).Count | Should Be 0
+        (@(Get-GateSpeedFailures $rows @('p50') 2.6) -join '; ') | Should Be 'gh thr p50 2.6 %'
+        (@(Get-GateSpeedFailures $rows @('p50') 1) -join '; ') | Should Be 'gh thr p50 2.6 %; gh unthr p50 1.5 %'
     }
     It 'lists a metric without a verdict or a change as not measured' {
         $rows = @([pscustomobject]@{ window = 'gh'; mode = 'thr'; p50_change = 2.5 },

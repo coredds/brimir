@@ -6,10 +6,12 @@
     vk-output  gpu_hash_runs.ps1 -Games on each build: the Vulkan renderer's cases are identical;
     sw-speed   measure.ps1 -SelfCheck: no window x mode is SLOWER by -FailPercent or more in p50;
     vk-speed   gpu_measure.ps1 -SelfCheck: no game x scale is SLOWER by -FailPercent or more in total or cpu.
-  Each script runs in a child PowerShell, so the exit code read is its own. Writes <Out>\gate.md: the two builds, the
-  parameters that are not at their defaults, one line per check and the verdict. The scripts' output is in
-  <Out>\logs\<name>.log and their results in <Out>\sw-output, hash-base, hash-new, sw-speed and vk-speed; the gate's
-  earlier results in -Out are deleted first.
+  Each script runs in a child PowerShell, so the exit code read is its own; a check's status is decided in gate_lib.ps1
+  from that exit code and the rows of the script's result, and a result without a row for every case the check asked
+  for is an error. Writes <Out>\gate.md: the two builds, the parameters that are not at their defaults, one line per
+  check and the verdict. The scripts' output is in <Out>\logs\<name>.log and their results in <Out>\sw-output,
+  hash-base, hash-new, sw-speed and vk-speed. An earlier gate.md in -Out is deleted at once, the gate's other earlier
+  results there once the parameters are checked.
   Exit 0 every check passed (GATE: PASS); 1 a check failed, or a timing check could not be measured (GATE: FAIL); 2 a
   build, a check or the gate itself ended with an error (GATE: FAIL, or no gate.md); 3 nothing failed but a check was
   skipped with -Skip (GATE: INCOMPLETE): a run with a skipped check never passes.
@@ -44,12 +46,12 @@ try {
     }
 
     if (-not $Out) { $Out = Join-Path $PerfScratch ("gate\" + (Get-Date -Format 'yyyyMMdd-HHmmss')) }
-    New-Item -ItemType Directory -Force $Out | Out-Null
-    $Out = (Resolve-Path -LiteralPath $Out).Path
-    # Results of an earlier run into the same directory would read as this run's after an early exit.
-    'gate.md', 'logs', 'sw-output', 'hash-base', 'hash-base-logs', 'hash-new', 'hash-new-logs', 'sw-speed', 'vk-speed' |
-        ForEach-Object { Join-Path $Out $_ } | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { Remove-Item -LiteralPath $_ -Recurse -Force }
-    New-Item -ItemType Directory -Force (Join-Path $Out 'logs') | Out-Null
+    $Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
+    # The gate.md of an earlier run into the same directory must not read as this run's verdict, however this run
+    # ends. The other results there are deleted only after the parameters are checked: a typo on a rerun must not
+    # cost an earlier run's results.
+    $gateMd = Join-Path $Out 'gate.md'
+    if (Test-Path -LiteralPath $gateMd) { Remove-Item -LiteralPath $gateMd -Force }
 
     # Every parameter before the first build: a wrong name must fail the gate now, not a check an hour in.
     $quote = "a list is one quoted string: 'a,b'"
@@ -83,6 +85,17 @@ try {
         Rounds = $Rounds; SwWindows = $windows -join ','; VkGames = $games -join ','; VkScales = $scales -join ','; FailPercent = $FailPercent
     }
     $changed = @($given.Keys | Where-Object { "$($given[$_])" -ne "$($defaults[$_])" } | ForEach-Object { "-$_ $($given[$_])" })
+    # The cases each result must have a row for: prove.ps1 without -Windows runs every window, and both it and
+    # measure.ps1 run every mode.
+    $proveCases = @(foreach ($w in $PerfWindows.Keys) { foreach ($m in $PerfModes.Keys) { "$w $m" } })
+    $swCases = @(foreach ($w in $windows) { foreach ($m in $PerfModes.Keys) { "$w $m" } })
+    $vkCases = @(foreach ($g in $games) { foreach ($s in $scales) { "$g $s" } })
+
+    # Results of an earlier run into the same directory would read as this run's after an early exit.
+    New-Item -ItemType Directory -Force $Out | Out-Null
+    'logs', 'sw-output', 'hash-base', 'hash-base-logs', 'hash-new', 'hash-new-logs', 'sw-speed', 'vk-speed' |
+        ForEach-Object { Join-Path $Out $_ } | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { Remove-Item -LiteralPath $_ -Recurse -Force }
+    New-Item -ItemType Directory -Force (Join-Path $Out 'logs') | Out-Null
 
     $pwsh = (Get-Process -Id $PID).Path
     $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -104,20 +117,16 @@ try {
         return "$($Run.script) exit $($Run.exit)$(if ($why.Count) { ': ' + ($why -join '; ') }) (logs\$($Run.name).log)"
     }
 
-    # A timing check from its script's run and summary CSV. $ResultCodes: the exit codes after which the summary holds
-    # the result; 3 is a failed self-check and anything else an error. The gate applies the slowdown rule to the
-    # summary itself, and a summary without a row has measured nothing.
-    function Get-GateSpeedStatus($Run, [string]$Csv, [string[]]$Metrics, [int[]]$ResultCodes) {
-        if ($Run.exit -eq 3) { return 'not-measured', (Get-GateReason $Run) }
-        if ($ResultCodes -notcontains $Run.exit) { return 'error', (Get-GateReason $Run) }
-        $rows = @(if (Test-Path -LiteralPath $Csv) { Import-Csv -LiteralPath $Csv })
-        if (-not $rows.Count) { return 'error', "no result in $Csv; $(Get-GateReason $Run)" }
-        $failures = @(Get-GateSpeedFailures $rows $Metrics $FailPercent)
-        if ($Run.exit -ne 0 -or @($failures -notmatch ' not measured$').Count) {
-            return 'fail', $(if ($failures.Count) { $failures -join '; ' } else { Get-GateReason $Run })
-        }
-        if ($failures.Count) { return 'not-measured', ($failures -join '; ') }
-        return 'pass', "$($rows.Count) case$(if ($rows.Count -ne 1) { 's' }), none SLOWER by $FailPercent % or more in $($Metrics -join ' or ')"
+    # The rows of a result CSV; none when the script left no file.
+    function Read-GateRows([string]$Csv) {
+        return @(if (Test-Path -LiteralPath $Csv) { Import-Csv -LiteralPath $Csv })
+    }
+
+    # A check's status and the details of its line: what gate_lib.ps1 decided from the exit codes and the rows, then,
+    # for a check that did not pass, what the scripts in $Runs said.
+    function Get-GateLine($Status, $Runs) {
+        $said = @(if ($Status.status -ne 'pass') { $Runs | Where-Object { $_ } | ForEach-Object { Get-GateReason $_ } })
+        return $Status.status, ((@($Status.detail) + $said | Where-Object { $_ }) -join '; ')
     }
 
     # 1. The two builds; without both no check can run.
@@ -152,46 +161,29 @@ try {
             # prove.ps1 refuses to compare a bench with itself; the gate of a tree that changes no bench code does.
             if ($same -contains 'brimir_bench.exe') { $a += '-AllowSame' }
             $r = Invoke-GateScript 'sw-output' 'prove.ps1' $a
-            $csv = Join-Path $dir 'prove.csv'
-            $rows = @(if (Test-Path -LiteralPath $csv) { Import-Csv -LiteralPath $csv })
-            $bad = @($rows | Where-Object result -ne 'same' | ForEach-Object { "$($_.window) $($_.mode): $($_.first)" })
-            if ($r.exit -eq 0 -and $rows.Count -and -not $bad.Count) { return 'pass', "$($rows.Count) window x mode pairs identical" }
-            if ($r.exit -eq 1 -and $bad.Count) { return 'fail', ($bad -join '; ') }
-            return 'error', ((@(Get-GateReason $r) + $(if ($rows.Count) { $bad } else { "no result in $csv" })) -join '; ')
+            return Get-GateLine (Get-GateProveStatus $r.exit (Read-GateRows (Join-Path $dir 'prove.csv')) $proveCases) $r
         }
         'vk-output' = {
-            $status = 'pass'
-            $notes = @()
-            foreach ($side in 'base', 'new') {
-                $dir = Join-Path $Out "hash-$side"
-                $r = Invoke-GateScript "vk-output-$side" 'gpu_hash_runs.ps1' @('-Out', $dir, '-Bin', $bins[$side], '-Games', '-Roms', $roms)
-                if ($r.exit -eq 0) { continue }
-                # Exit 1: a case failed or was skipped. Anything else, or no case file at all: the run itself failed.
-                $ran = $r.exit -eq 1 -and @(Get-ChildItem -LiteralPath $dir -File -Filter '*.txt' -ErrorAction SilentlyContinue).Count
-                if (-not $ran) { $status = 'error' } elseif ($status -eq 'pass') { $status = 'fail' }
-                $notes += "${side}: $(Get-GateReason $r)"
-            }
-            if ($status -eq 'error') { return 'error', ($notes -join '; ') }
+            $runs = @(foreach ($side in 'base', 'new') {
+                    Invoke-GateScript "vk-output-$side" 'gpu_hash_runs.ps1' @('-Out', (Join-Path $Out "hash-$side"), '-Bin', $bins[$side], '-Games', '-Roms', $roms)
+                })
             $c = Compare-GateHashDirs (Join-Path $Out 'hash-base') (Join-Path $Out 'hash-new')
-            if ($c.differing.Count) { $notes += "differing: $($c.differing -join ', ')" }
-            if ($c.missing.Count) { $notes += "on one side only: $($c.missing -join ', ')" }
-            if (-not $c.cases) { $notes += 'no case to compare' }
-            if (-not $c.ok) { $status = 'fail' }
-            if ($status -eq 'pass') { return 'pass', "$($c.cases) cases identical" }
-            return 'fail', ((@("$($c.cases) cases") + $notes) -join '; ')
+            return Get-GateLine (Get-GateHashStatus $runs[0].exit $runs[1].exit $c) @($runs | Where-Object { $_.exit -ne 0 })
         }
         'sw-speed' = {
             $dir = Join-Path $Out 'sw-speed'
             $r = Invoke-GateScript 'sw-speed' 'measure.ps1' @('-A', $bins.base, '-B', $bins.new, '-Windows', ($windows -join ','), '-Rounds', "$Rounds",
                 '-SelfCheck', '-SelfCheckWindows', 'gh', '-Out', $dir)
             # measure.ps1 has no exit code for a slowdown: 0 is a complete measurement, 1 a script error.
-            return Get-GateSpeedStatus $r (Join-Path $dir 'measure-summary.csv') @('p50') @(0)
+            $rows = Read-GateRows (Join-Path $dir 'measure-summary.csv')
+            return Get-GateLine (Get-GateSpeedStatus -Exit $r.exit -Rows $rows -Cases $swCases -Metrics 'p50' -FailPercent $FailPercent -ResultCodes 0) $r
         }
         'vk-speed' = {
             $dir = Join-Path $Out 'vk-speed'
             $r = Invoke-GateScript 'vk-speed' 'gpu_measure.ps1' @('-A', $bins.base, '-B', $bins.new, '-Games', ($games -join ','), '-Scales', ($scales -join ','),
                 '-Rounds', "$Rounds", '-FailPercent', "$FailPercent", '-SelfCheck', '-Out', $dir)
-            return Get-GateSpeedStatus $r (Join-Path $dir 'gpu_measure-summary.csv') @('total', 'cpu') @(0, 1)
+            $rows = Read-GateRows (Join-Path $dir 'gpu_measure-summary.csv')
+            return Get-GateLine (Get-GateSpeedStatus -Exit $r.exit -Rows $rows -Cases $vkCases -Metrics 'total', 'cpu' -FailPercent $FailPercent -ResultCodes 0, 1) $r
         }
     }
     $label = @{ pass = 'pass'; fail = 'FAIL'; error = 'ERROR'; 'not-measured' = 'NOT MEASURED'; skipped = 'skipped' }
@@ -206,11 +198,7 @@ try {
 
     # 6. gate.md and the exit code.
     $code = Get-GateExitCode $checks
-    $verdict = switch ($code) {
-        0 { 'GATE: PASS' }
-        3 { "GATE: INCOMPLETE (skipped: $(@($checks | Where-Object { $_.status -eq 'skipped' } | ForEach-Object { $_.name }) -join ', '))" }
-        default { 'GATE: FAIL' }
-    }
+    $verdict = Get-GateVerdict $checks
     $sha = { param($s) if ($s) { $s.Substring(0, 16) } else { '(none)' } }
     $md = @("# Regression gate: the working tree against $Base", '',
         "$(Get-Date -Format 'yyyy-MM-dd HH:mm'), $([math]::Round($sw.Elapsed.TotalMinutes)) min; results in $Out.", '')
@@ -222,6 +210,9 @@ try {
             $(foreach ($w in @($b.bench.warning, $b.vkhost.warning | Where-Object { $_ } | Select-Object -Unique)) { "; WARNING: $w" })
     }
     if ($buildError) { $md += "- $buildError" }
+    elseif ($builds.base.bench.commit -eq $builds.new.bench.commit) {
+        $md += "- base and tree are the same commit: the gate compared this commit with itself (and with the tree's uncommitted changes, if any). It says nothing about a branch: -Base is the commit the branch started from."
+    }
     if ($same.Count) { $md += "- the same file on both sides (SHA-256): $($same -join ', '). A check of it compares a build with itself." }
     if ($changed.Count) { $md += "- parameters not at their defaults: $($changed -join ' '). The bar for a renderer branch is the gate at its defaults." }
     $md += ''
