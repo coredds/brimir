@@ -29,7 +29,8 @@
 # storage buffers, storage images and sampled textures, no uniform buffers) are numbered per program and per kind from 0
 # in ascending Vulkan-binding order; a second DXC compile binds every register to its GL unit with -fvk-bind-register
 # instead of the shifts (DXC rejects a register left out), and spirv-cross turns it into GLSL 430 with the push-constant
-# block flattened to `uniform uvec4 <name>[n]`, validated with glslangValidator -S comp. The source is stored as
+# block flattened to `uniform uvec4 <name>[n]`, validated with glslangValidator -S comp; each resource's
+# `layout(binding = N)` in the GLSL, found by its reflected name, must be its table unit. The source is stored as
 # raw-string chunks of at most 16,000 bytes split after a newline, with the binding table, the push array's name and
 # size and the workgroup size.
 
@@ -345,6 +346,7 @@ endfunction()
 #   <prefix>_table      "<Vulkan binding>|<kind>|<unit>" per resource, sorted by Vulkan binding; units numbered per
 #                       kind (StorageBuffer, Image, Texture) from 0 in ascending Vulkan-binding order
 #   <prefix>_bind_args  -fvk-bind-register <register> 0 <unit> 0 for every resource
+#   <prefix>_names      "<reflected name>|<kind>|<unit>" per resource, in the table's order
 #   <prefix>_push       the number of push-constant blocks (0 or 1)
 #   <prefix>_StorageBuffer_count, <prefix>_Image_count, <prefix>_Texture_count
 function(brimir_gl_bindings json_file source_name prefix)
@@ -396,7 +398,7 @@ function(brimir_gl_bindings json_file source_name prefix)
                OR (kind STREQUAL "Texture" AND NOT register MATCHES "^t"))
                 brimir_fail("${source_name}: ${name} is a ${kind} in register ${register}")
             endif()
-            list(APPEND entries "${binding}|${kind}|${register}")
+            list(APPEND entries "${binding}|${kind}|${register}|${name}")
         endforeach()
     endforeach()
     if(push GREATER 1)
@@ -406,6 +408,7 @@ function(brimir_gl_bindings json_file source_name prefix)
 
     set(table)
     set(bind_args)
+    set(names)
     set(previous "")
     foreach(kind IN ITEMS StorageBuffer Image Texture)
         set(units_${kind} 0)
@@ -415,6 +418,7 @@ function(brimir_gl_bindings json_file source_name prefix)
         list(GET parts 0 binding)
         list(GET parts 1 kind)
         list(GET parts 2 register)
+        list(GET parts 3 name)
         if(binding STREQUAL previous)
             brimir_fail("${source_name}: two resources at binding ${binding}")
         endif()
@@ -423,13 +427,100 @@ function(brimir_gl_bindings json_file source_name prefix)
         math(EXPR units_${kind} "${unit} + 1")
         list(APPEND table "${binding}|${kind}|${unit}")
         list(APPEND bind_args -fvk-bind-register ${register} 0 ${unit} 0)
+        list(APPEND names "${name}|${kind}|${unit}")
     endforeach()
 
     set(${prefix}_table "${table}" PARENT_SCOPE)
     set(${prefix}_bind_args "${bind_args}" PARENT_SCOPE)
+    set(${prefix}_names "${names}" PARENT_SCOPE)
     set(${prefix}_push ${push} PARENT_SCOPE)
     foreach(kind IN ITEMS StorageBuffer Image Texture)
         set(${prefix}_${kind}_count ${units_${kind}} PARENT_SCOPE)
+    endforeach()
+endfunction()
+
+# Checks, by resource name, that spirv-cross's GLSL declares each resource of `names` (brimir_gl_bindings'
+# <prefix>_names) exactly once and at its table unit: a storage buffer by its block's instance name (`} <name>;`, or
+# `buffer <name> { ... } <name>_<n>;` when spirv-cross renamed the instance after a block type of the same name), an
+# image by its variable (`image... <name>;`), a sampled texture by its combined sampler
+# (`SPIRV_Cross_Combined<name>SPIRV_Cross_DummySampler`). Every declaration of a kind must belong to a resource.
+function(brimir_gl_check_names glsl_file source_name names)
+    file(READ "${glsl_file}" glsl)
+    string(REPLACE "\r\n" "\n" glsl "${glsl}")
+    # As brimir_gl_header: no ';' and no brackets, so the matches are list elements.
+    string(REPLACE ";" "," scan "\n${glsl}")
+    string(REPLACE "[" "<" scan "${scan}")
+    string(REPLACE "]" ">" scan "${scan}")
+    set(id "[A-Za-z_][A-Za-z0-9_]*")
+
+    # "<unit>|<name>|<block name>" per declaration, by kind (the block name for storage buffers only).
+    set(decls_StorageBuffer)
+    set(decls_Image)
+    set(decls_Texture)
+    set(ssbo_regex "\nlayout\\(binding = ([0-9]+), std430\\) ([a-z]+ )*buffer (${id})\n[{]\n[^}]*[}] (${id}),")
+    string(REGEX MATCHALL "${ssbo_regex}" found "${scan}")
+    foreach(decl IN LISTS found)
+        string(REGEX MATCH "${ssbo_regex}" decl "${decl}")
+        list(APPEND decls_StorageBuffer "${CMAKE_MATCH_1}|${CMAKE_MATCH_4}|${CMAKE_MATCH_3}")
+    endforeach()
+    set(image_regex "\nlayout\\(binding = ([0-9]+), [a-z0-9]+\\) uniform ")
+    string(APPEND image_regex "((readonly|writeonly|coherent|volatile|restrict) )*[iu]?image[A-Za-z0-9]+ (${id}),")
+    string(REGEX MATCHALL "${image_regex}" found "${scan}")
+    foreach(decl IN LISTS found)
+        string(REGEX MATCH "${image_regex}" decl "${decl}")
+        list(APPEND decls_Image "${CMAKE_MATCH_1}|${CMAKE_MATCH_4}|")
+    endforeach()
+    set(texture_regex "\nlayout\\(binding = ([0-9]+)\\) uniform [iu]?sampler[A-Za-z0-9]+ ")
+    string(APPEND texture_regex "SPIRV_Cross_Combined(${id})SPIRV_Cross_DummySampler,")
+    string(REGEX MATCHALL "${texture_regex}" found "${scan}")
+    foreach(decl IN LISTS found)
+        string(REGEX MATCH "${texture_regex}" decl "${decl}")
+        list(APPEND decls_Texture "${CMAKE_MATCH_1}|${CMAKE_MATCH_2}|")
+    endforeach()
+
+    # Declarations of each kind the patterns above did not recognise.
+    string(REGEX MATCHALL "\nlayout\\(binding = [0-9]+, std430\\)" all_StorageBuffer "${scan}")
+    string(REGEX MATCHALL "\n[^\n]*uniform [^\n]*image[A-Za-z0-9]+ " all_Image "${scan}")
+    string(REGEX MATCHALL "\n[^\n]*uniform [^\n]*sampler[A-Za-z0-9]+ " all_Texture "${scan}")
+    foreach(kind IN ITEMS StorageBuffer Image Texture)
+        list(LENGTH all_${kind} declared)
+        list(LENGTH decls_${kind} recognised)
+        if(NOT declared EQUAL recognised)
+            brimir_fail("${source_name}: ${declared} ${kind} declarations in the GLSL, ${recognised} recognised")
+        endif()
+        set(resources_${kind} 0)
+    endforeach()
+
+    foreach(entry IN LISTS names)
+        string(REPLACE "|" ";" parts "${entry}")
+        list(GET parts 0 name)
+        list(GET parts 1 kind)
+        list(GET parts 2 unit)
+        math(EXPR resources_${kind} "${resources_${kind}} + 1")
+        set(matches 0)
+        set(declared_units)
+        foreach(decl IN LISTS decls_${kind})
+            string(REPLACE "|" ";" decl_parts "${decl}")
+            list(GET decl_parts 0 decl_unit)
+            list(GET decl_parts 1 decl_name)
+            list(GET decl_parts 2 decl_block)
+            if(decl_name STREQUAL name OR (decl_block STREQUAL name AND decl_name MATCHES "^${name}_[0-9]+$"))
+                math(EXPR matches "${matches} + 1")
+                list(APPEND declared_units ${decl_unit})
+            endif()
+        endforeach()
+        if(NOT matches EQUAL 1)
+            brimir_fail("${source_name}: ${kind} ${name} is declared ${matches} times in the GLSL")
+        endif()
+        if(NOT declared_units EQUAL unit)
+            brimir_fail("${source_name}: ${kind} ${name} has binding ${declared_units} in the GLSL, unit ${unit} in the table")
+        endif()
+    endforeach()
+    foreach(kind IN ITEMS StorageBuffer Image Texture)
+        list(LENGTH decls_${kind} declared)
+        if(NOT declared EQUAL resources_${kind})
+            brimir_fail("${source_name}: ${declared} ${kind} declarations in the GLSL, ${resources_${kind}} in the table")
+        endif()
     endforeach()
 endfunction()
 
@@ -696,6 +787,7 @@ foreach(source_name IN LISTS shader_sources)
     if(NOT rc EQUAL 0)
         brimir_fail("glslangValidator rejected the GLSL of ${source_name}:\n${out}")
     endif()
+    brimir_gl_check_names("${glsl}" "${source_name}" "${gl_names}")
 
     brimir_gl_header("${glsl}" "${source_name}" "${stem}" "${symbol}" "${gl_table}" ${gl_push} ${gl_StorageBuffer_count}
                      ${gl_Image_count} ${gl_Texture_count} text)
