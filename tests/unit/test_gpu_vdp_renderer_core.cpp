@@ -10,6 +10,7 @@
 #include "catch_amalgamated.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <memory>
@@ -110,10 +111,29 @@ struct GpuVdp1Rig {
     size_t Calls(const char *name) const {
         return static_cast<size_t>(std::count(fake->calls.begin(), fake->calls.end(), name));
     }
+    // The index of the last call of `name` in fake->calls (-1: none).
+    std::ptrdiff_t LastCall(const char *name) const {
+        const auto it = std::find(fake->calls.rbegin(), fake->calls.rend(), name);
+        return it == fake->calls.rend() ? -1 : (fake->calls.rend() - it) - 1;
+    }
 };
 
 uint32_t Kind(Vdp1SyncKind kind) {
     return static_cast<uint32_t>(kind);
+}
+
+uint64_t FenceWaits(const FakeGpuVdpRenderer &fake) {
+    uint64_t total = 0;
+    for (const uint64_t n : fake.Vdp1Sync().fenceWaits) {
+        total += n;
+    }
+    return total;
+}
+
+size_t Lines(const std::vector<std::string> &log, const char *text) {
+    return static_cast<size_t>(std::count_if(log.begin(), log.end(), [&](const std::string &line) {
+        return line.find(text) != std::string::npos;
+    }));
 }
 
 } // namespace
@@ -591,4 +611,158 @@ TEST_CASE("GPU VDP core: issued work is final: the record-then-submit flow never
         fake.Record(0);
         CHECK(fake.finalViolations == 2);
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Completion: the core holds each context's fence, so it does not rely on its owner having waited
+
+TEST_CASE("GPU VDP core: a context reused before its work completed is waited for, not merged early",
+          "[gpu-common][core-renderer]") {
+    GpuVdp1Rig rig;
+    auto &fake = *rig.fake;
+    rig.SubmitEntryUpload();
+    std::fill(fake.gpu[0].begin(), fake.gpu[0].end(), uint8_t{0xAA});
+    rig.Erase();
+    fake.Record(0);
+    fake.Submit(0, 7); // not signaled: the readback of 0xAA is not there yet
+
+    // The next run's work goes into the same context
+    std::fill(fake.gpu[0].begin(), fake.gpu[0].end(), uint8_t{0xBB});
+    rig.Erase();
+    fake.Record(0);
+    CHECK(rig.Calls("WaitFence") == 1);
+    CHECK(rig.LastCall("WaitFence") < rig.LastCall("Vdp1ReadbackData"));
+    CHECK(rig.LastCall("WaitFence") < rig.LastCall("Vdp1BeginContext"));
+    CHECK(rig.state->mem1.FBRAM[0][0] == 0xAA); // merged before its buffer is reused
+    CHECK(FenceWaits(fake) == 0);               // no sync's wait: not counted
+    CHECK(fake.completionViolations == 0);
+
+    fake.Submit(0, 0);
+    CHECK(rig.state->mem1.FBRAM[0][0] == 0xBB);
+}
+
+TEST_CASE("GPU VDP core: a context whose work has completed is reused after a poll, and its fence is forgotten",
+          "[gpu-common][core-renderer]") {
+    GpuVdp1Rig rig;
+    auto &fake = *rig.fake;
+    rig.SubmitEntryUpload();
+    std::fill(fake.gpu[0].begin(), fake.gpu[0].end(), uint8_t{0xAA});
+    rig.Erase();
+    fake.Record(0);
+    fake.Submit(0, 7);
+    fake.signaled.insert(7); // the owner waited for it, as Vulkan's output does before it reuses a slot
+
+    rig.Erase();
+    fake.Record(0);
+    CHECK(rig.Calls("FenceSignaled") == 1);
+    CHECK(rig.Calls("WaitFence") == 0);
+    CHECK(FenceWaits(fake) == 0);
+    CHECK(rig.state->mem1.FBRAM[0][0] == 0xAA);
+
+    // The command buffer is not submitted, and the owner may have reset the fence for its next submit: it is not the
+    // core's any more, so the context is recorded again without a poll
+    fake.RecordedFrameDropped();
+    const size_t recorded = fake.recordedOps.size();
+    fake.Record(0);
+    CHECK(fake.recordedOps.size() == recorded + 1); // the dropped list again
+    CHECK(rig.Calls("FenceSignaled") == 1);
+    CHECK(rig.Calls("WaitFence") == 0);
+}
+
+TEST_CASE("GPU VDP core: a record on a context whose earlier work cannot be waited for fails",
+          "[gpu-common][core-renderer]") {
+    GpuVdp1Rig rig;
+    auto &fake = *rig.fake;
+    fake.SetLog([](const std::string &) {});
+    rig.SubmitEntryUpload();
+    std::fill(fake.gpu[0].begin(), fake.gpu[0].end(), uint8_t{0xAA});
+    rig.Erase();
+    fake.Record(0);
+    fake.Submit(0, 7); // not signaled
+
+    rig.Erase();
+    fake.waitOk = false;
+    const size_t recorded = fake.recordedOps.size();
+    const size_t begun = rig.Calls("Vdp1BeginContext");
+    const size_t read = rig.Calls("Vdp1ReadbackData");
+    CHECK_FALSE(fake.Record(0));
+    CHECK_FALSE(fake.RecordedVdp1Work());
+    CHECK_FALSE(fake.RecordOps(0));
+    CHECK_FALSE(fake.RecordedVdp1Work());
+    CHECK(fake.recordedOps.size() == recorded);
+    CHECK(rig.Calls("Vdp1BeginContext") == begun);
+    CHECK(rig.Calls("Vdp1ReadbackData") == read);
+    CHECK(rig.state->mem1.FBRAM[0][0] != 0xAA);
+    CHECK(fake.HasPendingVdp1Work());
+    CHECK(fake.completionViolations == 0);
+
+    // Once the wait succeeds the pending work is recorded, once
+    fake.waitOk = true;
+    fake.Record(0);
+    CHECK(fake.recordedOps.size() == recorded + 1);
+    CHECK(rig.state->mem1.FBRAM[0][0] == 0xAA);
+    fake.Submit(0, 0);
+    CHECK_FALSE(fake.HasPendingVdp1Work());
+}
+
+TEST_CASE("GPU VDP core: leaving Gpu VDP1 mode waits for outstanding work", "[gpu-common][core-renderer]") {
+    GpuVdp1Rig rig;
+    auto &fake = *rig.fake;
+    std::vector<std::string> log;
+    fake.SetLog([&](const std::string &line) { log.push_back(line); });
+    rig.SubmitEntryUpload();
+    std::fill(fake.gpu[0].begin(), fake.gpu[0].end(), uint8_t{0x5A});
+    rig.Erase();
+    fake.Record(0);
+    fake.Submit(0, 9); // not signaled
+    const size_t read = rig.Calls("Vdp1ReadbackData");
+
+    SECTION("with a sync its fence is waited for and its readback merged") {
+        fake.Detach(false);
+        CHECK(rig.Calls("WaitFence") == 1);
+        CHECK(fake.Vdp1Sync().fenceWaits[Kind(Vdp1SyncKind::Detach)] == 1);
+        CHECK(rig.Calls("SubmitSync") == 0); // the readback holds every op
+        CHECK(rig.state->mem1.FBRAM[0][0] == 0x5A);
+        CHECK(log.empty());
+    }
+    SECTION("a failed wait leaves its readback unread, makes no sync submit and is logged") {
+        fake.waitOk = false;
+        fake.Detach(false);
+        CHECK(rig.Calls("WaitFence") == 1);
+        CHECK(rig.Calls("SubmitSync") == 0);
+        CHECK(rig.Calls("Vdp1ReadbackData") == read);
+        CHECK(rig.state->mem1.FBRAM[0][0] != 0x5A);
+        CHECK(Lines(log, "VDP1 continues in software from older ones") == 1);
+    }
+    SECTION("discarding the state makes no wait: an incomplete readback stays unread") {
+        fake.Detach(true);
+        CHECK(rig.Calls("WaitFence") == 0);
+        CHECK(rig.Calls("Vdp1ReadbackData") == read);
+        CHECK(rig.state->mem1.FBRAM[0][0] != 0x5A);
+        CHECK(log.empty());
+    }
+    SECTION("discarding the state merges what has completed") {
+        fake.signaled.insert(9);
+        fake.Detach(true);
+        CHECK(rig.Calls("WaitFence") == 0);
+        CHECK(rig.state->mem1.FBRAM[0][0] == 0x5A);
+        CHECK(log.empty());
+    }
+    CHECK_FALSE(fake.GpuVdp1());
+    CHECK(fake.completionViolations == 0);
+}
+
+TEST_CASE("GPU VDP core: leaving Gpu VDP1 mode waits for an incomplete sync", "[gpu-common][core-renderer]") {
+    GpuVdp1Rig rig;
+    auto &fake = *rig.fake;
+    rig.IncompleteSync(0x5A);
+
+    fake.waitOk = true;
+    fake.syncMode = FakeGpuVdpRenderer::SyncMode::Complete;
+    fake.Detach(false);
+    CHECK(rig.Calls("WaitFence") == 1);
+    CHECK(rig.Calls("SubmitSync") == 1); // the incomplete one: nothing newer to read back
+    CHECK(rig.state->mem1.FBRAM[0][0] == 0x5A);
+    CHECK_FALSE(fake.GpuVdp1());
+    CHECK(fake.completionViolations == 0);
 }

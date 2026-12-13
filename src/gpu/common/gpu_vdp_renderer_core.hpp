@@ -60,6 +60,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -471,7 +472,18 @@ private:
     void QueueFbramUpload(uint32_t sliceMask, const ymir::vdp::SpriteFB *alt0, const ymir::vdp::SpriteFB *alt1);
     // CPU shadow (the top of this file)
     void MergeContext(uint32_t context);                 // its command buffer has completed (Gpu mode only)
-    void WaitContext(uint32_t context, Vdp1SyncKind kind);
+    // Waits for `context`'s fence (none: no wait), forgets it and merges the context's readbacks. A sync's wait is
+    // counted and timed as `kind`'s; without a kind it is the wait a context's owner would have made (not counted).
+    // False when the wait failed (logged; the fence stays and nothing is merged).
+    bool WaitContext(uint32_t context, std::optional<Vdp1SyncKind> kind);
+    // `context` carries the fence of submitted work that is not known to have completed.
+    bool ContextOutstanding(uint32_t context) const;
+    // `context`'s submitted work has completed: nothing outstanding, or its fence has signaled (FenceSignaled, no
+    // wait), which forgets the fence. Nothing is merged.
+    bool ContextCompleted(uint32_t context);
+    // Completes `context`'s submitted work and merges its readbacks: a poll (ContextCompleted), and a wait
+    // (WaitContext with `kind`) only if the fence has not signaled. False when that wait failed.
+    bool CompleteContext(uint32_t context, std::optional<Vdp1SyncKind> kind);
     // Makes the slices in `mask` Valid (rule 4): fence waits, or a sync submit when the GPU holds newer data. False
     // when one stays behind (sync refused, failed or not complete; logged).
     bool SyncShadow(uint32_t mask, Vdp1SyncKind kind, FramePolicy policy);
@@ -479,11 +491,6 @@ private:
     // readback buffer holds them until the next sync submit. False when refused or failed, and when the work was
     // issued but is not complete (SyncSubmitResult::IssuedIncomplete: its readbacks are Pending on the sync context).
     bool SyncSubmit(Vdp1SyncKind kind, FramePolicy policy, uint32_t extra);
-    // The sync context carries the fence of a sync submit that was issued and is not known to have completed.
-    bool SyncContextOutstanding() const;
-    // Completes such a sync submit: polls its fence, waits for it (counted as `kind`'s) only if it has not signaled,
-    // and merges its readbacks. False when the wait failed (the fence stays).
-    bool CompleteSyncContext(Vdp1SyncKind kind);
     // Hands VDP1 to the inner renderer: doubleV, mesh and alt from the shadow (VDPState holds main).
     void HandToSoftware();
     // SetVdp1OpDump: at the end of every VDP2 frame in Gpu VDP1 mode
