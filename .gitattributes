@@ -10,5 +10,9 @@ vendor/mame/stv.cpp -text
 vendor/mame/LGPL-2.1 -text
 vendor/mame/COMMIT -text
 
+# Khronos GL headers at their pinned commits (vendor/OpenGL-Registry/BRIMIR_VENDOR.md): byte-identical on every checkout.
+vendor/OpenGL-Registry/api/GL/glcorearb.h -text
+vendor/OpenGL-Registry/api/KHR/khrplatform.h -text
+
 # Generated ST-V game list (tools/stv_db_gen writes LF): byte-identical on every checkout.
 src/bridge/stv/stv_game_db_generated.cpp text eol=lf

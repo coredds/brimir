@@ -207,6 +207,15 @@ if(BRIMIR_VULKAN)
     target_link_libraries(brimir_tests PRIVATE brimir-gpu)
 endif()
 
+# OpenGL renderer (src/gpu/gl)
+if(BRIMIR_OPENGL)
+    target_sources(brimir_tests PRIVATE
+        # The GL function loader with a fake get_proc_address, and the current-context probe (no GL needed)
+        unit/test_gl_functions.cpp
+    )
+    target_link_libraries(brimir_tests PRIVATE brimir-gl)
+endif()
+
 target_include_directories(brimir_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../include
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/libretro

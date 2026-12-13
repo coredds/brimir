@@ -1,0 +1,30 @@
+# Brimir OpenGL renderer (docs/superpowers/specs/2026-12-11-opengl-renderer-design.md); added when BRIMIR_OPENGL is on.
+# GL is loaded at runtime through the frontend's get_proc_address: never link a GL library (opengl32, libGL, libEGL) here.
+
+add_library(brimir-gl STATIC
+    gl_functions.cpp
+    gl_context_probe.cpp
+)
+
+# Consumers include "gpu/gl/...", and through gl_functions.hpp the Khronos <GL/glcorearb.h>
+# (vendor/OpenGL-Registry/BRIMIR_VENDOR.md; types and PFN typedefs only, no prototypes).
+target_include_directories(brimir-gl PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_include_directories(brimir-gl SYSTEM PUBLIC ${PROJECT_SOURCE_DIR}/vendor/OpenGL-Registry/api)
+target_compile_features(brimir-gl PUBLIC cxx_std_20)
+target_link_libraries(brimir-gl PUBLIC brimir-gpu-common)
+target_compile_definitions(brimir-gl PUBLIC BRIMIR_OPENGL=1)
+
+# Keep everything in brimir-gl out of the core's dynamic symbol table on ELF/Mach-O.
+set_target_properties(brimir-gl PROPERTIES
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON
+)
+
+# GlContextCurrent() asks the process's EGL and GLX through dlsym.
+if(UNIX)
+    target_link_libraries(brimir-gl PRIVATE ${CMAKE_DL_LIBS})
+endif()
+
+if(MSVC)
+    set_target_properties(brimir-gl PROPERTIES FOLDER "Brimir")
+endif()
