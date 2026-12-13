@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <exception>
 #include <memory>
 #include <string>
 #include <vector>
@@ -32,6 +33,7 @@ TEST_CASE("GPU VDP core: entering Gpu VDP1 mode uploads every slice with the nex
     CHECK(fake->uploads == std::vector<uint32_t>{0xFF});
     fake->Submit(0, 0);
     CHECK_FALSE(fake->HasPendingVdp1Work());
+    CHECK(fake->completionViolations == 0);
 }
 
 TEST_CASE("GPU VDP core: detached, the front half runs and frames are dropped", "[gpu-common][core-renderer]") {
@@ -57,6 +59,7 @@ TEST_CASE("GPU VDP core: detached, the front half runs and frames are dropped", 
     for (const std::string &call : fake->calls) {
         CHECK(call == "Vdp2Attached");
     }
+    CHECK(fake->completionViolations == 0);
 }
 
 namespace {
@@ -65,16 +68,26 @@ using brimir::gpu::Vdp1SyncKind;
 
 // Gpu VDP1 mode with one frame context (the sync context is 1), drawing and displaying framebuffer 0: an erase makes
 // main slice 0 GpuNewer (rule 1). The entry upload (every slice) waits for the first command buffer.
+// Every test on the rig ends with the fake's completion model checked: no readback was read, and no context begun
+// again, before its work had completed (a test that does so on purpose says how often).
 struct GpuVdp1Rig {
     std::unique_ptr<vdp::VDPState> state = std::make_unique<vdp::VDPState>();
     vdp::config::VDP2DebugRender debug{};
     vdp::config::VDP2AccessPatternsConfig access{};
     std::unique_ptr<FakeGpuVdpRenderer> fake = std::make_unique<FakeGpuVdpRenderer>(*state, debug, access);
+    uint32_t expectedCompletionViolations = 0;
 
     GpuVdp1Rig() {
         state->fbIndex.draw = state->fbIndex.display = 0;
         fake->Attach(1, true);
     }
+    ~GpuVdp1Rig() {
+        if (std::uncaught_exceptions() == 0) { // not while a failed REQUIRE unwinds
+            CHECK(fake->completionViolations == expectedCompletionViolations);
+        }
+    }
+    GpuVdp1Rig(const GpuVdp1Rig &) = delete;
+    GpuVdp1Rig &operator=(const GpuVdp1Rig &) = delete;
     void Erase() { fake->VDP1EraseFramebuffer(100000); }
     // The entry upload in a submitted command buffer that has completed.
     void SubmitEntryUpload() {
@@ -465,6 +478,7 @@ TEST_CASE("GPU VDP core: abandoning calls no back-half hook and keeps the shadow
     const auto &innerMesh = fake->InnerVdp1ForTest().GetMeshFBRAM(false, 0);
     CHECK(innerMesh[0] == 0x33);
     CHECK(std::all_of(innerMesh.begin(), innerMesh.end(), [](uint8_t b) { return b == 0x33; }));
+    CHECK(fake->completionViolations == 0);
 }
 
 TEST_CASE("GPU VDP core: a state load keeps slices whose loaded bytes equal the shadow (rule 6)",
@@ -504,4 +518,77 @@ TEST_CASE("GPU VDP core: detach syncs every slice and hands VDP1 to software; di
     fake.Detach(true);
     CHECK(rig.Calls("SubmitSync") == syncs);
     CHECK_FALSE(fake.GpuVdp1());
+}
+
+TEST_CASE("GPU VDP core: a missing readback fails the save and is read back again", "[gpu-common][core-renderer]") {
+    GpuVdp1Rig rig;
+    auto &fake = *rig.fake;
+    fake.SetLog([](const std::string &) {});
+    rig.SubmitEntryUpload();
+    std::fill(fake.gpu[0].begin(), fake.gpu[0].end(), uint8_t{0x5A});
+    rig.Erase();
+    fake.readbackOk = false; // the back half cannot hand its readback buffers out
+    fake.Record(0);
+    fake.Submit(0, 0);
+    CHECK(rig.state->mem1.FBRAM[0][0] != 0x5A);
+
+    fake.PreSaveStateSync(); // its sync submit reads the slice back again, and gets nothing either
+    CHECK(fake.SaveSyncFailed());
+    CHECK(rig.state->mem1.FBRAM[0][0] != 0x5A);
+
+    fake.readbackOk = true;
+    const size_t readbacks = rig.Calls("Vdp1RecordReadback");
+    fake.Record(0); // no new op: only the readback of the slice that is still behind
+    CHECK(rig.Calls("Vdp1RecordReadback") == readbacks + 1);
+    fake.Submit(0, 0);
+    CHECK(rig.state->mem1.FBRAM[0][0] == 0x5A);
+    fake.PreSaveStateSync();
+    CHECK_FALSE(fake.SaveSyncFailed());
+}
+
+TEST_CASE("GPU VDP core: issued work is final: the record-then-submit flow never replays or drops",
+          "[gpu-common][core-renderer]") {
+    GpuVdp1Rig rig;
+    auto &fake = *rig.fake;
+    fake.issuedWorkIsFinal = true;
+
+    SECTION("every record call is submitted at once") {
+        rig.SubmitEntryUpload();
+        rig.Erase();
+        fake.Record(0);
+        fake.Submit(0, 0);
+        rig.Erase();
+        fake.VDP1SyncFB(); // a CPU read
+        rig.Erase();
+        fake.RecordOps(0); // the ops-only submit
+        fake.Submit(0, 0);
+        rig.Erase();
+        fake.PreSaveStateSync(); // a save inside a run
+        CHECK_FALSE(fake.SaveSyncFailed());
+
+        auto saved = std::make_unique<ymir::savestate::VDPSaveState::VDPRendererSaveState>();
+        fake.SaveState(*saved);
+        fake.PreLoadState();
+        rig.state->mem1.FBRAM[0][0] ^= 0xFF;
+        fake.LoadState(*saved);
+        fake.PostLoadStateSync();
+        fake.Record(0);
+        fake.Submit(0, 0);
+
+        rig.Erase();
+        fake.Detach(false);
+        CHECK(fake.Vdp1Sync().syncSubmits[Kind(Vdp1SyncKind::Read)] == 1);
+        CHECK(fake.Vdp1Sync().syncSubmits[Kind(Vdp1SyncKind::Save)] == 1);
+        CHECK(fake.Vdp1Sync().syncSubmits[Kind(Vdp1SyncKind::Detach)] == 1);
+        CHECK(fake.recordedOps.size() == 5); // the five erases, each once
+        CHECK(fake.finalViolations == 0);
+    }
+    SECTION("control: a dropped command buffer and its replay are counted") {
+        rig.Erase();
+        fake.Record(0);
+        fake.RecordedFrameDropped();
+        CHECK(fake.finalViolations == 1);
+        fake.Record(0);
+        CHECK(fake.finalViolations == 2);
+    }
 }

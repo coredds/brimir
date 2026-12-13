@@ -3,6 +3,13 @@
 // A GpuVdpRendererCore without a GPU (test-only): every hook records its name in `calls`, the GPU FBRAM is `gpu` (eight
 // 256 KiB slices) and a readback snapshots its slices per context. Drives the core's record, submit and attach paths
 // with no graphics API.
+//
+// The fake's bytes are ready at record time, so what a real back half would get wrong is counted instead:
+// - completionViolations: a context's readback was read (Vdp1ReadbackData), or the context was begun again
+//   (Vdp1BeginContext), while the fence of its last submitted work had not signaled. A back half whose readback
+//   buffers are written by the GPU would have handed out bytes that are not there yet.
+// - finalViolations, with issuedWorkIsFinal (an API that executes work when it is issued, e.g. OpenGL): a recorded
+//   command buffer was dropped, or an op list was recorded a second time. The ops would have run twice.
 
 #include <gpu/common/gpu_vdp_renderer_core.hpp>
 
@@ -41,8 +48,15 @@ public:
     }
     bool Record(uint32_t context) { return RecordPending(context); }
     bool RecordOps(uint32_t context) { return RecordPendingVdp1(context); }
-    void Submit(uint32_t context, uint64_t id) { Submitted(context, GpuFence{id}); }
-    void Abandon() { AbandonGpuState(); }
+    // The last record call's work was submitted with fence `id` (0: it has completed).
+    void Submit(uint32_t context, uint64_t id) {
+        WorkIssued(context, id);
+        Submitted(context, GpuFence{id});
+    }
+    void Abandon() {
+        AbandonGpuState();
+        ForgetWork(); // no hook says so
+    }
     void Detach(bool discard) { LeaveGpuVdp1(!discard); }
     void Grow(uint32_t frameContexts) { GrowFrameContexts(frameContexts); }
 
@@ -55,10 +69,39 @@ public:
     std::vector<size_t> recordedOps;                                  // ops.ops.size() per Vdp1RecordOps
     std::vector<uint32_t> uploads;                                    // sliceMask per Vdp1RecordFbramUpload
     std::set<uint64_t> signaled;                                      // fences FenceSignaled reports complete
-    bool waitOk = true;                                               // WaitFence signals the fence (else it fails)
+    // WaitFence signals the fence; false: the wait fails, unless the fence has signaled already
+    bool waitOk = true;
     SyncMode syncMode = SyncMode::Complete;
     uint64_t syncFence = 100;                                         // IssueOnly: the issued work's fence
+    bool readbackOk = true;                                           // false: Vdp1ReadbackData answers nullptr
+    bool issuedWorkIsFinal = false;                                   // drops and replays count in finalViolations
+    mutable uint32_t completionViolations = 0;                        // see the top of this file
+    uint32_t finalViolations = 0;
     bool vdp2 = false; // Vdp2Attached
+
+private:
+    // The completion model. submittedFence: per context, the fence of its last submitted work (0: completed).
+    // recordedLists: the op lists recorded since the last submit, by the address of their op storage. The core keeps
+    // a list (its Vdp1Work, only ever moved) from the record call until the command buffer is submitted, so until
+    // then the address names the list; a submit forgets them, since the core frees the lists there and a later list
+    // may get the same address. Op counts or contents would not do: two lists can hold the same ops.
+    std::map<uint32_t, uint64_t> submittedFence;
+    std::set<const vdp1::Vdp1Op *> recordedLists;
+    uint32_t begunContext = 0; // the last Vdp1BeginContext's
+
+    void WorkIssued(uint32_t context, uint64_t fence) {
+        submittedFence[context] = fence;
+        recordedLists.clear();
+    }
+    void ForgetWork() {
+        submittedFence.clear();
+        recordedLists.clear();
+    }
+    // `context`'s last submitted work has not completed: its fence has not signaled (a successful wait signals it).
+    bool Incomplete(uint32_t context) const {
+        const auto it = submittedFence.find(context);
+        return it != submittedFence.end() && it->second != 0 && signaled.count(it->second) == 0;
+    }
 
 protected:
     // VDP2
@@ -93,13 +136,20 @@ protected:
     }
 
     // VDP1
-    bool Vdp1BeginContext(uint32_t) override {
+    bool Vdp1BeginContext(uint32_t context) override {
         calls.emplace_back("Vdp1BeginContext");
+        if (Incomplete(context)) {
+            ++completionViolations;
+        }
+        begunContext = context;
         return true;
     }
     bool Vdp1RecordOps(const vdp1::Vdp1OpList &ops, uint32_t) override {
         calls.emplace_back("Vdp1RecordOps");
         recordedOps.push_back(ops.ops.size());
+        if (!recordedLists.insert(ops.ops.data()).second && issuedWorkIsFinal) {
+            ++finalViolations; // a replay
+        }
         return true;
     }
     bool Vdp1RecordFbramUpload(std::span<const uint8_t> fbram, uint32_t sliceMask, uint32_t) override {
@@ -125,8 +175,11 @@ protected:
     }
     const uint8_t *Vdp1ReadbackData(uint32_t context, uint32_t slice) const override {
         calls.emplace_back("Vdp1ReadbackData");
+        if (Incomplete(context)) {
+            ++completionViolations;
+        }
         const auto it = readbacks.find(context);
-        if (it == readbacks.end() || slice >= 8 || it->second[slice].empty()) {
+        if (!readbackOk || it == readbacks.end() || slice >= 8 || it->second[slice].empty()) {
             return nullptr;
         }
         return it->second[slice].data();
@@ -163,22 +216,33 @@ protected:
         calls.emplace_back("Vdp1TakeGpuSeconds");
         return 0;
     }
-    void Vdp1DestroyBackend() override { calls.emplace_back("Vdp1DestroyBackend"); }
+    void Vdp1DestroyBackend() override {
+        calls.emplace_back("Vdp1DestroyBackend");
+        ForgetWork();
+    }
 
     // Both halves
     NxRecordStats CollectNxRecordStats(bool) const override {
         calls.emplace_back("CollectNxRecordStats");
         return {};
     }
-    void BackendsFrameDropped(bool) override { calls.emplace_back("BackendsFrameDropped"); }
+    void BackendsFrameDropped(bool) override {
+        calls.emplace_back("BackendsFrameDropped");
+        if (issuedWorkIsFinal) {
+            ++finalViolations;
+        }
+    }
     SyncSubmitOutcome SubmitSync(const std::function<bool()> &record) override {
         calls.emplace_back("SubmitSync");
         if (syncMode == SyncMode::Refuse || !record()) {
             return {SyncSubmitResult::NotIssued};
         }
+        // `record` began the sync context
         if (syncMode == SyncMode::IssueOnly) {
+            WorkIssued(begunContext, syncFence);
             return {SyncSubmitResult::IssuedIncomplete, GpuFence{syncFence}};
         }
+        WorkIssued(begunContext, 0);
         return {SyncSubmitResult::Completed};
     }
     bool FenceSignaled(GpuFence fence) override {
