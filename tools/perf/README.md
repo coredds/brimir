@@ -206,6 +206,11 @@ runs beside another check):
 - **The timing rule** is `Test-PerfSlowdownFails`: only a consistent slowdown fails, verdict `SLOWER` (the same sign in
   80 % of the rounds) with a median of `-FailPercent` (2 %) or more. `noise` passes, and so does a consistent slowdown
   below the limit (it is in `measure.md` or `gpu_measure.md`; explain it in the results).
+- **What `sw-speed` cannot see.** It times `brimir_bench.exe`, not the `brimir_libretro.dll` a frontend loads, which
+  `vk-speed` runs. A consistent slowdown below the limit is listed in the gate run's record with its cause, and the
+  cause can be the position of unchanged code: a change in the size of code linked ahead of the emulator moved the
+  emulator's code in the DLL, which cost about 1 % there, and left it where it was in the bench
+  (`regression_gate.md`, the gate run of 2026-12-13).
 - **`gate.md`** in `-Out` (default `%TEMP%\opencode\gate\<timestamp>`): the two builds (commit, `git status --porcelain`
   at build, `DIRTY` with its lines for uncommitted changes, the SHA-256 of bench, core and host), the parameters that
   are not at their defaults, one line per check, and the verdict: `GATE: PASS`, `GATE: PASS (reduced: ...)`,
