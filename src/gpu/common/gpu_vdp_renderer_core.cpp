@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cassert>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -68,6 +69,13 @@ void GpuVdpRendererCore::SetFrameContexts(uint32_t n) {
 
 void GpuVdpRendererCore::GrowFrameContexts(uint32_t frameContexts) {
     const uint32_t extra = m_gpuVdp1 ? 1u : 0u;
+    if (m_gpuVdp1 && frameContexts > m_frameContexts) {
+        // The sync context moves up. A sync submit that was issued but is not complete would stay behind on an index
+        // that becomes a frame context, whose next record merges it with no wait: it completes first (a wait counted
+        // as a detach's: the owner is changing its contexts). That it can is the caller's precondition.
+        [[maybe_unused]] const bool completed = CompleteSyncContext(Vdp1SyncKind::Detach);
+        assert(completed);
+    }
     m_frameContexts = std::max(m_frameContexts, frameContexts);
     if (m_contextFences.size() < m_frameContexts + extra) {
         m_contextFences.resize(m_frameContexts + extra, GpuFence::None);
@@ -623,6 +631,21 @@ bool GpuVdpRendererCore::SyncContextOutstanding() const {
     return m_frameContexts < m_contextFences.size() && m_contextFences[m_frameContexts] != GpuFence::None;
 }
 
+bool GpuVdpRendererCore::CompleteSyncContext(Vdp1SyncKind kind) {
+    if (!SyncContextOutstanding()) {
+        return true;
+    }
+    const uint32_t context = m_frameContexts;
+    if (FenceSignaled(m_contextFences[context])) {
+        // Completed since (PollVdp1Readbacks may have merged it already): no wait to count
+        m_contextFences[context] = GpuFence::None;
+        MergeContext(context);
+    } else {
+        WaitContext(context, kind); // clears the fence and merges, unless the wait fails (logged)
+    }
+    return !SyncContextOutstanding();
+}
+
 bool GpuVdpRendererCore::SyncSubmit(Vdp1SyncKind kind, FramePolicy policy, uint32_t extra) {
     if (!GpuVdp1()) {
         ++m_shadow.Stats().refusedSyncs;
@@ -631,12 +654,9 @@ bool GpuVdpRendererCore::SyncSubmit(Vdp1SyncKind kind, FramePolicy policy, uint3
     const uint32_t context = m_frameContexts; // the sync context
     // An earlier sync submit was issued but is not known to have completed (IssuedIncomplete): the record below merges
     // its readbacks and reuses their buffer, so it completes first, or this sync is refused without calling the hook.
-    if (SyncContextOutstanding()) {
-        WaitContext(context, kind);
-        if (SyncContextOutstanding()) {
-            ++m_shadow.Stats().refusedSyncs; // the wait failed (logged)
-            return false;
-        }
+    if (!CompleteSyncContext(kind)) {
+        ++m_shadow.Stats().refusedSyncs; // the wait failed (logged)
+        return false;
     }
     const auto start = std::chrono::steady_clock::now();
     bool frameRecorded = false;
@@ -664,7 +684,8 @@ bool GpuVdpRendererCore::SyncSubmit(Vdp1SyncKind kind, FramePolicy policy, uint3
     m_frameRecordedBySync |= frameRecorded;
     if (outcome.result == SyncSubmitResult::IssuedIncomplete) {
         // Issued, and the wait for it failed: submitted with its fence. Nothing is replayed; its readbacks are Pending
-        // and merged once the fence has signaled (PollVdp1Readbacks, a fence wait, the wait above).
+        // and merged once the fence has signaled (PollVdp1Readbacks, a fence wait, CompleteSyncContext).
+        assert(outcome.fence != GpuFence::None); // None would merge them at once, complete or not
         Submitted(context, outcome.fence);
         ++m_shadow.Stats().incompleteSyncs;
         return false;
@@ -685,9 +706,13 @@ bool GpuVdpRendererCore::SyncShadow(uint32_t mask, Vdp1SyncKind kind, FramePolic
     if (behind == 0) {
         return true;
     }
+    bool submitted = true;
+    if (needSubmit) {
+        submitted = SyncSubmit(kind, policy, behind);
+    }
     // A sync submit that left the sync context's fence outstanding waited for it in vain (issued but not complete, or
     // refused behind an earlier one): that fence is not waited for a second time in this call.
-    const bool syncWaitFailed = needSubmit && !SyncSubmit(kind, policy, behind) && SyncContextOutstanding();
+    const bool syncWaitFailed = !submitted && SyncContextOutstanding();
     bool current = true;
     for (uint32_t slice = 0; slice < 8; ++slice) {
         if (((behind >> slice) & 1u) == 0 || m_shadow.Valid(slice)) {

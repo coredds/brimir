@@ -29,7 +29,9 @@
 // 4. VDP1SyncFB (a CPU read of the draw framebuffer): Valid returns at once; Pending waits for the newest readback's
 //    fence and merges (byte i keeps the CPU's value when the readback's write mask has it, else takes the
 //    readback's); GpuNewer makes a sync submit (every pending op, the pending VDP2 frame ordered with them, the
-//    readbacks), waits and merges. So a burst of reads costs one sync submit, the first.
+//    readbacks), waits and merges. So a burst of reads costs one sync submit, the first. A sync submit whose work was
+//    issued but whose wait failed leaves its readbacks Pending on the sync context (the SubmitSync hook's contract,
+//    IssuedIncomplete): the read gets the older copy, and nothing is replayed.
 // 5. PreSaveStateSync: rule 4 for main and mesh. Between retro_run calls every slice is Valid or Pending (rule 2 and
 //    the ops-only submit), so retro_serialize only waits for fences.
 // 6. PostLoadStateSync: main and mesh uploaded from the loaded state, Valid; alt left as it is (as software). A slice
@@ -328,7 +330,11 @@ protected:
     void ResetVdp2Front();
     // The caller's frame contexts (Gpu mode adds the sync context, index n).
     void SetFrameContexts(uint32_t n);
-    // The frame contexts grow to at least `frameContexts` (with the sync context's fence slot in Gpu mode).
+    // The frame contexts grow to at least `frameContexts` (with the sync context's fence slot in Gpu mode). The sync
+    // context moves up with them, so a sync submit that was issued but is not complete (SubmitSync's IssuedIncomplete)
+    // is completed first: the core polls its fence and waits for it if it has not signaled (FenceSignaled, WaitFence),
+    // then merges its readbacks. Precondition: that wait succeeds. A back half that cannot wait for the fence does not
+    // grow the frame contexts: it abandons the GPU state (AbandonGpuState). Asserted in debug builds.
     void GrowFrameContexts(uint32_t frameContexts);
     // The effective internal resolution of a new VDP2 back half.
     void SetEffectiveInternalScale(uint32_t n);
@@ -413,8 +419,10 @@ protected:
     //   and its readbacks are merged once the fence has signaled, not before. The sync's caller (a CPU read, a save, a
     //   detach) gets the older CPU copy, as after NotIssued. The fence must stay valid as Submitted's: until the next
     //   sync submit begins (the next call of this hook), or OwnWorkCompleted, DestroyGpuVdp1 or AbandonGpuState.
-    //   Before the next sync submit the core waits for it (WaitFence); while that wait fails, sync submits are
-    //   refused without a call of this hook.
+    //   Before the next sync submit the core polls it and, if it has not signaled, waits for it (FenceSignaled,
+    //   WaitFence); while that wait fails, sync submits are refused without a call of this hook. GrowFrameContexts
+    //   does the same before the sync context moves, and there the wait must succeed: the back half must not grow the
+    //   frame contexts while an IssuedIncomplete fence cannot be waited for; it abandons the GPU state instead.
     // The rule for the back half: NotIssued only when `record` was not called or returned false. After `record`
     // returned true, a back half whose API cannot take issued work back (e.g. OpenGL: a replay would run the ops
     // twice) answers Completed or IssuedIncomplete. Vulkan keeps answering NotIssued for a failed wait too
@@ -473,6 +481,9 @@ private:
     bool SyncSubmit(Vdp1SyncKind kind, FramePolicy policy, uint32_t extra);
     // The sync context carries the fence of a sync submit that was issued and is not known to have completed.
     bool SyncContextOutstanding() const;
+    // Completes such a sync submit: polls its fence, waits for it (counted as `kind`'s) only if it has not signaled,
+    // and merges its readbacks. False when the wait failed (the fence stays).
+    bool CompleteSyncContext(Vdp1SyncKind kind);
     // Hands VDP1 to the inner renderer: doubleV, mesh and alt from the shadow (VDPState holds main).
     void HandToSoftware();
     // SetVdp1OpDump: at the end of every VDP2 frame in Gpu VDP1 mode

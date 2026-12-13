@@ -81,6 +81,19 @@ struct GpuVdp1Rig {
         fake->Record(0);
         fake->Submit(0, 0);
     }
+    // After the entry upload, a read whose sync submit is issued while its wait fails: the readback of main slice 0
+    // (the GPU's, all `fill`) is Pending on the sync context with fake->syncFence. Leaves waitOk false and the log
+    // discarded.
+    void IncompleteSync(uint8_t fill) {
+        fake->SetLog([](const std::string &) {});
+        SubmitEntryUpload();
+        std::fill(fake->gpu[0].begin(), fake->gpu[0].end(), fill);
+        Erase();
+        fake->syncMode = FakeGpuVdpRenderer::SyncMode::IssueOnly;
+        fake->waitOk = false;
+        fake->VDP1SyncFB();
+        REQUIRE(fake->Vdp1Sync().incompleteSyncs == 1);
+    }
     size_t Calls(const char *name) const {
         return static_cast<size_t>(std::count(fake->calls.begin(), fake->calls.end(), name));
     }
@@ -275,6 +288,109 @@ TEST_CASE("GPU VDP core: abandoning with an incomplete sync outstanding calls no
     CHECK(fake.calls.empty());
     CHECK_FALSE(fake.GpuVdp1());
     CHECK(rig.state->mem1.FBRAM[0][0] != 0x5A); // its readback was never merged
+}
+
+TEST_CASE("GPU VDP core: a read while an incomplete sync is outstanding waits for its fence and replays nothing",
+          "[gpu-common][core-renderer]") {
+    GpuVdp1Rig rig;
+    auto &fake = *rig.fake;
+    rig.IncompleteSync(0x5A);
+    const size_t recorded = fake.recordedOps.size();
+
+    fake.VDP1SyncFB(); // the wait fails: not current
+    CHECK(rig.Calls("WaitFence") == 1);
+    CHECK(rig.state->mem1.FBRAM[0][0] != 0x5A);
+
+    fake.waitOk = true;
+    fake.VDP1SyncFB(); // merged
+    CHECK(rig.Calls("WaitFence") == 2);
+    CHECK(rig.state->mem1.FBRAM[0][0] == 0x5A);
+    CHECK(fake.Vdp1Sync().fenceWaits[Kind(Vdp1SyncKind::Read)] == 2);
+
+    CHECK(rig.Calls("SubmitSync") == 1);
+    CHECK(fake.recordedOps.size() == recorded);
+    CHECK(fake.Vdp1Sync().refusedSyncs == 0);
+    CHECK_FALSE(fake.HasPendingVdp1Work());
+}
+
+TEST_CASE("GPU VDP core: a CPU write after an incomplete sync keeps its byte when the sync is merged (rule 3)",
+          "[gpu-common][core-renderer]") {
+    GpuVdp1Rig rig;
+    auto &fake = *rig.fake;
+    rig.IncompleteSync(0xAA);
+
+    rig.state->mem1.FBRAM[0][0x10] = 0x12;
+    fake.VDP1WriteFB(0x10, uint8_t{0x12});
+
+    fake.signaled.insert(fake.syncFence);
+    fake.PollVdp1Readbacks();
+    CHECK(rig.state->mem1.FBRAM[0][0x10] == 0x12);
+    CHECK(rig.state->mem1.FBRAM[0][0x11] == 0xAA);
+}
+
+TEST_CASE("GPU VDP core: an incomplete sync the poll saw complete is not waited for before the next sync",
+          "[gpu-common][core-renderer]") {
+    GpuVdp1Rig rig;
+    auto &fake = *rig.fake;
+    rig.IncompleteSync(0x5A);
+    fake.signaled.insert(fake.syncFence);
+    fake.PollVdp1Readbacks();
+    REQUIRE(rig.state->mem1.FBRAM[0][0] == 0x5A);
+
+    // waitOk is still false: a wait for a fence that has not signaled would fail
+    fake.syncMode = FakeGpuVdpRenderer::SyncMode::Complete;
+    std::fill(fake.gpu[0].begin(), fake.gpu[0].end(), uint8_t{0x77});
+    rig.Erase();
+    fake.VDP1SyncFB();
+    CHECK(rig.Calls("SubmitSync") == 2);
+    CHECK(fake.Vdp1Sync().refusedSyncs == 0);
+    CHECK(rig.Calls("WaitFence") == 0);
+    CHECK(fake.Vdp1Sync().fenceWaits[Kind(Vdp1SyncKind::Read)] == 0);
+    CHECK(rig.state->mem1.FBRAM[0][0] == 0x77);
+}
+
+TEST_CASE("GPU VDP core: growing the frame contexts waits for an incomplete sync and merges it",
+          "[gpu-common][core-renderer]") {
+    GpuVdp1Rig rig;
+    auto &fake = *rig.fake;
+    rig.IncompleteSync(0x5A);
+
+    fake.waitOk = true;
+    fake.Grow(2); // the sync context moves from 1 to 2
+    CHECK(rig.Calls("WaitFence") == 1);
+    CHECK(rig.state->mem1.FBRAM[0][0] == 0x5A);
+
+    // Nothing of it is left on the old index: the next sync submit goes to the hook, with no wait
+    fake.syncMode = FakeGpuVdpRenderer::SyncMode::Complete;
+    std::fill(fake.gpu[0].begin(), fake.gpu[0].end(), uint8_t{0x77});
+    rig.Erase();
+    fake.VDP1SyncFB();
+    CHECK(rig.Calls("SubmitSync") == 2);
+    CHECK(rig.Calls("WaitFence") == 1);
+    CHECK(fake.Vdp1Sync().refusedSyncs == 0);
+    CHECK(rig.state->mem1.FBRAM[0][0] == 0x77);
+}
+
+TEST_CASE("GPU VDP core: a VDP2 frame an incomplete sync recorded is reported as recorded by a sync",
+          "[gpu-common][core-renderer]") {
+    GpuVdp1Rig rig;
+    auto &fake = *rig.fake;
+    fake.SetLog([](const std::string &) {});
+    rig.SubmitEntryUpload();
+    fake.VDP2BeginFrame();
+    fake.VDP2RenderLine(0);
+    fake.VDP2EndFrame();
+    REQUIRE(fake.HasPendingFrame());
+    rig.Erase(); // an op after the frame's end: a sync submit records the frame before it
+    fake.syncMode = FakeGpuVdpRenderer::SyncMode::IssueOnly;
+    fake.waitOk = false;
+
+    fake.VDP1SyncFB();
+    REQUIRE(fake.Vdp1Sync().incompleteSyncs == 1);
+    CHECK(rig.Calls("Vdp2Record") == 1);
+    CHECK_FALSE(fake.HasPendingFrame());
+    CHECK(fake.TakeFrameRecordedBySync()); // the composite holds the frame: it was issued
+    CHECK_FALSE(fake.TakeFrameRecordedBySync());
 }
 
 TEST_CASE("GPU VDP core: a dropped command buffer's VDP1 work is replayed before newer work",

@@ -44,6 +44,7 @@ public:
     void Submit(uint32_t context, uint64_t id) { Submitted(context, GpuFence{id}); }
     void Abandon() { AbandonGpuState(); }
     void Detach(bool discard) { LeaveGpuVdp1(!discard); }
+    void Grow(uint32_t frameContexts) { GrowFrameContexts(frameContexts); }
 
     // What SubmitSync answers: the work completed; refused (`record` not called); issued, the wait for it failed.
     enum class SyncMode { Complete, Refuse, IssueOnly };
@@ -54,7 +55,7 @@ public:
     std::vector<size_t> recordedOps;                                  // ops.ops.size() per Vdp1RecordOps
     std::vector<uint32_t> uploads;                                    // sliceMask per Vdp1RecordFbramUpload
     std::set<uint64_t> signaled;                                      // fences FenceSignaled reports complete
-    bool waitOk = true;                                               // WaitFence succeeds (and signals the fence)
+    bool waitOk = true;                                               // WaitFence signals the fence (else it fails)
     SyncMode syncMode = SyncMode::Complete;
     uint64_t syncFence = 100;                                         // IssueOnly: the issued work's fence
     bool vdp2 = false; // Vdp2Attached
@@ -189,7 +190,7 @@ protected:
         if (waitOk) {
             signaled.insert(static_cast<uint64_t>(fence));
         }
-        return waitOk;
+        return signaled.count(static_cast<uint64_t>(fence)) != 0; // a signaled fence needs no wait
     }
     void BackendLogChanged() override { calls.emplace_back("BackendLogChanged"); }
     void ReportPassProfile() override { calls.emplace_back("ReportPassProfile"); }
