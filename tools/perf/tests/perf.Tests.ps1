@@ -24,6 +24,30 @@ Describe 'Get-PerfRatioVerdict' {
         $v = Get-PerfRatioVerdict ([double[]]@(1.01, 1.03))
         $v.min | Should Be 1; $v.max | Should Be 3; $v.spread | Should Be 2
     }
+    It 'is noise when 4 of 6 rounds have the sign of the median (below 80 %)' {
+        $v = Get-PerfRatioVerdict ([double[]]@(1.03, 1.04, 1.02, 1.05, 0.99, 0.98))
+        $v.verdict | Should Be 'noise'
+        $v.sameSign | Should Be '4/6'
+        (Get-PerfRatioVerdict ([double[]]@(0.97, 0.96, 0.98, 0.95, 1.01, 1.02))).verdict | Should Be 'noise'
+    }
+    It 'is noise when the median is exactly 1: no round has its sign' {
+        $v = Get-PerfRatioVerdict ([double[]]@(1, 1, 1))
+        $v.verdict | Should Be 'noise'; $v.change | Should Be 0; $v.sameSign | Should Be '0/3'
+        $v = Get-PerfRatioVerdict ([double[]]@(0.97, 1, 1.03))
+        $v.verdict | Should Be 'noise'; $v.change | Should Be 0; $v.sameSign | Should Be '0/3'
+    }
+}
+Describe 'The timing scripts refuse -SelfCheckRounds below 2' {
+    # Each script in a child PowerShell, with bin directories that hold no build: it must stop at the parameter, before
+    # it looks for its inputs.
+    $pwsh = (Get-Process -Id $PID).Path
+    foreach ($script in 'measure.ps1', 'gpu_measure.ps1') {
+        It "$script stops at the start, with the reason" {
+            $out = & $pwsh -NoProfile -File (Join-Path $PSScriptRoot "..\$script") -A $TestDrive -B $TestDrive -SelfCheck -SelfCheckRounds 1 2>&1 | Out-String
+            $LASTEXITCODE | Should Not Be 0
+            $out | Should Match '-SelfCheckRounds must be at least 2'
+        }
+    }
 }
 Describe 'Test-PerfSlowdownFails' {
     It 'fails a consistent slowdown of 2 % or more' { Test-PerfSlowdownFails 'SLOWER' 2.0 | Should Be $true }
@@ -205,6 +229,47 @@ Describe 'Compare-GateHashDirs' {
         Remove-Item (Join-Path $n 'vf2_4x.txt')
         $r = Compare-GateHashDirs $b $n; $r.baseCases | Should Be 2; $r.newCases | Should Be 1
     }
+    It 'names the case files of each side' {
+        Remove-Item (Join-Path $n 'vf2_4x.txt')
+        $r = Compare-GateHashDirs $b $n
+        ($r.baseNames -join ',') | Should Be 'bios_1x,vf2_4x'
+        ($r.newNames -join ',') | Should Be 'bios_1x'
+    }
+}
+Describe 'Read-GateCaseList' {
+    It 'reads the case names of cases.txt, one per line' {
+        $f = Join-Path $TestDrive 'cases.txt'
+        "bios_1x`n vf2_4x `n`n" | Set-Content $f
+        (@(Read-GateCaseList $f) -join ',') | Should Be 'bios_1x,vf2_4x'
+    }
+    It 'is empty without the file' { @(Read-GateCaseList (Join-Path $TestDrive 'none\cases.txt')).Count | Should Be 0 }
+}
+Describe 'gpu_hash_runs.ps1 writes its case list' {
+    # The script in a child PowerShell, with a host that exits at once (whoami.exe under the host's name) and a -Roms
+    # directory without a game: every BIOS case runs and fails, every game is skipped.
+    $bin = Join-Path $TestDrive 'bin'; $roms = Join-Path $TestDrive 'roms'; $out = Join-Path $TestDrive 'hash'
+    New-Item -ItemType Directory $bin, $roms | Out-Null
+    Copy-Item (Join-Path $env:SystemRoot 'System32\whoami.exe') (Join-Path $bin 'brimir_vkhost.exe')
+    & (Get-Process -Id $PID).Path -NoProfile -File (Join-Path $PSScriptRoot '..\gpu_hash_runs.ps1') -Out $out -Bin $bin -Games -Roms $roms *> $null
+    $code = $LASTEXITCODE
+    $names = @(Read-GateCaseList "$out-logs\cases.txt")
+    $files = @(Get-ChildItem -LiteralPath $out -Filter '*.txt' | ForEach-Object BaseName)
+    It 'names every case it set out to run, the cases of a skipped game included' {
+        $code | Should Be 1
+        $names.Count | Should Be 51
+        @($names | Select-Object -Unique).Count | Should Be 51
+        foreach ($n in 'bios_1x', 'bios_2x_dump', 'rally_1x', 'sfz3_4x', 'vf2_state_1x_dump', 'pdz_state_2x_runahead', 'astal_state_4x') {
+            ($names -contains $n) | Should Be $true
+        }
+    }
+    It 'keeps the list out of the compared files' {
+        $files.Count | Should Be 14
+        @($files | Where-Object { $_ -notlike 'bios_*' }).Count | Should Be 0
+    }
+    It 'is an error for the gate, on both sides alike: a case of the list has no file' {
+        $s = Get-GateHashStatus 1 1 (Compare-GateHashDirs $out $out) $names $names
+        $s.status | Should Be 'error'; $s.detail | Should Match 'base run: exit 1, no case file for rally_1x'
+    }
 }
 Describe 'Get-GateRowGap' {
     $cases = 'gh thr', 'gh unthr'
@@ -254,41 +319,84 @@ Describe 'Get-GateProveStatus' {
     It 'is an error on a row without a result column' {
         (Get-GateProveStatus 0 @(& $rows | Select-Object window, mode) $cases).status | Should Be 'error'
     }
+    It 'is an error without an exit code, although every pair is the same' {
+        $s = Get-GateProveStatus $null @(& $rows) $cases
+        $s.status | Should Be 'error'; $s.detail | Should Be 'no exit code'
+        (Get-GateProveStatus '' @(& $rows) $cases).status | Should Be 'error'
+    }
 }
 Describe 'Get-GateHashStatus' {
-    # A result of Compare-GateHashDirs.
-    $c = { param($cases, $base, $new, $differing, $missing)
-        $d = @($differing | Where-Object { $_ }); $m = @($missing | Where-Object { $_ })
-        [pscustomobject]@{ cases = $cases; baseCases = $base; newCases = $new; differing = $d; missing = $m; ok = $cases -gt 0 -and -not $d.Count -and -not $m.Count } }
+    # The cases each run set out to run (its cases.txt), and a result of Compare-GateHashDirs for the case files the
+    # two sides have.
+    $list = 'bios_1x', 'vf2_4x', 'gh_state_4x'
+    $c = { param([string[]]$base = $list, [string[]]$new = $list, [string[]]$differing = @())
+        $all = @($base + $new | Where-Object { $_ } | Sort-Object -Unique)
+        $m = @($all | Where-Object { $base -notcontains $_ -or $new -notcontains $_ })
+        [pscustomobject]@{ cases = $all.Count; baseCases = @($base).Count; newCases = @($new).Count; baseNames = @($base); newNames = @($new)
+            differing = @($differing); missing = $m; ok = $all.Count -gt 0 -and -not @($differing).Count -and -not $m.Count } }
+    $hash = { param($baseExit, $newExit, $compare, [string[]]$baseList = $list, [string[]]$newList = $list)
+        Get-GateHashStatus $baseExit $newExit $compare $baseList $newList }
+    $short = 'bios_1x', 'gh_state_4x'
     It 'passes two complete runs with the same files' {
-        $s = Get-GateHashStatus 0 0 (& $c 51 51 51)
-        $s.status | Should Be 'pass'; $s.detail | Should Be '51 cases identical'
+        $s = & $hash 0 0 (& $c)
+        $s.status | Should Be 'pass'; $s.detail | Should Be '3 cases identical'
     }
     It 'fails a differing case, and names it' {
-        $s = Get-GateHashStatus 0 0 (& $c 51 51 51 'vf2_4x')
+        $s = & $hash 0 0 (& $c $list $list 'vf2_4x')
         $s.status | Should Be 'fail'; $s.detail | Should Match 'differing: vf2_4x'
     }
-    It 'fails a case on one side only' {
-        $s = Get-GateHashStatus 0 0 (& $c 51 51 50 $null 'vf2_4x')
-        $s.status | Should Be 'fail'; $s.detail | Should Match 'on one side only: vf2_4x'
+    It 'is an error when a case of the list has no file on one side' {
+        $s = & $hash 0 0 (& $c $list $short)
+        $s.status | Should Be 'error'; $s.detail | Should Be 'new run: no case file for vf2_4x'
     }
-    It 'fails two runs without a case' {
-        $s = Get-GateHashStatus 0 0 (& $c 0 0 0)
-        $s.status | Should Be 'fail'; $s.detail | Should Match 'no case to compare'
+    It 'is an error when both runs are short alike: the same files on both sides, a case of the list on neither' {
+        $s = & $hash 0 0 (& $c $short $short)
+        $s.status | Should Be 'error'
+        $s.detail | Should Be 'base run: no case file for vf2_4x; new run: no case file for vf2_4x'
     }
-    It 'fails a run that exits 1 (a case failed or was skipped), even with the same files' {
-        (Get-GateHashStatus 1 0 (& $c 51 51 51)).status | Should Be 'fail'
-        $s = Get-GateHashStatus 0 1 (& $c 51 51 51)
-        $s.status | Should Be 'fail'; $s.detail | Should Match 'new run: exit 1'
+    It 'is an error on a case file that is not in the list' {
+        $s = & $hash 0 0 (& $c ($list + 'extra_1x') ($list + 'extra_1x'))
+        $s.status | Should Be 'error'; $s.detail | Should Match 'base run: unexpected case file extra_1x'
+    }
+    It 'is an error when a run left no case list' {
+        $s = & $hash 0 0 (& $c) @() $list
+        $s.status | Should Be 'error'; $s.detail | Should Be 'base run: no case list (cases.txt)'
+        (& $hash 0 0 (& $c) $list $null).detail | Should Be 'new run: no case list (cases.txt)'
+    }
+    It 'is an error when the two runs set out to run different cases, each complete by its own list' {
+        $s = & $hash 0 0 (& $c $list $short) $list $short
+        $s.status | Should Be 'error'; $s.detail | Should Match 'the two runs have different case lists: vf2_4x'
+    }
+    It 'is an error for two runs without a case' {
+        (& $hash 0 0 (& $c @() @())).status | Should Be 'error'
+        (& $hash 0 0 (& $c @() @()) @() @()).status | Should Be 'error'
+    }
+    It 'fails a run that exits 1 with a file for every case (a case failed), even with the same files' {
+        (& $hash 1 0 (& $c)).status | Should Be 'fail'
+        $s = & $hash 0 1 (& $c)
+        $s.status | Should Be 'fail'; $s.detail | Should Match 'new run: exit 1 \(a case failed\)'
+    }
+    It 'is an error when a run exits 1 and a case has no file (a game was skipped)' {
+        $s = & $hash 1 1 (& $c $short $short)
+        $s.status | Should Be 'error'; $s.detail | Should Match 'base run: exit 1, no case file for vf2_4x'
     }
     It 'is an error when a run exits with another code' {
-        (Get-GateHashStatus 2 0 (& $c 51 51 51)).status | Should Be 'error'
-        (Get-GateHashStatus 0 5 (& $c 51 51 51)).status | Should Be 'error'
-        (Get-GateHashStatus 2 1 (& $c 51 51 51)).status | Should Be 'error'
+        (& $hash 2 0 (& $c)).status | Should Be 'error'
+        (& $hash 0 5 (& $c)).status | Should Be 'error'
+        (& $hash 2 1 (& $c)).status | Should Be 'error'
+    }
+    It 'is an error when a run failed before it wrote its case list' {
+        $s = & $hash 2 0 (& $c @() $list) @() $list
+        $s.status | Should Be 'error'; $s.detail | Should Match '^base run: exit 2'
     }
     It 'is an error when a run exits 1 and left no case file' {
-        $s = Get-GateHashStatus 0 1 (& $c 51 51 0 $null (1..51))
-        $s.status | Should Be 'error'; $s.detail | Should Match 'new run: exit 1, no case file'
+        $s = & $hash 0 1 (& $c $list @())
+        $s.status | Should Be 'error'; $s.detail | Should Match 'new run: exit 1, no case file for bios_1x, vf2_4x, gh_state_4x'
+    }
+    It 'is an error without an exit code, although the files are the same' {
+        $s = & $hash $null 0 (& $c)
+        $s.status | Should Be 'error'; $s.detail | Should Be 'base run: no exit code'
+        (& $hash 0 '' (& $c)).detail | Should Be 'new run: no exit code'
     }
 }
 Describe 'Get-GateSpeedStatus' {
@@ -351,6 +459,32 @@ Describe 'Get-GateSpeedStatus' {
         $s.status | Should Be 'error'; $s.detail | Should Match 'no row for gh unthr'
         (& $gpu 0 @(& $vkRows | Select-Object -Last 1)).detail | Should Match 'no row for vf2 1'
     }
+    It 'is an error without an exit code, although no row is slower' {
+        $s = & $measure $null (& $swRows)
+        $s.status | Should Be 'error'; $s.detail | Should Be 'no exit code'
+        (& $gpu '' (& $vkRows)).status | Should Be 'error'
+    }
+}
+Describe 'Test-GateSameSource' {
+    $head = 'b' * 40
+    It 'is true for a clean tree at the base commit' { Test-GateSameSource $head $head '' | Should Be $true }
+    It 'is true when the tree has untracked files only' {
+        Test-GateSameSource $head $head '?? ocr_result.json' | Should Be $true
+        Test-GateSameSource $head $head "?? ocr_result.json`r`n?? notes/" | Should Be $true
+    }
+    It 'is false when the tree has a change to a tracked file' {
+        Test-GateSameSource $head $head " M src/gpu/x.cpp`n?? ocr_result.json" | Should Be $false
+        Test-GateSameSource $head $head 'A  src/gpu/new.cpp' | Should Be $false
+        Test-GateSameSource $head $head ' D tools/perf/prove.ps1' | Should Be $false
+    }
+    It 'is false for another commit, clean or not' {
+        Test-GateSameSource $head ('c' * 40) '' | Should Be $false
+        Test-GateSameSource $head ('c' * 40) '?? ocr_result.json' | Should Be $false
+    }
+    It 'is true for two builds without a recorded commit: they cannot be told apart' {
+        Test-GateSameSource '' '' '' | Should Be $true
+        Test-GateSameSource '(no provenance.json)' '(no provenance.json)' '' | Should Be $true
+    }
 }
 Describe 'Get-GateVerdict' {
     $checks = { param([string[]]$status) $i = 0; foreach ($s in $status) { @{ name = ('sw-output', 'vk-output', 'sw-speed', 'vk-speed')[$i++]; status = $s } } }
@@ -368,6 +502,40 @@ Describe 'Get-GateVerdict' {
     It 'is FAIL without a check or with a status it does not know' {
         Get-GateVerdict @() | Should Be 'GATE: FAIL'
         Get-GateVerdict @(& $checks pass, pass, pass, passed) | Should Be 'GATE: FAIL'
+    }
+    $pass = & $checks pass, pass, pass, pass
+    It 'names the parameters of a run that passed with other parameters than the defaults' {
+        Get-GateVerdict $pass -Changed '-Rounds 2', '-SwWindows gh' | Should Be 'GATE: PASS (reduced: -Rounds 2 -SwWindows gh)'
+        Get-GateVerdict $pass -Changed @() | Should Be 'GATE: PASS'
+        Get-GateExitCode $pass | Should Be 0
+    }
+    It 'names them only on PASS' {
+        Get-GateVerdict @(& $checks pass, fail, pass, pass) -Changed '-Rounds 2' | Should Be 'GATE: FAIL'
+        Get-GateVerdict @(& $checks pass, pass, skipped, skipped) -Changed '-Rounds 2' | Should Be 'GATE: INCOMPLETE (skipped: sw-speed, vk-speed)'
+    }
+    $nothing = 'nothing to compare: base and tree are the same commit'
+    It 'is INCOMPLETE, never PASS, when base and tree are the same source' {
+        Get-GateVerdict $pass -SameSource $true | Should Be "GATE: INCOMPLETE ($nothing)"
+        Get-GateVerdict $pass -Changed '-Rounds 2' -SameSource $true | Should Be "GATE: INCOMPLETE ($nothing)"
+        Get-GateVerdict @(& $checks pass, pass, skipped, skipped) -SameSource $true | Should Be "GATE: INCOMPLETE ($nothing; skipped: sw-speed, vk-speed)"
+    }
+    It 'is FAIL when a check of a source against itself failed or ended with an error' {
+        Get-GateVerdict @(& $checks pass, fail, pass, pass) -SameSource $true | Should Be 'GATE: FAIL'
+        Get-GateVerdict @(& $checks error, pass, pass, pass) -SameSource $true | Should Be 'GATE: FAIL'
+    }
+    # The three situations of a tree whose four checks passed, from the two builds' commits and the tree's
+    # `git status --porcelain` at build.
+    $gate = { param($base, $tree, $status)
+        $same = Test-GateSameSource $base $tree $status
+        "$(Get-GateExitCode $pass -SameSource $same) $(Get-GateVerdict $pass -SameSource $same)" }
+    It 'does not pass a clean tree compared with its own commit' {
+        & $gate ('b' * 40) ('b' * 40) '?? ocr_result.json' | Should Be "3 GATE: INCOMPLETE ($nothing)"
+    }
+    It 'passes a tree with uncommitted tracked changes against its HEAD' {
+        & $gate ('b' * 40) ('b' * 40) ' M src/gpu/x.cpp' | Should Be '0 GATE: PASS'
+    }
+    It 'passes a branch whose commit differs from its base, whatever its binaries (docs or scripts only)' {
+        & $gate ('b' * 40) ('c' * 40) '' | Should Be '0 GATE: PASS'
     }
 }
 Describe 'Get-GateSpeedFailures' {
@@ -419,5 +587,15 @@ Describe 'Get-GateExitCode' {
         Get-GateExitCode @() | Should Be 2
         Get-GateExitCode @(@{ name = 'a'; status = 'pass' }, @{ name = 'b'; status = 'passed' }) | Should Be 2
         Get-GateExitCode @(@{ name = 'a'; status = 'pass' }, @{ name = 'b' }) | Should Be 2
+    }
+    It 'is 3, never 0, when base and tree are the same source' {
+        Get-GateExitCode @(@{ name = 'a'; status = 'pass' }, @{ name = 'b'; status = 'pass' }) -SameSource $true | Should Be 3
+        Get-GateExitCode @(@{ name = 'a'; status = 'pass' }, @{ name = 'b'; status = 'skipped' }) -SameSource $true | Should Be 3
+    }
+    It 'is 1 or 2, not 3, when a check of a source against itself failed or ended with an error' {
+        Get-GateExitCode @(@{ name = 'a'; status = 'pass' }, @{ name = 'b'; status = 'fail' }) -SameSource $true | Should Be 1
+        Get-GateExitCode @(@{ name = 'a'; status = 'not-measured' }) -SameSource $true | Should Be 1
+        Get-GateExitCode @(@{ name = 'a'; status = 'error' }) -SameSource $true | Should Be 2
+        Get-GateExitCode @() -SameSource $true | Should Be 2
     }
 }

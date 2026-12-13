@@ -2,7 +2,8 @@
 
 This file records the checks that a change to the GPU renderers leaves the output and the speed as they were, and the
 result of each run. It starts with the audit of the shared-layer refactor; the scripts are described in `README.md`
-(`baseline.ps1`, `prove.ps1`, `measure.ps1`) and `gpu_hash_runs.md` (`gpu_hash_runs.ps1`).
+(`baseline.ps1`, `prove.ps1`, `measure.ps1`, `gpu_measure.ps1`, `regression_gate.ps1`) and `gpu_hash_runs.md`
+(`gpu_hash_runs.ps1`).
 
 ## Audit of the shared-layer refactor (2026-12-12)
 

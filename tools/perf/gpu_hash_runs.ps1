@@ -6,7 +6,9 @@
   (one per renderer: none with VDP1 in software, more than one after a reset) and, for a case with --dump-vdp1-ops,
   'dump <SHA-256 of the dump file>'. No times: compare two -Out directories with `git diff --no-index`. Raw stdout and
   stderr go to <Out>-logs, with provenance.json: the host and core that ran (path, SHA-256) and the commit of the
-  build. Earlier *.txt files in -Out and everything in <Out>-logs are deleted first. See tools/perf/gpu_hash_runs.md.
+  build, and cases.txt: the name of every case the run set out to run, the cases of a skipped game included, written
+  before the first case. Earlier *.txt files in -Out and everything in <Out>-logs are deleted first. See
+  tools/perf/gpu_hash_runs.md.
   Without -Games: the BIOS cases. -Games adds each game from boot at 1x, 2x and 4x, and in-game scenes loaded from
   the recon states (-Records, <dir>\states\<window>.state) at 1x and 4x, with a VDP1 op dump, a state round-trip and
   runahead.
@@ -72,23 +74,29 @@ try {
     }
     $runs = [ordered]@{}
     foreach ($name in $cases.Keys) { $runs[$name] = $biosArgs + $cases[$name] }
+    # Every case the run sets out to run, the cases of a skipped game included (cases.txt).
+    $planned = @($runs.Keys)
     $skipped = @()
     if ($Games) {
         foreach ($g in 'rally', 'vf2', 'pdz', 'burning', 'gh', 'sfz3') {
             $w = $PerfWindows[$g]
             $rom = Join-Path $Roms $w.game
             $bios = Join-Path $BiosDir $BiosFiles[$w.region]
+            $a = @('--bios', $bios) + $common +
+                @('--gpu-vdp1', '--game', $rom, '--warmup', '600', '--frames', '1200')
+            $gameRuns = [ordered]@{
+                "${g}_1x" = $a
+                "${g}_2x" = $a + @('--internal-resolution', '2')
+                "${g}_4x" = $a + @('--internal-resolution', '4')
+            }
+            $planned += @($gameRuns.Keys)
             $missing = @($rom, $bios | Where-Object { -not (Test-Path -LiteralPath $_) })
             if ($missing.Count) {
                 Write-Warning "Skipping ${g}: no $($missing -join ', ')"
                 $skipped += $g
                 continue
             }
-            $a = @('--bios', $bios) + $common +
-                @('--gpu-vdp1', '--game', $rom, '--warmup', '600', '--frames', '1200')
-            $runs["${g}_1x"] = $a
-            $runs["${g}_2x"] = $a + @('--internal-resolution', '2')
-            $runs["${g}_4x"] = $a + @('--internal-resolution', '4')
+            foreach ($name in $gameRuns.Keys) { $runs[$name] = $gameRuns[$name] }
         }
         # In-game scenes: the boot cases mostly show logos and attract screens.
         foreach ($g in 'rally', 'vf2', 'burning', 'pdz', 'megamix', 'gh', 'sfz3', 'astal') {
@@ -96,30 +104,37 @@ try {
             $rom = Join-Path $Roms $w.game
             $bios = Join-Path $BiosDir $BiosFiles[$w.region]
             $state = Join-Path $Records "states\$g.state"
+            $s = @('--bios', $bios) + $common +
+                @('--gpu-vdp1', '--game', $rom, '--load-state', $state, '--warmup', "$($w.warmup)")
+            $gameRuns = [ordered]@{
+                "${g}_state_1x" = $s + @('--frames', '600')
+                "${g}_state_4x" = $s + @('--frames', '600', '--internal-resolution', '4')
+            }
+            if ($g -eq 'vf2') {
+                $gameRuns['vf2_state_1x_dump'] = $s + @('--frames', '600',
+                    '--dump-vdp1-ops', '300', (Join-Path $logs 'dump-vf2_state_1x_dump'))
+                $gameRuns['vf2_state_2x_roundtrip'] = $s + @('--frames', '300', '--internal-resolution', '2', '--state-roundtrip', '1')
+            }
+            if ($g -eq 'pdz') {
+                $gameRuns['pdz_state_2x_runahead'] = $s + @('--frames', '300', '--internal-resolution', '2', '--runahead')
+            }
+            $planned += @($gameRuns.Keys)
             $missing = @($rom, $bios, $state | Where-Object { -not (Test-Path -LiteralPath $_) })
             if ($missing.Count) {
                 Write-Warning "Skipping ${g} (state cases): no $($missing -join ', ')"
                 $skipped += "$g (state cases)"
                 continue
             }
-            $s = @('--bios', $bios) + $common +
-                @('--gpu-vdp1', '--game', $rom, '--load-state', $state, '--warmup', "$($w.warmup)")
-            $runs["${g}_state_1x"] = $s + @('--frames', '600')
-            $runs["${g}_state_4x"] = $s + @('--frames', '600', '--internal-resolution', '4')
-            if ($g -eq 'vf2') {
-                $runs['vf2_state_1x_dump'] = $s + @('--frames', '600',
-                    '--dump-vdp1-ops', '300', (Join-Path $logs 'dump-vf2_state_1x_dump'))
-                $runs['vf2_state_2x_roundtrip'] = $s + @('--frames', '300', '--internal-resolution', '2', '--state-roundtrip', '1')
-            }
-            if ($g -eq 'pdz') {
-                $runs['pdz_state_2x_runahead'] = $s + @('--frames', '300', '--internal-resolution', '2', '--runahead')
-            }
+            foreach ($name in $gameRuns.Keys) { $runs[$name] = $gameRuns[$name] }
         }
     }
 
     New-Item -ItemType Directory -Force $Out, $logs | Out-Null
     # Results of an earlier run into the same directory would pass a comparison for cases not run this time.
     Remove-Item -Path (Join-Path $Out '*.txt'), (Join-Path $logs '*') -Recurse -Force
+    # Before the first case, and not in -Out (it is not compared): a comparison of two runs can then check that each
+    # has a file for every case it set out to run (regression_gate.ps1 does).
+    $planned | Set-Content -LiteralPath (Join-Path $logs 'cases.txt') -Encoding utf8
     # Which build ran: two result directories from the same binaries compare as identical whatever the code under test.
     Get-PerfHostProvenance $exe | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $logs 'provenance.json') -Encoding utf8
     $syncPattern = 'VDP1 on the GPU: (\d+) ops-only submits, (\d+) sync submits \(reads (\d+), saves (\d+), detaches (\d+), dumps (\d+);'

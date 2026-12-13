@@ -3,7 +3,8 @@
   The regression gate of a renderer branch: builds a base commit and the working tree (baseline.ps1, Release+LTO) and
   runs four checks of the tree against the base, one after the other:
     sw-output  prove.ps1 -States: the software renderer's frames, audio and states are identical;
-    vk-output  gpu_hash_runs.ps1 -Games on each build: the Vulkan renderer's cases are identical;
+    vk-output  gpu_hash_runs.ps1 -Games on each build: the Vulkan renderer's cases are identical, and each run has a
+               file for every case of its list (cases.txt);
     sw-speed   measure.ps1 -SelfCheck: no window x mode is SLOWER by -FailPercent or more in p50;
     vk-speed   gpu_measure.ps1 -SelfCheck: no game x scale is SLOWER by -FailPercent or more in total or cpu.
   Each script runs in a child PowerShell, so the exit code read is its own; a check's status is decided in gate_lib.ps1
@@ -12,9 +13,11 @@
   check and the verdict. The scripts' output is in <Out>\logs\<name>.log and their results in <Out>\sw-output,
   hash-base, hash-new, sw-speed and vk-speed. An earlier gate.md in -Out is deleted at once, the gate's other earlier
   results there once the parameters are checked.
-  Exit 0 every check passed (GATE: PASS); 1 a check failed, or a timing check could not be measured (GATE: FAIL); 2 a
-  build, a check or the gate itself ended with an error (GATE: FAIL, or no gate.md); 3 nothing failed but a check was
-  skipped with -Skip (GATE: INCOMPLETE): a run with a skipped check never passes.
+  Exit 0 every check passed (GATE: PASS; with parameters that are not at their defaults the verdict names them:
+  GATE: PASS (reduced: -Rounds 2)); 1 a check failed, or a timing check could not be measured (GATE: FAIL); 2 a build,
+  a check or the gate itself ended with an error (GATE: FAIL, or no gate.md); 3 nothing failed but the run is not a
+  gate (GATE: INCOMPLETE, with the reason): a check was skipped with -Skip, or there was nothing to compare, because
+  -Base is the tree's own commit and the tree has no change to a tracked file. Such a run never passes.
   -Skip, -SwWindows, -VkGames and -VkScales take one comma-separated string each: quote a list typed in a session
   (-SwWindows 'gh,vf2').
 .EXAMPLE
@@ -147,7 +150,17 @@ try {
         $builds[$side] = [pscustomobject]@{ bench = Get-PerfProvenance $bin; vkhost = Get-PerfHostProvenance (Join-Path $bin 'brimir_vkhost.exe') }
     }
     $same = @()
+    $sameCommit = $false
+    $sameSource = $false
     if (-not $buildError) {
+        # A clean tree at the base commit: both builds are of one source, and the checks can only compare it with
+        # itself. They still run (a difference between two builds of one source is a finding), but the gate cannot
+        # pass.
+        $sameCommit = $builds.base.bench.commit -eq $builds.new.bench.commit
+        $sameSource = Test-GateSameSource $builds.base.bench.commit $builds.new.bench.commit $builds.new.bench.status
+        if ($sameSource) {
+            Write-Host "Nothing to compare: -Base $Base is the tree's own commit and the tree has no change to a tracked file. This run ends GATE: INCOMPLETE (exit 3) at best." -ForegroundColor Yellow
+        }
         if ($builds.base.bench.benchSha256 -eq $builds.new.bench.benchSha256) { $same += 'brimir_bench.exe' }
         if ($builds.base.vkhost.vkhostSha256 -eq $builds.new.vkhost.vkhostSha256) { $same += 'brimir_vkhost.exe' }
         if ($builds.base.vkhost.coreSha256 -and $builds.base.vkhost.coreSha256 -eq $builds.new.vkhost.coreSha256) { $same += 'brimir_libretro.dll' }
@@ -168,7 +181,10 @@ try {
                     Invoke-GateScript "vk-output-$side" 'gpu_hash_runs.ps1' @('-Out', (Join-Path $Out "hash-$side"), '-Bin', $bins[$side], '-Games', '-Roms', $roms)
                 })
             $c = Compare-GateHashDirs (Join-Path $Out 'hash-base') (Join-Path $Out 'hash-new')
-            return Get-GateLine (Get-GateHashStatus $runs[0].exit $runs[1].exit $c) @($runs | Where-Object { $_.exit -ne 0 })
+            # The cases each run set out to run: its case files must be exactly these.
+            $lists = @{}
+            foreach ($side in 'base', 'new') { $lists[$side] = @(Read-GateCaseList (Join-Path $Out "hash-$side-logs\cases.txt")) }
+            return Get-GateLine (Get-GateHashStatus $runs[0].exit $runs[1].exit $c $lists.base $lists.new) @($runs | Where-Object { $_.exit -ne 0 })
         }
         'sw-speed' = {
             $dir = Join-Path $Out 'sw-speed'
@@ -197,8 +213,8 @@ try {
     $sw.Stop()
 
     # 6. gate.md and the exit code.
-    $code = Get-GateExitCode $checks
-    $verdict = Get-GateVerdict $checks
+    $code = Get-GateExitCode $checks $sameSource
+    $verdict = Get-GateVerdict $checks $changed $sameSource
     $sha = { param($s) if ($s) { $s.Substring(0, 16) } else { '(none)' } }
     $md = @("# Regression gate: the working tree against $Base", '',
         "$(Get-Date -Format 'yyyy-MM-dd HH:mm'), $([math]::Round($sw.Elapsed.TotalMinutes)) min; results in $Out.", '')
@@ -210,11 +226,13 @@ try {
             $(foreach ($w in @($b.bench.warning, $b.vkhost.warning | Where-Object { $_ } | Select-Object -Unique)) { "; WARNING: $w" })
     }
     if ($buildError) { $md += "- $buildError" }
-    elseif ($builds.base.bench.commit -eq $builds.new.bench.commit) {
-        $md += "- base and tree are the same commit: the gate compared this commit with itself (and with the tree's uncommitted changes, if any). It says nothing about a branch: -Base is the commit the branch started from."
+    elseif ($sameSource) {
+        $md += "- base and tree are the same commit, and the tree has no change to a tracked file: the checks compared this commit with itself, so there was nothing to compare and the run cannot pass. -Base is the commit the branch started from."
+    } elseif ($sameCommit) {
+        $md += "- base and tree are the same commit: the gate compared this commit with the tree's uncommitted changes. It says nothing about a branch: -Base is the commit the branch started from."
     }
     if ($same.Count) { $md += "- the same file on both sides (SHA-256): $($same -join ', '). A check of it compares a build with itself." }
-    if ($changed.Count) { $md += "- parameters not at their defaults: $($changed -join ' '). The bar for a renderer branch is the gate at its defaults." }
+    if ($changed.Count) { $md += "- parameters not at their defaults: $($changed -join ' '). The bar for a renderer branch is the gate at its defaults; a pass of this run is marked ``reduced`` in the verdict." }
     $md += ''
     $md += $checks | ForEach-Object { "- $($_.name): $($label[$_.status])$(if ($_.detail) { " ($($_.detail))" })" }
     $md += @('', $verdict)

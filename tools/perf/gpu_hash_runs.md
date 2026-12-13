@@ -15,6 +15,13 @@ Times, fence waits and merge counts are left out: they depend on GPU timing. Raw
 A refactor that changes no behaviour leaves every file the same: compare a run on the refactored code with the baseline
 recorded on master using `git diff --no-index --stat <baseline> <new>` (no output = identical).
 
+Two runs that are short alike also compare as identical. So before its first case each run writes
+`<Out>-logs\cases.txt`: the name of every case it set out to run, one per line, the cases of a skipped game included.
+A complete run has exactly one `<case>.txt` for each name. `regression_gate.ps1` requires that of both runs, and that
+the two lists are the same: a case without a file, a file that is not in the list, a run without a list or two
+different lists are an `ERROR` of its `vk-output` check (`Get-GateHashStatus` in `gate_lib.ps1`). The list is not in
+`-Out`, so it is not compared.
+
 A case fails (it is listed under `FAILED`, and the script exits 1) when the host exits non-zero, prints no frame,
 leaves no dump file, or did not stay on the GPU renderer. For the last, the case's log (stderr) must show one GPU
 renderer with VDP1 on the GPU, frames at the case's internal resolution only, and no VDP1 upscaling switched off for
@@ -77,14 +84,14 @@ round-trip's saves show only in the fence waits, which are left out, so its `syn
 runahead's.
 
 A game whose ROM, BIOS or state file is missing is skipped with a warning (for a missing state only its in-game
-cases), and the script then exits 1.
+cases), and the script then exits 1. Its cases stay in `cases.txt` and have no file.
 
 Case count: 14 without `-Games`, 51 with it (14 BIOS + 18 boot + 19 in-game). History: the runs of 2026-12-11 below
 have 25 cases (13 BIOS + 12 boot); the `<game>_4x` cases (31) and then `bios_2x_dump` and the in-game cases (51) were
 added on 2026-12-12.
 
-The script first deletes `*.txt` in `-Out` and everything in `<Out>-logs`, so a re-run into the same directory cannot
-keep a passing result for a case it did not run.
+The script first deletes `*.txt` in `-Out` and everything in `<Out>-logs` (an earlier `cases.txt` with it), so a
+re-run into the same directory cannot keep a passing result for a case it did not run.
 
 ## Baseline (shared-layer refactor, 2026-12-11)
 

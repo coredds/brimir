@@ -85,7 +85,7 @@ tools\perf\prove.ps1 -Base <bin dir> -New <bin dir> [-States] [-NoAudio] [-Frame
 - Base and new run one after the other per window x mode; `-Jobs` (default 6) pairs run at once.
 - Output (`-Out`, default `%TEMP%\opencode\perf-prove\<timestamp>`): `prove.md`, `prove.csv`, `provenance.json`,
   `logs\<window>-<mode>-<base|new>.txt`.
-- Time (16 threads): frames + audio about 2.5 min; with `-States` about 3 min.
+- Time (16 threads): about 2 min with `-States` (2.2 min measured, as the gate's `sw-output`); no more without it.
 
 ## measure.ps1 - paired timing
 
@@ -101,8 +101,8 @@ tools\perf\measure.ps1 -A <bin dir> -B <bin dir> -Windows 'vf2,megamix' -Modes u
   and active power scheme are recorded in `provenance.json`. One discarded warm-up run per build starts the session.
 - **Self-check** (`-SelfCheck`): A against A on `-SelfCheckWindows` (gh, vf2) x the modes for `-SelfCheckRounds` (4)
   rounds first; aborts (exit 3) if any paired spread exceeds `-SelfCheckLimit` (3 %), or if a self-check cell has no
-  result or fewer than `-SelfCheckRounds` paired rounds. A result needs two ratios, so `-SelfCheckRounds 1` cannot
-  pass.
+  result or fewer than `-SelfCheckRounds` paired rounds. A result needs two ratios, so `-SelfCheckRounds` below 2 is
+  refused at the start, like `-Rounds` below 2.
 - **Pairing.** Rounds are the outer loop; inside a round every window x mode runs A then B (B then A in even rounds).
   Default 6 rounds (even, so both orders count equally; use at least 5). For each round the ratio B/A of the p50
   ms/frame is taken (p50, not the average: single slow frames and stalls do not move it); the result is the median
@@ -158,7 +158,7 @@ tools\perf\gpu_measure.ps1 -A <bin dir> -B <bin dir> -Games 'vf2,burning' -Scale
   have a valid A and B run.
 - **Self-check** (`-SelfCheck`): A against A on `-SelfCheckGames` (gh) x the scales for `-SelfCheckRounds` (4) rounds
   first; it fails when the paired spread of total or of cpu exceeds `-SelfCheckLimit` (3 %), or when a round has no
-  valid pair.
+  valid pair. `-SelfCheckRounds` below 2 is refused at the start, like `-Rounds` below 2 (exit 2).
 - **Exit codes.** 0: no case fails. 1: a case is slower by the rule, and every case was measured. 2: a script error, a
   missing ROM, BIOS, state or `brimir_vkhost.exe` (all checked before the first run), or a case with too few valid
   pairs (2 wins over 1). 3: the self-check failed; nothing was measured.
@@ -183,19 +183,23 @@ runs beside another check):
 | check | what runs | passes when |
 |---|---|---|
 | `sw-output` | `prove.ps1 -States` | frames, audio and states are identical on the 9 windows x 2 modes |
-| `vk-output` | `gpu_hash_runs.ps1 -Games` on each build | both runs exit 0 (no case failed, was skipped or left the GPU renderer) and the 51 `<case>.txt` are the same on both sides |
+| `vk-output` | `gpu_hash_runs.ps1 -Games` on each build | both runs exit 0 (no case failed or left the GPU renderer), each has a `<case>.txt` for every case of its `cases.txt` and no other (51 cases, the same list on both sides), and the files are the same on both sides |
 | `sw-speed` | `measure.ps1 -SelfCheck -SelfCheckWindows gh` on `-SwWindows`, `-Rounds` rounds | no window x mode is `SLOWER` by `-FailPercent` or more in p50 |
 | `vk-speed` | `gpu_measure.ps1 -SelfCheck` on `-VkGames` x `-VkScales`, `-Rounds` rounds | no game x scale is `SLOWER` by `-FailPercent` or more in total or cpu |
 
 - **A check ends as** `pass`; `FAIL` (a difference or a slowdown, with the cases); `NOT MEASURED` (the self-check of a
   timing check failed, exit 3 of its script: the machine was too busy, run the gate again on a quiet one); `ERROR` (a
-  build or a script failed, a script left no result or a short one, or a timing case ended without a result, exit 2 of
-  its script); or `skipped` (`-Skip`).
+  build or a script failed, a script left no result or a short one, a Vulkan case has no file because its game was
+  skipped, or a timing case ended without a result, exit 2 of its script); or `skipped` (`-Skip`).
 - **How a status is decided.** `gate_lib.ps1` maps each script's exit code and the rows of its result to the status
-  (`Get-GateProveStatus`, `Get-GateHashStatus`, `Get-GateSpeedStatus`, `Get-GateVerdict`; tested in
-  `tests\perf.Tests.ps1`). A result must have exactly one row for every case the check asked for: 18 window x mode
-  pairs in `prove.csv`, `-SwWindows` x 2 modes in `measure-summary.csv`, `-VkGames` x `-VkScales` in
-  `gpu_measure-summary.csv`. An exit code that is not listed, a missing result or a short one is `ERROR`, never `pass`.
+  (`Get-GateProveStatus`, `Get-GateHashStatus`, `Get-GateSpeedStatus`), and the statuses to the exit code and the
+  verdict (`Test-GateSameSource`, `Get-GateExitCode`, `Get-GateVerdict`; all tested in `tests\perf.Tests.ps1`). A
+  result must have exactly one row for every case the check asked for: 18 window x mode pairs in `prove.csv`,
+  `-SwWindows` x 2 modes in `measure-summary.csv`, `-VkGames` x `-VkScales` in `gpu_measure-summary.csv`. For
+  `vk-output` each `gpu_hash_runs.ps1` run writes the cases it set out to run to `<Out>-logs\cases.txt`, the cases of
+  a skipped game included; its `<case>.txt` files must be exactly that list, and the two runs' lists the same, so two
+  runs that are short alike do not compare as identical. An exit code that is not listed, no exit code at all, a
+  missing result or a short one is `ERROR`, never `pass`.
 - **A Vulkan case that left the GPU renderer fails.** `gpu_hash_runs.ps1` fails a case whose log shows a fallback to
   software, a lower scale or VDP1 upscaling switched off (`gpu_hash_runs.md`): otherwise the same fallback on both
   builds would compare as identical. Five BIOS cases are exempt by design.
@@ -204,45 +208,56 @@ runs beside another check):
   below the limit (it is in `measure.md` or `gpu_measure.md`; explain it in the results).
 - **`gate.md`** in `-Out` (default `%TEMP%\opencode\gate\<timestamp>`): the two builds (commit, `git status --porcelain`
   at build, `DIRTY` with its lines for uncommitted changes, the SHA-256 of bench, core and host), the parameters that
-  are not at their defaults, one line per check, and the verdict: `GATE: PASS`, `GATE: FAIL` or
-  `GATE: INCOMPLETE (skipped: ...)`. The scripts' output is in `logs\<name>.log`, their results in `sw-output`,
-  `hash-base`, `hash-new`, `sw-speed` and `vk-speed`. An earlier `gate.md` in `-Out` is deleted as soon as the gate
-  starts; the gate's other earlier results there are deleted once the parameters are checked, so a typo on a rerun
-  costs only the old `gate.md`.
-- **Base and tree the same commit.** `gate.md` says so in a line of its own. Such a run compared a commit with itself
-  (and with the tree's uncommitted changes, if any): its `GATE: PASS` says nothing about a branch. `-Base` must be the
-  commit the branch started from.
-- **Exit codes.** 0: every check passed (`GATE: PASS`). 1: a check failed or was not measured (`GATE: FAIL`). 2: a
-  build or a check ended with an error (`GATE: FAIL`), or the gate stopped before its report and wrote no `gate.md`:
-  a wrong parameter value, an unknown argument, or an error of the gate itself outside a check. 3: nothing failed, but
-  a check was skipped (`GATE: INCOMPLETE`). 2 wins over 1, and 1 over 3.
+  are not at their defaults, one line per check, and the verdict: `GATE: PASS`, `GATE: PASS (reduced: ...)`,
+  `GATE: FAIL` or `GATE: INCOMPLETE (...)`. The scripts' output is in `logs\<name>.log`, their results in `sw-output`,
+  `hash-base`, `hash-new` (with `hash-base-logs` and `hash-new-logs`), `sw-speed` and `vk-speed`. An earlier `gate.md`
+  in `-Out` is deleted as soon as the gate starts; the gate's other earlier results there are deleted once the
+  parameters are checked, so a typo on a rerun costs only the old `gate.md`.
+- **Base and tree the same commit.** When `-Base` is the tree's own commit and the tree's `git status --porcelain` at
+  build has no line other than untracked files (`??`), both builds are of one source and there is nothing to compare:
+  the gate says so after the builds, still runs its checks, and ends with
+  `GATE: INCOMPLETE (nothing to compare: base and tree are the same commit)` and exit 3, unless a check failed or
+  ended with an error (two builds of one source that differ are a finding: `GATE: FAIL`). This is what `-Base master`
+  gives on `master`, or
+  after the branch is merged. A tree with a change to a tracked file is a real comparison with its HEAD and can pass;
+  `gate.md` then says in a line of its own that it compared the commit with the tree's uncommitted changes, which says
+  nothing about a branch. `-Base` must be the commit the branch started from. A branch whose commit differs from its
+  base is compared like any other, also when its binaries equal the base's (docs or scripts only).
+- **Exit codes.** 0: every check passed (`GATE: PASS`, or `GATE: PASS (reduced: ...)`). 1: a check failed or was not
+  measured (`GATE: FAIL`). 2: a build or a check ended with an error (`GATE: FAIL`), or the gate stopped before its
+  report and wrote no `gate.md`: a wrong parameter value, an unknown argument, or an error of the gate itself outside a
+  check. 3: nothing failed, but a check was skipped or there was nothing to compare (`GATE: INCOMPLETE`, with the
+  reason). 2 wins over 1, and 1 over 3.
 - **Exit 1 without a new `gate.md`.** Started with `pwsh -File`, a parameter PowerShell cannot bind (`-Rounds abc`)
   ends with exit 1 before the script runs: nothing is written, and an earlier `gate.md` in `-Out` stays as it was.
   The verdict of a run is the `gate.md` with that run's date.
 - **`-Skip` never passes.** It is for working on the gate itself, or for the output checks alone on a machine in use
   (`-Skip 'sw-speed,vk-speed'`): the best such a run can end with is exit 3.
 - **Other parameters than the defaults** (fewer rounds, windows, games or scales, another limit) are named in
-  `gate.md`. Such a run can end with `GATE: PASS`, but it is not the bar below.
+  `gate.md`, and in the verdict when the run passes: `GATE: PASS (reduced: -Rounds 2 -SwWindows gh)`, exit 0. Every
+  parameter that is not at its default is named so, whichever way it differs. Such a run is not the bar below, which
+  is the plain `GATE: PASS`.
 - **The same binaries on both sides.** When both `brimir_bench.exe` have the same SHA-256, the gate passes `-AllowSame`
   to `prove.ps1`, which otherwise refuses to compare a bench with itself, and `gate.md` names every binary that is the
   same file on both sides. Two builds of one commit in two directories were not byte-identical (the gate of a tree
   against its own HEAD: three different SHA-256 on each side), so this is rare.
 - Each script runs in a child PowerShell, so the exit code the gate reads is the script's own.
 - Time (the development machine): the builds about 2.5 min each from scratch (a base already built is reused, an
-  unchanged tree takes seconds), `sw-output` 2 min, `vk-output` 23 min (two runs of 51 cases), so about 30 min before
-  the timing checks. Those add 90 `measure.ps1` runs and 162 `gpu_measure.ps1` runs
-  at the defaults: an estimated 2 to 3 hours in all (not yet timed as a whole), longer when runs wait for a quiet
-  machine.
+  unchanged tree takes seconds), `sw-output` about 2 min, `vk-output` 23 min (two runs of 51 cases), so about 30 min
+  before the timing checks. Those add 90 `measure.ps1` runs and 162 `gpu_measure.ps1` runs at the defaults: an
+  estimated 2 to 3 hours in all (not yet timed as a whole), longer when runs wait for a quiet machine.
 
 ## The bar for a renderer branch
 
 A branch that changes a renderer, or code a renderer shares, is ready to merge when all four hold:
 
 1. `tools\perf\regression_gate.ps1 -Base <the branch's base>` at its default parameters ends with `GATE: PASS`
-   (exit 0). The base is `master` at the branch point, and the tree is the branch head without changes to tracked
-   files: `gate.md`'s tree line names the head commit, what it lists after `DIRTY`, if anything, is only untracked
-   files (`??`) that are not part of the build, and there is no "base and tree are the same commit" line. The gate
-   reports a dirty tree and a base equal to the tree, but fails neither.
+   (exit 0; not `GATE: PASS (reduced: ...)`). The base is `master` at the branch point, and the tree is the branch
+   head without changes to tracked files: `gate.md`'s tree line names the head commit, what it lists after `DIRTY`,
+   if anything, is only untracked files (`??`) that are not part of the build, and there is no "base and tree are the
+   same commit" line. The gate does not pass a clean tree compared with its own commit (`GATE: INCOMPLETE`, exit 3).
+   It reports a tree with changes to tracked files, also against its own HEAD, but does not fail it: that is for
+   whoever reads `gate.md` to see.
 2. `ctest --test-dir build` with `BRIMIR_REQUIRE_VULKAN=1` is 100 % green (with it a missing Vulkan device fails
    instead of skipping).
 3. CI is green on the pushed branch (lavapipe, the `BRIMIR_VULKAN=OFF` TSan job, Android, macOS).

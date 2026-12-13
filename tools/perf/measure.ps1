@@ -8,7 +8,7 @@
   averages). Writes measure.csv (every run), measure-summary.csv, measure.md, provenance.json.
 .EXAMPLE
   tools\perf\measure.ps1 -A <base bin> -B <new bin> -SelfCheck
-  tools\perf\measure.ps1 -A <base bin> -B <new bin> -Windows vf2,megamix -Modes unthr -Rounds 8
+  tools\perf\measure.ps1 -A <base bin> -B <new bin> -Windows 'vf2,megamix' -Modes unthr -Rounds 8
 #>
 param(
     [Parameter(Mandatory)][string]$A,
@@ -39,6 +39,7 @@ $ErrorActionPreference = 'Stop'
 $windowList = @(Select-PerfWindows $Windows)
 $modeList = @(Select-PerfModes $Modes)
 if ($Rounds -lt 2) { throw '-Rounds must be at least 2' }
+if ($SelfCheckRounds -lt 2) { throw '-SelfCheckRounds must be at least 2: a result needs two paired rounds' }
 if ($Rounds -lt 5) { Write-Warning "Only $Rounds rounds: the verdict needs 5 or more to be meaningful" }
 Assert-PerfInputs $Records $Roms $BiosDir ($windowList + (Select-PerfWindows $SelfCheckWindows))
 $bench = @{ A = Get-PerfBench $A; B = Get-PerfBench $B }

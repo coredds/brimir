@@ -81,6 +81,7 @@ try {
         })
     if (-not $scaleList.Count) { throw 'No scale given (1-4)' }
     if ($Rounds -lt 2) { throw '-Rounds must be at least 2' }
+    if ($SelfCheckRounds -lt 2) { throw '-SelfCheckRounds must be at least 2: a result needs two paired rounds' }
     if ($Rounds -lt 5) { Write-Warning "Only $Rounds rounds: the verdict needs 5 or more to be meaningful" }
     # Every input before the first run: a missing file must fail the script, not a case an hour in.
     $vkhost = @{ A = Get-GpuHost $A; B = Get-GpuHost $B }
