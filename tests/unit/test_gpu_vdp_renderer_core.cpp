@@ -14,7 +14,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <iostream>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -404,6 +406,19 @@ TEST_CASE("GPU VDP core: growing the frame contexts waits for an incomplete sync
     CHECK(rig.state->mem1.FBRAM[0][0] == 0x77);
 }
 
+TEST_CASE("GPU VDP core: growing the frame contexts reports a failed wait for an incomplete sync",
+          "[gpu-common][core-renderer]") {
+    GpuVdp1Rig rig;
+    auto &fake = *rig.fake;
+    rig.IncompleteSync(0x5A); // waitOk stays false
+
+    CHECK_FALSE(fake.Grow(2));
+    CHECK(rig.Calls("WaitFence") == 1);
+    CHECK(fake.FrameContexts() == 1); // nothing changed: the sync context is still 1
+    CHECK(fake.Vdp1Sync().incompleteSyncs == 1);
+    CHECK(rig.state->mem1.FBRAM[0][0] != 0x5A);
+}
+
 TEST_CASE("GPU VDP core: a VDP2 frame an incomplete sync recorded is reported as recorded by a sync",
           "[gpu-common][core-renderer]") {
     GpuVdp1Rig rig;
@@ -667,6 +682,70 @@ TEST_CASE("GPU VDP core: a context whose work has completed is reused after a po
     CHECK(fake.recordedOps.size() == recorded + 1); // the dropped list again
     CHECK(rig.Calls("FenceSignaled") == 1);
     CHECK(rig.Calls("WaitFence") == 0);
+}
+
+TEST_CASE("GPU VDP core: a fence the start-of-run poll saw signaled is not polled again by the next record",
+          "[gpu-common][core-renderer]") {
+    GpuVdp1Rig rig;
+    auto &fake = *rig.fake;
+    rig.SubmitEntryUpload();
+    std::fill(fake.gpu[0].begin(), fake.gpu[0].end(), uint8_t{0xAA});
+    rig.Erase();
+    fake.Record(0);
+    fake.Submit(0, 7);
+    fake.signaled.insert(7);
+    fake.PollVdp1Readbacks();
+    REQUIRE(rig.state->mem1.FBRAM[0][0] == 0xAA);
+
+    fake.calls.clear();
+    rig.Erase();
+    fake.Record(0);
+    CHECK(rig.Calls("FenceSignaled") == 0);
+    CHECK(rig.Calls("WaitFence") == 0);
+    CHECK(rig.Calls("Vdp1BeginContext") == 1);
+}
+
+TEST_CASE("GPU VDP core: a wait at a context's reuse counts as a reuse wait and logs once when it fails",
+          "[gpu-common][core-renderer]") {
+    GpuVdp1Rig rig;
+    auto &fake = *rig.fake;
+    std::vector<std::string> log;
+    fake.SetLog([&](const std::string &line) { log.push_back(line); });
+    rig.SubmitEntryUpload();
+    rig.Erase();
+    fake.Record(0);
+    fake.Submit(0, 9); // not signaled
+
+    rig.Erase();
+    fake.waitOk = false;
+    CHECK_FALSE(fake.Record(0));
+    CHECK_FALSE(fake.Record(0));
+    fake.waitOk = true;
+    fake.Record(0);
+    CHECK(rig.Calls("WaitFence") == 3);
+    CHECK(fake.Vdp1Sync().reuseWaits == 3);
+    CHECK(FenceWaits(fake) == 0);
+    CHECK(std::count(log.begin(), log.end(), std::string(kWaitFailedLine)) == 1);
+    CHECK(log.size() == 1);
+}
+
+TEST_CASE("GPU VDP core: without a log sink the core writes with its back half's prefix",
+          "[gpu-common][core-renderer]") {
+    GpuVdp1Rig rig; // no log sink
+    auto &fake = *rig.fake;
+    rig.SubmitEntryUpload();
+    rig.Erase();
+    fake.Record(0);
+    fake.Submit(0, 9); // not signaled
+
+    rig.Erase();
+    fake.waitOk = false;
+    std::ostringstream captured;
+    std::streambuf *const previous = std::cerr.rdbuf(captured.rdbuf());
+    const bool recorded = fake.Record(0); // the failed wait at the context's reuse is logged
+    std::cerr.rdbuf(previous);
+    CHECK_FALSE(recorded);
+    CHECK(captured.str() == std::string("[fake] ") + kWaitFailedLine + "\n");
 }
 
 TEST_CASE("GPU VDP core: a record on a context whose earlier work cannot be waited for fails",
@@ -970,6 +1049,31 @@ TEST_CASE("GPU VDP core: attach: the requested scale when everything fits", "[gp
     CHECK(fake.InternalScale() == 4);
     CHECK(fake.GpuVdp1());
     CHECK(rig.log.empty());
+}
+
+TEST_CASE("GPU VDP core: the core begins Gpu VDP1 mode after the VDP1 back half was created",
+          "[gpu-common][core-renderer]") {
+    AttachRig rig;
+    auto &fake = *rig.fake;
+    fake.SetVdp1Mode(Vdp1Mode::Gpu);
+    SECTION("Ok: Gpu VDP1 mode begins once the hook has returned") {
+        CHECK(fake.AttachWithFallback(1, 4));
+        CHECK(fake.vdp1CreateGpuVdp1 == std::vector<bool>{false});
+        CHECK(fake.GpuVdp1());
+        // The begin's hook calls (VDP2's N x sprite surface) follow the create hook's
+        const std::ptrdiff_t created = rig.FirstCall("Vdp1CreateBackend");
+        const std::ptrdiff_t begun = rig.FirstCall("Vdp2ShowSpriteSurfaceNx");
+        REQUIRE(created >= 0);
+        REQUIRE(begun >= 0);
+        CHECK(created < begun);
+    }
+    SECTION("Failed: Software VDP1 mode") {
+        fake.vdp1Results = {CreateResult::Failed};
+        CHECK(fake.AttachWithFallback(1, 4));
+        CHECK(fake.vdp1CreateGpuVdp1 == std::vector<bool>{false});
+        CHECK_FALSE(fake.GpuVdp1());
+        CHECK(rig.Calls("Vdp2ShowSpriteSurfaceNx") == 0);
+    }
 }
 
 TEST_CASE("GPU VDP core: attach: steps down while the VDP1 back half is out of memory",

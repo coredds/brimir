@@ -71,6 +71,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace brimir::gpu {
@@ -91,8 +92,11 @@ struct SyncSubmitOutcome {
 
 class GpuVdpRendererCore : public ymir::vdp::HardwareVDPRendererBase {
 public:
+    // `logPrefix`: what Log writes before each line on stderr when no log sink is set (the back half's; e.g. Vulkan:
+    // "[vulkan] ").
     GpuVdpRendererCore(ymir::vdp::VDPState &state, ymir::vdp::config::VDP2DebugRender &vdp2DebugRenderOptions,
-                       const ymir::vdp::config::VDP2AccessPatternsConfig &vdp2AccessPatternsConfig);
+                       const ymir::vdp::config::VDP2AccessPatternsConfig &vdp2AccessPatternsConfig,
+                       std::string_view logPrefix);
     ~GpuVdpRendererCore() override;
 
     // Fired at the end of every VDP2 frame, after Callbacks.VDP2DrawFinished, with the frame's (native) size.
@@ -153,8 +157,9 @@ public:
     // It may destroy or reset the fences now. The core takes the caller's word: it forgets every fence and merges
     // every readback without a poll.
     void OwnWorkCompleted();
-    // Gpu VDP1 mode: merges the readbacks whose command buffers have completed (FenceSignaled, no wait) into the CPU
-    // shadow. The owner's duties in each retro_run:
+    // Gpu VDP1 mode: polls each context's fence once (FenceSignaled, no wait; a fence seen signaled is forgotten, so
+    // the record call that reuses the context does not poll it again) and merges the readbacks whose command buffers
+    // have completed into the CPU shadow. The owner's duties in each retro_run:
     // - At its start it calls this, which bounds what AbandonGpuState (e.g. Vulkan: AbandonDevice) loses.
     // - At its end no VDP1 work is left pending (HasPendingVdp1Work): what no frame's command buffer took goes in an
     //   ops-only submit (RecordPendingVdp1). Rule 5 rests on it: between runs a save only waits. Where it is missed, a
@@ -267,8 +272,8 @@ public:
         m_vdp1RecordFailed = false;
         return failed;
     }
-    // Where the back half logs its allocation failures and the renderer the effective scale after a fallback (stderr
-    // when unset); kept across attaches.
+    // Where the back half logs its allocation failures and the renderer the effective scale after a fallback (when
+    // unset: std::cerr, each line after the constructor's logPrefix); kept across attaches.
     void SetLog(std::function<void(const std::string &)> log);
 
     // -------------------------------------------------------------------------
@@ -333,8 +338,8 @@ protected:
     // the frame's end first, then the frame, then the ops after it (RecordedVdp1Work says whether any were recorded).
     // Gpu VDP1 mode, for both record calls: `context`'s previous command buffer must have completed before the
     // context is reused. The core checks it with that command buffer's fence: a poll (FenceSignaled), and a wait
-    // (WaitFence) only if it has not signaled. If that wait fails the call records nothing (false, logged; no
-    // Vdp1BeginContext) and the pending work stays pending.
+    // (WaitFence) only if it has not signaled (counted in Vdp1Sync().reuseWaits). If that wait fails the call records
+    // nothing (false, logged once per renderer; no Vdp1BeginContext) and the pending work stays pending.
     bool RecordPending(uint32_t context);
     // Gpu mode: replays the pending VDP1 ops without a VDP2 frame (the ops-only submit; with a frame pending, only the
     // ops before its end). False when nothing was recorded or recording failed (the ops stay pending).
@@ -360,12 +365,12 @@ protected:
     // the VDP2 back half (Vdp2DestroyBackend). Then it creates the VDP2 back half (Vdp2CreateBackend) at the requested
     // internal resolution (RequestedInternalScale, at most maxScale: what the caller can present), else at the
     // previous effective one (if lower), else at 1; the next frame uploads everything. With Vdp1Mode::Gpu requested
-    // it creates the VDP1 back half next (Vdp1CreateBackend), and both get one more context than `frameContexts`,
-    // the sync submits'. While the VDP1 back half is out of memory the VDP2 back half is destroyed and both are
-    // created again one internal resolution lower, so VDP1 stays on the GPU; at 1, or after any other failure, the
-    // VDP2 back half stays and VDP1 stays in software (logged). The request is kept (the next attach tries it again)
-    // and an effective scale other than it is logged. False when no VDP2 back half could be created (Attached() is
-    // false).
+    // it creates the VDP1 back half next (Vdp1CreateBackend) and, when that answers Ok, begins Gpu VDP1 mode
+    // (BeginGpuVdp1); both back halves get one more context than `frameContexts`, the sync submits'. While the VDP1
+    // back half is out of memory the VDP2 back half is destroyed and both are created again one internal resolution
+    // lower, so VDP1 stays on the GPU; at 1, or after any other failure, the VDP2 back half stays and VDP1 stays in
+    // software (logged). The request is kept (the next attach tries it again) and an effective scale other than it is
+    // logged. False when no VDP2 back half could be created (Attached() is false).
     bool AttachBackHalves(uint32_t frameContexts, uint32_t maxScale);
     // Detaches (e.g. Vulkan: DetachDevice), in the order the back halves need: Gpu VDP1 mode is left (LeaveGpuVdp1:
     // with a sync, unless `discardState`: the emulation state is being thrown away), the pending frame is dropped,
@@ -376,19 +381,21 @@ protected:
     void ResetVdp2Front();
     // The caller's frame contexts (Gpu mode adds the sync context, index n).
     void SetFrameContexts(uint32_t n);
+    uint32_t FrameContexts() const { return m_frameContexts; }
     // The frame contexts grow to at least `frameContexts` (with the sync context's fence slot in Gpu mode). The sync
     // context moves up with them, so a sync submit that was issued but is not complete (SubmitSync's IssuedIncomplete)
     // is completed first: the core polls its fence and waits for it if it has not signaled (FenceSignaled, WaitFence),
     // then merges its readbacks. It reads them inside this call, under the sync context's index before the growth
     // (Vdp1ReadbackData): the back half calls this before that index's readback buffer is reused or stands for
-    // another context (contexts it has added above the existing ones do not matter). Precondition: that wait
-    // succeeds. A back half that cannot wait for the fence does not grow the frame contexts: it abandons the GPU
-    // state (AbandonGpuState). Asserted in debug builds.
-    void GrowFrameContexts(uint32_t frameContexts);
+    // another context (contexts it has added above the existing ones do not matter). False when that wait failed
+    // (logged): nothing changed (the frame contexts, the sync context and its fence stay as they were), and the back
+    // half must not use the larger count; it detaches or abandons the GPU state (AbandonGpuState).
+    bool GrowFrameContexts(uint32_t frameContexts);
     // The effective internal resolution of a new VDP2 back half.
     void SetEffectiveInternalScale(uint32_t n);
     // The VDP1 back half exists: the software VDP1 state becomes the GPU's (FBRAM uploaded with the next command buffer)
-    // and Gpu VDP1 mode starts, with `contexts` upload contexts (the caller's plus the sync context).
+    // and Gpu VDP1 mode starts, with `contexts` upload contexts (the caller's plus the sync context). AttachBackHalves
+    // calls it once Vdp1CreateBackend answered Ok.
     void BeginGpuVdp1(uint32_t contexts);
     // Leaves Gpu VDP1 mode (when in it), then DestroyGpuVdp1. The caller need not have waited for the submitted
     // command buffers: the core polls every context's fence and merges the readbacks of those that have completed.
@@ -414,9 +421,9 @@ protected:
 
     // -------------------------------------------------------------------------
     // Back-half hooks: the core calls only these for GPU work. The Vdp1* hooks are called only while GpuVdp1(), except
-    // Vdp1CreateBackend, which starts it, and Vdp1DestroyBackend, which DestroyGpuVdp1 calls in every mode (it must
-    // tolerate no VDP1 back half). The Vdp2* hooks are called only while attached, except Vdp2Attached and the two
-    // that attach and detach (Vdp2CreateBackend, Vdp2DestroyBackend). Vdp2Attached, BackendLogChanged and
+    // Vdp1CreateBackend, after which the core starts it, and Vdp1DestroyBackend, which DestroyGpuVdp1 calls in every
+    // mode (it must tolerate no VDP1 back half). The Vdp2* hooks are called only while attached, except Vdp2Attached
+    // and the two that attach and detach (Vdp2CreateBackend, Vdp2DestroyBackend). Vdp2Attached, BackendLogChanged and
     // ReportPassProfile are called while detached too: they are cheap and make no GPU call. The record hooks
     // (Vdp2Record, Vdp1BeginContext, Vdp1Record*) run inside a RecordPending, RecordPendingVdp1 or SubmitSync call;
     // the create hooks inside AttachBackHalves.
@@ -431,7 +438,7 @@ protected:
     // Duties of the back half:
     // - Its destructor calls DestroyGpuVdp1(): the core's destructor calls no hook.
     // - It attaches with AttachBackHalves and detaches with DetachBackHalves. They keep the order of the two halves:
-    //   BeginGpuVdp1 (in Vdp1CreateBackend) needs an attached VDP2 back half (Vdp2Attached()), and Gpu VDP1 mode is
+    //   BeginGpuVdp1 (after Vdp1CreateBackend) needs an attached VDP2 back half (Vdp2Attached()), and Gpu VDP1 mode is
     //   left before the VDP2 back half goes away. Two things go around them: the destructor's DestroyGpuVdp1 (above),
     //   and a lost device: AbandonGpuState, then the back half forgets its objects.
     // - On an API that executes work when it is issued (e.g. OpenGL) a record call is the submit, and issued work
@@ -480,11 +487,12 @@ protected:
 
     // Creates the VDP1 back half next to the VDP2 one (called only while attached, in Software VDP1 mode) for
     // `contexts` upload contexts: AttachBackHalves' count, the caller's frame contexts plus the sync context, which
-    // Vdp2CreateBackend got too. On Ok it has entered Gpu VDP1 mode with BeginGpuVdp1(contexts), the same `contexts`.
-    // Otherwise nothing of it is left and the mode stays Software: OutOfMemory when the GPU or the host is short of
-    // memory (AttachBackHalves tries a lower internal resolution), Failed for anything else. An API that reports a
-    // memory shortage late (e.g. OpenGL: GL_OUT_OF_MEMORY at first use) will mostly answer Ok or Failed; a late
-    // shortage then surfaces as record hooks that fail (the work stays pending; TakeVdp1RecordFailed).
+    // Vdp2CreateBackend got too. It does not enter Gpu VDP1 mode: on Ok the core calls BeginGpuVdp1(contexts) right
+    // after it returns, so the hooks BeginGpuVdp1 calls (the N x surface's: Vdp1NxScale, Vdp1SetNxScale, ...) must
+    // work by then. Otherwise nothing of it is left and the mode stays Software: OutOfMemory when the GPU or the host
+    // is short of memory (AttachBackHalves tries a lower internal resolution), Failed for anything else. An API that
+    // reports a memory shortage late (e.g. OpenGL: GL_OUT_OF_MEMORY at first use) will mostly answer Ok or Failed; a
+    // late shortage then surfaces as record hooks that fail (the work stays pending; TakeVdp1RecordFailed).
     virtual BackendCreateResult Vdp1CreateBackend(uint32_t contexts) = 0;
     // Begins a command buffer of `context`. Its previous one has completed, and the core has forgotten that one's
     // fence: the back half may reset or delete it from here on.
@@ -530,8 +538,8 @@ protected:
     //   sync submit begins (the next call of this hook), or OwnWorkCompleted, DestroyGpuVdp1 or AbandonGpuState.
     //   Before the next sync submit the core polls it and, if it has not signaled, waits for it (FenceSignaled,
     //   WaitFence); while that wait fails, sync submits are refused without a call of this hook. GrowFrameContexts
-    //   does the same before the sync context moves, and there the wait must succeed: the back half must not grow the
-    //   frame contexts while an IssuedIncomplete fence cannot be waited for; it abandons the GPU state instead.
+    //   does the same before the sync context moves, and answers false while that wait fails (nothing changes): the
+    //   back half then does not grow its frame contexts; it detaches or abandons the GPU state instead.
     // The rule for a back half whose API cannot take issued work back (e.g. OpenGL: a replay would run the ops
     // twice): NotIssued only when `record` was not called or returned false; after `record` returned true it answers
     // Completed or IssuedIncomplete. A back half whose submit can fail with nothing issued (e.g. Vulkan) answers
@@ -582,8 +590,9 @@ private:
     // CPU shadow (the top of this file)
     void MergeContext(uint32_t context);                 // its command buffer has completed (Gpu mode only)
     // Waits for `context`'s fence (none: no wait), forgets it and merges the context's readbacks. A sync's wait is
-    // counted and timed as `kind`'s; without a kind it is the wait a context's owner would have made (not counted).
-    // False when the wait failed (logged; the fence stays and nothing is merged).
+    // counted and timed as `kind`'s; without a kind it is a record call's wait at the context's reuse, the wait its
+    // owner would have made (counted and timed as a reuse wait). False when the wait failed (logged, a reuse wait's
+    // once per renderer; the fence stays and nothing is merged).
     bool WaitContext(uint32_t context, std::optional<Vdp1SyncKind> kind);
     // `context` carries the fence of submitted work that is not known to have completed.
     bool ContextOutstanding(uint32_t context) const;
@@ -645,6 +654,7 @@ private:
     uint32_t m_internalScale = 1;
     uint32_t m_requestedScale = 1;
     std::function<void(const std::string &)> m_log;
+    std::string m_logPrefix; // stderr, without m_log
     bool m_resolutionChanged = false;
     bool m_displayEraseSinceCapture = false; // VDP1 erased a framebuffer without a swap since the last capture
     bool m_slicesCaptured = false;           // the open frame has its main (and mesh0) sprite slices
@@ -654,6 +664,7 @@ private:
     bool m_timestampsLogged = false;         // FrameProbe: "no GPU timestamps" logged once
     bool m_saveSyncFailed = false;           // the last PreSaveStateSync left main or mesh behind
     bool m_saveSyncFailLogged = false;
+    bool m_reuseWaitFailLogged = false;      // a failed wait at a context's reuse is logged once
     bool m_failSaveSync = false;             // FailSaveSyncForTest
     // SetVdp1OpDump
     std::unique_ptr<vdp1::Vdp1OpDump> m_opDump; // set while a capture is requested

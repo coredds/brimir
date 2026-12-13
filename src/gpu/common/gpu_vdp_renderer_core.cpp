@@ -6,8 +6,8 @@
 #include <bit>
 #include <cassert>
 #include <chrono>
-#include <cstdio>
 #include <cstring>
+#include <iostream>
 #include <optional>
 #include <span>
 
@@ -45,14 +45,16 @@ static_assert(sizeof(SpriteFB) == kSliceSize);
 } // namespace
 
 GpuVdpRendererCore::GpuVdpRendererCore(VDPState &state, config::VDP2DebugRender &vdp2DebugRenderOptions,
-                                       const config::VDP2AccessPatternsConfig &vdp2AccessPatternsConfig)
+                                       const config::VDP2AccessPatternsConfig &vdp2AccessPatternsConfig,
+                                       std::string_view logPrefix)
     : HardwareVDPRendererBase(VDPRendererType::External)
     , m_state(state)
     , m_vdp1(std::make_unique<SoftwareVDPRenderer>(state, vdp2DebugRenderOptions, vdp2AccessPatternsConfig))
     , m_front(state, vdp2AccessPatternsConfig)
     , m_vdp1Front(state)
     , m_shadow(state)
-    , m_readbackSource([this](uint32_t c, uint32_t s) { return GpuVdp1() ? Vdp1ReadbackData(c, s) : nullptr; }) {}
+    , m_readbackSource([this](uint32_t c, uint32_t s) { return GpuVdp1() ? Vdp1ReadbackData(c, s) : nullptr; })
+    , m_logPrefix(logPrefix) {}
 
 GpuVdpRendererCore::~GpuVdpRendererCore() = default;
 
@@ -83,6 +85,9 @@ bool GpuVdpRendererCore::AttachBackHalves(uint32_t frameContexts, uint32_t maxSc
         ResetVdp2Front();
         const BackendCreateResult vdp1 = gpuVdp1 ? Vdp1CreateBackend(contexts) : BackendCreateResult::Ok;
         if (vdp1 == BackendCreateResult::Ok) {
+            if (gpuVdp1) {
+                BeginGpuVdp1(contexts); // the VDP1 back half exists, next to an attached VDP2 one
+            }
             break;
         }
         // Only a GPU short of memory tries a lower internal resolution; any other failure keeps this one with VDP1 in
@@ -120,20 +125,22 @@ void GpuVdpRendererCore::SetFrameContexts(uint32_t n) {
     m_frameContexts = n;
 }
 
-void GpuVdpRendererCore::GrowFrameContexts(uint32_t frameContexts) {
+bool GpuVdpRendererCore::GrowFrameContexts(uint32_t frameContexts) {
     const uint32_t extra = m_gpuVdp1 ? 1u : 0u;
     if (m_gpuVdp1 && frameContexts > m_frameContexts) {
         // The sync context moves up. A sync submit that was issued but is not complete would stay behind on an index
         // that becomes a frame context, with a fence the back half gives up at its next sync submit: it completes
-        // first (a wait counted as a detach's: the owner is changing its contexts). That it can is the caller's
-        // precondition.
-        [[maybe_unused]] const bool completed = CompleteContext(m_frameContexts, Vdp1SyncKind::Detach);
-        assert(completed);
+        // first (a wait counted as a detach's: the owner is changing its contexts). When that wait fails nothing
+        // changes (logged by the wait).
+        if (!CompleteContext(m_frameContexts, Vdp1SyncKind::Detach)) {
+            return false;
+        }
     }
     m_frameContexts = std::max(m_frameContexts, frameContexts);
     if (m_contextFences.size() < m_frameContexts + extra) {
         m_contextFences.resize(m_frameContexts + extra, GpuFence::None);
     }
+    return true;
 }
 
 void GpuVdpRendererCore::SetEffectiveInternalScale(uint32_t n) {
@@ -384,7 +391,8 @@ void GpuVdpRendererCore::Log(const std::string &text) const {
     if (m_log) {
         m_log(text);
     } else {
-        std::fprintf(stderr, "[vulkan] %s\n", text.c_str());
+        // One write per line, through std::cerr (synchronised with stdio's stderr; a test can redirect it)
+        std::cerr << (m_logPrefix + text + '\n') << std::flush;
     }
 }
 
@@ -530,10 +538,10 @@ bool GpuVdpRendererCore::RecordVdp1Work(uint32_t context, FramePolicy policy, bo
         m_timestampsLogged = true;
     }
     // This context's previous command buffer must have completed before its readbacks are merged and their buffer is
-    // reused. The core holds its fence: a poll, and a wait only when the owner did not wait for it (no sync's wait:
-    // not counted). The fence is forgotten with the merge, so the back half may reset or delete it from here on.
+    // reused. The core holds its fence: a poll, and a wait only when the owner did not wait for it (no sync's wait: a
+    // reuse wait). The fence is forgotten with the merge, so the back half may reset or delete it from here on.
     if (!CompleteContext(context, std::nullopt)) {
-        return false; // logged; nothing is recorded and the pending work stays pending
+        return false; // logged (once); nothing is recorded and the pending work stays pending
     }
     if (!Vdp1BeginContext(context)) {
         return false;
@@ -625,18 +633,26 @@ bool GpuVdpRendererCore::WaitContext(uint32_t context, std::optional<Vdp1SyncKin
         const bool waited = WaitFence(fence); // polled, then blocking
         if (kind) {
             ++m_shadow.Stats().fenceWaits[static_cast<uint32_t>(*kind)];
+        } else {
+            ++m_shadow.Stats().reuseWaits;
         }
         if (!waited) {
-            Log("VDP1: waiting for a framebuffer readback failed; the CPU copy stays behind");
+            // A record call retries the reuse wait every run: its failure is logged once per renderer
+            if (kind || !m_reuseWaitFailLogged) {
+                m_reuseWaitFailLogged = m_reuseWaitFailLogged || !kind;
+                Log("VDP1: waiting for a framebuffer readback failed; the CPU copy stays behind");
+            }
             return false;
         }
         m_contextFences[context] = GpuFence::None;
     }
     MergeContext(context);
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     if (kind) {
-        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
         m_shadow.Stats().waitSeconds += seconds;
         m_shadow.Stats().maxWaitSeconds = std::max(m_shadow.Stats().maxWaitSeconds, seconds);
+    } else {
+        m_shadow.Stats().reuseWaitSeconds += seconds;
     }
     return true;
 }
@@ -690,23 +706,13 @@ void GpuVdpRendererCore::PollVdp1Readbacks() {
     if (!GpuVdp1()) {
         return;
     }
-    // Contexts whose last command buffer has completed (bit i), each looked at once
-    uint64_t looked = 0, done = 0;
-    const auto completed = [&](uint32_t context) {
-        if (context >= 64) {
-            return false;
-        }
-        const uint64_t bit = uint64_t{1} << context;
-        if ((looked & bit) == 0) {
-            looked |= bit;
-            const GpuFence fence = context < m_contextFences.size() ? m_contextFences[context] : GpuFence::None;
-            if (fence == GpuFence::None || FenceSignaled(fence)) {
-                done |= bit;
-            }
-        }
-        return (done & bit) != 0;
-    };
-    m_shadow.MergeCompleted(std::ref(completed), m_readbackSource); // the newest completed readback of each slice
+    // Each outstanding context is polled once (ContextCompleted): a fence seen signaled is forgotten, so the record
+    // call that reuses the context does not poll it again.
+    for (uint32_t context = 0; context < m_contextFences.size(); ++context) {
+        (void)ContextCompleted(context);
+    }
+    // The newest completed readback of each slice
+    m_shadow.MergeCompleted([this](uint32_t context) { return !ContextOutstanding(context); }, m_readbackSource);
 }
 
 bool GpuVdpRendererCore::ContextOutstanding(uint32_t context) const {

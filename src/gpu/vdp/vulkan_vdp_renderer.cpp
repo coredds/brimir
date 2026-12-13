@@ -48,7 +48,7 @@ private:
 
 VulkanVDPRenderer::VulkanVDPRenderer(VDPState &state, config::VDP2DebugRender &vdp2DebugRenderOptions,
                                      const config::VDP2AccessPatternsConfig &vdp2AccessPatternsConfig)
-    : GpuVdpRendererCore(state, vdp2DebugRenderOptions, vdp2AccessPatternsConfig) {}
+    : GpuVdpRendererCore(state, vdp2DebugRenderOptions, vdp2AccessPatternsConfig, "[vulkan] ") {}
 
 VulkanVDPRenderer::~VulkanVDPRenderer() {
     // The owner waited for the device (or abandoned it) before destroying the renderer.
@@ -75,14 +75,13 @@ bool VulkanVDPRenderer::EnsureFrameContexts(uint32_t frameContexts) {
         return false;
     }
     // The sync context moves up with the caller's count (its work has always completed and been merged: every sync
-    // waits).
+    // waits, so GrowFrameContexts makes no wait here; its false is passed on all the same).
     const uint32_t extra = GpuVdp1() ? 1u : 0u;
     m_backend->EnsureContexts(frameContexts + extra);
     if (m_vdp1Backend) {
         m_vdp1Backend->EnsureContexts(frameContexts + extra);
     }
-    GrowFrameContexts(frameContexts);
-    return true;
+    return GrowFrameContexts(frameContexts);
 }
 
 void VulkanVDPRenderer::AbandonDevice() {
@@ -168,10 +167,9 @@ bool VulkanVDPRenderer::EnterGpuVdp1(VulkanDevice &device, uint32_t contexts, Vk
             Log("GPU pass profile: no timestamps on this queue");
         }
     }
-    // Only stored by the back half (used from the N x surface on, which BeginGpuVdp1 sets up)
+    // Only stored by the back half (used from the N x surface on, which the core's BeginGpuVdp1 sets up after this)
     m_vdp1Backend->SetNxAllocationLimitForTest(m_vdp1NxAllocationLimit);
     m_vdp1Backend->SetNxOverwritePath(m_vdp1OverwritePath);
-    BeginGpuVdp1(contexts);
     return true;
 }
 

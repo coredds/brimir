@@ -29,7 +29,7 @@ class FakeGpuVdpRenderer final : public GpuVdpRendererCore {
 public:
     FakeGpuVdpRenderer(ymir::vdp::VDPState &state, ymir::vdp::config::VDP2DebugRender &debug,
                        const ymir::vdp::config::VDP2AccessPatternsConfig &access)
-        : GpuVdpRendererCore(state, debug, access) {
+        : GpuVdpRendererCore(state, debug, access, "[fake] ") {
         for (auto &slice : gpu) {
             slice.assign(vdp1::kFbramSliceSize, 0);
         }
@@ -69,7 +69,8 @@ public:
     void Detach(bool discard) { LeaveGpuVdp1(!discard); }
     // The core's detach: both back halves go (Detach leaves the VDP2 one).
     void DetachBoth(bool discard) { DetachBackHalves(discard); }
-    void Grow(uint32_t frameContexts) { GrowFrameContexts(frameContexts); }
+    bool Grow(uint32_t frameContexts) { return GrowFrameContexts(frameContexts); }
+    uint32_t FrameContexts() const { return GpuVdpRendererCore::FrameContexts(); }
 
     // What SubmitSync answers: the work completed; refused (`record` not called); issued, the wait for it failed.
     enum class SyncMode { Complete, Refuse, IssueOnly };
@@ -98,6 +99,7 @@ public:
     std::vector<BackendCreateResult> vdp1Results;        // Vdp1CreateBackend's answers, front to back (empty: Ok)
     std::vector<std::array<uint32_t, 3>> vdp2Creates;    // contexts, scale, fallbackScale per Vdp2CreateBackend
     std::vector<uint32_t> vdp1Creates;                   // contexts per Vdp1CreateBackend
+    std::vector<bool> vdp1CreateGpuVdp1;                 // GpuVdp1() inside each Vdp1CreateBackend
 
 private:
     // The completion model. submittedFence: per context, the fence of its last submitted work (0: completed).
@@ -181,15 +183,13 @@ protected:
     BackendCreateResult Vdp1CreateBackend(uint32_t contexts) override {
         calls.emplace_back("Vdp1CreateBackend");
         vdp1Creates.push_back(contexts);
+        vdp1CreateGpuVdp1.push_back(GpuVdp1());
         BackendCreateResult result = BackendCreateResult::Ok;
         if (!vdp1Results.empty()) {
             result = vdp1Results.front();
             vdp1Results.erase(vdp1Results.begin());
         }
-        if (result == BackendCreateResult::Ok) {
-            BeginGpuVdp1(contexts);
-        }
-        return result;
+        return result; // on Ok the core begins Gpu VDP1 mode
     }
     bool Vdp1BeginContext(uint32_t context) override {
         calls.emplace_back("Vdp1BeginContext");
