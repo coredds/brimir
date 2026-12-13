@@ -376,11 +376,7 @@ protected:
     // with a sync, unless `discardState`: the emulation state is being thrown away), the pending frame is dropped,
     // and only then the VDP2 back half is destroyed (Vdp2DestroyBackend).
     void DetachBackHalves(bool discardState);
-    // A new VDP2 back half has none of the state: everything is uploaded with the next frame (ConsumeFrame and
-    // MarkAllDirty).
-    void ResetVdp2Front();
-    // The caller's frame contexts (Gpu mode adds the sync context, index n).
-    void SetFrameContexts(uint32_t n);
+    // The caller's frame contexts (Gpu mode adds the sync context, index FrameContexts()).
     uint32_t FrameContexts() const { return m_frameContexts; }
     // The frame contexts grow to at least `frameContexts` (with the sync context's fence slot in Gpu mode). The sync
     // context moves up with them, so a sync submit that was issued but is not complete (SubmitSync's IssuedIncomplete)
@@ -391,8 +387,6 @@ protected:
     // (logged): nothing changed (the frame contexts, the sync context and its fence stay as they were), and the back
     // half must not use the larger count; it detaches or abandons the GPU state (AbandonGpuState).
     bool GrowFrameContexts(uint32_t frameContexts);
-    // The effective internal resolution of a new VDP2 back half.
-    void SetEffectiveInternalScale(uint32_t n);
     // The VDP1 back half exists: the software VDP1 state becomes the GPU's (FBRAM uploaded with the next command buffer)
     // and Gpu VDP1 mode starts, with `contexts` upload contexts (the caller's plus the sync context). AttachBackHalves
     // calls it once Vdp1CreateBackend answered Ok.
@@ -572,6 +566,15 @@ private:
     void SyncDisplayErase();
     void CaptureSpriteSlices();
     void CaptureAltSpriteSlices();
+
+    // Attach and detach (AttachBackHalves, DetachBackHalves)
+    // A new VDP2 back half has none of the state: everything is uploaded with the next frame (ConsumeFrame and
+    // MarkAllDirty).
+    void ResetVdp2Front();
+    // The caller's frame contexts (Gpu mode adds the sync context, index n).
+    void SetFrameContexts(uint32_t n);
+    // The effective internal resolution of a new VDP2 back half.
+    void SetEffectiveInternalScale(uint32_t n);
 
     // Gpu VDP1 mode
     // VDP1 upscaling: the N x scale wanted at internal resolution n (0: none), and applying it to the VDP1 back half

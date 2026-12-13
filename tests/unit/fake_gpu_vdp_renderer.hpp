@@ -12,6 +12,7 @@
 //   command buffer was dropped, or an op list was recorded a second time. The ops would have run twice.
 
 #include <gpu/common/gpu_vdp_renderer_core.hpp>
+#include <gpu/vdp2/vdp2_bindings.hpp>
 
 #include <array>
 #include <cstdint>
@@ -39,16 +40,13 @@ public:
     // Test API
     using BackendCreateResult = GpuVdpRendererCore::BackendCreateResult;
 
+    // Attached with `frameContexts` frame contexts, in Gpu VDP1 mode or not: the core's attach loop, as a back half
+    // attaches (the create hooks answer as configured; on their defaults, at the requested internal resolution).
     void Attach(uint32_t frameContexts, bool gpuVdp1) {
-        vdp2 = true;
-        SetFrameContexts(frameContexts);
-        ResetVdp2Front();
-        if (gpuVdp1) {
-            SetVdp1Mode(Vdp1Mode::Gpu);
-            BeginGpuVdp1(frameContexts + 1);
-        }
+        SetVdp1Mode(gpuVdp1 ? Vdp1Mode::Gpu : Vdp1Mode::Software);
+        AttachBackHalves(frameContexts, vdp2::kMaxRenderScale);
     }
-    // The core's attach loop, through the create hooks (vdp2MaxScale, vdp2CreateOk, vdp1Results).
+    // The core's attach loop with the caller's cap, through the create hooks (vdp2MaxScale, vdp2CreateOk, vdp1Results).
     bool AttachWithFallback(uint32_t frameContexts, uint32_t maxScale) {
         return AttachBackHalves(frameContexts, maxScale);
     }
@@ -95,7 +93,7 @@ public:
     uint32_t vdp2MaxScale = 4;
     bool vdp2CreateOk = true;
     std::vector<bool> vdp2Results;                       // Vdp2CreateBackend's answers, front to back (empty: Ok)
-    uint32_t vdp2Scale = 0;                              // Vdp2Scale: the scale created (0: none, or Attach's)
+    uint32_t vdp2Scale = 0;                              // Vdp2Scale: the scale created (0: none)
     std::vector<BackendCreateResult> vdp1Results;        // Vdp1CreateBackend's answers, front to back (empty: Ok)
     std::vector<std::array<uint32_t, 3>> vdp2Creates;    // contexts, scale, fallbackScale per Vdp2CreateBackend
     std::vector<uint32_t> vdp1Creates;                   // contexts per Vdp1CreateBackend
