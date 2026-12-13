@@ -41,6 +41,11 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
+      # ctest shows no output of a passing run: the [gl] cases again, for their SKIP reason in the log. The runner has
+      # only Windows' own OpenGL 1.1 (GDI Generic), no 4.3 core context, so they skip; [gl-loader] needs no GL and passes.
+      - name: The GL cases skip (no OpenGL 4.3)
+        run: ./build/bin/brimir_tests.exe "[gl],[gl-loader]"
+
   test-linux-x64:
     runs-on: ubuntu-24.04
     steps:
@@ -82,8 +87,8 @@ jobs:
       - name: Lower ASLR entropy for ThreadSanitizer
         run: sudo sysctl vm.mmap_rnd_bits=28
 
-      # Also the BRIMIR_VULKAN=OFF build check (brimir_libretro and brimir_tests): the JIT tests don't touch the GPU
-      # renderer.
+      # Also the build without any GPU renderer (BRIMIR_VULKAN=OFF and BRIMIR_OPENGL=OFF; brimir_libretro and
+      # brimir_tests): the JIT tests don't touch the GPU renderer.
       - name: Configure CMake
         run: |
           cmake -B build -G Ninja \
@@ -94,7 +99,8 @@ jobs:
             -DCMAKE_C_FLAGS=-fsanitize=thread \
             -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread \
             -DBRIMIR_BUILD_TESTS=ON \
-            -DBRIMIR_VULKAN=OFF
+            -DBRIMIR_VULKAN=OFF \
+            -DBRIMIR_OPENGL=OFF
 
       - name: Build
         run: cmake --build build --target brimir_libretro brimir_tests --parallel $(nproc)
@@ -185,9 +191,57 @@ jobs:
           echo "VK_DRIVER_FILES=$VK_DRIVER_FILES"
           ./build/bin/brimir_tests "[gpu][vdp2][scene]"
 
-  # The committed SPIR-V and layout headers (src/gpu/shaders/generated) must match the HLSL sources. Uses DXC,
-  # spirv-val and spirv-cross from the LunarG Vulkan SDK the headers were generated with; the build jobs never need the
-  # SDK.
+  # The [gl] tests on Mesa's llvmpipe (software OpenGL) through EGL surfaceless, in a build with Vulkan off and OpenGL on
+  # (the two are independent). BRIMIR_REQUIRE_GL=1 makes a missing GL 4.3 core debug context fail instead of SKIP. The
+  # second run hides GL_ARB_buffer_storage and caps the version at 4.3: the plain GL 4.3 path stays tested.
+  gl-llvmpipe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build \
+            libegl1 libegl-mesa0 libgl1-mesa-dri mesa-utils
+
+      # The EGL platforms and the llvmpipe context the runner offers, for a failure's diagnosis.
+      - name: EGL info
+        env:
+          LIBGL_ALWAYS_SOFTWARE: 1
+        run: eglinfo -B || true
+
+      - name: Configure CMake
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_COMPILER=g++-14 \
+            -DCMAKE_C_COMPILER=gcc-14 \
+            -DBRIMIR_BUILD_TESTS=ON \
+            -DBRIMIR_VULKAN=OFF \
+            -DBRIMIR_OPENGL=ON
+
+      - name: Build
+        run: cmake --build build --target brimir_tests --parallel $(nproc)
+
+      - name: Test
+        env:
+          BRIMIR_REQUIRE_GL: 1
+          LIBGL_ALWAYS_SOFTWARE: 1
+        run: ./build/bin/brimir_tests "[gl],[gl-loader],[gpu-common]"
+
+      - name: Test plain OpenGL 4.3 (no GL_ARB_buffer_storage)
+        env:
+          BRIMIR_REQUIRE_GL: 1
+          LIBGL_ALWAYS_SOFTWARE: 1
+          MESA_GL_VERSION_OVERRIDE: 4.3
+          MESA_EXTENSION_OVERRIDE: -GL_ARB_buffer_storage
+        run: ./build/bin/brimir_tests "[gl]"
+
+  # The committed SPIR-V, layout and GLSL headers (src/gpu/shaders/generated, generated_gl) must match the HLSL sources.
+  # Uses DXC, spirv-val, spirv-cross and glslangValidator from the LunarG Vulkan SDK the headers were generated with; the
+  # build jobs never need the SDK.
   shaders-check:
     runs-on: ubuntu-24.04
     env:
@@ -200,7 +254,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/vulkansdk
-          key: vulkansdk-shader-tools-v2-linux-x86_64-${{ env.VULKAN_SDK_VERSION }}
+          key: vulkansdk-shader-tools-v3-linux-x86_64-${{ env.VULKAN_SDK_VERSION }}
 
       - name: Download Vulkan SDK shader tools
         if: steps.sdk-cache.outputs.cache-hit != 'true'
@@ -209,7 +263,8 @@ jobs:
             "https://sdk.lunarg.com/sdk/download/${VULKAN_SDK_VERSION}/linux/vulkansdk-linux-x86_64-${VULKAN_SDK_VERSION}.tar.xz"
           mkdir -p "$RUNNER_TEMP/vulkansdk"
           tar -xJf "$RUNNER_TEMP/vulkansdk.tar.xz" -C "$RUNNER_TEMP/vulkansdk" --wildcards \
-            '*/x86_64/bin/dxc*' '*/x86_64/bin/spirv-val' '*/x86_64/bin/spirv-cross' '*/x86_64/lib/libdxcompiler.so*'
+            '*/x86_64/bin/dxc*' '*/x86_64/bin/spirv-val' '*/x86_64/bin/spirv-cross' '*/x86_64/bin/glslang*' \
+            '*/x86_64/lib/libdxcompiler.so*'
           rm "$RUNNER_TEMP/vulkansdk.tar.xz"
 
       - name: Check generated shader headers
