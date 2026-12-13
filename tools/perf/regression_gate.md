@@ -202,11 +202,21 @@ The branch adds the gate (`tools/perf`) and changes the shared layer of the GPU 
 sync submit reports, the layer's own wait for a context's earlier GPU work, attaching and detaching). `d5a6a9a` is
 `master` at the branch point.
 
-Result: `GATE: PASS` at the default parameters, in the second of two runs. The first ended with `GATE: FAIL` because
-its Vulkan timing was not measured. The output is identical on both renderers. One finding is below the limit: on the
-Vulkan renderer `cpu` is 0.82 to 1.38 % slower in all 12 cases. The cause is the position of unchanged code in
-`brimir_libretro.dll`, not the code the branch changed ("The Vulkan slowdown and its cause" below), and the slowdown
-is accepted.
+Result: `GATE: PASS` at the default parameters, in the second of two runs; the first ended with `GATE: FAIL` because
+its Vulkan timing was not measured. The output is identical on both renderers. One finding is below the limit:
+`brimir_libretro.dll` built from the branch needs about 1 % more CPU time per frame than `master`'s, on the
+development machine. The gate measured it on the Vulkan renderer, in all 12 cases (`cpu` 0.82 to 1.38 % slower). Runs
+made after the gate measured it on the software renderer through the same DLL as well (`gh` and `burning`), where no
+gate check times it.
+
+What is known of the cause: the slowdown appears with commit `a30cda6`; it does not come from the fence poll the
+branch added to every frame; and for `gh` and `burning` at 1x a build of the head with 48 bytes of padding in one
+detach function, which moves all code linked behind it and puts the emulator's code back at `master`'s offset, has
+no `cpu` slowdown. That points to the position of code in the DLL as the cause, and not to what the branch's code
+does. It is not shown beyond that: which code is sensitive to its position, and why, is not known; the other ten
+cases were not measured again; a changed instruction in the moved code is not excluded; all of it was measured on one
+CPU. The slowdown is accepted. The decision, its cost and the limits of the gate that this run showed are in "The
+slowdown in `brimir_libretro.dll`" below.
 
 Both runs compared the same two builds (the runs' `gate.md` and `provenance.json`; SHA-256 in full):
 
@@ -215,8 +225,9 @@ Both runs compared the same two builds (the runs' `gate.md` and `provenance.json
   `brimir_bench.exe` `5D3BD7D14E5412DC271D46D6544960E447A533D3E3380156B7B5E37E2FFFF3B2`,
   `brimir_libretro.dll` `FC55EFF047528CBA8B4D18E46C59C6EC44757BFCD644E9370821D5DBACA39EFD`,
   `brimir_vkhost.exe` `0D8DC9B0163179BF59EC1F4E78F1DA7453E9805B252BC50C62275ADDCD1D21B4`
-- tree, commit `274c4e3191e44bc3b0e26e2baa7756d926efa428`, `git status --porcelain` at build: `?? ocr_result.json`
-  (one untracked file in the repository root, which no build file names; no change to a tracked file):
+- tree, commit `274c4e3191e44bc3b0e26e2baa7756d926efa428`, `git status --porcelain` at build: DIRTY:
+  `?? ocr_result.json` (`DIRTY` is the gate's label for a status that is not empty; the one line is an untracked
+  file in the repository root, which no build file names, and there is no change to a tracked file):
   `brimir_bench.exe` `2B1C670CBC20D18BECCEE92C49E24AE023486886322BE7A01F0A4B69A8AB9272`,
   `brimir_libretro.dll` `2881899E7399A5025D75DA4BF1D3E09C8C7F8B8292182D67FAA4E03B2A0763B0`,
   `brimir_vkhost.exe` `4A59047EF13DF16679E0049BC62AFDF1838017208C8D1027E25879E234788BAE`
@@ -245,8 +256,10 @@ looked for. A check that was not measured is not a pass, so the verdict is `GATE
 gate was run again.
 
 `sw-speed` of this run has one cell that is `SLOWER` below 2 %: `vf2` `unthr`, p50 0.41 % [-0.35..3.59] slower in 5
-of 6 rounds (the 3.59 % is round 6, B at 16.516 ms against 15.948 to 16.063 for its other five runs). Run 2 measured
-the same cell with the same binaries as `noise` (0.03 %, 3 of 6 rounds).
+of 6 rounds, and its "other" stage 0.22 % [-0.40..3.98] in 5 of 6. The verdict does not rest on one round: rounds 2
+to 5 are 0.26 to 0.54 % slower, round 6 is the 3.59 % (B at 16.516 ms against 15.948 to 16.063 for its other five
+runs). Run 2 measured the same cell with the same binaries as `noise` (p50 0.03 %, "other" 0.09 %, 3 of 6 rounds
+each). It was not looked into further.
 
 #### Run 2: `GATE: PASS`
 
@@ -311,81 +324,179 @@ consistent. `cpu` is `SLOWER` in all 12 cases, by 0.82 to 1.38 % (a median paire
 frame), and `total` in 10 of 12, by 0.35 to 1.25 %; the other two `total` are `noise` with a positive median (`pdz`
 4x, `sfz3` 4x). The self-check, the base against itself, was `noise` with medians of -0.19 to 0.02 %.
 
-#### The Vulkan slowdown and its cause
+#### The slowdown in `brimir_libretro.dll`
 
-Looked for on 2026-12-13 after run 2 (08:07 to 10:38), with `baseline.ps1 -Commit` builds of single commits of the
-branch and scratch builds of `274c4e3` with one change each. The timing runs below are `gpu_measure.ps1 -A <d5a6a9a>
--B <build> -Games 'gh,burning' -Scales 1 -Rounds 8 -SelfCheck -SelfCheckGames gh` unless stated: `gh` and `burning`
-at 1x, 8 paired rounds, 32 runs, none rejected or re-run in any of them. The builds, logs and scripts are under
+What was found. The DLL built from the branch needs about 1 % more CPU time per frame than the DLL built from
+`master`, on the development machine:
+
+- Vulkan renderer, the gate's run 2: `cpu` 0.82 to 1.38 % `SLOWER` in all 12 cases (the table above).
+- Software renderer through the same DLL (`brimir_vkhost` without `--vulkan`), measured after the gate on `gh` and
+  `burning`: with `a30cda6` 1.05 and 1.40 % `SLOWER` (8 of 8 rounds each); with `274c4e3` 0.92 % `SLOWER` on
+  `burning` (8 of 8) and 1.64 % on `gh` (`noise`, 6 of 8). No gate check reported this: `sw-speed` times
+  `brimir_bench.exe`, where it does not show (no cell `SLOWER` in run 2), and `vk-speed` runs the DLL on the Vulkan
+  renderer only.
+
+What is known of the cause, and how far:
+
+- The slowdown appears with commit `a30cda6` (the attach loop moved into the shared core), whose changes run at
+  attach and detach only. The three commits measured before it, among them the one that added the fence poll, show
+  no `cpu` slowdown.
+- `a30cda6` changed the size of two functions that are linked ahead of the emulator's code. Since then the code
+  behind them sits at other addresses; the emulator's is 48 bytes lower, with the same functions and labels of the
+  same sizes.
+- For `gh` and `burning` at 1x, a build of `274c4e3` with 48 bytes of padding in the second of those functions has
+  no `cpu` slowdown against `master` and is 1.06 and 1.03 % faster than `274c4e3`. Every change of the branch is in
+  that build.
+- That points to the position of code in the DLL as the cause, not to what the branch's code does. It is not shown
+  beyond these runs. The padding moves all code linked behind it, the emulator's and the GPU renderer's alike, so
+  the Vulkan runs do not say which code matters. The software runs, in which the GPU renderer's code does not
+  execute, show the same dependence on the padding; that leaves the emulator's code and the other code a software
+  frame executes behind the padding (the C runtime among it), which these runs do not tell apart. Which function or
+  loop loses the time, and why its position matters, is not known. The ten gate cases other than `gh` and `burning`
+  at 1x were not measured with the padded build. A changed instruction in the moved code is not excluded (its bytes
+  were compared, not disassembled). All of it was measured on one CPU.
+
+How it was looked for: on 2026-12-13 after run 2 (08:07 to 10:38), with `baseline.ps1 -Commit` builds of single
+commits of the branch and scratch builds of `274c4e3` with one change each. The Vulkan runs below are
+`gpu_measure.ps1 -A <A> -B <B> -Games 'gh,burning' -Scales 1 -Rounds 8 -SelfCheck -SelfCheckGames gh`: `gh` and
+`burning` at 1x, 8 paired rounds, 32 runs, none rejected or re-run in any of them. The software runs use a scratch
+script with the method of `gpu_measure.ps1` (pinned, High priority, the wait for a quiet machine, a self-check of 4
+rounds, 8 alternating rounds) but without re-runs of outliers. The builds, logs and scripts are under
 `%TEMP%\opencode\gpu-gate\slow`, not in git.
 
-Result: the slowdown is not the cost of the branch's logic. Commit `a30cda6` (the attach loop moved into the shared
-core) changed the size of two functions that run at attach and detach only and are linked ahead of the emulator in
-`brimir_libretro.dll`. The emulator's code behind them, with the same functions of the same sizes, sits 48 bytes
-lower since then, and at that position it runs about 1 % slower on this machine.
+The level of these runs is not that of run 2. In all of the investigation's Vulkan runs (08:10 to 10:13) the same
+binaries measured 4.9 to 6.0 % more `cpu` than in run 2 (06:52 to 07:48); the cause is not known. The base binary:
+`gh` 1x `cpu` 5.002 ms (median) in run 2 against 5.274 to 5.296 ms in the six runs below that have `d5a6a9a` as A;
+`burning` 1x 7.324 against 7.686 to 7.767 ms; `gh` 1x `total` 7.990 against 8.335 to 8.389 ms. `274c4e3` moved with
+it (`gh` 1x `cpu` 5.061 ms in run 2, 5.359 ms as the A of the last scratch-build row). That shift is about five
+times the effect in question, so a row is to be read by its paired ratios only, and run 2's row stands in the first
+table with this caveat. The paired ratios of the two builds that have the emulator's code 48 bytes lower agree at
+both levels: on `gh` 1.01 % (`274c4e3`, run 2) and 0.96 % (`a30cda6`), on `burning` 1.33 and 1.28 %.
 
-Which commits are slower than `master` (A is `d5a6a9a`; "code" is the offset of the emulator's code in the DLL
-against its offset in `d5a6a9a`'s; the self-check is the base against itself on `gh` 1x, spread of `cpu`):
+Commits of the branch against `master` (A is `d5a6a9a`; "code" is the offset of the emulator's code in the DLL
+against its offset in `d5a6a9a`'s, from twelve of its large functions located in each DLL):
 
-| B | code | gh cpu % [min..max] | gh total % | burning cpu % [min..max] | burning total % | self-check |
-|---|---|---|---|---|---|---|
-| `69e2e25`, the sync result | 0 | 0.05 [-0.34..3.83] noise (5/8) | 0.13 noise (5/8) | 0.18 [-0.31..0.65] noise (6/8) | 0.25 SLOWER (8/8) | 0.89 % |
-| `2adc531`, adds the fence poll | 0 | -0.04 [-1.36..1.46] noise (4/8) | 0.03 noise (4/8) | 0.03 [-3.32..0.98] noise (4/8) | 0.25 noise (6/8) | 0.70 % |
-| `e315aa5`, the parent of `a30cda6` | 0 | -0.09 [-0.45..0.15] noise (4/8) | -0.02 noise (4/8) | -0.04 [-0.58..0.19] noise (6/8) | -0.31 noise (6/8) | 0.60 % |
-| `a30cda6`, the attach loop | -48 | 0.96 [0.17..1.17] SLOWER (8/8) | 0.69 SLOWER (7/8) | 1.28 [1.10..1.43] SLOWER (8/8) | 1.01 SLOWER (8/8) | 1.82 % |
-| `274c4e3`, the head (run 2 above, 6 rounds) | -48 | 1.01 [0.56..2.06] SLOWER (6/6) | 0.80 SLOWER (5/6) | 1.33 [1.11..1.71] SLOWER (6/6) | 0.80 SLOWER (6/6) | 0.88 % |
+| B | code | gh cpu % [min..max] | gh total % | burning cpu % [min..max] | burning total % |
+|---|---|---|---|---|---|
+| `69e2e25`, the sync result | 0 | 0.05 [-0.34..3.83] noise (5/8) | 0.13 noise (5/8) | 0.18 [-0.31..0.65] noise (6/8) | 0.25 SLOWER (8/8) |
+| `2adc531`, adds the fence poll | 0 | -0.04 [-1.36..1.46] noise (4/8) | 0.03 noise (4/8) | 0.03 [-3.32..0.98] noise (4/8) | 0.25 noise (6/8) |
+| `e315aa5`, the parent of `a30cda6` | 0 | -0.09 [-0.45..0.15] noise (4/8) | -0.02 noise (4/8) | -0.04 [-0.58..0.19] noise (6/8) | -0.31 noise (6/8) |
+| `a30cda6`, the attach loop | -48 | 0.96 [0.17..1.17] SLOWER (8/8) | 0.69 SLOWER (7/8) | 1.28 [1.10..1.43] SLOWER (8/8) | 1.01 SLOWER (8/8) |
+| `274c4e3`, the head (run 2: 6 rounds, another level) | -48 | 1.01 [0.56..2.06] SLOWER (6/6) | 0.80 SLOWER (5/6) | 1.33 [1.11..1.71] SLOWER (6/6) | 0.80 SLOWER (6/6) |
 
-The slowdown appears with `a30cda6`, whose changes run at attach and detach only. In run 2 the logs of the A and the
-B run of a case differ in the times only (compared on `gh` 1x, round 1: the same counts of submits, readback slices
-and merges).
+In run 2 the logs of the A and the B run of a case differ in the times only (compared on `gh` 1x, round 1: the same
+counts of submits, readback slices and merges).
 
 Scratch builds of `274c4e3`:
 
-| A | B | code of B | gh cpu % [min..max] | gh total % | burning cpu % [min..max] | burning total % | self-check |
-|---|---|---|---|---|---|---|---|
-| `d5a6a9a` | the fence poll at the record call removed | -48 | 1.25 [-0.43..3.60] noise (6/8) | 0.73 noise (6/8) | 1.25 [0.85..4.44] SLOWER (8/8) | 0.74 SLOWER (8/8) | 2.54 % |
-| `d5a6a9a` | 48 bytes of padding | 0 | 0.04 [-0.11..0.49] noise (5/8) | 0.17 SLOWER (7/8) | 0.13 [-2.83..0.26] noise (5/8) | -0.17 noise (5/8) | 0.28 % |
-| `274c4e3` | 48 bytes of padding | 0 | -1.06 [-1.47..3.47] faster (7/8) | -0.46 faster (7/8) | -1.03 [-2.42..-0.51] faster (8/8) | -0.79 faster (7/8) | 0.56 % |
+| A | B | code of B | gh cpu % [min..max] | gh total % | burning cpu % [min..max] | burning total % |
+|---|---|---|---|---|---|---|
+| `d5a6a9a` | the fence poll at the record call removed | -48 | 1.25 [-0.43..3.60] noise (6/8) | 0.73 noise (6/8) | 1.25 [0.85..4.44] SLOWER (8/8) | 0.74 SLOWER (8/8) |
+| `d5a6a9a` | 48 bytes of padding | 0 | 0.04 [-0.11..0.49] noise (5/8) | 0.17 SLOWER (7/8) | 0.13 [-2.83..0.26] noise (5/8) | -0.17 noise (5/8) |
+| `274c4e3` | 48 bytes of padding | 0 | -1.06 [-1.47..3.47] faster (7/8) | -0.46 faster (7/8) | -1.03 [-2.42..-0.51] faster (8/8) | -0.79 faster (7/8) |
 
-The evidence:
+The self-checks of these runs (A against A on `gh` 1x, 4 rounds; the limit is 3 % on the spread of `cpu` and of
+`total`):
 
-- The fence poll is not the cause. The branch added one `vkGetFenceStatus` to every `retro_run` (the core asks
-  whether a context's earlier work has completed before it records into the context again). A build that times that
-  call measured a mean of 0.664 microseconds (`gh`) and 0.747 (`burning`) over 1317 calls in 1320 `retro_run`, the
-  longest 4.7 and 8.3: under a microsecond per frame, against a `cpu` difference of 50.5 (`gh` 1x) and 97.5
-  (`burning` 1x) microseconds per frame in run 2. The commit that added the poll shows no slowdown (`2adc531` above),
-  and `274c4e3` without the poll is still slower (first row of the scratch builds; `gh` has the same median as
-  `burning` there, but in 6 of 8 rounds only).
-- The time is lost in the emulation, not at the renderer's work. In the logs of run 2, 68 to 90 % of the `cpu`
-  difference of each of the 12 cases (medians of the paired differences) lies between the start of `retro_run` and
-  the game's first input request, which comes from inside the emulated frame, before the renderer records and
-  submits; the time of the readback merges differs by at most 4.9 microseconds per `retro_run`.
-- The software renderer through the same DLL is slower by the same amount. `brimir_vkhost` without `--vulkan`
-  (its log says `renderer software`, so none of the branch's changed code runs), `d5a6a9a` against `a30cda6`, 8
-  rounds with the method of `gpu_measure.ps1` but no re-runs of outliers (a scratch script): `gh` `cpu` 1.05 %
-  [0.39..2.45] `SLOWER` (8/8), `burning` 1.40 % [1.01..6.72] `SLOWER` (8/8); self-check spread 0.83 %. The gate's
-  `sw-speed` did not see this because it times `brimir_bench.exe`: in the bench of `d5a6a9a`, `e315aa5`, `a30cda6`
-  and `274c4e3` the emulator's code is at one and the same offset.
-- What moved. From the linker maps of `e315aa5` and `a30cda6` (rebuilt with `/MAP`; the `.text` sections of the
-  rebuilds are byte-identical to those of the measured DLLs, 4078796 and 4079324 bytes): two functions ahead of the
-  emulator changed size, `VulkanOutput::Impl::DetachRendererIdle` from 5632 to 5568 bytes and the call thunk of a
-  lambda in `CoreWrapper::InstallVulkanRenderer` from 208 to 224, 48 bytes less in all. The 3822 functions and
-  labels linked behind them, at `.text` offsets 0x057210 to 0x316300 (2857388 bytes: `sh2.cpp` 1025,
-  `vdp_renderer_sw.cpp` 926, `scsp.cpp` 124, `vdp.cpp` 112, `saturn.cpp` 93, `scu.cpp` 90 and others), each moved by
-  -48 bytes and none changed size. The two measured DLLs compared byte for byte over that range with the 48 bytes
-  taken into account: 27941 of 2879744 bytes differ, in 20182 runs of 1 to 3 bytes. Runs that short are what a move
-  leaves in 4-byte displacements and addresses; the differing bytes were not disassembled, so a changed instruction
-  among them is not excluded. The first 40 bytes of twelve large functions of that range were then searched in
-  every build's DLL: they are at the offset of `d5a6a9a` in `69e2e25`, `2adc531` and `e315aa5`, and 48 bytes lower
-  in `a30cda6`, `274c4e3` and the build without the poll.
-- Moving the code back removes the slowdown. `274c4e3` with 48 one-byte `nop` instructions at the start of
-  `DetachRendererIdle` (executed once per detach, never in a frame) has the emulator's code at the offset of
-  `d5a6a9a` again, with every change of the branch, the poll included, still in it. Against `d5a6a9a` its `cpu` is
+| run | cpu % | cpu spread | total % | total spread |
+|---|---|---|---|---|
+| `69e2e25` (second try) | -0.11 noise (3/4) | 0.89 % | -0.07 noise (3/4) | 0.94 % |
+| `2adc531` | 0.26 noise (3/4) | 0.70 % | 0.11 noise (2/4) | 0.88 % |
+| `e315aa5` | -0.14 noise (2/4) | 0.60 % | -0.26 noise (3/4) | 0.68 % |
+| `a30cda6` | 1.45 SLOWER (4/4) | 1.82 % | 1.06 noise (3/4) | 2.32 % |
+| `274c4e3` (run 2) | 0.02 noise (2/4) | 0.88 % | -0.14 noise (2/4) | 1.22 % |
+| the poll removed | -0.10 noise (3/4) | 2.54 % | 0.16 noise (3/4) | 1.55 % |
+| padding against `d5a6a9a` (second try) | -0.23 faster (4/4) | 0.28 % | -0.07 noise (2/4) | 0.98 % |
+| padding against `274c4e3` | 0.16 noise (2/4) | 0.56 % | -0.18 noise (2/4) | 1.19 % |
+
+Two of them leaned although both sides were one build: that of the `a30cda6` run (`cpu` 1.45 % in 4 of 4 rounds; one
+of its runs waited 8.1 s for a quiet machine, the only wait above 3 s in these runs) and that of the padded build
+against `d5a6a9a` (`cpu` -0.23 % in 4 of 4). Both passed, because the self-check tests the spread only. The result
+of the `a30cda6` run has 8 of 8 rounds on one side for both games in `cpu`, and the software run of `a30cda6`
+(self-check 0.11 %, spread 0.83 %) and run 2 give the same size. The first self-check of two runs failed (spread
+4.76 % for `69e2e25`, 4.88 % for the padded build against `d5a6a9a`); both were repeated ten minutes later and
+passed.
+
+The evidence in detail:
+
+- The fence poll. The branch added one `vkGetFenceStatus` to every `retro_run` (the core asks whether a context's
+  earlier work has completed before it records into the context again). A build that times that call measured a
+  mean of 0.664 microseconds (`gh`) and 0.747 (`burning`) over 1317 calls in 1320 `retro_run`, the longest 4.7 and
+  8.3: under a microsecond per frame, against a `cpu` difference of 50.5 (`gh` 1x) and 97.5 (`burning` 1x)
+  microseconds per frame in run 2. The commit that added the poll shows no slowdown (`2adc531` above), and `274c4e3`
+  without the poll is still slower (first row of the scratch builds; `gh` has the same median as `burning` there,
+  but in 6 of 8 rounds only).
+- Where in the frame. The host logs the mean time from the start of `retro_run` to the game's first input request,
+  which comes from inside the emulated frame, before the renderer records and submits. In run 2 (medians of the
+  paired differences), 68 to 90 % of the `cpu` difference lies in that interval. The other 10 to 32 % (7 to 23
+  microseconds per frame) lie after it, in the rest of the emulated frame and in the renderer's recording and
+  submit, and are not divided between the two. The interval's share of the difference is close to its share of the
+  frame's `cpu` time in most cases (the last two columns; up to 15 points apart, in `vf2` 4x), so the slowdown is
+  spread over the frame roughly in proportion to time. What the split shows is that most of the slowdown lies
+  before the renderer records and submits; it does not clear the renderer's part. On Vulkan the interval also
+  contains renderer code, the poll and the readback merges at the start of the run; the merge time differs by at
+  most 4.9 microseconds per `retro_run`.
+
+  | case | cpu difference | of it before the request | share | the interval's share of A's cpu time |
+  |---|---|---|---|---|
+  | rally 1x | 56.0 | 42.5 | 76 % | 83 % |
+  | rally 4x | 66.0 | 52.0 | 79 % | 72 % |
+  | vf2 1x | 71.5 | 58.5 | 82 % | 87 % |
+  | vf2 4x | 74.5 | 60.5 | 81 % | 66 % |
+  | pdz 1x | 75.5 | 66.5 | 88 % | 88 % |
+  | pdz 4x | 74.5 | 53.0 | 71 % | 80 % |
+  | burning 1x | 97.5 | 87.0 | 89 % | 93 % |
+  | burning 4x | 113.0 | 102.0 | 90 % | 84 % |
+  | gh 1x | 50.5 | 43.5 | 86 % | 86 % |
+  | gh 4x | 71.0 | 48.0 | 68 % | 79 % |
+  | sfz3 1x | 57.0 | 46.5 | 82 % | 87 % |
+  | sfz3 4x | 58.5 | 49.5 | 85 % | 79 % |
+
+  The differences are in microseconds per frame. The time to the request is the host's mean over all 1320
+  `retro_run` of a run, the warmup included; `cpu` is its mean over the 1200 recorded frames.
+- The software renderer through the same DLL. `brimir_vkhost` without `--vulkan` (its log says `renderer software`,
+  so none of the GPU renderer's code runs), `d5a6a9a` against `a30cda6`: `gh` `cpu` 1.05 % [0.39..2.45] `SLOWER`
+  (8/8), `burning` 1.40 % [1.01..6.72] `SLOWER` (8/8); self-check 0.11 %, spread 0.83 %. That is the size measured on
+  Vulkan (0.96 and 1.28 %). The gate's `sw-speed` did not see it because it times `brimir_bench.exe`: in the bench of
+  `d5a6a9a`, `e315aa5`, `a30cda6` and `274c4e3` the emulator's code is at one and the same offset.
+- What moved in the binary. From the linker maps of `e315aa5` and `a30cda6` (rebuilt with `/MAP`; the `.text`
+  sections of the rebuilds are byte-identical to those of the measured DLLs, 4078796 and 4079324 bytes). Two
+  functions changed size, the call thunk of a lambda in `CoreWrapper::InstallVulkanRenderer` from 208 to 224 bytes
+  and `VulkanOutput::Impl::DetachRendererIdle` from 5632 to 5568. By how far they moved, the map's functions and
+  labels (those with the same name in both builds) fall into these groups, in the order of the image. The -48
+  group lies behind both functions. The groups after it also lie behind functions of the GPU renderer that
+  `a30cda6` removed and added (`VulkanVDPRenderer::AttachDevice`, 2944 bytes, removed;
+  `GpuVdpRendererCore::AttachBackHalves`, 3056 bytes, added):
+
+  | moved by | functions and labels | bytes | `.text` offsets in `e315aa5` | what it holds |
+  |---|---|---|---|---|
+  | 0 | 324 | 122484 | 0x000000 to 0x01DDD0 | frontend (`core_wrapper.cpp` 220); ends with the lambda's thunk |
+  | +16 | 555 | 234352 | 0x01DEA0 to 0x055C10 | frontend: `core_wrapper.cpp` 201, `libretro.cpp` 118, `libretro_vulkan.cpp` 39, the ST-V files; ends with `DetachRendererIdle` |
+  | -48 | 3822 | 2857388 | 0x057210 to 0x316300 | the emulator: `brimir-core` 3489 (`sh2.cpp` 1025, `vdp_renderer_sw.cpp` 926, the disc loaders 328, `hash.cpp` 145, `m68k.cpp` 131, `scsp.cpp` 124, `vdp.cpp` 112, `cdblock.cpp` 102, `saturn.cpp` 93, `scu.cpp` 90), the JIT 274, `libretro_vulkan.cpp` 54 |
+  | -2496 | 680 | 342912 | 0x3174C0 to 0x36AB30 | asmjit 403; the GPU renderer: `brimir-gpu` 134, the VDP1 and VDP2 front ends 64 and 47, `brimir-gpu-common` 32 |
+  | +560 | 2647 | 466807 | 0x36B360 to 0x3E19E0 | the C and C++ runtime 1347, frontend 598 (`core_wrapper.cpp` 345), `brimir-core` 287, the CHD and compression libraries, `brimir-gpu-common` 86 |
+  | +624 | 26 | 15184 | 0x36B930 to 0x36F330 | `gpu_vdp_renderer_core.cpp` |
+  | +528 | 178 | 8736 | 0x3E1AA0 to 0x3E3C80 | runtime, `brimir-gpu-common` 28, `brimir-gpu` 27 |
+
+  These groups hold 8232 of the 8626 names common to both maps; the other 394 are names that are not unique (343 of
+  them compiler labels), which the comparison by name cannot place. No function or label of the -48 group changed
+  size. The two measured DLLs compared byte for byte over that group's range, with the 48 bytes taken into account:
+  27941 of 2879744 bytes differ, in 20182 runs of 1 to 3 bytes. Runs that short are what a move leaves in 4-byte
+  displacements and addresses; the differing bytes were not disassembled, so a changed instruction among them is not
+  excluded. The first 40 bytes of twelve large functions of the -48 group were then searched in every build's DLL:
+  they are at the offset of `d5a6a9a` in `69e2e25`, `2adc531` and `e315aa5`, and 48 bytes lower in `a30cda6`,
+  `274c4e3` and the build without the poll. Where the other groups are in `274c4e3` and in the padded builds was not
+  looked up.
+- The padded build. `274c4e3` with 48 one-byte `nop` instructions at the start of `DetachRendererIdle` (executed
+  once per detach, never in a frame), with every change of the branch, the poll included, still in it. The padding
+  moves all code linked behind it by 48 bytes: the emulator's, which is then at the offset of `d5a6a9a` again, and
+  with it the GPU renderer, asmjit, the runtime and the part of the frontend that is linked behind. The +16 group is
+  linked ahead of the padding, which cannot move it. Against `d5a6a9a` the padded build's `cpu` is
   `noise` (0.04 and 0.13 %), and it is 1.06 and 1.03 % faster than `274c4e3` (the last two rows of the scratch
-  builds).
+  builds): the `cpu` slowdown is gone for these two games at 1x. `gh` `total` stays 0.17 % `SLOWER` (7/8).
 - Other amounts of padding give other speeds. Five builds of `274c4e3` that differ only in the number of `nop`
   instructions, each against `d5a6a9a` in the same rounds, software renderer through the DLL (8 rounds, 96 runs,
-  none failed or started busy; self-check spread 2.4 %):
+  none failed or started busy; self-check 0.02 %, spread 2.4 %):
 
   | padding | code | gh cpu % [min..max] | burning cpu % [min..max] |
   |---|---|---|---|
@@ -395,37 +506,61 @@ The evidence:
   | 112 bytes | +48 | 0.72 [-0.76..2.90] noise (5/8) | 2.48 [1.36..3.73] SLOWER (8/8) |
   | 128 bytes | +64 | -0.11 [-1.30..0.22] noise (5/8) | 0.59 [-0.07..6.67] SLOWER (7/8) |
 
-Decision: the slowdown is accepted and recorded here. No padding is committed: it would hold only until the next
-change in the size of code linked ahead of the emulator. The next such change may move the emulator's code again, to
-a faster or to a slower position: in the table above the medians of the same source against `master` go from -0.11 %
-(`noise`) to 2.48 % slower (`burning`, 8 of 8 rounds) with nothing changed but the padding, and 2.48 % is above the
-gate's limit of 2 %.
+  In these runs the GPU renderer's code does not execute, so the dependence on the padding is not the GPU
+  renderer's. Of the code behind the padding, a software frame executes the emulator's and parts of the other
+  groups (the runtime's `memcpy` and `memset` are in the +560 group); the runs do not tell these apart.
+
+Decision: the slowdown is accepted.
+
+- What is accepted: about 1 % more CPU time per frame in `brimir_libretro.dll`, the binary that ships, on both
+  renderers, as measured on this CPU with local builds of the release configuration (`baseline.ps1`; the DLL that CI
+  builds for a release was not measured). It stays until a later change in the size of code linked ahead moves the
+  code again, which can end at a faster or at a slower position.
+- Not taken, padding. 48 bytes of `nop` instructions in `DetachRendererIdle` take the `cpu` slowdown away for the
+  two games measured. It is not committed, because it would hold only until the next such change of size.
+- Not taken, and not tested: placing the emulator's code so that it does not move with the size of the frontend's
+  code (the link order, or a code section of its own ahead of the rest). It would be a change to the build of its
+  own, and the gate would then no longer report a move of this kind.
+- What a position can cost: of the five placements tested, the one 48 bytes above `master`'s was 2.48 % slower than
+  `master` on `burning` (software renderer through the DLL, 8 of 8 rounds), above the gate's limit of 2 %.
 
 Not known, or not measured:
 
-- Which code is sensitive to its position, and why. The whole emulator moved together; the function or loop that
-  loses the time was not found, nor the mechanism in the processor. In the five placements the two that are a
-  multiple of 64 bytes from `master`'s (0 and +64) are the fast ones, which fits a dependence on the position within
-  64-byte lines; five points do not prove it.
-- A residue with the code back at `master`'s offset. In the software runs of the padding table, the time before the
-  first input request is still 0.31 % (`gh`) and 0.40 % (`burning`) slower with 48 bytes of padding, in 8 of 8 rounds
-  each (`cpu`: `noise`), and 0.22 % (5/8) and 0.56 % (8/8) with 128 bytes. On Vulkan the padded build's `gh` `total`
-  is 0.17 % `SLOWER` (7/8) with `cpu` at `noise`. Between `e315aa5` and `a30cda6` two other groups of functions moved
-  (680 by -2496 bytes, 2647 by +560); where they are in the padded builds was not checked. `69e2e25` showed `burning`
-  `total` 0.25 % `SLOWER` (8/8) once, which the two later commits, which contain its changes, did not repeat.
-- Scope. Only `gh` and `burning` at 1x were measured again; the other four games and 4x have run 2 only. One CPU
-  (Ryzen 7 5700G), one GPU and driver: on another processor the effect of the position may differ or vanish, and
-  `vkGetFenceStatus` may cost more on another driver. Each DLL ran with the `brimir_vkhost.exe` of its own build.
+- Which code is sensitive to its position, and why. The function or loop that loses the time was not found, nor the
+  mechanism in the processor, nor whether it is in the emulator's group or in other code behind the padding. In the
+  five placements the two that are a multiple of 64 bytes from `master`'s (0 and +64) are the fast ones, which fits
+  a dependence on the position within 64-byte lines; five points do not prove it.
+- How the part of the `cpu` difference after the first input request (10 to 32 % of it in run 2) divides between
+  the rest of the emulated frame and the renderer's recording and submit.
+- A residue with the emulator's code back at `master`'s offset. In the software runs of the padding table, the time
+  before the first input request is still 0.31 % (`gh`) and 0.40 % (`burning`) slower with 48 bytes of padding, in 8
+  of 8 rounds each (`cpu`: `noise`), and 0.22 % (5/8) and 0.56 % (8/8) with 128 bytes. On Vulkan the padded build's
+  `gh` `total` is 0.17 % `SLOWER` (7/8) with `cpu` at `noise`. The groups other than the emulator's are not back
+  where they were in any padded build. `69e2e25` showed `burning` `total` 0.25 % `SLOWER` (8/8); `2adc531`, which
+  contains its changes, has the same median as `noise` (0.25 %, 6/8), and `e315aa5` -0.31 % (`noise`).
+- Scope. With the padded build only `gh` and `burning` at 1x were measured, and on the software renderer only these
+  two games; the other four games and 4x have run 2 only. One CPU (Ryzen 7 5700G), one GPU and driver: on another
+  processor the effect of the position may differ or vanish, and `vkGetFenceStatus` may cost more on another driver.
+  Each DLL ran with the `brimir_vkhost.exe` of its own build.
 - The noise of these runs. `gh` is `noise` at 6 of 8 rounds in two of the slow builds (the build without the poll,
-  and `274c4e3` in the padding table), with medians like the others (1.25 and 1.64 %). The self-check of the
-  `a30cda6` run passed (spread 1.82 %), but its paired `cpu` ratio was positive in 4 of 4 rounds (median 1.45 %),
-  although both sides were the same build. The first self-check of two runs failed (spread 4.76 % for `69e2e25`,
-  4.88 % for the padded build against `d5a6a9a`); both were repeated ten minutes later and passed.
+  and `274c4e3` in the padding table), with medians like the others (1.25 and 1.64 %). Two self-checks leaned, and
+  the level of the machine differed from run 2 by five times the effect, for a reason that is not known (both
+  above).
 
-A known limit of the gate follows from this. `sw-speed` times `brimir_bench.exe`, so it cannot see an effect of the
-code's position in `brimir_libretro.dll`, the binary a frontend loads; `vk-speed` runs the DLL and did see it. The
-gate has no check that tells such an effect from a slower renderer: here the two were told apart by timing the two
-DLLs on the software renderer through `brimir_vkhost`, and by locating the emulator's code in each DLL.
+Limits of the gate that this run showed:
+
+- `sw-speed` times `brimir_bench.exe`, not the DLL a frontend loads. In the bench the emulator's code did not move,
+  and `sw-speed` reported nothing.
+- `vk-speed` runs the DLL, on the Vulkan renderer only. No gate check times the software renderer in the DLL: its
+  slowdown was found by the runs made after the gate.
+- The gate cannot tell an effect of the code's position from a slower renderer. Here that was done by hand: the two
+  DLLs timed on the software renderer through `brimir_vkhost`, the emulator's code located in each DLL, and the
+  padded builds (scratch scripts and builds, not in git).
+- A position alone can cost more than the limit (the 2.48 % above). So `vk-speed` can end with `FAIL` for a branch
+  whose logic costs nothing, and in the same way a move to a faster position can hide a slowdown of that size in
+  the code. Neither has happened in a gate run.
+- `NOT MEASURED` does not need a busy machine: in run 1 the self-check's spread was above its limit with no run
+  started above 3.7 % load.
 
 #### Tests
 
@@ -438,4 +573,4 @@ On `274c4e3`, 2026-12-13, after run 2:
   succeeds, and its `brimir_tests.exe "[gpu-common]"` ends with `All tests passed (2172 assertions in 56 test cases)`.
 - `Invoke-Pester tools/perf/tests` (Pester 3.4.0): `Passed: 128 Failed: 0 Skipped: 0 Pending: 0 Inconclusive: 0`.
 
-CI had not run on the branch when this entry was written.
+The result of CI on the pushed branch is not part of this entry.

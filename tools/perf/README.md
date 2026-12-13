@@ -166,7 +166,7 @@ tools\perf\gpu_measure.ps1 -A <bin dir> -B <bin dir> -Games 'vf2,burning' -Scale
   deleted first): `gpu_measure.md`, `gpu_measure-summary.csv`, `gpu_measure.csv` (every run), `rejected.csv`,
   `selfcheck*.csv`, `logs\` (each run's stderr), `provenance.json` (host and core SHA-256, commit, GPU and driver).
 - Time: a gh run at 1x takes about 15 s; the default (6 rounds x 6 games x 2 scales x 2 builds, with the self-check:
-  162 runs) has not been timed as a whole.
+  162 runs) took 56 min as the gate's `vk-speed` on 2026-12-13.
 
 ## regression_gate.ps1 - the gate of a renderer branch
 
@@ -188,9 +188,11 @@ runs beside another check):
 | `vk-speed` | `gpu_measure.ps1 -SelfCheck` on `-VkGames` x `-VkScales`, `-Rounds` rounds | no game x scale is `SLOWER` by `-FailPercent` or more in total or cpu |
 
 - **A check ends as** `pass`; `FAIL` (a difference or a slowdown, with the cases); `NOT MEASURED` (the self-check of a
-  timing check failed, exit 3 of its script: the machine was too busy, run the gate again on a quiet one); `ERROR` (a
-  build or a script failed, a script left no result or a short one, a Vulkan case has no file because its game was
-  skipped, or a timing case ended without a result, exit 2 of its script); or `skipped` (`-Skip`).
+  timing check failed, exit 3 of its script: one build against itself differed by more than the self-check's limit,
+  so the machine could not measure then; run the gate again); `ERROR` (a build or a script failed, a script left no
+  result or a short one, a Vulkan case has no file because its game was skipped, or a timing case ended without a
+  result, exit 2 of its script); or `skipped` (`-Skip`). `NOT MEASURED` does not need a busy machine: in the first
+  gate run of 2026-12-13 no run of the failed self-check started above 3.7 % load.
 - **How a status is decided.** `gate_lib.ps1` maps each script's exit code and the rows of its result to the status
   (`Get-GateProveStatus`, `Get-GateHashStatus`, `Get-GateSpeedStatus`), and the statuses to the exit code and the
   verdict (`Test-GateSameSource`, `Get-GateExitCode`, `Get-GateVerdict`; all tested in `tests\perf.Tests.ps1`). A
@@ -206,11 +208,16 @@ runs beside another check):
 - **The timing rule** is `Test-PerfSlowdownFails`: only a consistent slowdown fails, verdict `SLOWER` (the same sign in
   80 % of the rounds) with a median of `-FailPercent` (2 %) or more. `noise` passes, and so does a consistent slowdown
   below the limit (it is in `measure.md` or `gpu_measure.md`; explain it in the results).
-- **What `sw-speed` cannot see.** It times `brimir_bench.exe`, not the `brimir_libretro.dll` a frontend loads, which
-  `vk-speed` runs. A consistent slowdown below the limit is listed in the gate run's record with its cause, and the
-  cause can be the position of unchanged code: a change in the size of code linked ahead of the emulator moved the
-  emulator's code in the DLL, which cost about 1 % there, and left it where it was in the bench
-  (`regression_gate.md`, the gate run of 2026-12-13).
+- **What the timing checks cannot see or tell.** `sw-speed` times `brimir_bench.exe`, not the `brimir_libretro.dll` a
+  frontend loads. `vk-speed` runs the DLL, on the Vulkan renderer only. No check times the software renderer in the
+  DLL, and the gate cannot tell a slower renderer from an effect of where the linker placed the code. In the gate run
+  of 2026-12-13 and the runs made after it, the DLL needed about 1 % more CPU time per frame on the development
+  machine, on both renderers, and the bench did not. Those runs point to the position of code in the DLL as the
+  cause (a change in the size of code linked ahead of the emulator had moved the code behind it), without showing
+  which code is sensitive or why. One tested position was 2.48 % slower than `master` in one game, above the limit: `vk-speed` can fail a
+  branch whose logic costs nothing, and a move to a faster position can hide a slowdown of that size. A consistent
+  slowdown below the limit is listed in the gate run's record with what is known of its cause
+  (`regression_gate.md`, "Gate runs").
 - **`gate.md`** in `-Out` (default `%TEMP%\opencode\gate\<timestamp>`): the two builds (commit, `git status --porcelain`
   at build, `DIRTY` with its lines for uncommitted changes, the SHA-256 of bench, core and host), the parameters that
   are not at their defaults, one line per check, and the verdict: `GATE: PASS`, `GATE: PASS (reduced: ...)`,
@@ -247,10 +254,11 @@ runs beside another check):
   same file on both sides. Two builds of one commit in two directories were not byte-identical (the gate of a tree
   against its own HEAD: three different SHA-256 on each side), so this is rare.
 - Each script runs in a child PowerShell, so the exit code the gate reads is the script's own.
-- Time (the development machine): the builds about 2.5 min each from scratch (a base already built is reused, an
-  unchanged tree takes seconds), `sw-output` about 2 min, `vk-output` 23 min (two runs of 51 cases), so about 30 min
-  before the timing checks. Those add 90 `measure.ps1` runs and 162 `gpu_measure.ps1` runs at the defaults: an
-  estimated 2 to 3 hours in all (not yet timed as a whole), longer when runs wait for a quiet machine.
+- Time (the development machine): the gate run of 2026-12-13 that passed took 95 min at the defaults, with the base
+  build reused and the tree's build up to date: `sw-output` 1.7 min, `vk-output` 20.5 min (two runs of 51 cases), so
+  about 23 min before the timing checks, then `sw-speed` 16 min (90 `measure.ps1` runs) and `vk-speed` 56 min (162
+  `gpu_measure.ps1` runs). A build from scratch adds about 2.5 min for each side (a base already built is reused, an
+  unchanged tree takes seconds), and runs that wait for a quiet machine add their waits (3 s at most in that run).
 
 ## The bar for a renderer branch
 
