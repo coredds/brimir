@@ -11,7 +11,9 @@
 #endif
 
 // Without APIENTRY, glcorearb.h includes <windows.h> on Windows for it; define it here instead (WINAPI's value) so
-// <windows.h> does not leak into every user, and undefine it after so a later <windows.h> defines its own.
+// <windows.h> does not leak into every user, and undefine it after so a later <windows.h> defines its own. Since
+// APIENTRY may be gone, write GL callbacks (GLDEBUGPROC) and fakes of GL functions with BRIMIR_GL_APIENTRY:
+// khrplatform.h's KHRONOS_APIENTRY, __stdcall on Windows and nothing elsewhere, the convention of the PFN typedefs.
 #if defined(_WIN32) && !defined(APIENTRY)
 #define APIENTRY __stdcall
 #define BRIMIR_GL_APIENTRY_DEFINED
@@ -21,6 +23,7 @@
 #undef APIENTRY
 #undef BRIMIR_GL_APIENTRY_DEFINED
 #endif
+#define BRIMIR_GL_APIENTRY KHRONOS_APIENTRY
 
 #include <string>
 
@@ -115,6 +118,7 @@ struct GlFunctions {
 
     // Loads every function through `get`. False when any is missing (null, or one of the values 1, 2, 3 and -1 that
     // wglGetProcAddress answers for some missing functions): `missing` names the first, and the missing ones are null.
+    // On Windows a function `get` does not answer is looked up in opengl32.dll's exports first (the GL 1.1 ones).
     bool Load(GlGetProcAddress get, std::string &missing);
 };
 

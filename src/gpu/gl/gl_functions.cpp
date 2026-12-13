@@ -2,6 +2,16 @@
 
 #include <cstdint>
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace brimir::gpu::gl {
 
 namespace {
@@ -12,12 +22,27 @@ bool IsFunctionAddress(void *address) {
     return value > 3 && value != ~uintptr_t{0};
 }
 
+// `get`'s answer for `name`. On Windows, a getter built on wglGetProcAddress (RetroArch's answers wglGetProcAddress'
+// value when it is not null) has no GL 1.1 function: the driver answers null or an error value for them, and
+// opengl32.dll exports them itself. GetModuleHandle takes no reference: a process with a GL context has it loaded.
+void *Resolve(GlGetProcAddress get, const char *name) {
+    void *address = get(name);
+#if defined(_WIN32)
+    if (!IsFunctionAddress(address)) {
+        if (const HMODULE opengl32 = GetModuleHandleW(L"opengl32.dll"); opengl32 != nullptr) {
+            address = reinterpret_cast<void *>(GetProcAddress(opengl32, name));
+        }
+    }
+#endif
+    return address;
+}
+
 } // namespace
 
 bool GlFunctions::Load(GlGetProcAddress get, std::string &missing) {
     missing.clear();
 #define BRIMIR_GL_LOAD(type, name)                                                                                    \
-    if (void *address = get(#name); IsFunctionAddress(address)) {                                                    \
+    if (void *address = Resolve(get, #name); IsFunctionAddress(address)) {                                           \
         name = reinterpret_cast<type>(address);                                                                      \
     } else {                                                                                                         \
         name = nullptr;                                                                                              \

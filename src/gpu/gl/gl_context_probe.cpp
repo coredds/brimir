@@ -10,6 +10,8 @@
 #include <windows.h>
 #elif defined(__linux__)
 #include <dlfcn.h>
+#else
+#error "GlContextCurrent() knows Windows (WGL) and Linux (EGL, GLX) only: add this platform's current-context query"
 #endif
 
 namespace brimir::gpu::gl {
@@ -34,8 +36,6 @@ bool GlContextCurrent() {
             return true;
         }
     }
-    return false;
-#else
     return false;
 #endif
 }
