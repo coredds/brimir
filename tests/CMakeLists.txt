@@ -223,6 +223,8 @@ if(BRIMIR_OPENGL)
         # GlVDPRenderer and its VDP2 back half: the attach (1x, VDP1 in software), the textures, no GL call without a
         # current context or after an abandon
         unit/test_gl_vdp_renderer.cpp
+        # Presentation: the frame output into a texture, the blit into a framebuffer, crosshairs, the neutral GL state
+        unit/test_gl_present.cpp
         # The VDP2 scene harness on a headless GL context (scene_gpu.hpp GlSceneGpu)
         unit/scene_gpu_gl.cpp
         # CoreWrapper with the OpenGL VDP renderer: install, revert, VDP1 threading, device frames (no context needed)

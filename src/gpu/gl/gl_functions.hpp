@@ -41,7 +41,7 @@ using GlGetProcAddress = void *(*)(const char *name);
     X(PFNGLGETINTEGERI_VPROC, glGetIntegeri_v)                                                                       \
     X(PFNGLGETINTEGER64VPROC, glGetInteger64v)                                                                       \
     X(PFNGLGETERRORPROC, glGetError)                                                                                 \
-    /* Shaders and programs: compile, link, logs, the push array (glProgramUniform4uiv) */                           \
+    /* Shaders and programs: compile, link, logs, the push array (glProgramUniform4uiv), the blit's uniform */        \
     X(PFNGLCREATESHADERPROC, glCreateShader)                                                                         \
     X(PFNGLSHADERSOURCEPROC, glShaderSource)                                                                         \
     X(PFNGLCOMPILESHADERPROC, glCompileShader)                                                                       \
@@ -57,6 +57,7 @@ using GlGetProcAddress = void *(*)(const char *name);
     X(PFNGLUSEPROGRAMPROC, glUseProgram)                                                                             \
     X(PFNGLGETUNIFORMLOCATIONPROC, glGetUniformLocation)                                                             \
     X(PFNGLPROGRAMUNIFORM4UIVPROC, glProgramUniform4uiv)                                                             \
+    X(PFNGLUNIFORM1IPROC, glUniform1i)                                                                               \
     /* Buffers: storage buffers, uploads, readbacks, copies and clears */                                            \
     X(PFNGLGENBUFFERSPROC, glGenBuffers)                                                                             \
     X(PFNGLDELETEBUFFERSPROC, glDeleteBuffers)                                                                       \
@@ -80,6 +81,7 @@ using GlGetProcAddress = void *(*)(const char *name);
     X(PFNGLTEXPARAMETERIPROC, glTexParameteri)                                                                       \
     X(PFNGLBINDSAMPLERPROC, glBindSampler)                                                                           \
     X(PFNGLGETTEXPARAMETERIVPROC, glGetTexParameteriv)                                                               \
+    X(PFNGLTEXIMAGE2DPROC, glTexImage2D)                                                                             \
     X(PFNGLTEXSUBIMAGE2DPROC, glTexSubImage2D)                                                                       \
     X(PFNGLGETTEXIMAGEPROC, glGetTexImage)                                                                           \
     X(PFNGLPIXELSTOREIPROC, glPixelStorei)                                                                           \
@@ -106,6 +108,8 @@ using GlGetProcAddress = void *(*)(const char *name);
     X(PFNGLENABLEPROC, glEnable)                                                                                     \
     X(PFNGLDISABLEPROC, glDisable)                                                                                   \
     X(PFNGLCLEARBUFFERUIVPROC, glClearBufferuiv)                                                                     \
+    X(PFNGLCOLORMASKPROC, glColorMask)                                                                               \
+    X(PFNGLREADPIXELSPROC, glReadPixels)                                                                             \
     X(PFNGLGENVERTEXARRAYSPROC, glGenVertexArrays)                                                                   \
     X(PFNGLDELETEVERTEXARRAYSPROC, glDeleteVertexArrays)                                                             \
     X(PFNGLBINDVERTEXARRAYPROC, glBindVertexArray)                                                                   \

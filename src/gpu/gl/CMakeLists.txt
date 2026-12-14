@@ -8,11 +8,15 @@ add_library(brimir-gl STATIC
     gl_program.cpp
     vdp2_gl_backend.cpp
     gl_vdp_renderer.cpp
+    gl_frame_output.cpp
+    gl_blit.cpp
+    gl_state.cpp
 )
 
 # Consumers include "gpu/gl/...", and through gl_functions.hpp the Khronos <GL/glcorearb.h>
-# (vendor/OpenGL-Registry/BRIMIR_VENDOR.md; types and PFN typedefs only, no prototypes).
-target_include_directories(brimir-gl PUBLIC ${PROJECT_SOURCE_DIR}/src)
+# (vendor/OpenGL-Registry/BRIMIR_VENDOR.md; types and PFN typedefs only, no prototypes). include/: the crosshair
+# rectangle type (<brimir/peripheral_input.hpp>, header only: brimir-gl links nothing of the bridge).
+target_include_directories(brimir-gl PUBLIC ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/include)
 target_include_directories(brimir-gl SYSTEM PUBLIC ${PROJECT_SOURCE_DIR}/vendor/OpenGL-Registry/api)
 target_compile_features(brimir-gl PUBLIC cxx_std_20)
 target_link_libraries(brimir-gl PUBLIC brimir-gpu-common)
