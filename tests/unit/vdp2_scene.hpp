@@ -310,8 +310,8 @@ struct RenderBothOptions {
     FbramResult *fbram = nullptr;
 #endif
     // Internal resolution of the GPU renderer (GpuVdpRendererCore::SetInternalScale before the first frame); 0 =
-    // BRIMIR_VDP2_SCALE (1-4) when set, else 1. Above the API's SceneGpu::MaxScale the scene SKIPs. beforeFrame may
-    // change it; each frame is compared at the renderer's scale then.
+    // BRIMIR_VDP2_SCALE (1-4) when set, else 1. Above the API's SceneGpu::MaxScale the scene SKIPs, and above
+    // kMaxRenderScale it fails. beforeFrame may change it; each frame is compared at the renderer's scale then.
     uint32_t scale = 0;
     // The comparison at N > 1: the sample points (BRIMIR_VDP2_SCALE runs; sub-pixel evaluation makes the other
     // sub-pixels differ from a nearest upscale wherever a background is zoomed, rotated or finely scrolled), or a

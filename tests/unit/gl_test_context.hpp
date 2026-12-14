@@ -80,6 +80,28 @@ inline std::unique_ptr<gpu::gl::HeadlessGlContext> OpenGlContext() {
     return context;
 }
 
+// The first `words` words of a composite buffer (a VDP2 back half's), once the GL finished its work: mapped for
+// reading. Empty for buffer 0, no words, or a failed map. Needs the buffer's context current.
+inline std::vector<uint32_t> ReadGlComposite(const gpu::gl::GlFunctions &gl, GLuint buffer, uint32_t words) {
+    std::vector<uint32_t> out;
+    if (buffer == 0 || words == 0) {
+        return out;
+    }
+    gl.glFinish();
+    // The compose shader wrote the buffer; the map reads it.
+    gl.glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+    gl.glBindBuffer(GL_COPY_READ_BUFFER, buffer);
+    const void *mapped =
+        gl.glMapBufferRange(GL_COPY_READ_BUFFER, 0, static_cast<GLsizeiptr>(words) * 4, GL_MAP_READ_BIT);
+    if (mapped != nullptr) {
+        out.resize(words);
+        std::memcpy(out.data(), mapped, size_t{words} * 4);
+        gl.glUnmapBuffer(GL_COPY_READ_BUFFER);
+    }
+    gl.glBindBuffer(GL_COPY_READ_BUFFER, 0);
+    return out;
+}
+
 // Finishes the context's work, destroys it, and checks that its debug output reported no error and glGetError has none.
 // With compileErrorsExpected (a test of a failed compile), the shader compiler's errors are not counted.
 inline void CloseAndCheckGlErrors(std::unique_ptr<gpu::gl::HeadlessGlContext> &context,

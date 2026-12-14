@@ -14,7 +14,9 @@
 #include <vector>
 
 using brimir::gpu::gl::GlContextCurrent;
+using brimir::gpu::gl::GlCurrentContextHandle;
 using brimir::gpu::gl::GlFunctions;
+using brimir::gpu::gl::HeadlessGlContext;
 using brimir::gpu::gl::kRequiredGlLimits;
 using brimir::gpu::gl::UnmetGlRequirement;
 using brimir::test::CloseAndCheckGlErrors;
@@ -86,6 +88,28 @@ TEST_CASE("GL context: a headless 4.3 core context loads every function", "[gl]"
     CloseAndCheckGlErrors(context);
     // The destructor released the context.
     CHECK_FALSE(GlContextCurrent());
+}
+
+// What the GL back half compares to delete its objects only on their own context.
+TEST_CASE("GL context: the current context's handle tells two contexts apart", "[gl]") {
+    auto context = OpenGlContext();
+    void *const first = GlCurrentContextHandle();
+    CHECK(first != nullptr);
+    {
+        // Current from its creation on
+        std::string reason;
+        auto second = HeadlessGlContext::Create(reason);
+        INFO(reason);
+        REQUIRE(second != nullptr);
+        void *const handle = GlCurrentContextHandle();
+        CHECK(handle != nullptr);
+        CHECK(handle != first);
+        second->ReleaseCurrent();
+        CHECK(GlCurrentContextHandle() == nullptr);
+    }
+    REQUIRE(context->MakeCurrent());
+    CHECK(GlCurrentContextHandle() == first);
+    CloseAndCheckGlErrors(context);
 }
 
 TEST_CASE("GL context: a compute shader writes a storage buffer", "[gl]") {

@@ -725,6 +725,7 @@ bool CompareSamplePointPixels(const std::vector<uint32_t> &software, uint32_t wi
 #include "catch_amalgamated.hpp"
 
 #include <gpu/common/gpu_vdp_renderer_core.hpp>
+#include <gpu/vdp2/vdp2_bindings.hpp>
 
 #if BRIMIR_VULKAN
     #include <gpu/vdp/vulkan_vdp_renderer.hpp>
@@ -946,7 +947,8 @@ SceneResult RenderBoth(const Vdp2Scene &scene, SceneGpu &sceneGpu, const RenderB
     SkipVulkanOnlyOptions(sceneGpu, options);
     // BRIMIR_VDP2_SCALE=N runs every scene at internal resolution N.
     const uint32_t scale = options.scale != 0 ? options.scale : EnvScale();
-    if (scale > sceneGpu.MaxScale()) {
+    // A scale no renderer has (above kMaxRenderScale) is the scene's mistake: it fails at SetInternalScale below.
+    if (scale > sceneGpu.MaxScale() && scale <= gpu::vdp2::kMaxRenderScale) {
         SKIP("internal resolution " << scale << "x: " << SceneApiName(sceneGpu.Api()) << " renders at most "
                                     << sceneGpu.MaxScale() << "x");
     }

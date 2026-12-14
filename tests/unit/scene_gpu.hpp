@@ -56,7 +56,8 @@ public:
     virtual ~SceneGpu() = default;
 
     virtual SceneApi Api() const = 0;
-    /// @brief The highest internal resolution the API's renderer renders at: RenderBoth SKIPs a scene asking for more.
+    /// @brief The highest internal resolution the API's renderer renders at: RenderBoth SKIPs a scene asking for more
+    /// (up to kMaxRenderScale; a scene asking for more than that fails).
     virtual uint32_t MaxScale() const = 0;
     /// @brief The API's renderer on `state` (not attached yet).
     virtual std::unique_ptr<gpu::GpuVdpRendererCore> CreateRenderer(

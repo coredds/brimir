@@ -1,9 +1,10 @@
 // The OpenGL VDP renderer (gpu/gl/gl_vdp_renderer.hpp) and its VDP2 back half (gpu/gl/vdp2_gl_backend.hpp) on a
 // headless context ([gl]: SKIP without one, FAIL with BRIMIR_REQUIRE_GL=1; any GL error fails): the attach at 1x with
-// VDP1 in software, the texture filters, no GL call from a back half destroyed without a current context or abandoned
-// (counted through a table of counting wrappers around the context's functions), and frames recorded by the back half
-// against the software renderer's (the scene writer of vdp2_scene.hpp driving both renderers), also with GL state left
-// behind by a frontend and with a composite clear inside a frame.
+// VDP1 in software, the texture filters, no GL call from a back half destroyed without a current context, with another
+// context current or abandoned (counted through a table of counting wrappers around the context's functions), the
+// out-of-memory paths (faults injected through that table), and frames recorded by the back half against the software
+// renderer's (the scene writer of vdp2_scene.hpp driving both renderers), also with GL state left behind by a frontend,
+// with a composite clear inside a frame and back to back.
 #include "catch_amalgamated.hpp"
 
 #include "gl_test_context.hpp"
@@ -21,13 +22,13 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
-#include <cstring>
 #include <functional>
 #include <iomanip>
 #include <memory>
 #include <random>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 using brimir::gpu::Vdp1Mode;
@@ -37,6 +38,7 @@ using brimir::gpu::gl::GlVDPRenderer;
 using brimir::gpu::gl::HeadlessGlContext;
 using brimir::test::CloseAndCheckGlErrors;
 using brimir::test::OpenGlContext;
+using brimir::test::ReadGlComposite;
 using brimir::test::Vdp2Scene;
 using brimir::test::Vdp2SceneWriter;
 
@@ -71,6 +73,69 @@ GlFunctions CountingTable(const GlFunctions &real) {
     BRIMIR_GL_FUNCTIONS(BRIMIR_COUNTED_ENTRY)
 #undef BRIMIR_COUNTED_ENTRY
     return counting;
+}
+
+// What a faulting table (FaultingTable) injects, as a driver would raise it, and the names it saw created. The calls
+// themselves go to the context.
+struct Faults {
+    // An error flag glGetError answers before the context's (one a caller left set, or a fault below)
+    GLenum error = GL_NO_ERROR;
+    // GL_OUT_OF_MEMORY after every glTexStorage2D (the colour calculation window's allocation)
+    bool texStorage2DOutOfMemory = false;
+    // GL_OUT_OF_MEMORY after every glBufferData with GL_STREAM_DRAW (the arena's)
+    bool arenaOutOfMemory = false;
+    std::vector<GLuint> buffers, textures, programs;
+};
+Faults g_faults;
+
+GLenum BRIMIR_GL_APIENTRY FaultingGetError() {
+    ++g_glCalls;
+    const GLenum fault = std::exchange(g_faults.error, GLenum{GL_NO_ERROR});
+    return fault != GL_NO_ERROR ? fault : Counted<PFNGLGETERRORPROC, glGetErrorTag>::real();
+}
+
+void BRIMIR_GL_APIENTRY FaultingTexStorage2D(GLenum target, GLsizei levels, GLenum format, GLsizei width,
+                                             GLsizei height) {
+    Counted<PFNGLTEXSTORAGE2DPROC, glTexStorage2DTag>::Call(target, levels, format, width, height);
+    if (g_faults.texStorage2DOutOfMemory) {
+        g_faults.error = GL_OUT_OF_MEMORY;
+    }
+}
+
+void BRIMIR_GL_APIENTRY FaultingBufferData(GLenum target, GLsizeiptr size, const void *data, GLenum usage) {
+    Counted<PFNGLBUFFERDATAPROC, glBufferDataTag>::Call(target, size, data, usage);
+    if (g_faults.arenaOutOfMemory && usage == GL_STREAM_DRAW) {
+        g_faults.error = GL_OUT_OF_MEMORY;
+    }
+}
+
+void BRIMIR_GL_APIENTRY FaultingGenBuffers(GLsizei n, GLuint *buffers) {
+    Counted<PFNGLGENBUFFERSPROC, glGenBuffersTag>::Call(n, buffers);
+    g_faults.buffers.insert(g_faults.buffers.end(), buffers, buffers + n);
+}
+
+void BRIMIR_GL_APIENTRY FaultingGenTextures(GLsizei n, GLuint *textures) {
+    Counted<PFNGLGENTEXTURESPROC, glGenTexturesTag>::Call(n, textures);
+    g_faults.textures.insert(g_faults.textures.end(), textures, textures + n);
+}
+
+GLuint BRIMIR_GL_APIENTRY FaultingCreateProgram() {
+    const GLuint program = Counted<PFNGLCREATEPROGRAMPROC, glCreateProgramTag>::Call();
+    g_faults.programs.push_back(program);
+    return program;
+}
+
+// CountingTable(real) with g_faults' faults (none yet: reset here).
+GlFunctions FaultingTable(const GlFunctions &real) {
+    g_faults = {};
+    GlFunctions faulting = CountingTable(real);
+    faulting.glGetError = FaultingGetError;
+    faulting.glTexStorage2D = FaultingTexStorage2D;
+    faulting.glBufferData = FaultingBufferData;
+    faulting.glGenBuffers = FaultingGenBuffers;
+    faulting.glGenTextures = FaultingGenTextures;
+    faulting.glCreateProgram = FaultingCreateProgram;
+    return faulting;
 }
 
 // A renderer over its own VDP state, logging into `log`.
@@ -141,31 +206,14 @@ struct Frame {
     uint32_t width = 0, height = 0;
 };
 
-// The composite's first `words` words, once the GL finished the frame.
-std::vector<uint32_t> ReadComposite(const GlFunctions &gl, GLuint buffer, uint32_t words) {
-    gl.glFinish();
-    // The compose shader wrote the buffer; the map reads it.
-    gl.glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
-    gl.glBindBuffer(GL_COPY_READ_BUFFER, buffer);
-    std::vector<uint32_t> words32(words);
-    const void *mapped =
-        gl.glMapBufferRange(GL_COPY_READ_BUFFER, 0, static_cast<GLsizeiptr>(words) * 4, GL_MAP_READ_BIT);
-    if (mapped != nullptr) {
-        std::memcpy(words32.data(), mapped, size_t{words} * 4);
-        gl.glUnmapBuffer(GL_COPY_READ_BUFFER);
-    } else {
-        words32.clear();
-    }
-    gl.glBindBuffer(GL_COPY_READ_BUFFER, 0);
-    return words32;
-}
-
 // Runs `scene` through the software renderer and the GL renderer (attached at 1x on `context`) with the same writes,
 // records each GL frame (RecordPendingFrame; `beforeRecord(frame)` first, `afterRecord(frame, renderer)` after) and
-// checks every frame equal to software's in RGB. Returns the software frames.
+// checks every frame equal to software's in RGB; with `backToBack`, only the last frame is read back and compared, so
+// the frames are recorded with no wait between them (one glFinish, at the end). Returns the software frames.
 std::vector<Frame> CompareWithSoftware(HeadlessGlContext &context, const Vdp2Scene &scene,
                                        const std::function<void(uint32_t frame)> &beforeRecord = {},
-                                       const std::function<void(uint32_t frame, GlVDPRenderer &)> &afterRecord = {}) {
+                                       const std::function<void(uint32_t frame, GlVDPRenderer &)> &afterRecord = {},
+                                       bool backToBack = false) {
     const GlFunctions &gl = context.Gl();
     std::vector<Frame> frames;
 
@@ -215,9 +263,13 @@ std::vector<Frame> CompareWithSoftware(HeadlessGlContext &context, const Vdp2Sce
         REQUIRE(gpuHeight == capture.height);
         CHECK(r.renderer->Backend()->CompositeWidth() == capture.width);
         CHECK(r.renderer->Backend()->CompositeHeight() == capture.height);
+        if (backToBack && frame + 1 < scene.frames) {
+            frames.push_back(capture);
+            continue;
+        }
 
         const std::vector<uint32_t> gpu =
-            ReadComposite(gl, r.renderer->CompositeBuffer(), capture.width * capture.height);
+            ReadGlComposite(gl, r.renderer->CompositeBuffer(), capture.width * capture.height);
         REQUIRE(gpu.size() == capture.pixels.size());
         uint32_t diffs = 0;
         std::ostringstream first;
@@ -252,6 +304,24 @@ size_t DistinctColors(const Frame &frame, uint32_t y0, uint32_t y1) {
         }
     }
     return colors.size();
+}
+
+// Runs one frame on `writer` (with `r`'s renderer attached to it, and attached to a context) and records it: false when
+// recording failed.
+bool RecordFrame(Renderer &r, Vdp2SceneWriter &writer,
+                 const std::function<void(Vdp2SceneWriter &, uint32_t)> &onLine = {}) {
+    writer.RunFrame(onLine);
+    REQUIRE(r.renderer->HasPendingFrame());
+    return r.renderer->RecordPendingFrame(0);
+}
+
+// What the composite holds after the last recorded frame.
+Frame CompositeFrame(const GlFunctions &gl, GlVDPRenderer &renderer) {
+    Frame frame;
+    frame.width = renderer.Backend()->CompositeWidth();
+    frame.height = renderer.Backend()->CompositeHeight();
+    frame.pixels = ReadGlComposite(gl, renderer.CompositeBuffer(), frame.width * frame.height);
+    return frame;
 }
 
 } // namespace
@@ -374,6 +444,36 @@ TEST_CASE("GL renderer: destroyed with no context current, it makes no GL call",
     CloseAndCheckGlErrors(context);
 }
 
+// Review Minor 2: a back half deletes its objects only on the context it was created on. Destroyed while another
+// context is current (a re-attach on a new context without AbandonContext first), its names would be another context's.
+TEST_CASE("GL renderer: destroyed with another context current, it makes no GL call", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions counting = CountingTable(context->Gl());
+    {
+        Renderer r;
+        std::string error;
+        REQUIRE(r.renderer->AttachContext(counting, 1, error));
+
+        // Current from its creation on
+        std::string reason;
+        auto other = HeadlessGlContext::Create(reason);
+        INFO(reason);
+        REQUIRE(other != nullptr);
+        REQUIRE(GlContextCurrent());
+        g_glCalls = 0;
+        r.renderer.reset();
+        CHECK(g_glCalls == 0);
+        for (const std::string &line : r.log) {
+            UNSCOPED_INFO(line);
+        }
+        CHECK(r.LinesWith("while another GL context is current") == 1);
+        other.reset();
+    }
+    // The objects were left to the first context, which frees them now.
+    REQUIRE(context->MakeCurrent());
+    CloseAndCheckGlErrors(context);
+}
+
 TEST_CASE("GL renderer: abandoning the context makes no GL call and detaches", "[gl]") {
     auto context = OpenGlContext();
     const GlFunctions counting = CountingTable(context->Gl());
@@ -388,9 +488,141 @@ TEST_CASE("GL renderer: abandoning the context makes no GL call and detaches", "
         CHECK_FALSE(r.renderer->Attached());
         CHECK(r.renderer->Backend() == nullptr);
         CHECK(r.renderer->CompositeBuffer() == 0);
+        SECTION("then destroyed") {
+            r.renderer.reset();
+            CHECK(g_glCalls == 0);
+            CHECK(r.LinesWith("without a current GL context") == 0); // nothing was left to forget
+        }
+        // A context lost and replaced (the context here stands for the new one): the renderer attaches again, and a
+        // frame renders.
+        SECTION("then attached again") {
+            REQUIRE(r.renderer->AttachContext(counting, 1, error));
+            Vdp2SceneWriter writer;
+            writer.Attach(*r.state, *r.renderer);
+            BitmapNBGScene().setup(writer);
+            CHECK(RecordFrame(r, writer));
+            CHECK(DistinctColors(CompositeFrame(context->Gl(), *r.renderer), 0, 224) >= 16);
+            r.renderer->DetachContext(false);
+        }
+        for (const std::string &line : r.log) {
+            UNSCOPED_INFO(line);
+        }
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// Review T2: the attach checks GL_OUT_OF_MEMORY after its own allocations only. A flag the caller left set is taken
+// first (logged) and fails nothing.
+TEST_CASE("GL renderer: an error flag the caller left set does not fail the attach", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions faulting = FaultingTable(context->Gl());
+    {
+        Renderer r;
+        std::string error;
+        g_faults.error = GL_OUT_OF_MEMORY;
+        const bool attached = r.renderer->AttachContext(faulting, 1, error);
+        INFO(error);
+        CHECK(attached);
+        CHECK(r.LinesWith("left set") == 1);
+        CHECK(r.LinesWith("0x0505") == 1);
+        r.renderer->DetachContext(false);
+        for (const std::string &line : r.log) {
+            UNSCOPED_INFO(line);
+        }
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// Review T2: the creation failure path (2c's fallback to software depends on it). The colour calculation window's
+// allocation raises GL_OUT_OF_MEMORY: the attach fails with it, the renderer is not attached, none of the buffers,
+// textures and programs the back half created is left in the context, and destroying the renderer makes no GL call.
+TEST_CASE("GL renderer: a creation that runs out of memory leaves nothing behind", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions faulting = FaultingTable(context->Gl());
+    // Not in the loader's list (the renderer never asks)
+    const auto isBuffer = reinterpret_cast<PFNGLISBUFFERPROC>(context->ProcAddress()("glIsBuffer"));
+    const auto isTexture = reinterpret_cast<PFNGLISTEXTUREPROC>(context->ProcAddress()("glIsTexture"));
+    const auto isProgram = reinterpret_cast<PFNGLISPROGRAMPROC>(context->ProcAddress()("glIsProgram"));
+    REQUIRE(isBuffer != nullptr);
+    REQUIRE(isTexture != nullptr);
+    REQUIRE(isProgram != nullptr);
+    {
+        Renderer r;
+        std::string error;
+        g_faults.texStorage2DOutOfMemory = true;
+        CHECK_FALSE(r.renderer->AttachContext(faulting, 1, error));
+        g_faults.texStorage2DOutOfMemory = false;
+        CAPTURE(error);
+        CHECK(error.find("GL_OUT_OF_MEMORY") != std::string::npos);
+        CHECK_FALSE(r.renderer->Attached());
+        CHECK(r.renderer->Backend() == nullptr);
+        CHECK(r.renderer->CompositeBuffer() == 0);
+
+        // The failure came after every allocation: everything was created, and is gone.
+        CHECK(g_faults.buffers.size() == 10);
+        CHECK(g_faults.textures.size() == 5);
+        CHECK(g_faults.programs.size() == 4);
+        for (const GLuint buffer : g_faults.buffers) {
+            CHECK_FALSE(isBuffer(buffer));
+        }
+        for (const GLuint texture : g_faults.textures) {
+            CHECK_FALSE(isTexture(texture));
+        }
+        for (const GLuint program : g_faults.programs) {
+            CHECK_FALSE(isProgram(program));
+        }
+
+        g_glCalls = 0;
         r.renderer.reset();
         CHECK(g_glCalls == 0);
-        CHECK(r.LinesWith("without a current GL context") == 0); // nothing was left to forget
+        for (const std::string &line : r.log) {
+            UNSCOPED_INFO(line);
+        }
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// Review Minor 4: an arena that cannot grow fails the frame (the next one uploads everything again), logged once until
+// a growth succeeds. Three frames fail, one records (the arena grows to all of VRAM), one with more uploads than that
+// (each line writes 32 words of the bitmap below it: a batch per line) fails, logged again, and the next records.
+TEST_CASE("GL renderer: an arena that cannot grow is logged once until it grows", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions faulting = FaultingTable(context->Gl());
+    {
+        Renderer r;
+        std::string error;
+        REQUIRE(r.renderer->AttachContext(faulting, 1, error));
+        Vdp2SceneWriter writer;
+        writer.Attach(*r.state, *r.renderer);
+        BitmapNBGScene().setup(writer);
+        const auto lineWrites = [rng = std::mt19937{17}](Vdp2SceneWriter &w, uint32_t y) mutable {
+            for (uint32_t k = 0; k < 32; ++k) {
+                const uint32_t row = (y + 1 + k / 2) % 256;
+                w.VRAM16(row * 512 + (k % 2) * 256 + (y % 128) * 2, static_cast<uint16_t>(rng()));
+            }
+        };
+        const std::string failure = "upload arena";
+
+        g_faults.arenaOutOfMemory = true;
+        for (int i = 0; i < 3; ++i) {
+            CHECK_FALSE(RecordFrame(r, writer));
+        }
+        CHECK(r.LinesWith(failure) == 1);
+        g_faults.arenaOutOfMemory = false;
+        CHECK(RecordFrame(r, writer));
+        CHECK(r.renderer->Backend()->ArenaSizeForTest() > 512 * 1024); // all of VRAM again
+
+        g_faults.arenaOutOfMemory = true;
+        CHECK_FALSE(RecordFrame(r, writer, lineWrites));
+        CHECK(r.LinesWith(failure) == 2);
+        g_faults.arenaOutOfMemory = false;
+        CHECK(RecordFrame(r, writer));
+        CHECK(r.renderer->Backend()->ArenaSizeForTest() > 512 * 1024);
+        CHECK(DistinctColors(CompositeFrame(context->Gl(), *r.renderer), 0, 224) >= 16);
+        r.renderer->DetachContext(false);
+        for (const std::string &line : r.log) {
+            UNSCOPED_INFO(line);
+        }
     }
     CloseAndCheckGlErrors(context);
 }
@@ -407,7 +639,8 @@ TEST_CASE("GL renderer: a frame of one NBG equals the software frame", "[gl]") {
 
 // Review Focus 1: GL state a frontend leaves behind on the shared context. Before each frame is recorded, a sampler
 // object with LINEAR filters is bound to texture units 0-7 (it would override the textures' NEAREST filters and leave
-// the integer textures incomplete), a stray program is in use and a stray buffer is bound to storage buffer bindings 0-7.
+// the integer textures incomplete), stray textures (2D and 2D array) to those units and a stray image to image units
+// 0-7, with unit 5 left active, a stray program is in use and a stray buffer is bound to storage buffer bindings 0-7.
 TEST_CASE("GL renderer: a frame survives a dirty context", "[gl]") {
     auto context = OpenGlContext();
     const GlFunctions &gl = context->Gl();
@@ -441,12 +674,27 @@ TEST_CASE("GL renderer: a frame survives a dirty context", "[gl]") {
     gl.glBindBuffer(GL_COPY_WRITE_BUFFER, stray);
     gl.glBufferData(GL_COPY_WRITE_BUFFER, 256, nullptr, GL_STATIC_DRAW);
     gl.glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+
+    // Integer formats, as the back half's: a stray binding a pass leaves in place shows as a wrong picture
+    GLuint strayTextures[2] = {};
+    gl.glGenTextures(2, strayTextures);
+    gl.glBindTexture(GL_TEXTURE_2D, strayTextures[0]);
+    gl.glTexStorage2D(GL_TEXTURE_2D, 1, GL_R32UI, 4, 4);
+    gl.glBindTexture(GL_TEXTURE_2D, 0);
+    gl.glBindTexture(GL_TEXTURE_2D_ARRAY, strayTextures[1]);
+    gl.glTexStorage3D(GL_TEXTURE_2D_ARRAY, 1, GL_RGBA8UI, 4, 4, 2);
+    gl.glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
     {
         const std::vector<Frame> frames = CompareWithSoftware(*context, BitmapNBGScene(), [&](uint32_t) {
             for (GLuint unit = 0; unit < 8; ++unit) {
                 gl.glBindSampler(unit, sampler);
                 gl.glBindBufferBase(GL_SHADER_STORAGE_BUFFER, unit, stray);
+                gl.glActiveTexture(GL_TEXTURE0 + unit);
+                gl.glBindTexture(GL_TEXTURE_2D, strayTextures[0]);
+                gl.glBindTexture(GL_TEXTURE_2D_ARRAY, strayTextures[1]);
+                gl.glBindImageTexture(unit, strayTextures[0], 0, GL_FALSE, 0, GL_READ_WRITE, GL_R32UI);
             }
+            gl.glActiveTexture(GL_TEXTURE5);
             gl.glUseProgram(program);
         });
         REQUIRE(frames.size() == 2);
@@ -455,10 +703,16 @@ TEST_CASE("GL renderer: a frame survives a dirty context", "[gl]") {
     gl.glUseProgram(0);
     for (GLuint unit = 0; unit < 8; ++unit) {
         gl.glBindSampler(unit, 0);
+        gl.glActiveTexture(GL_TEXTURE0 + unit);
+        gl.glBindTexture(GL_TEXTURE_2D, 0);
+        gl.glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+        gl.glBindImageTexture(unit, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_R32UI);
     }
+    gl.glActiveTexture(GL_TEXTURE0);
     deleteSamplers(1, &sampler);
     gl.glDeleteProgram(program);
     gl.glDeleteBuffers(1, &stray);
+    gl.glDeleteTextures(2, strayTextures);
     CloseAndCheckGlErrors(context);
 }
 
@@ -524,6 +778,41 @@ TEST_CASE("GL renderer: the arena grows for a frame that uploads more than the f
         CHECK(arenaSizes[1] == arenaSizes[0]);
         CHECK(arenaSizes[2] > 2 * arenaSizes[1]);
         CHECK(DistinctColors(frames.back(), 0, frames.back().height) >= 16);
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// Review Minor 7: frames recorded back to back, with no wait between them (only the last is read back: one glFinish).
+// Each of five frames writes a word of the bitmap row below every eighth line (VRAM snapshots between batches, from
+// an arena orphaned while earlier frames may still run) and clears the composite inside the frame at line 100 (a
+// resolution change to the one it has), and between frames rewrites a band of 32 bitmap rows and the back colour
+// (BDCLMD). The last frame shows the VRAM writes of every frame before it: it equals software's.
+TEST_CASE("GL renderer: frames recorded back to back", "[gl]") {
+    auto context = OpenGlContext();
+    {
+        Vdp2Scene scene = BitmapNBGScene(kDisp | kBDCLMD);
+        scene.frames = 5;
+        scene.blanking = [frame = 0u, rng = std::mt19937{5}](Vdp2SceneWriter &w) mutable {
+            ++frame;
+            w.VRAM16(kBackAddress, static_cast<uint16_t>(0x1234 + 0x0421 * frame));
+            const uint32_t first = (frame * 32) % 256 * 512; // 512 bytes per bitmap row
+            for (uint32_t a = first; a < first + 32 * 512; a += 2) {
+                w.VRAM16(a, static_cast<uint16_t>(rng()));
+            }
+        };
+        scene.onLine = [rng = std::mt19937{13}](Vdp2SceneWriter &w, uint32_t y) mutable {
+            if (y == 100) {
+                w.SetResolution(320, 224, false);
+            }
+            if (y % 8 == 0) {
+                w.VRAM16((y + 1) % 256 * 512 + (y % 128) * 2, static_cast<uint16_t>(rng()));
+            }
+        };
+        const std::vector<Frame> frames = CompareWithSoftware(*context, scene, {}, {}, true);
+        REQUIRE(frames.size() == 5);
+        // Software's rows above the clear hold its colour alone; the rows below show the NBG
+        CHECK(DistinctColors(frames.back(), 0, 100) == 1);
+        CHECK(DistinctColors(frames.back(), 100, frames.back().height) >= 16);
     }
     CloseAndCheckGlErrors(context);
 }

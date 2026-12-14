@@ -8,7 +8,6 @@
 #include <gpu/gl/gl_vdp_renderer.hpp>
 #include <gpu/gl/headless_gl_context.hpp>
 
-#include <cstring>
 #include <memory>
 #include <string>
 
@@ -59,25 +58,7 @@ uint32_t GlSceneGpu::BackHalfScale(gpu::GpuVdpRendererCore &renderer) {
 }
 
 std::vector<uint32_t> GlSceneGpu::ReadComposite(gpu::GpuVdpRendererCore &renderer, uint32_t words) {
-    const gpu::gl::GlFunctions &gl = m_context->Gl();
-    const GLuint buffer = Renderer(renderer).CompositeBuffer();
-    std::vector<uint32_t> out;
-    if (buffer == 0 || words == 0) {
-        return out;
-    }
-    gl.glFinish();
-    // The compose shader wrote the buffer; the map reads it.
-    gl.glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
-    gl.glBindBuffer(GL_COPY_READ_BUFFER, buffer);
-    const void *mapped =
-        gl.glMapBufferRange(GL_COPY_READ_BUFFER, 0, static_cast<GLsizeiptr>(words) * 4, GL_MAP_READ_BIT);
-    if (mapped != nullptr) {
-        out.resize(words);
-        std::memcpy(out.data(), mapped, size_t{words} * 4);
-        gl.glUnmapBuffer(GL_COPY_READ_BUFFER);
-    }
-    gl.glBindBuffer(GL_COPY_READ_BUFFER, 0);
-    return out;
+    return ReadGlComposite(m_context->Gl(), Renderer(renderer).CompositeBuffer(), words);
 }
 
 void GlSceneGpu::Detach(gpu::GpuVdpRendererCore &renderer) {
