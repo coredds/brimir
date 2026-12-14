@@ -310,8 +310,8 @@ struct RenderBothOptions {
     FbramResult *fbram = nullptr;
 #endif
     // Internal resolution of the GPU renderer (GpuVdpRendererCore::SetInternalScale before the first frame); 0 =
-    // BRIMIR_VDP2_SCALE (1-4) when set, else 1. beforeFrame may change it; each frame is compared at the renderer's
-    // scale then.
+    // BRIMIR_VDP2_SCALE (1-4) when set, else 1. Above the API's SceneGpu::MaxScale the scene SKIPs. beforeFrame may
+    // change it; each frame is compared at the renderer's scale then.
     uint32_t scale = 0;
     // The comparison at N > 1: the sample points (BRIMIR_VDP2_SCALE runs; sub-pixel evaluation makes the other
     // sub-pixels differ from a nearest upscale wherever a background is zoomed, rotated or finely scrolled), or a
@@ -320,14 +320,16 @@ struct RenderBothOptions {
     uint32_t frameContexts = 2;
     size_t uploadBlockSize = 0; // 0 = the backend's default
     bool threadedVDP1 = false;  // the GPU renderer's inner software VDP1 runs on its own thread
-#if BRIMIR_VULKAN
-    // Vulkan-only from here to contextForFrame.
-    bool poisonImages = false; // Vdp2VulkanBackend::SetPoisonImagesForTest (also with BRIMIR_VDP2_POISON=1)
-    // This frame is recorded into a command buffer that is never submitted, then RecordedFrameDropped.
-    uint32_t dropFrame = UINT32_MAX;
-    // Before RenderLine(reloadLine) of this frame, the Vulkan renderer's state is saved, lost and loaded again.
+    // Before RenderLine(reloadLine) of this frame, the GPU renderer's state is saved, lost and loaded again.
     uint32_t reloadFrame = UINT32_MAX;
     uint32_t reloadLine = 0;
+#if BRIMIR_VULKAN
+    // Vulkan-only from here to contextForFrame.
+    // Vdp2VulkanBackend::SetPoisonImagesForTest (also with BRIMIR_VDP2_POISON=1). Under another API a scene with it, or
+    // any scene with BRIMIR_VDP2_POISON=1, SKIPs.
+    bool poisonImages = false;
+    // This frame is recorded into a command buffer that is never submitted, then RecordedFrameDropped.
+    uint32_t dropFrame = UINT32_MAX;
     // Called before each frame (0-based), after setup, with the Vulkan renderer and the device.
     std::function<void(uint32_t frame, gpu::VulkanVDPRenderer &, gpu::VulkanDevice &)> beforeFrame;
     // Called after each frame whose GPU frame was recorded and submitted (0-based), before any comparison.
@@ -369,7 +371,7 @@ struct RenderBothOptions {
 /// from sceneGpu), replays each GPU frame in a submit that is waited for (SceneGpu::RecordAndSubmit) and reads back
 /// the last frame's composite. With VDP1 on the GPU each submit also carries the VDP1 ops (and a frame without pending
 /// VDP2 work but with VDP1 ops gets an ops-only submit). SKIPs (Catch2) when sceneGpu's API lacks an option the scene
-/// sets (the Vulkan-only ones, under another API).
+/// sets (the Vulkan-only ones and poisoned images, under another API) or its internal resolution.
 SceneResult RenderBoth(const Vdp2Scene &scene, SceneGpu &sceneGpu, const RenderBothOptions &options = {});
 
 /// @brief The scene at internal resolution n compared as a nearest upscale of software (CompareNearestPixels). Not

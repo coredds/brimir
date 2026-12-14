@@ -5,6 +5,9 @@
 #if BRIMIR_VULKAN
     #include "gpu_test_device.hpp"
 #endif
+#if BRIMIR_OPENGL
+    #include "gl_test_context.hpp"
+#endif
 
 #include <cstdlib>
 #include <string>
@@ -39,8 +42,12 @@ std::unique_ptr<SceneGpu> OpenSceneGpu() {
         SKIP("BRIMIR_SCENE_API=vulkan: the Vulkan renderer is not built");
 #endif
     }
-    SKIP("GL scene backend not built yet");
+#if BRIMIR_OPENGL
+    return std::make_unique<GlSceneGpu>(OpenGlContext());
+#else
+    SKIP("BRIMIR_SCENE_API=gl: the OpenGL renderer is not built");
     return nullptr; // not reached (SKIP throws)
+#endif
 }
 
 } // namespace brimir::test

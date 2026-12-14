@@ -29,7 +29,8 @@
 // The GPU renderer is the one of the API BRIMIR_SCENE_API selects (scene_gpu.hpp OpenSceneGpu: vulkan, or gl; Vulkan
 // by default when it is built). The scenes and checks that need Vulkan (the RenderBothOptions with Vulkan types, the
 // back half's test hooks, the device itself) are compiled with BRIMIR_VULKAN only and SKIP when another API is
-// selected.
+// selected. On OpenGL (ctest brimir_tests_gl_vdp2_scenes) the scenes run at 1x only: one above the API's internal
+// resolution SKIPs, and so does every scene with poisoned images (no glClearTexImage in GL 4.3).
 #include "catch_amalgamated.hpp"
 
 #include "scene_gpu.hpp"
@@ -2384,9 +2385,8 @@ TEST_CASE("Scene: (g) character pattern delay in hi-res and deinterlaced modes, 
     });
 }
 
-#if BRIMIR_VULKAN // reloadFrame
-TEST_CASE("Scene: save and load of the Vulkan renderer mid-frame continues exactly", "[gpu][vdp2][scene]") {
-    // Ruling 16: before line 100 of the last frame the Vulkan renderer's state is saved, lost and loaded again; the
+TEST_CASE("Scene: save and load of the GPU renderer mid-frame continues exactly", "[gpu][vdp2][scene]") {
+    // Ruling 16: before line 100 of the last frame the GPU renderer's state is saved, lost and loaded again; the
     // frame must still be software's. NBG0 has vertical cell scroll with repeat and delay (the first values of a line
     // are the previous line's last value), NBG1 delayed 256-colour 2x2 characters (the left edge shows the fetcher's
     // nextChar), both carried by the renderer section of the save state.
@@ -2415,7 +2415,6 @@ TEST_CASE("Scene: save and load of the Vulkan renderer mid-frame continues exact
     scene.onLine = [](Vdp2SceneWriter &w, uint32_t y) { w.Reg(SCXIN1, static_cast<uint16_t>(13 + y / 5)); };
     RunScene(scene, {.reloadFrame = 2, .reloadLine = 100});
 }
-#endif
 
 TEST_CASE("Scene: (c) RBG mosaic with the line colour screen", "[gpu][vdp2][scene]") {
     // Ruling 17 (master 53bfa4c): mosaic-repeated RBG dots show the line colour of the dot they repeat, from the line

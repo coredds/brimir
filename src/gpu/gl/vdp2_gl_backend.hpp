@@ -88,6 +88,8 @@ public:
     };
     static constexpr uint32_t kTextureCount = 5;
     std::array<TextureForTest, kTextureCount> TexturesForTest() const;
+    // The upload arena's size, for tests: the largest Record's so far (0 before the first).
+    GLsizeiptr ArenaSizeForTest() const { return m_arenaSize; }
 
 private:
     enum Program : uint32_t { kSprite, kBgs, kCompose, kNBGFetch, kProgramCount };

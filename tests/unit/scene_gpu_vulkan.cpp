@@ -7,6 +7,7 @@
 #include "vdp2_scene.hpp"
 
 #include <gpu/vdp/vulkan_vdp_renderer.hpp>
+#include <gpu/vdp2/vdp2_bindings.hpp>
 #include <gpu/vk_util.hpp>
 
 #include <algorithm>
@@ -232,6 +233,10 @@ VulkanSceneGpu::VulkanSceneGpu(std::unique_ptr<gpu::VulkanDevice> device)
     , m_device(m_ownedDevice.get()) {}
 
 VulkanSceneGpu::~VulkanSceneGpu() = default;
+
+uint32_t VulkanSceneGpu::MaxScale() const {
+    return gpu::vdp2::kMaxRenderScale;
+}
 
 std::unique_ptr<gpu::GpuVdpRendererCore> VulkanSceneGpu::CreateRenderer(
     ymir::vdp::VDPState &state, ymir::vdp::config::VDP2DebugRender &debug,

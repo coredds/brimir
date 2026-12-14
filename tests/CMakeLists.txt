@@ -223,6 +223,8 @@ if(BRIMIR_OPENGL)
         # GlVDPRenderer and its VDP2 back half: the attach (1x, VDP1 in software), the textures, no GL call without a
         # current context or after an abandon
         unit/test_gl_vdp_renderer.cpp
+        # The VDP2 scene harness on a headless GL context (scene_gpu.hpp GlSceneGpu)
+        unit/scene_gpu_gl.cpp
     )
     target_link_libraries(brimir_tests PRIVATE brimir-gl brimir-gl-headless)
     # The loader test reads the vendored header the function list must stay within (GL 4.3 core).
@@ -292,7 +294,7 @@ if(BRIMIR_VULKAN)
     # device fails instead only where BRIMIR_REQUIRE_VULKAN=1 makes the cases FAIL (the CI lavapipe job sets it and runs
     # brimir_tests directly rather than this entry).
     set_tests_properties(brimir_tests_gpu_vdp1 PROPERTIES
-        ENVIRONMENT "BRIMIR_VDP1_MODE=gpu"
+        ENVIRONMENT "BRIMIR_SCENE_API=vulkan;BRIMIR_VDP1_MODE=gpu"
         SKIP_REGULAR_EXPRESSION "test cases: +[0-9]+ [|] +0 passed [|] +[0-9]+ skipped")
     # ... and with VDP1 upscaling at 2x (GPU stage 3): VDP2 decodes the N x VDP1 surface, compared at the sample points.
     # Not in the CI lavapipe job (which runs brimir_tests directly): it costs several minutes there.
@@ -301,7 +303,19 @@ if(BRIMIR_VULKAN)
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
     )
     set_tests_properties(brimir_tests_gpu_vdp1_upscaled PROPERTIES
-        ENVIRONMENT "BRIMIR_VDP1_MODE=gpu;BRIMIR_VDP1_UPSCALING=1;BRIMIR_VDP2_SCALE=2"
+        ENVIRONMENT "BRIMIR_SCENE_API=vulkan;BRIMIR_VDP1_MODE=gpu;BRIMIR_VDP1_UPSCALING=1;BRIMIR_VDP2_SCALE=2"
+        SKIP_REGULAR_EXPRESSION "test cases: +[0-9]+ [|] +0 passed [|] +[0-9]+ skipped")
+endif()
+
+# The GPU VDP2 scenes on OpenGL (scene_gpu.hpp GlSceneGpu: 1x, VDP1 in software); the Vulkan-only ones SKIP. Without a
+# GL 4.3 context every case SKIPs (exit 4), counted as skipped as above; BRIMIR_REQUIRE_GL=1 makes them FAIL instead.
+if(BRIMIR_OPENGL)
+    add_test(NAME brimir_tests_gl_vdp2_scenes
+        COMMAND brimir_tests "[gpu][vdp2][scene]"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+    )
+    set_tests_properties(brimir_tests_gl_vdp2_scenes PROPERTIES
+        ENVIRONMENT "BRIMIR_SCENE_API=gl"
         SKIP_REGULAR_EXPRESSION "test cases: +[0-9]+ [|] +0 passed [|] +[0-9]+ skipped")
 endif()
 

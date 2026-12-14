@@ -4,7 +4,8 @@
 // scene on a GPU renderer (GpuVdpRendererCore plus that API's back halves), behind SceneGpu. OpenSceneGpu opens the API
 // BRIMIR_SCENE_API selects (vulkan or gl; default vulkan when the Vulkan renderer is built, else gl). The Vulkan
 // implementation (VulkanSceneGpu, scene_gpu_vulkan.cpp) also carries the Vulkan-only RenderBoth options (the hooks
-// with Vulkan types, dropped frames, FBRAM checkpoints, timestamps, poisoned images).
+// with Vulkan types, dropped frames, FBRAM checkpoints, timestamps, poisoned images); the OpenGL one (GlSceneGpu,
+// scene_gpu_gl.cpp) runs the API-neutral scenes on a headless GL 4.3 context at 1x.
 
 #include <ymir/hw/vdp/vdp_configs.hpp>
 #include <ymir/hw/vdp/vdp_state.hpp>
@@ -24,6 +25,12 @@ class GpuVdpRendererCore;
 #if BRIMIR_VULKAN
 class VulkanDevice;
 class VulkanVDPRenderer;
+#endif
+#if BRIMIR_OPENGL
+namespace gl {
+class GlVDPRenderer;
+class HeadlessGlContext;
+} // namespace gl
 #endif
 } // namespace brimir::gpu
 
@@ -49,6 +56,8 @@ public:
     virtual ~SceneGpu() = default;
 
     virtual SceneApi Api() const = 0;
+    /// @brief The highest internal resolution the API's renderer renders at: RenderBoth SKIPs a scene asking for more.
+    virtual uint32_t MaxScale() const = 0;
     /// @brief The API's renderer on `state` (not attached yet).
     virtual std::unique_ptr<gpu::GpuVdpRendererCore> CreateRenderer(
         ymir::vdp::VDPState &state, ymir::vdp::config::VDP2DebugRender &debug,
@@ -71,7 +80,7 @@ public:
 };
 
 /// @brief The selected API's SceneGpu (SelectedSceneApi): SKIPs as that API's fixture does without one (FAILs with
-/// BRIMIR_REQUIRE_VULKAN=1 for Vulkan), and SKIPs when the API is not built.
+/// BRIMIR_REQUIRE_VULKAN=1 for Vulkan, BRIMIR_REQUIRE_GL=1 for OpenGL), and SKIPs when the API is not built.
 std::unique_ptr<SceneGpu> OpenSceneGpu();
 
 #if BRIMIR_VULKAN
@@ -91,6 +100,7 @@ public:
     SceneApi Api() const override {
         return SceneApi::Vulkan;
     }
+    uint32_t MaxScale() const override;
     std::unique_ptr<gpu::GpuVdpRendererCore> CreateRenderer(
         ymir::vdp::VDPState &state, ymir::vdp::config::VDP2DebugRender &debug,
         const ymir::vdp::config::VDP2AccessPatternsConfig &access) override;
@@ -123,5 +133,45 @@ private:
 };
 
 #endif // BRIMIR_VULKAN
+
+#if BRIMIR_OPENGL
+
+/// @brief SceneGpu on a headless GL 4.3 core context (gl_test_context.hpp OpenGlContext: debug output on, its errors
+/// counted): the GlVDPRenderer at 1x with VDP1 in software, each frame recorded (RecordPendingFrame, which issues it)
+/// and finished (glFinish), the composite read by mapping it. Every call needs the context current on the calling
+/// thread (the thread that opened it).
+class GlSceneGpu final : public SceneGpu {
+public:
+    /// @brief Owns the context (current): CloseAndCheck destroys it and checks that its debug output reported no error.
+    explicit GlSceneGpu(std::unique_ptr<gpu::gl::HeadlessGlContext> context);
+    ~GlSceneGpu() override;
+    GlSceneGpu(const GlSceneGpu &) = delete;
+    GlSceneGpu &operator=(const GlSceneGpu &) = delete;
+
+    SceneApi Api() const override {
+        return SceneApi::Gl;
+    }
+    uint32_t MaxScale() const override {
+        return 1;
+    }
+    std::unique_ptr<gpu::GpuVdpRendererCore> CreateRenderer(
+        ymir::vdp::VDPState &state, ymir::vdp::config::VDP2DebugRender &debug,
+        const ymir::vdp::config::VDP2AccessPatternsConfig &access) override;
+    bool Attach(gpu::GpuVdpRendererCore &renderer, const RenderBothOptions &options, std::string &error) override;
+    bool RecordAndSubmit(gpu::GpuVdpRendererCore &renderer, uint32_t frame, uint32_t context,
+                         std::string &error) override;
+    uint32_t BackHalfScale(gpu::GpuVdpRendererCore &renderer) override;
+    std::vector<uint32_t> ReadComposite(gpu::GpuVdpRendererCore &renderer, uint32_t words) override;
+    void Detach(gpu::GpuVdpRendererCore &renderer) override;
+    void CloseAndCheck() override;
+
+    /// @brief The renderer CreateRenderer made.
+    static gpu::gl::GlVDPRenderer &Renderer(gpu::GpuVdpRendererCore &renderer);
+
+private:
+    std::unique_ptr<gpu::gl::HeadlessGlContext> m_context;
+};
+
+#endif // BRIMIR_OPENGL
 
 } // namespace brimir::test

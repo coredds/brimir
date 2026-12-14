@@ -161,10 +161,11 @@ std::vector<uint32_t> ReadComposite(const GlFunctions &gl, GLuint buffer, uint32
 }
 
 // Runs `scene` through the software renderer and the GL renderer (attached at 1x on `context`) with the same writes,
-// records each GL frame (RecordPendingFrame; `beforeRecord(frame)` first) and checks every frame equal to software's in
-// RGB. Returns the software frames.
+// records each GL frame (RecordPendingFrame; `beforeRecord(frame)` first, `afterRecord(frame, renderer)` after) and
+// checks every frame equal to software's in RGB. Returns the software frames.
 std::vector<Frame> CompareWithSoftware(HeadlessGlContext &context, const Vdp2Scene &scene,
-                                       const std::function<void(uint32_t frame)> &beforeRecord = {}) {
+                                       const std::function<void(uint32_t frame)> &beforeRecord = {},
+                                       const std::function<void(uint32_t frame, GlVDPRenderer &)> &afterRecord = {}) {
     const GlFunctions &gl = context.Gl();
     std::vector<Frame> frames;
 
@@ -206,6 +207,9 @@ std::vector<Frame> CompareWithSoftware(HeadlessGlContext &context, const Vdp2Sce
         }
         // The context number is ignored (one arena): any value will do.
         REQUIRE(r.renderer->RecordPendingFrame(frame));
+        if (afterRecord) {
+            afterRecord(frame, *r.renderer);
+        }
         REQUIRE(capture.width != 0);
         REQUIRE(gpuWidth == capture.width);
         REQUIRE(gpuHeight == capture.height);
@@ -482,6 +486,44 @@ TEST_CASE("GL renderer: a composite clear in the frame", "[gl]") {
         // Software's rows above the clear hold its colour alone; the rows below show the NBG
         CHECK(DistinctColors(frames.back(), 0, 100) == 1);
         CHECK(DistinctColors(frames.back(), 100, frames.back().height) >= 16);
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// Review Focus 3: a frame that uploads more than the arena holds so far. Frame 0 uploads all of VRAM and CRAM and sizes
+// the arena, frame 1 uploads nothing; frame 2 writes one word into each of 32 VRAM chunks (256 bytes each) of the
+// bitmap rows just below every line, so each line is a batch with its own parameter snapshots and 8 KiB of VRAM
+// snapshots (several times frame 0's upload): the arena grows, and every frame equals software's.
+TEST_CASE("GL renderer: the arena grows for a frame that uploads more than the frames before", "[gl]") {
+    auto context = OpenGlContext();
+    {
+        Vdp2Scene scene = BitmapNBGScene();
+        scene.frames = 3;
+        scene.onLine = [frame = 0u, rng = std::mt19937{11}](Vdp2SceneWriter &w, uint32_t y) mutable {
+            if (y == 0) {
+                ++frame;
+            }
+            if (frame != 3) {
+                return;
+            }
+            for (uint32_t k = 0; k < 32; ++k) {
+                // 512 bytes per bitmap row: two chunks per row, rows y + 1 to y + 16
+                const uint32_t row = (y + 1 + k / 2) % 256;
+                w.VRAM16(row * 512 + (k % 2) * 256 + (y % 128) * 2, static_cast<uint16_t>(rng()));
+            }
+        };
+        std::vector<GLsizeiptr> arenaSizes;
+        const std::vector<Frame> frames =
+            CompareWithSoftware(*context, scene, {}, [&](uint32_t, GlVDPRenderer &renderer) {
+                arenaSizes.push_back(renderer.Backend()->ArenaSizeForTest());
+            });
+        REQUIRE(frames.size() == 3);
+        REQUIRE(arenaSizes.size() == 3);
+        CAPTURE(arenaSizes[0], arenaSizes[1], arenaSizes[2]);
+        CHECK(arenaSizes[0] > 512 * 1024); // all of VRAM
+        CHECK(arenaSizes[1] == arenaSizes[0]);
+        CHECK(arenaSizes[2] > 2 * arenaSizes[1]);
+        CHECK(DistinctColors(frames.back(), 0, frames.back().height) >= 16);
     }
     CloseAndCheckGlErrors(context);
 }

@@ -832,21 +832,26 @@ bool GpuVdp1Requested(const RenderBothOptions &options) {
     return mode != nullptr && std::string(mode) == "gpu";
 }
 
-// Under an API other than Vulkan, a scene with a Vulkan-only option SKIPs, naming the option.
+// Under an API other than Vulkan, a scene with a Vulkan-only option SKIPs, naming the option. Poisoned images
+// (options.poisonImages or BRIMIR_VDP2_POISON=1) SKIP with their own reason.
 void SkipVulkanOnlyOptions(const SceneGpu &sceneGpu, const RenderBothOptions &options) {
     if (sceneGpu.Api() == SceneApi::Vulkan) {
         return;
+    }
+    const char *poison = std::getenv("BRIMIR_VDP2_POISON");
+    bool poisonImages = poison != nullptr && std::string(poison) == "1";
+#if BRIMIR_VULKAN
+    poisonImages = poisonImages || options.poisonImages;
+#endif
+    if (poisonImages) {
+        SKIP("poison images: Vulkan only (no glClearTexImage in GL 4.3)");
     }
     std::string option;
 #if BRIMIR_VULKAN
     if (options.fbram != nullptr) {
         option = "fbram (RenderBothFBRAM)";
-    } else if (options.poisonImages) {
-        option = "poisonImages";
     } else if (options.dropFrame != UINT32_MAX) {
         option = "dropFrame";
-    } else if (options.reloadFrame != UINT32_MAX) {
-        option = "reloadFrame";
     } else if (options.beforeFrame) {
         option = "beforeFrame";
     } else if (options.afterFrame) {
@@ -939,6 +944,12 @@ bool CompareFrame(SceneGpu &sceneGpu, gpu::GpuVdpRendererCore &renderer, const s
 
 SceneResult RenderBoth(const Vdp2Scene &scene, SceneGpu &sceneGpu, const RenderBothOptions &options) {
     SkipVulkanOnlyOptions(sceneGpu, options);
+    // BRIMIR_VDP2_SCALE=N runs every scene at internal resolution N.
+    const uint32_t scale = options.scale != 0 ? options.scale : EnvScale();
+    if (scale > sceneGpu.MaxScale()) {
+        SKIP("internal resolution " << scale << "x: " << SceneApiName(sceneGpu.Api()) << " renders at most "
+                                    << sceneGpu.MaxScale() << "x");
+    }
     SceneResult result;
 
     struct Capture {
@@ -970,7 +981,7 @@ SceneResult RenderBoth(const Vdp2Scene &scene, SceneGpu &sceneGpu, const RenderB
     bool nxSpriteLayersShown = false; // the lattice's: VDP2 shows the N x VDP1 surface
 #if BRIMIR_VULKAN
     // The Vulkan-only options (SkipVulkanOnlyOptions SKIPped a scene with one under another API) use these.
-    VulkanSceneGpu *vk = sceneGpu.Api() == SceneApi::Vulkan ? static_cast<VulkanSceneGpu *>(&sceneGpu) : nullptr;
+    VulkanSceneGpu *vk = dynamic_cast<VulkanSceneGpu *>(&sceneGpu);
     gpu::VulkanVDPRenderer *vulkan = vk != nullptr ? &VulkanSceneGpu::Renderer(*renderer) : nullptr;
     // VDP1 upscaling: the N x reference follows what the GPU replays
     // (shared with the observer: the renderer reports the surface's end when it is destroyed, after this scope's model)
@@ -1008,8 +1019,6 @@ SceneResult RenderBoth(const Vdp2Scene &scene, SceneGpu &sceneGpu, const RenderB
         result.error = "VDP1 on the GPU unavailable";
         return result;
     }
-    // BRIMIR_VDP2_SCALE=N runs every scene at internal resolution N.
-    const uint32_t scale = options.scale != 0 ? options.scale : EnvScale();
     if (!renderer->SetInternalScale(scale)) {
         result.error = "SetInternalScale(" + std::to_string(scale) + ") failed";
         return result;
@@ -1247,14 +1256,12 @@ SceneResult RenderBoth(const Vdp2Scene &scene, SceneGpu &sceneGpu, const RenderB
             options.beforeFrame(frame, *vulkan, vk->Device());
         }
 #endif
-        // Optionally (Vulkan-only) a save and load of the GPU renderer between two lines: the VDP state and the
-        // renderer section are saved, a blank renderer section is loaded (the fetcher state is lost), then the saved
-        // state is loaded.
+        // Optionally a save and load of the GPU renderer between two lines: the VDP state and the renderer section are
+        // saved, a blank renderer section is loaded (the fetcher state is lost), then the saved state is loaded.
         const auto onLine = [&](Vdp2SceneWriter &w, uint32_t y) {
             if (scene.onLine) {
                 scene.onLine(w, y);
             }
-#if BRIMIR_VULKAN
             if (frame == options.reloadFrame && y == options.reloadLine) {
                 auto saved = std::make_unique<ymir::savestate::VDPSaveState>();
                 gpuState->SaveState(*saved);
@@ -1266,7 +1273,6 @@ SceneResult RenderBoth(const Vdp2Scene &scene, SceneGpu &sceneGpu, const RenderB
                 renderer->LoadState(saved->renderer);
                 renderer->PostLoadStateSync();
             }
-#endif
         };
         writer.RunFrame(onLine, 0, UINT32_MAX, scene.blanking);
         // A VDP1 sync submit in blanking (a CPU read or a save after VDP2EndFrame) may have recorded the frame.
