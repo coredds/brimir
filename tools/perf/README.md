@@ -167,6 +167,15 @@ tools\perf\gpu_measure.ps1 -A <bin dir> -B <bin dir> -Games 'vf2,burning' -Scale
   `selfcheck*.csv`, `logs\` (each run's stderr), `provenance.json` (host and core SHA-256, commit, GPU and driver).
 - Time: a gh run at 1x takes about 15 s; the default (6 rounds x 6 games x 2 scales x 2 builds, with the self-check:
   162 runs) took 56 min as the gate's `vk-speed` on 2026-12-13.
+- **OpenGL** (`-Api`, default `vulkan`): `-Api opengl` runs both sides on the OpenGL renderer, `-Api vulkan,opengl`
+  A on Vulkan and B on OpenGL (A and B may be the same bin directory: the B/A ratio is then OpenGL against Vulkan).
+  An OpenGL run is `--opengl --no-validation` in place of `--vulkan --gpu-vdp1 --no-validation` (`--no-validation`:
+  a context without the debug flag, as a frontend's); stage 2's OpenGL renderer draws VDP2 on the GPU and VDP1 in
+  software at 1x only, so `-Api` with `opengl` needs `-Scales 1`. A valid OpenGL run shows one OpenGL VDP2 renderer on
+  the compute frame output, every frame a hardware frame, at 1x (`Get-PerfGlFallback` in `common.ps1`). The
+  self-check runs A's API. Without `-Api` the runs, the outputs and the exit codes are unchanged (the gate's
+  `vk-speed`); with it `provenance.json` gets an `api` field and `gpu_measure.md` names each side's API. The slowdown
+  rule still decides the exit code, which says little for two different renderers: read the table.
 
 ## regression_gate.ps1 - the gate of a renderer branch
 

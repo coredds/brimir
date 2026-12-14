@@ -790,3 +790,113 @@ GL program compile times (all 31 programs of the renderer):
 
 CI run 49190340460 on `7b64ec2` was green on all 10 jobs. The result of CI on the commit of this entry is not part of
 it.
+
+## Stage 2 OpenGL speed
+
+The speed measurement that ends stage 2 (design question 1 of the OpenGL renderer: full speed, 60/50 fps, on the
+maintainer's RX 9060 XT for the yardstick games, Vulkan alongside for reference). Stage 2's OpenGL renderer draws VDP2
+on the GPU and VDP1 in software (threaded), at 1x only; the Vulkan renderer draws both on the GPU (`--gpu-vdp1`, its
+default). This is a record, not a gate: nothing here passes or fails.
+
+### 2026-12-14, `feature/opengl-renderer` stage 2c (`a51f262`)
+
+One Release+LTO build (`baseline.ps1 -Commit a51f262`, clean tree), both APIs in the same binaries:
+`brimir_vkhost.exe` `19EFF0E232BF463AE0C03AE2D912C42E938004ADDCB690992DDDFF54524C976B`,
+`brimir_libretro.dll` `8D850501429E754BD6B28E9FB2AA8EC7F3B82FB91B54403B6143976BA8C41152`.
+
+Machine: Ryzen 7 5700G (8 cores, 16 logical), Radeon RX 9060 XT (Windows driver 32.0.32029.2010; OpenGL
+`4.3.0 Core Profile Context 26.11.2.261114`), Balanced power plan; every timed run pinned to CPUs 2,4,6,8,10,12,14
+(`0x5554`) at High priority. Nothing else was started during the runs (WSL shut down; Spotify, the terminal and the
+Radeon software were open). No used run started above the 5 % load limit; the longest wait for a quiet machine was
+50 s (one run).
+
+Method: `gpu_measure.ps1 -A <bin> -B <bin> -Api <A's>,<B's> -Scales 1` (the `-Api` option of this commit; A and B
+the same binaries). The six games `rally`, `vf2`, `pdz`, `burning`, `gh` and `sfz3`, in game from the recon states
+(`states\<game>.state`, the window's warmup, then 1200 frames), at 1x; 6 paired rounds (A,B / B,A alternating), 72
+runs per session. Vulkan runs are `--vulkan --gpu-vdp1 --no-validation`, OpenGL runs `--opengl --no-validation` (a
+context without the debug flag, as a frontend's). Every used run was valid: exit 0, and its log showed the whole run
+on its GPU renderer (Vulkan: VDP1 on the GPU at 1x; OpenGL: the VDP2 renderer on the compute frame output, every frame
+a hardware frame at 1x). The frames themselves were checked separately: `--compare opengl` against software, every
+frame equal on these six games from boot and from these states.
+
+Two sessions, the roles swapped:
+
+- Session 1, 18:57 to 19:23, `-Api vulkan,opengl -SelfCheck`: exit 0. Self-check (Vulkan against itself on `gh`, 4
+  rounds): `total` -0.41 % [-1.64..0.13], `cpu` -0.25 % [-1.46..0.08]. No run rejected.
+- Session 2, 19:31 to 19:59, `-Api opengl,vulkan` (no self-check): exit 1, which only means the B side (Vulkan) is
+  slower than A (OpenGL) by the gate's rule. One run rejected and re-run (`rally` OpenGL round 1, 7.32 ms against a
+  cell median near 6.1, after a 37 s wait for a quiet machine).
+- Two OpenGL self-checks in between (`-Api opengl,vulkan -SelfCheck`, 19:25 and 19:28, OpenGL against itself on `gh`,
+  4 rounds): both stopped at the self-check with a spread above the 3 % limit, `total` 4.81 % and 3.08 %, `cpu` 3.99 %
+  and 2.78 %. The 8 OpenGL `gh` runs of each lay between 5.74 and 5.96 ms `total` (5.05 to 5.23 `cpu`): OpenGL varies
+  run to run by about +-2 %, twice as much as Vulkan's self-check. So a difference of up to about 4 % between the two
+  APIs in one session is within the noise; the sessions themselves moved Vulkan's `total` by up to 10 % (below).
+
+`total` is the host's ms/frame with its readback of every frame, `cpu` without it (means over the 1200 frames); each
+cell is the median of the 6 runs with [min..max] over them, in ms per frame.
+
+| game | session | Vulkan total | OpenGL total | Vulkan cpu | OpenGL cpu |
+|---|---|---|---|---|---|
+| rally | 1 | 7.95 [7.47..8.11] | 5.96 [5.92..6.11] | 5.67 [5.49..5.69] | 5.34 [5.30..5.44] |
+| rally | 2 | 8.66 [8.36..8.92] | 6.08 [5.99..6.12] | 5.54 [5.49..5.67] | 5.40 [5.33..5.42] |
+| vf2 | 1 | 9.84 [9.36..10.22] | 7.96 [7.87..8.19] | 6.88 [6.86..7.50] | 6.53 [6.43..6.72] |
+| vf2 | 2 | 10.63 [10.20..10.74] | 7.96 [7.86..8.10] | 6.96 [6.87..7.08] | 6.45 [6.43..6.61] |
+| pdz | 1 | 8.63 [8.13..9.20] | 6.71 [6.66..6.83] | 6.29 [6.14..6.61] | 6.10 [6.06..6.18] |
+| pdz | 2 | 9.24 [8.92..9.48] | 6.92 [6.87..7.10] | 6.12 [6.09..6.29] | 6.15 [6.13..6.29] |
+| burning | 1 | 9.97 [9.57..10.68] | 8.01 [7.82..8.14] | 7.62 [7.54..7.78] | 7.31 [7.18..7.41] |
+| burning | 2 | 10.36 [10.13..10.38] | 8.11 [7.95..8.19] | 7.71 [7.53..7.73] | 7.30 [7.18..7.36] |
+| gh | 1 | 7.49 [7.31..7.91] | 5.75 [5.64..5.92] | 5.13 [5.12..5.33] | 5.13 [5.07..5.29] |
+| gh | 2 | 8.30 [8.02..8.44] | 5.78 [5.76..5.94] | 5.14 [5.10..5.23] | 5.08 [5.07..5.20] |
+| sfz3 | 1 | 7.56 [7.48..8.12] | 5.90 [5.84..6.12] | 5.29 [5.27..5.40] | 5.18 [5.17..5.42] |
+| sfz3 | 2 | 8.47 [8.39..9.02] | 6.07 [5.94..6.22] | 5.38 [5.25..5.70] | 5.23 [5.12..5.33] |
+
+Paired, OpenGL against Vulkan (median over the rounds, [min..max]; session 2's Vulkan/OpenGL ratio inverted):
+
+| game | total, session 1 | total, session 2 | cpu, session 1 | cpu, session 2 |
+|---|---|---|---|---|
+| rally | -24.8 % [-25.4..-20.6] | -29.6 % | -5.1 % [-6.4..-3.6] | -3.3 % |
+| vf2 | -18.4 % [-21.7..-15.8] | -25.0 % | -6.2 % [-11.9..-2.2] | -6.7 % |
+| pdz | -22.2 % [-25.8..-18.0] | -25.3 % | -3.0 % [-6.5..-1.1] | +0.4 % |
+| burning | -18.9 % [-23.8..-18.3] | -21.3 % | -4.2 % [-6.2..-2.7] | -4.9 % |
+| gh | -23.2 % [-27.0..-20.5] | -30.0 % | -0.9 % [-3.6..3.2] | -1.4 % |
+| sfz3 | -22.5 % [-26.4..-18.5] | -28.4 % | -1.9 % [-3.0..2.4] | -2.5 % |
+
+What this says, and what it does not:
+
+- **Full speed.** At 60 Hz a frame has 16.7 ms (20 ms at 50 Hz). The slowest OpenGL runs took 8.19 ms `total`
+  (`vf2` and `burning`), about half the budget; the slowest Vulkan run 10.74 ms (`vf2`). Both renderers run all six
+  games at full speed at 1x on this machine, with room to spare.
+- **`cpu` (the core's own frame time, without the host's readback)** is within a few per cent between the APIs:
+  OpenGL -6.7 to +0.4 % against Vulkan in the paired medians, with single rounds on either side in `gh`, `sfz3` and
+  `pdz`. Given OpenGL's run-to-run spread of about 4 % (its self-checks), only `vf2` and `burning` are lower by more
+  than that in both sessions (`rally` by 3 to 5 %), and by little. The work differs too: OpenGL draws VDP1 in
+  software on the emulator's threads, Vulkan on the GPU.
+- **`total` is not a renderer comparison.** It adds each host's own readback of every frame, and the two hosts read
+  back differently: the Vulkan host waits for the frame's fence and copies from a mapped buffer, the OpenGL host calls
+  `glReadPixels` on the frontend's framebuffer. A frontend does neither. The 18 to 30 % gap is mostly that difference
+  (OpenGL `total` - `cpu` is 0.6 to 1.5 ms, Vulkan's 2.3 to 3.7 ms), and Vulkan's `total` moved by up to 10 %
+  between the two sessions (`gh` 7.49 and 8.30 ms) while its `cpu` did not.
+- 4x was not measured: stage 2's OpenGL renderer has no internal resolution above 1x (stage 4).
+
+### Compile time of `context_reset` (`GlOutput`'s log line)
+
+The core logs `OpenGL programs compiled in T ms (frame output and blit F ms, VDP2 renderer V ms)` once per
+`context_reset`; that pair is the only breakdown the log has. Runs: `brimir_vkhost --bios mpr-17933.bin --opengl
+--no-validation --frames 5`, the build above, 2026-12-14.
+
+- **AMD RX 9060 XT** (driver above). The driver's OpenGL shader cache (`%LOCALAPPDATA%\AMD\OglCache`) keeps one file
+  per executable path (a host at a new path wrote a new `14A59E09E0147056...parc` and ran cold). Cold = that file
+  deleted before the run (the other applications' files left alone); warm = the cache that cold run wrote. 3 cycles
+  of one cold and three warm runs:
+  - cold: 1264, 1236, 1269 ms (frame output and blit 105 to 109 ms, VDP2 renderer 1127 to 1160 ms); with the debug
+    flag (no `--no-validation`), 2 cycles: 1227 and 1360 ms. The first run at the new path: 1400 ms.
+  - warm: 131 to 148 ms over 9 runs (66 to 83 and 65 to 69 ms); with the debug flag 130 to 142 ms.
+  - Cold is above 1 s: the VDP2 renderer's programs take about 1.15 s of it. Reported to the maintainer; a
+    `glGetProgramBinary` cache is a later decision.
+- **llvmpipe** (WSL Ubuntu 24.04, Mesa 25.2.8, LLVM 20.1.2, 256 bits; the OpenGL-only GCC 14 build of the same
+  commit). Cold = an empty Mesa shader cache directory of its own (`MESA_SHADER_CACHE_DIR`), warm = what that cold run
+  wrote; 3 cycles of one cold and three warm runs, and 3 runs with `MESA_SHADER_CACHE_DISABLE=true`:
+  - cold: 334, 309, 312 ms (frame output and blit 8 to 11 ms, VDP2 renderer 301 to 323 ms); cache disabled: 314,
+    324, 308 ms.
+  - warm: 32 to 38 ms over 9 runs (6 to 7 and 26 to 32 ms).
+  - A driver may compile part of a program at its first use instead of at link time; those times are not in this line.

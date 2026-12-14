@@ -200,6 +200,57 @@ Describe 'Get-PerfGpuFallback' {
         Get-PerfGpuFallback $log 4 | Should Match 'VDP1 upscaling off at this internal resolution'
     }
 }
+Describe 'Get-PerfGlFallback' {
+    # Lines of brimir_vkhost --opengl runs (f76318e): the plain run, and what each kind of fallback logs.
+    $ready = "[core info] [Brimir] OpenGL frame output ready`n"
+    $active = "[core info] [Brimir] OpenGL VDP2 renderer active`n"
+    $at = "[core info] [Brimir] Internal resolution: frames at 1x (requested 1x)`n"
+    $end = "vkhost: recorded 1200 frames (1200 hardware), warmup 120`nvkhost: timing: 9.089 ms/frame (7.717 without the host readback), 1200 frames`n"
+    It 'accepts a run on the OpenGL VDP2 renderer' {
+        Get-PerfGlFallback ($ready + $active + $at + $end) | Should Be ''
+    }
+    It 'rejects the software renderer and the draw-only output' {
+        $log = "[core warn] [Brimir] OpenGL renderer unavailable, falling back to software: the frontend refused an OpenGL 4.3 core context`n" + $end
+        Get-PerfGlFallback $log | Should Match 'falling back to software'
+        $log = "[core warn] [Brimir] OpenGL compute frame output unavailable (OpenGL 3.3 < 4.3); using draw-only frame output`n" + $at + $end
+        Get-PerfGlFallback $log | Should Match 'using draw-only frame output'
+    }
+    It 'rejects a renderer that could not attach or left' {
+        $log = $ready + "[core warn] [Brimir] OpenGL VDP2 renderer unavailable (x); software renderer with the GPU frame output`n" + $at + $end
+        Get-PerfGlFallback $log | Should Match 'OpenGL VDP2 renderer unavailable'
+        Get-PerfGlFallback ($ready + $active + $at + "[core info] [Brimir] OpenGL VDP2 renderer off`n" + $end) | Should Match 'renderer off'
+    }
+    It 'rejects a second context, a missing renderer line and frames that are not hardware frames' {
+        Get-PerfGlFallback ($ready + $active + $at + $ready + $active + $end) | Should Match "2 'OpenGL frame output ready'"
+        Get-PerfGlFallback ($ready + $at + $end) | Should Match "0 'OpenGL VDP2 renderer active'"
+        Get-PerfGlFallback ($ready + $active + $at + "vkhost: recorded 1200 frames (1199 hardware), warmup 120`n") | Should Match 'not every frame'
+        Get-PerfGlFallback ($ready + $active + $at) | Should Match 'recorded N frames'
+    }
+    It 'rejects another scale, or no scale line' {
+        Get-PerfGlFallback ($ready + $active + "[core info] [Brimir] Internal resolution: frames at 1x (requested 2x)`n" + $end) | Should Match 'requested 2x'
+        Get-PerfGlFallback ($ready + $active + $end) | Should Match 'Internal resolution'
+    }
+}
+Describe 'gpu_measure.ps1 -Api' {
+    # In a child PowerShell with bin directories that hold no build: it must stop at the parameter.
+    $pwsh = (Get-Process -Id $PID).Path
+    $script = Join-Path $PSScriptRoot '..\gpu_measure.ps1'
+    It 'refuses an unknown API' {
+        $out = & $pwsh -NoProfile -File $script -A $TestDrive -B $TestDrive -Api metal 2>&1 | Out-String
+        $LASTEXITCODE | Should Be 2
+        $out | Should Match "Unknown API 'metal'"
+    }
+    It 'refuses OpenGL at a scale above 1x' {
+        $out = & $pwsh -NoProfile -File $script -A $TestDrive -B $TestDrive -Api 'vulkan,opengl' -Scales '1,4' 2>&1 | Out-String
+        $LASTEXITCODE | Should Be 2
+        $out | Should Match 'OpenGL renderer renders at 1x only'
+    }
+    It 'refuses more than two APIs' {
+        $out = & $pwsh -NoProfile -File $script -A $TestDrive -B $TestDrive -Api 'vulkan,opengl,vulkan' -Scales 1 2>&1 | Out-String
+        $LASTEXITCODE | Should Be 2
+        $out | Should Match 'one API'
+    }
+}
 Describe 'Compare-GateHashDirs' {
     BeforeEach {
         $b = Join-Path $TestDrive 'b'; $n = Join-Path $TestDrive 'n'

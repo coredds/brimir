@@ -238,6 +238,30 @@ function Get-PerfGpuFallback([string]$Log, [int]$Scale) {
     return ''
 }
 
+# Why the log (stderr) of a brimir_vkhost --opengl run does not show the whole run on the OpenGL VDP2 renderer with the
+# compute frame output at 1x (stage 2: VDP1 in software, 1x only); '' when it does. A run that fell back (software
+# frames through the frontend's framebuffer, the draw-only output, no context) still exits 0 with a timing line. The
+# core logs "OpenGL frame output ready" and "OpenGL VDP2 renderer active" once per context (two: a context reset), one
+# of the degraded lines below when it leaves the compute path, and "Internal resolution: frames at 1x (requested 1x)";
+# the host logs "recorded N frames (H hardware)".
+function Get-PerfGlFallback([string]$Log) {
+    $left = [regex]::Match($Log, '(falling back to software|frontend video driver is not OpenGL|OpenGL context unusable|' +
+        'using draw-only frame output|OpenGL frame output failed|OpenGL context still live|OpenGL VDP2 renderer (unavailable|off))[^\r\n]*')
+    if ($left.Success) { return $left.Value }
+    foreach ($line in 'OpenGL frame output ready', 'OpenGL VDP2 renderer active') {
+        $n = [regex]::Matches($Log, [regex]::Escape($line)).Count
+        if ($n -ne 1) { return "$n '$line' lines (1 for a run on one OpenGL context)" }
+    }
+    $frames = [regex]::Match($Log, 'vkhost: recorded (\d+) frames \((\d+) hardware\)')
+    if (-not $frames.Success) { return "no 'vkhost: recorded N frames' line" }
+    if ($frames.Groups[1].Value -ne $frames.Groups[2].Value) { return "$($frames.Value): not every frame a hardware frame" }
+    $scales = @([regex]::Matches($Log, 'Internal resolution: frames at (\d+)x \(requested (\d+)x\)'))
+    if (-not $scales.Count) { return "no 'Internal resolution: frames at' line" }
+    $other = $scales | Where-Object { $_.Groups[1].Value -ne '1' -or $_.Groups[2].Value -ne '1' } | Select-Object -First 1
+    if ($other) { return "$($other.Value), not 1x" }
+    return ''
+}
+
 # The paired result of the rounds' B/A ratios: the median as a change in percent, its min..max over the rounds and a
 # verdict that is faster/SLOWER only when at least 80 % of the ratios have the median's sign (n/a below two ratios).
 function Get-PerfRatioVerdict([double[]]$Ratios) {

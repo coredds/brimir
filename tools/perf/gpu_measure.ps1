@@ -19,9 +19,17 @@
   Exit 0 no case fails; 1 a case fails by the slowdown rule and every case was measured; 2 a script error, a missing
   ROM, BIOS, state or brimir_vkhost.exe, or a case with too few valid pairs (whatever the other cases show); 3 the
   self-check failed.
+  -Api opengl runs a side on the OpenGL renderer instead (VDP2 on the GPU, VDP1 in software, 1x only, so -Scales 1):
+    brimir_vkhost --bios <bios> --fixed-date --opengl --no-validation --hash --game <rom> --load-state <state>
+        --warmup <the window's> --frames <Frames>
+  (--no-validation: a context without the debug flag, as a frontend's). -Api vulkan,opengl times A on Vulkan and B on
+  OpenGL (A and B may be one build); the self-check runs A's API. A run on OpenGL is valid when its log shows the
+  OpenGL VDP2 renderer on the compute frame output, every frame a hardware frame at 1x (Get-PerfGlFallback). Without
+  -Api (vulkan) the runs, outputs and exit codes are those of the Vulkan timing above.
 .EXAMPLE
   tools\perf\gpu_measure.ps1 -A <base bin> -B <new bin> -SelfCheck
   tools\perf\gpu_measure.ps1 -A <base bin> -B <new bin> -Games vf2,burning -Scales 4 -Rounds 10
+  tools\perf\gpu_measure.ps1 -A <bin> -B <bin> -Api vulkan,opengl -Scales 1 -SelfCheck
 #>
 param(
     [Parameter(Mandatory)][string]$A,
@@ -44,7 +52,8 @@ param(
     [string]$Records = $(if ($env:BRIMIR_PERF_RECORDS) { $env:BRIMIR_PERF_RECORDS } else { [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\docs\superpowers\records\2026-11-11-perf-recon')) }),
     [string]$Roms = 'F:\OneDrive\Roms\saturn',
     [string]$BiosDir = '',             # default: <repo>\tests\fixtures
-    [string]$Out = ''
+    [string]$Out = '',
+    [string[]]$Api = @('vulkan')       # vulkan or opengl for both builds, or two: A's and B's (opengl: 1x only)
 )
 $ErrorActionPreference = 'Stop'
 try {
@@ -80,6 +89,16 @@ try {
             $n
         })
     if (-not $scaleList.Count) { throw 'No scale given (1-4)' }
+    $apiList = @(@($Api | ForEach-Object { $_.Split(',') } | ForEach-Object { $_.Trim() } | Where-Object { $_ }))
+    if ($apiList.Count -lt 1 -or $apiList.Count -gt 2) { throw "-Api takes one API (both builds) or two (A's, B's)" }
+    foreach ($n in $apiList) {
+        if ('vulkan', 'opengl' -cnotcontains $n) { throw "Unknown API '$n' (vulkan, opengl)" }
+    }
+    $apis = @{ A = $apiList[0]; B = $apiList[-1] }
+    $defaultApi = $apis.A -eq 'vulkan' -and $apis.B -eq 'vulkan'
+    if ($apiList -contains 'opengl' -and @($scaleList | Where-Object { $_ -ne 1 }).Count) {
+        throw 'The OpenGL renderer renders at 1x only: -Api opengl needs -Scales 1'
+    }
     if ($Rounds -lt 2) { throw '-Rounds must be at least 2' }
     if ($SelfCheckRounds -lt 2) { throw '-SelfCheckRounds must be at least 2: a result needs two paired rounds' }
     if ($Rounds -lt 5) { Write-Warning "Only $Rounds rounds: the verdict needs 5 or more to be meaningful" }
@@ -112,6 +131,7 @@ try {
         powerScheme = $power; maxLoad = $MaxLoad; rounds = $Rounds; frames = $Frames
         games = ($gameList -join ','); scales = ($scaleList -join ','); failPercent = $FailPercent
     }
+    if (-not $defaultApi) { $prov.api = "A $($apis.A), B $($apis.B)" }
     $prov | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $Out 'provenance.json') -Encoding utf8
     foreach ($side in 'A', 'B') {
         $p = $prov[$side]
@@ -120,20 +140,24 @@ try {
         Write-Host "${side}: $($p.commit)  vkhost $($p.vkhostSha256.Substring(0, 16))  core $(if ($p.coreSha256) { $p.coreSha256.Substring(0, 16) } else { '(none found)' })  ($(Split-Path $p.vkhost))$note"
     }
     Write-Host "CPU affinity $($prov.affinity) (CPUs $($prov.affinityCpus)), High priority; $power"
+    if (-not $defaultApi) { Write-Host "API: $($prov.api)" }
     Write-Host "out: $Out"
 
-    # One pinned, High-priority vkhost run on a quiet machine; returns its parsed row. total and cpu are NaN without a
-    # timing line, and for a run that did not stay on the GPU renderer at $Scale (rejected, with the reason): that run's
-    # times are another renderer's. The frame hashes on stdout are not kept.
-    function Invoke-GpuRun([string]$Build, [string]$Exe, [string]$Game, [int]$Scale, [string]$Tag) {
+    # One pinned, High-priority vkhost run on a quiet machine on $HostApi (vulkan, opengl); returns its parsed row. total
+    # and cpu are NaN without a timing line, and for a run that did not stay on the GPU renderer at $Scale (rejected,
+    # with the reason): that run's times are another renderer's. The frame hashes on stdout are not kept.
+    function Invoke-GpuRun([string]$Build, [string]$Exe, [string]$Game, [int]$Scale, [string]$Tag, [string]$HostApi) {
         $w = $PerfWindows[$Game]
-        $hostArgs = @('--bios', (Join-Path $BiosDir $BiosFiles[$w.region]), '--fixed-date', '--vulkan', '--gpu-vdp1', '--no-validation', '--hash',
+        $apiArgs = if ($HostApi -eq 'opengl') { @('--opengl', '--no-validation') } else { @('--vulkan', '--gpu-vdp1', '--no-validation') }
+        $hostArgs = @('--bios', (Join-Path $BiosDir $BiosFiles[$w.region]), '--fixed-date') + $apiArgs + @('--hash',
             '--game', (Join-Path $Roms $w.game), '--load-state', (Join-Path $Records "states\$Game.state"),
             '--warmup', "$($w.warmup)", '--frames', "$Frames")
         if ($Scale -gt 1) { $hostArgs += @('--internal-resolution', "$Scale") }
         $run = Invoke-PerfPinnedRun $Exe $hostArgs $mask $MaxLoad $QuietWaitSeconds -RequireQuiet:$RequireQuiet
         $m = [regex]::Match($run.stderr, 'vkhost: timing: ([\d.]+) ms/frame \(([\d.]+) without the host readback\)')
-        $fallback = if ($run.exit -eq 0 -and $m.Success) { Get-PerfGpuFallback $run.stderr $Scale } else { '' }
+        $fallback = if ($run.exit -ne 0 -or -not $m.Success) { '' }
+            elseif ($HostApi -eq 'opengl') { Get-PerfGlFallback $run.stderr }
+            else { Get-PerfGpuFallback $run.stderr $Scale }
         $log = $run.stderr
         if ($fallback) { $log += "gpu_measure: run rejected, not on the GPU renderer at ${Scale}x: $fallback`n" }
         Set-Content -LiteralPath (Join-Path $Out "logs\$Tag.txt") -Value $log
@@ -169,14 +193,14 @@ try {
             $Row.load, $Row.wait, $Row.busy, $Row.exit, $Row.status) -join ',' | Add-Content $Csv
     }
 
-    # Paired rounds: A then B in odd rounds, B then A in even rounds. $Exes maps A/B to the hosts.
-    function Invoke-GpuRounds($Exes, [string[]]$GameSet, [int[]]$ScaleSet, [int]$RoundCount, [string]$Prefix, [string]$Csv) {
+    # Paired rounds: A then B in odd rounds, B then A in even rounds. $Exes maps A/B to the hosts, $Apis to their APIs.
+    function Invoke-GpuRounds($Exes, $Apis, [string[]]$GameSet, [int[]]$ScaleSet, [int]$RoundCount, [string]$Prefix, [string]$Csv) {
         $rows = [System.Collections.Generic.List[object]]::new()
         for ($r = 1; $r -le $RoundCount; $r++) {
             foreach ($g in $GameSet) {
                 foreach ($sc in $ScaleSet) {
                     foreach ($side in $(if ($r % 2) { 'A', 'B' } else { 'B', 'A' })) {
-                        $row = Invoke-GpuRun $side $Exes[$side] $g $sc "$Prefix$g-${sc}x-$side-r$r"
+                        $row = Invoke-GpuRun $side $Exes[$side] $g $sc "$Prefix$g-${sc}x-$side-r$r" $Apis[$side]
                         $row | Add-Member round $r
                         $row | Add-Member status 'used'
                         $rows.Add($row)
@@ -194,7 +218,7 @@ try {
     # (load above MaxLoad after QuietWaitSeconds), or lies more than OutlierPercent from its cell's median total (median
     # of the cell's quiet runs), up to MaxReruns times each; the last try is used in its round. Rejected runs go to
     # $Rejected.
-    function Invoke-GpuReruns($Rows, $Exes, [string[]]$GameSet, [int[]]$ScaleSet, [string]$Prefix, $Rejected) {
+    function Invoke-GpuReruns($Rows, $Exes, $Apis, [string[]]$GameSet, [int[]]$ScaleSet, [string]$Prefix, $Rejected) {
         foreach ($g in $GameSet) {
             foreach ($sc in $ScaleSet) {
                 foreach ($side in 'A', 'B') {
@@ -209,7 +233,7 @@ try {
                             $try++
                             $current.status = 'rejected'
                             $Rejected.Add($current)
-                            $redo = Invoke-GpuRun $side $Exes[$side] $g $sc "$Prefix$g-${sc}x-$side-r$($run.round)-rerun$try"
+                            $redo = Invoke-GpuRun $side $Exes[$side] $g $sc "$Prefix$g-${sc}x-$side-r$($run.round)-rerun$try" $Apis[$side]
                             $redo | Add-Member round $run.round
                             $redo | Add-Member status 'used'
                             $Rows.Add($redo)
@@ -254,7 +278,7 @@ try {
 
     # One discarded run per build (caches, disc image, shader and pipeline caches, clocks).
     foreach ($side in 'A', 'B') {
-        $warm = Invoke-GpuRun $side $vkhost[$side] $gameList[0] $scaleList[0] "warmup-$side"
+        $warm = Invoke-GpuRun $side $vkhost[$side] $gameList[0] $scaleList[0] "warmup-$side" $apis[$side]
         Write-Host "warm-up run $side done (discarded)$(Get-GpuRunNote $warm)"
     }
 
@@ -262,9 +286,10 @@ try {
     $selfCheckResult = $null
     if ($SelfCheck) {
         $scExes = @{ A = $vkhost.A; B = $vkhost.A }
+        $scApis = @{ A = $apis.A; B = $apis.A }
         $scCsv = Join-Path $Out 'selfcheck.csv'
-        $scRows = Invoke-GpuRounds $scExes $scGames $scaleList $SelfCheckRounds 'selfcheck-' $scCsv
-        Invoke-GpuReruns $scRows $scExes $scGames $scaleList 'selfcheck-' $rejected
+        $scRows = Invoke-GpuRounds $scExes $scApis $scGames $scaleList $SelfCheckRounds 'selfcheck-' $scCsv
+        Invoke-GpuReruns $scRows $scExes $scApis $scGames $scaleList 'selfcheck-' $rejected
         Remove-Item -LiteralPath $scCsv
         $scRows | ForEach-Object { Write-GpuRow $_ $scCsv }
         $selfCheckResult = @(Get-GpuSummary $scRows $scGames $scaleList $SelfCheckRounds)
@@ -286,8 +311,8 @@ try {
         Write-Host ("self-check OK: A vs A paired spread of total and of cpu at most {0:n2} %" -f $worst) -ForegroundColor Green
     }
 
-    $rows = Invoke-GpuRounds $vkhost $gameList $scaleList $Rounds '' $csv
-    Invoke-GpuReruns $rows $vkhost $gameList $scaleList '' $rejected
+    $rows = Invoke-GpuRounds $vkhost $apis $gameList $scaleList $Rounds '' $csv
+    Invoke-GpuReruns $rows $vkhost $apis $gameList $scaleList '' $rejected
     Remove-Item -LiteralPath $csv
     $rows | ForEach-Object { Write-GpuRow $_ $csv }
     $rejected | ForEach-Object { Write-GpuRow $_ (Join-Path $Out 'rejected.csv') }
@@ -299,9 +324,19 @@ try {
     $short = @($summary | Where-Object { $_.pairs -lt $Rounds })
     $f = { param($v) if ($v -is [double] -and [double]::IsNaN($v)) { '-' } else { '{0:n2}' -f $v } }
     $busy = @($rows | Where-Object { $_.status -eq 'used' -and $_.busy }).Count
-    $md = @("# gpu_measure: A $($prov.A.commit) vs B $($prov.B.commit)", '',
-        "$Rounds paired rounds (A,B / B,A alternating), Vulkan (``--vulkan --gpu-vdp1 --no-validation``), in game from the recon states, $Frames frames per case after the window's warmup, CPUs $($prov.affinityCpus) at High priority, $power. GPU: $($prov.gpu). Wall $([math]::Round($sw.Elapsed.TotalMinutes)) min; $($rejected.Count) runs rejected and re-run (failed, started above $MaxLoad % background load, or > $OutlierPercent % from the cell median; self-check included); $busy used runs still started above $MaxLoad %.", '',
-        "total = ms/frame of the recorded frames with the host's readback of every frame (its wait for the GPU and its copy), cpu = without the readback; both are the host's means, medians over the rounds in the A and B columns. Change = median over rounds of B/A - 1, [min..max] over the rounds. Verdict faster/SLOWER needs the same sign in >= 80 % of the rounds. A case fails (FAIL) when total or cpu is SLOWER by $FailPercent % or more, or with fewer than $Rounds valid pairs (rounds with a valid A and B run). A run is valid when the host exits 0, prints its timing line and its log shows the GPU renderer with VDP1 on the GPU at the case's scale for the whole run.", '')
+    # Without -Api: the Vulkan timing's text as it always was.
+    $apiText = @{ vulkan = 'Vulkan (`--vulkan --gpu-vdp1 --no-validation`)'; opengl = 'OpenGL (`--opengl --no-validation`)' }
+    $title = "# gpu_measure: A $($prov.A.commit) vs B $($prov.B.commit)"
+    $ran = $apiText.vulkan
+    $valid = 'its log shows the GPU renderer with VDP1 on the GPU at the case''s scale for the whole run'
+    if (-not $defaultApi) {
+        $title = "# gpu_measure: A $($prov.A.commit) ($($apis.A)) vs B $($prov.B.commit) ($($apis.B))"
+        $ran = if ($apis.A -eq $apis.B) { $apiText[$apis.A] } else { "A on $($apiText[$apis.A]), B on $($apiText[$apis.B])" }
+        $valid = 'its log shows the whole run on the GPU renderer (Vulkan: VDP1 on the GPU at the case''s scale; OpenGL: the VDP2 renderer on the compute frame output, every frame a hardware frame at 1x)'
+    }
+    $md = @($title, '',
+        "$Rounds paired rounds (A,B / B,A alternating), $ran, in game from the recon states, $Frames frames per case after the window's warmup, CPUs $($prov.affinityCpus) at High priority, $power. GPU: $($prov.gpu). Wall $([math]::Round($sw.Elapsed.TotalMinutes)) min; $($rejected.Count) runs rejected and re-run (failed, started above $MaxLoad % background load, or > $OutlierPercent % from the cell median; self-check included); $busy used runs still started above $MaxLoad %.", '',
+        "total = ms/frame of the recorded frames with the host's readback of every frame (its wait for the GPU and its copy), cpu = without the readback; both are the host's means, medians over the rounds in the A and B columns. Change = median over rounds of B/A - 1, [min..max] over the rounds. Verdict faster/SLOWER needs the same sign in >= 80 % of the rounds. A case fails (FAIL) when total or cpu is SLOWER by $FailPercent % or more, or with fewer than $Rounds valid pairs (rounds with a valid A and B run). A run is valid when the host exits 0, prints its timing line and $valid.", '')
     foreach ($side in 'A', 'B') {
         $p = $prov[$side]
         $st = if ($null -eq $p.status) { '(no provenance.json)' } elseif ($p.status) { 'DIRTY: ' + (($p.status -split "`r?`n" | Where-Object { $_ }) -join '; ') } else { 'clean' }
