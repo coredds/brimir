@@ -629,7 +629,14 @@ The OpenGL renderer itself has no gate check yet.
 Result: `GATE: PASS` at the default parameters, in the first and only run. The output is identical on both renderers.
 Below the limit, a consistent slowdown: on Vulkan, 11 of 12 cases are `SLOWER` in `total` or `cpu` (the largest
 median 1.84 %, `rally` 4x `cpu`), and on the software renderer 4 of 6 `brimir_bench` cells in the p50 (the largest
-0.89 %, `sfz3` `thr`). Its cause was not looked for in this run; what is known of it is below the tables.
+0.89 %, `sfz3` `thr`). It is consistent with an effect of where the linker placed unchanged code, not with the cost
+of the changed code: the software renderer executes none of the changed code, and on Vulkan the main added per-frame
+work (at most one more fence poll per outstanding context, 0.66 to 0.75 microseconds each) would take about 30 more
+polls per frame to reach even the smallest `cpu` slowdown, 21 microseconds (up to 114). No padded build was measured
+this time, so that is not proven, and part of the Vulkan figure could still be real. Decision: accepted for stage 2a without an investigation. Its cost: a real
+part, if there is one, is not found now; and with `rally` at 1.84 % `cpu`, close to the 2 % line, a later gate run of
+this branch can fail on placement alone, and the investigation is then owed ("What the slowdown is", below the
+tables).
 
 The run compared these two builds (its `gate.md` and `provenance.json`; SHA-256 in full):
 
@@ -718,25 +725,51 @@ Six runs were rejected and re-run for being more than 8 % from their cell's medi
 largest of the cell's six rounds; the round's `cpu` is 1.56 %, inside the cell's [1.52..2.25]. `gpu_measure.ps1`
 used that run after three re-runs; nothing was changed by hand.
 
-#### The slowdown below the limit
+#### What the slowdown is
 
 What was found: on this CPU, with these two builds, a consistent slowdown below the gate's limit on both renderers.
 On Vulkan (`brimir_libretro.dll` through `brimir_vkhost`), `cpu` 0.37 to 1.84 % `SLOWER` in 9 of 12 cases and `total`
 0.13 to 1.28 % in 9 (the table above; largest in `rally`, then `sfz3` 1x). On the software renderer
 (`brimir_bench.exe`), the p50 0.27 to 0.89 % `SLOWER` in 4 of 6 cells, in the SH-2 stage of the same four and in the
-"other" stage of three.
+"other" stage of three. Unlike the run of 2026-12-13, the bench shows it as well, not only the DLL.
 
-What is known of it, without a look into its cause:
+The evidence, checked after the run (no new measurement):
 
-- No OpenGL code is in the binaries measured; the code that differs is the shared-layer clean-up and the move of the
-  frame-output parameters, and the positions of the code linked behind it. All three binaries differ between the
-  two sides.
-- Unlike the run of 2026-12-13, the bench shows it as well, not only the DLL.
-- The entry of 2026-12-13 above showed that the position of code alone moved `brimir_libretro.dll` by about 1 %, and
-  by 2.48 % in one placement. Whether position is the cause here, or what the changed code does, was not measured.
-- It was measured in one gate run, on one CPU; it was not repeated.
+- Nothing the software renderer executes changed. `git diff --stat 549cfd8 7b64ec2 -- src/core src/bridge
+  src/libretro src/jit tools/brimir_bench.cpp` is empty. The changed source that the measured binaries build is in
+  `src/gpu/common`, the Vulkan presenter (`src/gpu/frame_presenter.cpp`) and the Vulkan back half (`src/gpu/vdp`);
+  `src/gpu/gl` and its generated shaders are in no measured binary. `brimir_bench.exe` links the Vulkan renderer
+  (`brimir_bridge` links `brimir-gpu` in a `BRIMIR_VULKAN` build), so its binary changed, but `sw-speed` runs it on
+  the software renderer, which calls none of that code (`tools/brimir_bench.cpp` names nothing of the GPU renderer).
+  Its 0.27 to 0.89 %, the SH-2 stage included, can therefore only come from where the linker placed unchanged code,
+  or from the machine.
+- On Vulkan, little changed in what runs per frame. The start-of-run poll (`PollVdp1Readbacks`, Task 1) now asks
+  every outstanding context's fence once (`vkGetFenceStatus`), where it asked before only for the contexts whose
+  readbacks it merged; a fence it sees signaled is forgotten, so the record call that reuses the context does not ask
+  again. That is at most one more `vkGetFenceStatus` per outstanding context per run. The investigation of 2026-12-13
+  measured that call at a mean of 0.66 to 0.75 microseconds. Besides it: the frame-output parameters come from a
+  function in another file (`MakeFrameOutputParams`, the same arithmetic as before, Task 6), and a reuse wait (a
+  context whose fence had not signaled when it is reused) adds a counter and a clock read. The number of outstanding
+  contexts was not counted in this run; at 0.66 to 0.75 microseconds a call, the poll would need about 30 more calls
+  per run to reach the smallest `cpu` slowdown below (21 microseconds), and 150 to 170 to reach `rally` 4x (114).
+- The `cpu` slowdown per frame of the 9 `SLOWER` cases, the `cpu` change times A's median `cpu` (the median paired
+  difference agrees within 1 microsecond): `rally` 1x 97, `rally` 4x 114, `vf2` 4x 63, `pdz` 1x 47, `pdz` 4x 29,
+  `gh` 1x 29, `gh` 4x 21, `sfz3` 1x 65, `sfz3` 4x 26 microseconds.
+- Placement alone moves these timings: the entry of 2026-12-13 above measured about 1 % in `brimir_libretro.dll`
+  with the emulator's code 48 bytes lower, and 2.48 % in one other placement.
 
-The decision on it is not part of this entry.
+What that supports: the slowdown is consistent with code placement, and not with what the changed code costs. On the
+software renderer the changed code does not run at all; on Vulkan the added poll would reach the slowdown only with
+some 30 or more extra calls per frame.
+It is not proven: no padded build was measured this time, the positions of the code in the two binaries were not
+compared, and part of the Vulkan figure could still be real (a cost in the changed code that the count of calls does
+not show). It was measured in one gate run, on one CPU.
+
+Decision: accepted for stage 2a without an investigation. The cost of that:
+
+- If part of the slowdown is real, it is not found now.
+- `rally` is at 1.84 % `cpu` (single rounds up to 2.25 %), close to the 2 % line. A later gate run of this branch may
+  fail on placement alone; the investigation is then owed.
 
 #### Tests
 
