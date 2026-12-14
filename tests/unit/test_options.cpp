@@ -6,6 +6,7 @@
 #include <brimir/core_wrapper.hpp>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 TEST_CASE("Core options include profiling option", "[options][libretro]") {
@@ -357,8 +358,10 @@ TEST_CASE("Core options default values match OptionCache defaults", "[options][l
         { "brimir_sh2_cache",            "disabled" },
         { "brimir_cdblock_lle",          "disabled" },
         { "brimir_scsp_granularity",     "0"        },
-#ifdef BRIMIR_VULKAN
+#ifdef BRIMIR_GPU_RENDERER
         { "brimir_renderer",             "software" },
+#endif
+#ifdef BRIMIR_VULKAN
         { "brimir_internal_resolution",  "1"        },
         { "brimir_vdp1_upscaling",       "enabled"  },
 #endif
@@ -510,32 +513,88 @@ TEST_CASE("Deinterlacing option cache defaults match the option definitions", "[
         }
     }
 }
-#ifdef BRIMIR_VULKAN
-TEST_CASE("Core options include the renderer option (Vulkan builds)", "[options][libretro]") {
+#ifdef BRIMIR_GPU_RENDERER
+namespace {
+
+const retro_core_option_v2_definition* FindOption(const char* key) {
     const struct retro_core_options_v2* options = brimir_get_core_options_v2();
     REQUIRE(options != nullptr);
-
-    const retro_core_option_v2_definition* found = nullptr;
     for (int i = 0; options->definitions[i].key != nullptr; ++i) {
-        if (std::strcmp(options->definitions[i].key, "brimir_renderer") == 0) {
-            found = &options->definitions[i];
-            break;
+        if (std::strcmp(options->definitions[i].key, key) == 0) {
+            return &options->definitions[i];
         }
     }
+    return nullptr;
+}
 
+} // namespace
+
+TEST_CASE("Core options include the renderer option with the built APIs (GPU renderer builds)", "[options][libretro]") {
+    const retro_core_option_v2_definition* found = FindOption("brimir_renderer");
     REQUIRE(found != nullptr);
     CHECK(std::strcmp(found->desc, "Renderer (restart required)") == 0);
     REQUIRE(found->category_key != nullptr);
     CHECK(std::strcmp(found->category_key, "video") == 0);
     REQUIRE(found->default_value != nullptr);
     CHECK(std::strcmp(found->default_value, "software") == 0);
-    REQUIRE(found->values[0].value != nullptr);
-    REQUIRE(found->values[1].value != nullptr);
-    CHECK(std::strcmp(found->values[0].value, "software") == 0);
-    CHECK(std::strcmp(found->values[1].value, "vulkan") == 0);
-    CHECK(found->values[2].value == nullptr);
+
+    // Software first, then each API this build has: Vulkan, OpenGL
+    std::vector<std::pair<const char*, const char*>> expected = {{"software", "Software"}};
+#ifdef BRIMIR_VULKAN
+    expected.emplace_back("vulkan", "Vulkan");
+#endif
+#ifdef BRIMIR_OPENGL
+    expected.emplace_back("opengl", "OpenGL");
+#endif
+    for (size_t i = 0; i < expected.size(); ++i) {
+        INFO("value " << i);
+        REQUIRE(found->values[i].value != nullptr);
+        REQUIRE(found->values[i].label != nullptr);
+        CHECK(std::strcmp(found->values[i].value, expected[i].first) == 0);
+        CHECK(std::strcmp(found->values[i].label, expected[i].second) == 0);
+    }
+    CHECK(found->values[expected.size()].value == nullptr);
+
+    REQUIRE(found->info != nullptr);
+    CHECK(std::strstr(found->info, "Software draws every frame on the CPU") != nullptr);
+    // A video driver that does not match the selected API runs the software renderer
+    CHECK(std::strstr(found->info, "never switches video drivers") != nullptr);
+    CHECK(std::strstr(found->info, "software renderer") != nullptr);
+    CHECK(std::strstr(found->info, "Applies when content is loaded") != nullptr);
 }
 
+#ifdef BRIMIR_OPENGL
+TEST_CASE("The renderer text says what OpenGL needs and draws (OpenGL builds)", "[options][libretro]") {
+    const retro_core_option_v2_definition* found = FindOption("brimir_renderer");
+    REQUIRE(found != nullptr);
+    REQUIRE(found->info != nullptr);
+    CHECK(std::strstr(found->info, "OpenGL draws VDP2 (backgrounds) on the GPU and VDP1 on the CPU") != nullptr);
+    CHECK(std::strstr(found->info, "at 1x (native resolution) for now") != nullptr);
+    CHECK(std::strstr(found->info, "RetroArch's glcore video driver") != nullptr);
+    CHECK(std::strstr(found->info, "OpenGL 4.3") != nullptr);
+}
+#else
+TEST_CASE("The renderer option has no OpenGL value without OpenGL", "[options][libretro]") {
+    const retro_core_option_v2_definition* found = FindOption("brimir_renderer");
+    REQUIRE(found != nullptr);
+    for (int i = 0; found->values[i].value != nullptr; ++i) {
+        CHECK(std::strcmp(found->values[i].value, "opengl") != 0);
+    }
+    REQUIRE(found->info != nullptr);
+    CHECK(std::strstr(found->info, "OpenGL") == nullptr);
+}
+#endif
+#else
+TEST_CASE("Core options have no renderer option without a GPU renderer", "[options][libretro]") {
+    const struct retro_core_options_v2* options = brimir_get_core_options_v2();
+    REQUIRE(options != nullptr);
+    for (int i = 0; options->definitions[i].key != nullptr; ++i) {
+        CHECK(std::strcmp(options->definitions[i].key, "brimir_renderer") != 0);
+    }
+}
+#endif
+
+#ifdef BRIMIR_VULKAN
 TEST_CASE("Core options include the internal resolution option (Vulkan builds)", "[options][libretro]") {
     const struct retro_core_options_v2* options = brimir_get_core_options_v2();
     REQUIRE(options != nullptr);

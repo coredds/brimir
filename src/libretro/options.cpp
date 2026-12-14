@@ -57,25 +57,40 @@ static struct retro_core_option_v2_definition option_defs[] = {
         },
         "auto"
     },
-#ifdef BRIMIR_VULKAN
+#ifdef BRIMIR_GPU_RENDERER
     {
-        // Read once at content load (retro_load_game), like brimir_bios.
+        // Read once at content load (retro_load_game), like brimir_bios. One value per API this build has.
         "brimir_renderer",
         "Renderer (restart required)",
         nullptr,
-        "Software draws every frame on the CPU. Vulkan draws VDP1 (polygons and sprites) and VDP2 (backgrounds) on "
-        "the GPU and enables Internal Resolution. Needs the frontend's vulkan video driver (the core never switches "
-        "drivers; otherwise it uses software) and a Vulkan 1.2 GPU (older ones get software frames through a plain "
-        "copy). Applies when content is loaded.",
+        "Software draws every frame on the CPU. "
+#ifdef BRIMIR_VULKAN
+        "Vulkan draws VDP1 (polygons and sprites) and VDP2 (backgrounds) on the GPU and enables Internal Resolution. "
+        "Needs the frontend's vulkan video driver and a Vulkan 1.2 GPU (older ones get software frames through a "
+        "plain copy). "
+#endif
+#ifdef BRIMIR_OPENGL
+        "OpenGL draws VDP2 (backgrounds) on the GPU and VDP1 on the CPU, at 1x (native resolution) for now. Needs "
+        "RetroArch's glcore video driver and an OpenGL 4.3 GPU (older ones get software frames). "
+#endif
+        "The core never switches video drivers: with a driver that does not match, it runs the software renderer. "
+        "Applies when content is loaded.",
         nullptr,
         "video",
         {
             { "software", "Software" },
+#ifdef BRIMIR_VULKAN
             { "vulkan", "Vulkan" },
+#endif
+#ifdef BRIMIR_OPENGL
+            { "opengl", "OpenGL" },
+#endif
             { nullptr, nullptr }
         },
         "software"
     },
+#endif
+#ifdef BRIMIR_VULKAN
     {
         // Live: applies at the next frame (libretro.cpp, VulkanOutput::SetInternalScale).
         "brimir_internal_resolution",
