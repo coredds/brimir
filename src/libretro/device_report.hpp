@@ -24,8 +24,8 @@ struct DeviceReport {
 
 // Device report: renderer <software|vulkan>; GPU "<name>"; Vulkan API <major>.<minor>.<patch> (renderer needs 1.2);
 // host threads <N>; fallback "<reason>"   (GPU "none", Vulkan API none and fallback "none" when empty or 0)
-// OpenGL selected: renderer <software|opengl>; GPU "<GL_RENDERER>"; OpenGL <GL_VERSION> (renderer needs 4.3); host
-// threads <N>; fallback "<reason>"   (OpenGL none when no context was seen)
+// OpenGL selected: renderer <software|opengl>; GPU "<GL_RENDERER>"; OpenGL "<GL_VERSION>" (renderer needs 4.3); host
+// threads <N>; fallback "<reason>"   (OpenGL "none" when no context was seen; GL_VERSION is quoted, as free text)
 std::string FormatDeviceReport(const DeviceReport &report);
 
 } // namespace brimir::libretro

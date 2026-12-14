@@ -5,8 +5,8 @@ namespace brimir::libretro {
 std::string FormatDeviceReport(const DeviceReport &report) {
     if (report.openGl) {
         return std::string("Device report: renderer ") + (report.openGlRenderer ? "opengl" : "software") + "; GPU \"" +
-               (report.gpuName.empty() ? "none" : report.gpuName) + "\"; OpenGL " +
-               (report.glVersion.empty() ? "none" : report.glVersion) + " (renderer needs 4.3); host threads " +
+               (report.gpuName.empty() ? "none" : report.gpuName) + "\"; OpenGL \"" +
+               (report.glVersion.empty() ? "none" : report.glVersion) + "\" (renderer needs 4.3); host threads " +
                std::to_string(report.hostThreads) + "; fallback \"" +
                (report.fallbackReason.empty() ? "none" : report.fallbackReason) + "\"";
     }
