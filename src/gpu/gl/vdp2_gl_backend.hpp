@@ -18,6 +18,16 @@
 // where a pass writes them and as textures where one reads them. A new back half clears its composite (to black) and
 // zeroes its sprite framebuffer with its first Record.
 //
+// Record replays a frame as Vdp2VulkanBackend::Record does (the same passes, order, dispatch sizes, push blocks, copies
+// and clears; research §1.3 of docs/superpowers/research/2026-12-13-opengl-stage2-research.md), translated where GL
+// differs: the uploads go into the arena, re-specified each Record (glBufferData(nullptr): buffer orphaning, so the
+// earlier frames' commands keep their data) and grown to the largest frame so far, then copied with
+// glCopyBufferSubData at the points Vulkan copies; the parameter snapshots are bound as ranges of the arena; fills are
+// glClearBufferSubData; Vulkan's barriers become glMemoryBarrier with the bits of the accesses each one orders (none
+// where the GL orders the work itself: a copy or clear before a shader reads); layout transitions are nothing. One
+// arena serves every frame context: the GL executes the frames' work in order. Every pass first sets the GL state it
+// reads (program, storage buffer ranges, image units, texture units with no sampler object), whatever a frontend left.
+//
 // The end: the destructor deletes the objects only while a GL context is current (GlContextCurrent); without one it
 // forgets them and logs it (the context's destruction frees them). Abandon forgets them without a GL call (a lost
 // context).
@@ -51,8 +61,10 @@ public:
     // The internal resolution (1x only).
     uint32_t Scale() const { return 1; }
 
-    // Replays the frame: not implemented yet, records nothing and returns false (the caller then uploads everything
-    // with the next frame).
+    // Replays the frame into the composite (see the top of this file); the work is issued, and later GL commands see
+    // the composite complete (shader and buffer reads). False when nothing was issued (not Ok, a parameter snapshot at
+    // an offset the context cannot bind, or the arena could not be allocated): the frame's clears are kept for the
+    // next Record (the last one inside the frame as a whole-composite clear) and the caller uploads everything again.
     bool Record(const vdp2::Vdp2FrameRecord &frame);
 
     // The persistent composite: uint[704 * 512] of packed XBGR (0xAABBGGRR), pitch HRes (0: none).
@@ -103,6 +115,17 @@ private:
 
     // Empty when everything was created, else what failed.
     std::string Init();
+    // Sets what pass `program` reads and writes, from its binding table: the program, its storage buffers (the
+    // parameter snapshot at `paramsOffset` in the arena), images and textures (no sampler object on their units).
+    void BindPass(Program program, GLintptr paramsOffset) const;
+    // Vdp2VulkanBackend::Dispatch: the push block is the batch's common parameters with startY, outputSize (native),
+    // renderScale and spriteScale set; dispatches (groupsX, lines, groupsZ).
+    void Dispatch(Program program, GLintptr paramsOffset, const vdp2::VDP2CommonRenderParams &common, uint32_t startY,
+                  uint32_t lines, uint32_t groupsX, uint32_t groupsZ, uint32_t outputSize, uint32_t scale,
+                  uint32_t spriteScale = 0) const;
+    // Vdp2VulkanBackend::DispatchNBGFetch: native, one workgroup per row and NBG (lines, 1, kNBGFetchDispatchZ).
+    void DispatchNBGFetch(GLintptr paramsOffset, const vdp2::VDP2CommonRenderParams &common, uint32_t startY,
+                          uint32_t lines, uint32_t outputSize) const;
     // Deletes every object (a context is current).
     void Destroy();
     bool HoldsObjects() const;
@@ -126,6 +149,10 @@ private:
         bool zeroSpriteFB = false;
     };
     PendingWork m_pending{.clearComposite = true, .zeroSpriteFB = true};
+    // The arena's size: the largest frame's so far (never shrunk), 0 before the first Record
+    GLsizeiptr m_arenaSize = 0;
+    bool m_uploadPathLogged = false;
+    bool m_alignmentFailureLogged = false;
     // The native frame size the composite holds.
     uint32_t m_compositeWidth = 0, m_compositeHeight = 0;
 };
