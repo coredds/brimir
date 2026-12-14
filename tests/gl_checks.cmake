@@ -97,10 +97,12 @@ function(check_gl_counters name)
 endfunction()
 
 # VDP2 ran on the GPU for the whole run (the OpenGL VDP2 renderer on the compute frame output at every context, never
-# reverted): none of the lines of a degraded run.
+# reverted): none of the lines of a degraded run. The renderer records every frame's VDP2 work, shown or not: no frame
+# with video disabled went without a GL call of the core in retro_run (the host's "hidden frames without GL work").
 function(check_gl_renderer name)
     require_log(${name} "OpenGL frame output ready")
     require_log(${name} "OpenGL VDP2 renderer active")
+    require_log(${name} "vkhost: opengl: [^\r\n]*hidden frames without GL work 0([^0-9]|$)")
     foreach(regex IN ITEMS "falling back to software" "frontend video driver is not OpenGL" "OpenGL context unusable"
                            "using draw-only frame output" "OpenGL frame output failed" "OpenGL context still live"
                            "OpenGL VDP2 renderer (unavailable|off)")
@@ -119,13 +121,12 @@ function(check_device_report name regex)
     require_log_count(${name} "Device report: " 1)
 endfunction()
 
-# The core's GL calls inside retro_run (the summary's "retro_run N").
-function(retro_run_gl_calls name out)
-    string(REGEX MATCH "core GL calls [0-9]+ \\(retro_run ([0-9]+)," found "${${name}_err}")
-    if(found STREQUAL "")
-        fail(${name} "no 'core GL calls N (retro_run N, ...' line")
-    endif()
-    set(${out} "${CMAKE_MATCH_1}" PARENT_SCOPE)
+# A driver reinit or a context loss mid-run (`losses`: how many without context_destroy): two contexts, and on each the
+# frame output ready and the renderer attached.
+function(check_reattached name losses)
+    require_log(${name} "context resets 2 \\(${losses} without context_destroy\\)")
+    require_log_count(${name} "OpenGL frame output ready" 2)
+    require_log_count(${name} "OpenGL VDP2 renderer active" 2)
 endfunction()
 
 # A --rollback run (RetroArch's single-instance run-ahead) loads the state it has just saved every frame: every load
@@ -219,7 +220,7 @@ check_gl_renderer(opengl)
 require_log(opengl "vkhost: SET_HW_RENDER OpenGL core 4\\.3 accepted \\(bottom_left_origin 1, depth 0, stencil 0\\)")
 # The device report: the context's GL_RENDERER and its GL_VERSION, quoted (free text: llvmpipe's is
 # "4.5 (Core Profile) Mesa 25.2.8"), no fallback.
-check_device_report(opengl "Device report: renderer opengl; GPU \"[^\"]+\"; OpenGL \"[1-9][^\"]*\" \\(renderer needs 4\\.3\\); host threads [1-9][0-9]*; fallback \"none\"")
+check_device_report(opengl "Device report: renderer opengl; GPU \"[^\"]+\"; OpenGL \"(4\\.[3-9]|[5-9]\\.)[^\"]*\" \\(renderer needs 4\\.3\\); host threads [1-9][0-9]*; fallback \"none\"")
 string(REGEX MATCH "Device report: [^\r\n]*" opengl_device_report "${opengl_err}")
 message(STATUS "opengl: ${opengl_device_report}")
 # The two states' renderer sections may differ only in the line-local fetcher caches on brimir_state_diff's allowlist;
@@ -298,8 +299,7 @@ check_run(reset 300)
 check_gl_counters(reset)
 check_gl_renderer(reset)
 require_log(reset "vkhost: opengl: driver reinit \\(context_destroy, new context, context_reset\\)")
-require_log(reset "context resets 2 \\(0 without context_destroy\\)")
-require_log_count(reset "OpenGL VDP2 renderer active" 2)
+check_reattached(reset 0)
 check_device_report(reset "Device report: renderer opengl;")
 
 # ... from inside retro_run (RetroArch reinits inside SET_SYSTEM_AV_INFO, which PAL content sends).
@@ -307,7 +307,7 @@ run_vkhost(reset_in_run --opengl --reset-in-run 150)
 check_run(reset_in_run 300)
 check_gl_counters(reset_in_run)
 check_gl_renderer(reset_in_run)
-require_log(reset_in_run "context resets 2 \\(0 without context_destroy\\)")
+check_reattached(reset_in_run 0)
 
 # ... after the frame was emulated and before it is presented. Operational exception (as Vulkan's): context destroyed
 # during present. The frame is lost with the context, so recorded frame 90 (frame 150) repeats frame 89 exactly; every
@@ -316,6 +316,7 @@ run_vkhost(reset_in_present --opengl --reset-in-present 150)
 check_run(reset_in_present 299 ALLOWED 1)
 check_gl_counters(reset_in_present)
 check_gl_renderer(reset_in_present)
+check_reattached(reset_in_present 0)
 list(GET reset_in_present_hashes 90 got)
 list(GET reset_in_present_hashes 89 before)
 string(REGEX REPLACE "^frame [0-9]+ " "" got_pixels "${got}")
@@ -332,14 +333,12 @@ check_run(context_loss 300)
 check_gl_counters(context_loss)
 check_gl_renderer(context_loss)
 require_log(context_loss "vkhost: opengl: context lost \\(a new context, context_reset without context_destroy\\)")
-require_log(context_loss "context resets 2 \\(1 without context_destroy\\)")
 require_log(context_loss "OpenGL context reset without context_destroy: the lost context's objects are forgotten")
-require_log_count(context_loss "OpenGL VDP2 renderer active" 2)
-require_log_count(context_loss "OpenGL frame output ready" 2)
+check_reattached(context_loss 1)
 
-# Hidden frames (video disabled: run-ahead, fast-forward): the renderer still records their VDP2 work (more GL calls in
-# retro_run than the run without them), but nothing is drawn into or bound as the frontend's framebuffer and no frame
-# is presented (the counters). The reference is a software run with the same pattern.
+# Hidden frames (video disabled: run-ahead, fast-forward): the renderer still records their VDP2 work (every hidden
+# frame has GL calls of the core in retro_run: check_gl_renderer), but nothing is drawn into or bound as the frontend's
+# framebuffer and no frame is presented (the counters). The reference is a software run with the same pattern.
 run_vkhost(software_hidden --hide-every 2)
 check_software_reference(software_hidden)
 run_vkhost(hidden --opengl --hide-every 2)
@@ -347,13 +346,6 @@ check_run(hidden 300 REFERENCE software_hidden)
 check_gl_counters(hidden)
 check_gl_renderer(hidden)
 require_log(hidden "vkhost: 180 hidden frames")
-retro_run_gl_calls(opengl calls_shown)
-retro_run_gl_calls(hidden calls_hidden)
-if(NOT calls_hidden GREATER calls_shown)
-    fail(hidden "${calls_hidden} GL calls in retro_run with 180 hidden frames, ${calls_shown} without: the hidden frames "
-                "recorded no GPU work")
-endif()
-message(STATUS "hidden: GL calls in retro_run ${calls_hidden} with 180 hidden frames, ${calls_shown} without")
 
 # ... and the context lost before a hidden frame (frame 101 follows one): the hidden frame is the first on the new
 # context.
@@ -361,16 +353,19 @@ run_vkhost(context_loss_hidden --opengl --hide-every 2 --reset-context-at 101)
 check_run(context_loss_hidden 300 REFERENCE software_hidden)
 check_gl_counters(context_loss_hidden)
 check_gl_renderer(context_loss_hidden)
-require_log(context_loss_hidden "context resets 2 \\(1 without context_destroy\\)")
+check_reattached(context_loss_hidden 1)
 
-# ... the draw-only frame output with hidden frames and a context loss: draw-only again on the new context, nothing
-# drawn in hidden frames, no GL 4.x call.
+# ... the draw-only frame output with hidden frames and a context loss: draw-only again on the new context, no GL 4.x
+# call. The software renderer emulates the hidden frames on the CPU and a hidden frame is not drawn, so the core makes
+# no GL call in any of them (all 180 without GL work).
 run_vkhost(draw_only_hidden --opengl --fake-gl-version 3.3 --hide-every 2 --reset-context-at 101)
 check_run(draw_only_hidden 300 REFERENCE software_hidden)
 check_gl_counters(draw_only_hidden)
 check_software_renderer(draw_only_hidden)
 require_log(draw_only_hidden "context resets 2 \\(1 without context_destroy\\)")
 require_log_count(draw_only_hidden "using draw-only frame output" 2)
+require_log(draw_only_hidden "vkhost: 180 hidden frames")
+require_log(draw_only_hidden "vkhost: opengl: [^\r\n]*hidden frames without GL work 180([^0-9]|$)")
 
 # Run-ahead: hidden frames and a second instance, which declines to load with the OpenGL renderer (the main instance
 # holds the context), at load and when it is created again.
