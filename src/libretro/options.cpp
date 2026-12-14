@@ -71,7 +71,7 @@ static struct retro_core_option_v2_definition option_defs[] = {
 #endif
 #ifdef BRIMIR_OPENGL
         "OpenGL draws VDP2 (backgrounds) on the GPU and VDP1 on the CPU, at 1x (native resolution) for now. Needs "
-        "RetroArch's glcore video driver and an OpenGL 4.3 GPU (older ones get software frames). "
+        "RetroArch's glcore video driver and an OpenGL 4.3 GPU (OpenGL 3.3 to 4.2 get software frames). "
 #endif
         "The core never switches video drivers: with a driver that does not match, it runs the software renderer. "
         "Applies when content is loaded.",
