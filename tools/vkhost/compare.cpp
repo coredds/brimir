@@ -348,10 +348,8 @@ int RunCompare(const CompareConfig& config) {
     const fs::path& work = workGuard.Path();
     const fs::path dumpRoot = config.dumpDir.empty() ? work / "dump" : fs::path(config.dumpDir);
 
-    // The GPU child: "vulkan" / "opengl" in the messages (the Vulkan ones as they always were), "Vulkan" / "OpenGL" as
-    // the core logs the API.
+    // The GPU child: "vulkan" / "opengl" in the messages (the Vulkan ones as they always were).
     const std::string gpuName = CompareApiName(config.api);
-    const std::string gpuTitle = CompareApiTitle(config.api);
     const bool vulkan = config.api == CompareApi::Vulkan;
     const std::string gpuTag = vulkan ? "vk" : "gl";
 
@@ -439,24 +437,8 @@ int RunCompare(const CompareConfig& config) {
 
     // The GPU run must have used the compute output for every frame, or the comparison proves nothing.
     const GpuFacts facts = ParseGpuFacts(ReadAll(gpu.stderrFile), config.api);
-    if (!facts.outputReady) {
-        fail("no \"" + gpuTitle + " frame output ready\" in the " + gpuName + " run's log: the core did not take the " +
-             gpuTitle + " path");
-    }
-    if (!facts.rendererActive) {
-        fail("no \"" + gpuTitle + " VDP2 renderer active\" in the " + gpuName +
-             " run's log: VDP2 did not run on the GPU");
-    }
-    for (const std::string& line : facts.degraded) {
-        fail("the " + gpuName + " run was not on the compute output: " + line);
-    }
-    if (facts.hardwareFrames != static_cast<long long>(expected)) {
-        fail("the " + gpuName + " run read back " + std::to_string(facts.hardwareFrames) +
-             " hardware frames, expected " + std::to_string(expected));
-    }
-    if (facts.work <= 0) {
-        fail("the " + gpuName + " run made " + std::to_string(facts.work) +
-             (vulkan ? " core submits" : " core GL calls"));
+    for (const std::string& failure : GpuFactsFailures(facts, config.api, static_cast<long long>(expected))) {
+        fail(failure);
     }
 
     if (differing > 0) {

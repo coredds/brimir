@@ -38,6 +38,13 @@ constexpr const char* kNames[kFunctionCount] = {
 #undef VKHOST_GL_NAME
 };
 
+// Each function's tier (33: GL 3.3 or earlier; 43: GL 4.0 to 4.3, the compute tier).
+constexpr int kTiers[kFunctionCount] = {
+#define VKHOST_GL_TIER(type, name, tier) tier,
+    BRIMIR_GL_FUNCTIONS(VKHOST_GL_TIER)
+#undef VKHOST_GL_TIER
+};
+
 // The current context's functions behind the wrappers (all null between contexts).
 void* g_real[kFunctionCount] = {};
 
@@ -66,7 +73,7 @@ struct Wrapped<R(BRIMIR_GL_APIENTRY*)(Args...), Index> {
                 kind = GlProvider::CallKind::FrontendBind;
             }
         }
-        if (!g_provider->OnCoreCall(kNames[Index], kind)) {
+        if (!g_provider->OnCoreCall(kNames[Index], kind, kTiers[Index] != 33)) {
             if constexpr (!std::is_void_v<R>) {
                 return R{};
             } else {
@@ -122,7 +129,9 @@ const char* PhaseName(CorePhase phase) {
 } // namespace
 
 GlProvider::GlProvider(unsigned fakeMajor, unsigned fakeMinor, bool verbose)
-    : m_fakeMajor(fakeMajor), m_fakeMinor(fakeMinor), m_verbose(verbose), m_thread(std::this_thread::get_id()) {
+    : m_fakeMajor(fakeMajor), m_fakeMinor(fakeMinor),
+      m_fakeBelowCompute(fakeMajor != 0 && (fakeMajor < 4 || (fakeMajor == 4 && fakeMinor < 3))), m_verbose(verbose),
+      m_thread(std::this_thread::get_id()) {
     if (g_provider != nullptr) {
         throw GlUnavailable("only one OpenGL provider per process");
     }
@@ -260,7 +269,7 @@ void GlProvider::BeginRun() {
     m_phase = CorePhase::Run;
 }
 
-bool GlProvider::OnCoreCall(const char* name, CallKind kind) {
+bool GlProvider::OnCoreCall(const char* name, CallKind kind, bool computeTier) {
     if (std::this_thread::get_id() != m_thread) {
         ++m_calls.outsideCalls;
         if (!m_otherThreadReported.exchange(true)) {
@@ -290,6 +299,16 @@ bool GlProvider::OnCoreCall(const char* name, CallKind kind) {
                        "; the first: " + name + ")");
         }
         break;
+    }
+    if (computeTier && m_fakeBelowCompute) {
+        // The pointer still works (real older drivers often hand them out too), but a core that believes the context
+        // older must not call it: its draw-only and no-context paths use GL 3.3 alone.
+        ++m_calls.fakedOutCalls;
+        if (!m_fakedOutReported) {
+            m_fakedOutReported = true;
+            AddProblem("GL 4.x calls while --fake-gl-version " + std::to_string(m_fakeMajor) + "." +
+                       std::to_string(m_fakeMinor) + " tells the core the context is older (the first: " + name + ")");
+        }
     }
     if (m_phase == CorePhase::Run && !m_videoEnabled) {
         if (kind == CallKind::Draw) {
@@ -330,23 +349,29 @@ bool GlProvider::ReadFrame(unsigned w, unsigned h, bool bottomLeftOrigin, HostFr
         return false;
     }
     const GlFunctions& gl = m_context->Gl();
+    // Inside the core's video_cb: everything the read changes is put back as it was.
     GLint readFramebuffer = 0;
     GLint packBuffer = 0;
     gl.glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &readFramebuffer);
     gl.glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &packBuffer);
+    static constexpr GLenum kPack[] = {GL_PACK_ALIGNMENT, GL_PACK_ROW_LENGTH, GL_PACK_SKIP_ROWS, GL_PACK_SKIP_PIXELS};
+    static constexpr GLint kPackValues[] = {4, 0, 0, 0}; // rows tightly packed at 4 bytes per pixel
+    GLint packState[4] = {};
+    for (size_t i = 0; i < 4; ++i) {
+        gl.glGetIntegerv(kPack[i], &packState[i]);
+        gl.glPixelStorei(kPack[i], kPackValues[i]);
+    }
     gl.glBindFramebuffer(GL_READ_FRAMEBUFFER, m_framebuffer);
     gl.glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-    // The initial pack state (the core leaves it so too): rows tightly packed at 4 bytes per pixel
-    gl.glPixelStorei(GL_PACK_ALIGNMENT, 4);
-    gl.glPixelStorei(GL_PACK_ROW_LENGTH, 0);
-    gl.glPixelStorei(GL_PACK_SKIP_ROWS, 0);
-    gl.glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
     std::vector<uint32_t> pixels(static_cast<size_t>(w) * h);
     // 0xAARRGGBB per pixel: XRGB8888 once alpha is masked (the software frames' X byte is 0)
     gl.glReadPixels(0, 0, static_cast<GLsizei>(w), static_cast<GLsizei>(h), GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV,
                     pixels.data());
     gl.glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(readFramebuffer));
     gl.glBindBuffer(GL_PIXEL_PACK_BUFFER, static_cast<GLuint>(packBuffer));
+    for (size_t i = 0; i < 4; ++i) {
+        gl.glPixelStorei(kPack[i], packState[i]);
+    }
 
     out.w = w;
     out.h = h;

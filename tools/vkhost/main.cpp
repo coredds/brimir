@@ -846,11 +846,12 @@ ParseResult ParseArgs(int argc, char** argv, CliArgs& args) {
         return ParseResult::Error;
     }
     if (args.compare) {
-        // The comparison is only meaningful when the Vulkan run really uses the compute output.
-        if (args.config.refuseHw || args.config.preferGl || args.config.fakeApi != 0 || args.config.failComputeOnGrow ||
-            args.config.failComputeOnReset) {
-            std::fprintf(stderr, "--compare cannot be combined with --refuse-hw, --preferred-hw, --fake-api or "
-                                 "--fail-compute-on-grow (they make the Vulkan run leave the compute output)\n");
+        // The comparison is only meaningful when the GPU run really uses the compute output. (With --compare opengl the
+        // Vulkan-only flags were refused above.)
+        const bool openglCompare = args.compareApi == vkhost::CompareApi::OpenGl;
+        if (args.config.refuseHw || args.config.preferGl || (openglCompare && args.config.preferVulkan) ||
+            args.config.fakeApi != 0 || args.config.failComputeOnGrow || args.config.failComputeOnReset) {
+            std::fputs(vkhost::CompareLeavesComputeMessage(args.compareApi), stderr);
             return ParseResult::Error;
         }
         auto overridesRenderer = [](const std::pair<std::string, std::string>& o) { return o.first == "brimir_renderer"; };
@@ -1346,9 +1347,10 @@ int main(int argc, char** argv) {
         std::fprintf(stderr,
                      "vkhost: opengl: debug-output errors %llu, hidden-frame draws %llu, hidden-frame frontend "
                      "framebuffer binds %llu, hidden-frame presents %llu, GL calls outside retro_run and the context "
-                     "callbacks %llu, unwrapped functions %llu\n",
+                     "callbacks %llu, unwrapped functions %llu, GL 4.x calls under an older fake version %llu\n",
                      u(report.glDebugErrors), u(report.glHiddenDraws), u(report.glHiddenFramebufferBinds),
-                     u(report.hiddenGpuCalls), u(report.glOutsideCalls), u(report.glUnwrappedFunctions));
+                     u(report.hiddenGpuCalls), u(report.glOutsideCalls), u(report.glUnwrappedFunctions),
+                     u(report.glFakedOutCalls));
     }
     if (report.serializeCalls > 0) {
         std::fprintf(stderr,

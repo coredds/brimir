@@ -227,4 +227,46 @@ inline GpuFacts ParseGpuFacts(const std::string& log, CompareApi api) {
     return facts;
 }
 
+// Why the GPU run does not show it was on the compute output for every one of `expectedFrames` frames, or the
+// comparison proves nothing (one message per failed check; empty when it was). An OpenGL run also needs its debug
+// output on: without it a debug-output error count of 0 says nothing. Validation stays optional for Vulkan.
+inline std::vector<std::string> GpuFactsFailures(const GpuFacts& facts, CompareApi api, long long expectedFrames) {
+    const std::string name = CompareApiName(api);
+    const std::string title = CompareApiTitle(api);
+    std::vector<std::string> failures;
+    if (!facts.outputReady) {
+        failures.push_back("no \"" + title + " frame output ready\" in the " + name +
+                           " run's log: the core did not take the " + title + " path");
+    }
+    if (!facts.rendererActive) {
+        failures.push_back("no \"" + title + " VDP2 renderer active\" in the " + name +
+                           " run's log: VDP2 did not run on the GPU");
+    }
+    for (const std::string& line : facts.degraded) {
+        failures.push_back("the " + name + " run was not on the compute output: " + line);
+    }
+    if (facts.hardwareFrames != expectedFrames) {
+        failures.push_back("the " + name + " run read back " + std::to_string(facts.hardwareFrames) +
+                           " hardware frames, expected " + std::to_string(expectedFrames));
+    }
+    if (facts.work <= 0) {
+        failures.push_back("the " + name + " run made " + std::to_string(facts.work) +
+                           (api == CompareApi::Vulkan ? " core submits" : " core GL calls"));
+    }
+    if (api == CompareApi::OpenGl && !facts.checksOn) {
+        failures.push_back("the opengl run's debug output was off (no debug context or no glDebugMessageCallback): its "
+                           "debug-output errors were not counted");
+    }
+    return failures;
+}
+
+// The usage error for --compare with the flags that make the GPU run leave the compute output.
+inline const char* CompareLeavesComputeMessage(CompareApi api) {
+    return api == CompareApi::Vulkan
+               ? "--compare cannot be combined with --refuse-hw, --preferred-hw, --fake-api or --fail-compute-on-grow "
+                 "(they make the Vulkan run leave the compute output)\n"
+               : "--compare opengl cannot be combined with --refuse-hw or --preferred-hw (they make the OpenGL run "
+                 "leave the compute output)\n";
+}
+
 } // namespace vkhost

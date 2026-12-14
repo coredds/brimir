@@ -748,6 +748,7 @@ void LibretroHost::Unload() {
         m_glHiddenDraws = calls.hiddenDraws;
         m_glHiddenFramebufferBinds = calls.hiddenFramebufferBinds;
         m_glUnwrappedFunctions = calls.unwrappedFunctions;
+        m_glFakedOutCalls = calls.fakedOutCalls;
         m_glDebugOutput = m_gl->DebugOutput();
         m_glDebugErrors = m_gl->DebugErrors();
         m_problems.insert(m_problems.end(), m_gl->Problems().begin(), m_gl->Problems().end());
@@ -1187,6 +1188,7 @@ void LibretroHost::FillReport(RunReport& report) const {
         report.glHiddenDraws += calls.hiddenDraws;
         report.glHiddenFramebufferBinds += calls.hiddenFramebufferBinds;
         report.glUnwrappedFunctions += calls.unwrappedFunctions;
+        report.glFakedOutCalls += calls.fakedOutCalls;
         report.glDebugOutput = report.glDebugOutput || m_gl->DebugOutput();
         report.glDebugErrors += m_gl->DebugErrors();
         report.problems.insert(report.problems.end(), m_gl->Problems().begin(), m_gl->Problems().end());
@@ -1199,6 +1201,7 @@ void LibretroHost::FillReport(RunReport& report) const {
         report.glHiddenDraws += m_glHiddenDraws;
         report.glHiddenFramebufferBinds += m_glHiddenFramebufferBinds;
         report.glUnwrappedFunctions += m_glUnwrappedFunctions;
+        report.glFakedOutCalls += m_glFakedOutCalls;
         report.glDebugOutput = report.glDebugOutput || m_glDebugOutput;
         report.glDebugErrors += m_glDebugErrors;
     }

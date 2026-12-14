@@ -1,6 +1,6 @@
 // brimir_vkhost --compare's children (tools/vkhost/compare_child.hpp): the value of --compare, the command lines the
 // software and the GPU child get (the Vulkan ones unchanged, the OpenGL child with --opengl and the GPU-only flags), and
-// what the GPU child's log says about how it ran.
+// what the GPU child's log says about how it ran, and what fails the comparison.
 #include "catch_amalgamated.hpp"
 
 #include "../../tools/vkhost/compare_child.hpp"
@@ -10,7 +10,9 @@
 
 using vkhost::BuildChildArgs;
 using vkhost::CompareApi;
+using vkhost::CompareLeavesComputeMessage;
 using vkhost::GpuFacts;
+using vkhost::GpuFactsFailures;
 using vkhost::ParseCompareApi;
 using vkhost::ParseGpuFacts;
 
@@ -117,4 +119,57 @@ TEST_CASE("The Vulkan child's log is read as before", "[vkhost]") {
     CHECK(facts.work == 360);
     CHECK(facts.checksOn);
     CHECK(facts.checkErrors == 2);
+}
+
+TEST_CASE("A GPU run on the compute output passes the fact checks", "[vkhost]") {
+    GpuFacts facts;
+    facts.outputReady = true;
+    facts.rendererActive = true;
+    facts.hardwareFrames = 300;
+    facts.work = 4321;
+    facts.checksOn = true;
+    facts.checkErrors = 0;
+    CHECK(GpuFactsFailures(facts, CompareApi::OpenGl, 300).empty());
+    CHECK(GpuFactsFailures(facts, CompareApi::Vulkan, 300).empty());
+    // Validation off does not fail a Vulkan compare (as before)
+    facts.checksOn = false;
+    CHECK(GpuFactsFailures(facts, CompareApi::Vulkan, 300).empty());
+}
+
+TEST_CASE("The Vulkan fact checks fail with the messages they always had", "[vkhost]") {
+    GpuFacts facts; // nothing seen
+    facts.degraded = {"[core warn] x falling back to software"};
+    CHECK(GpuFactsFailures(facts, CompareApi::Vulkan, 300) ==
+          Args{"no \"Vulkan frame output ready\" in the vulkan run's log: the core did not take the Vulkan path",
+               "no \"Vulkan VDP2 renderer active\" in the vulkan run's log: VDP2 did not run on the GPU",
+               "the vulkan run was not on the compute output: [core warn] x falling back to software",
+               "the vulkan run read back -1 hardware frames, expected 300",
+               "the vulkan run made -1 core submits"});
+}
+
+TEST_CASE("An OpenGL compare needs the debug output on, or its error count proves nothing", "[vkhost]") {
+    GpuFacts facts;
+    facts.outputReady = true;
+    facts.rendererActive = true;
+    facts.hardwareFrames = 60;
+    facts.work = 10;
+    facts.checksOn = false;
+    facts.checkErrors = 0;
+    CHECK(GpuFactsFailures(facts, CompareApi::OpenGl, 60) ==
+          Args{"the opengl run's debug output was off (no debug context or no glDebugMessageCallback): its "
+               "debug-output errors were not counted"});
+    facts.checksOn = true;
+    facts.work = 0;
+    facts.hardwareFrames = 59;
+    CHECK(GpuFactsFailures(facts, CompareApi::OpenGl, 60) ==
+          Args{"the opengl run read back 59 hardware frames, expected 60", "the opengl run made 0 core GL calls"});
+}
+
+TEST_CASE("--compare refuses the flags that leave the compute output, worded per API", "[vkhost]") {
+    CHECK(std::string(CompareLeavesComputeMessage(CompareApi::Vulkan)) ==
+          "--compare cannot be combined with --refuse-hw, --preferred-hw, --fake-api or --fail-compute-on-grow (they "
+          "make the Vulkan run leave the compute output)\n");
+    CHECK(std::string(CompareLeavesComputeMessage(CompareApi::OpenGl)) ==
+          "--compare opengl cannot be combined with --refuse-hw or --preferred-hw (they make the OpenGL run leave the "
+          "compute output)\n");
 }

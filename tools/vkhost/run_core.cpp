@@ -466,6 +466,10 @@ RunReport RunCore(const HostConfig& config, FrameSink& sink) {
         report.problems.push_back(std::to_string(report.glUnwrappedFunctions) +
                                   " GL functions handed out unwrapped (unchecked)");
     }
+    if (report.glFakedOutCalls > 0) {
+        report.problems.push_back(std::to_string(report.glFakedOutCalls) +
+                                  " GL 4.x calls on a context --fake-gl-version made older than 4.3");
+    }
     return report;
 }
 

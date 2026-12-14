@@ -43,13 +43,16 @@ struct GlCallStats {
     uint64_t hiddenDraws = 0;            // glDrawArrays, glBlitFramebuffer, glClearBufferuiv with video disabled: 0
     uint64_t hiddenFramebufferBinds = 0; // glBindFramebuffer of the frontend's framebuffer with video disabled: 0
     uint64_t unwrappedFunctions = 0;     // get_proc_address names the host does not wrap (unchecked calls): 0
+    // GL 4.x (tier 43) functions called while --fake-gl-version says the context is older than 4.3: 0
+    uint64_t fakedOutCalls = 0;
 };
 
 class GlProvider {
 public:
     // Creates the host's context (current on the calling thread, the one that drives the core), as a frontend's video
     // driver exists before the core is loaded. Throws GlUnavailable. fakeMajor.fakeMinor (--fake-gl-version; 0.0: off)
-    // is the version the core's glGetString(GL_VERSION) and glGetIntegerv(GL_MAJOR_VERSION / GL_MINOR_VERSION) answer.
+    // is the version the core's glGetString(GL_VERSION) and glGetIntegerv(GL_MAJOR_VERSION / GL_MINOR_VERSION) answer;
+    // below 4.3 the GL 4.x functions are still handed out and work, but every call to one is a problem.
     explicit GlProvider(unsigned fakeMajor = 0, unsigned fakeMinor = 0, bool verbose = false);
     ~GlProvider();
     GlProvider(const GlProvider&) = delete;
@@ -98,8 +101,9 @@ public:
 
     // Hooks behind the wrapped functions and the debug callback.
     enum class CallKind { Other, Draw, FrontendBind };
-    // Counts a call of the core (`name`); false when it must not reach GL (no context, or another thread).
-    bool OnCoreCall(const char* name, CallKind kind);
+    // Counts a call of the core (`name`; computeTier: a GL 4.x function); false when it must not reach GL (no context,
+    // or another thread).
+    bool OnCoreCall(const char* name, CallKind kind, bool computeTier);
     void OnDebugMessage(unsigned type, unsigned severity, unsigned id, const char* message);
     // --fake-gl-version: the version string the core sees (null without the option).
     const char* FakeVersion() const { return m_fakeVersion.empty() ? nullptr : m_fakeVersion.c_str(); }
@@ -117,6 +121,8 @@ private:
     bool m_live = false;
     unsigned m_fakeMajor = 0;
     unsigned m_fakeMinor = 0;
+    bool m_fakeBelowCompute = false; // a fake version below 4.3: GL 4.x calls are problems
+    bool m_fakedOutReported = false;
     std::string m_fakeVersion;
     bool m_verbose = false;
     std::thread::id m_thread;

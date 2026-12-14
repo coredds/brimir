@@ -586,11 +586,13 @@ the run (exit 3) on: a GL call outside `retro_run` and the context callbacks (`r
 `retro_load_game`, ...), from another thread, or with no context; a draw (`glDrawArrays`, `glBlitFramebuffer`,
 `glClearBufferuiv`) or a bind of the frontend's framebuffer in a frame with video disabled; a hardware frame in such a
 frame or one larger than the framebuffer; a debug-output error; a name `get_proc_address` was asked for that the host
-does not wrap. The summary is two lines; every counter of the second must be 0:
+does not wrap; under a `--fake-gl-version` below 4.3, a call to a GL 4.x function (they are still handed out and work,
+as many older drivers do, but a core told the context is older must not use them). The host restores what its frame
+read changes (the read framebuffer, pack buffer and `GL_PACK_*` state). The summary is two lines; every counter of the second must be 0:
 
 ```
 vkhost: opengl: context resets 1 (0 without context_destroy), core GL calls 77716 (retro_run 77495, context callbacks 221), debug output on
-vkhost: opengl: debug-output errors 0, hidden-frame draws 0, hidden-frame frontend framebuffer binds 0, hidden-frame presents 0, GL calls outside retro_run and the context callbacks 0, unwrapped functions 0
+vkhost: opengl: debug-output errors 0, hidden-frame draws 0, hidden-frame frontend framebuffer binds 0, hidden-frame presents 0, GL calls outside retro_run and the context callbacks 0, unwrapped functions 0, GL 4.x calls under an older fake version 0
 ```
 
 `--reset-at`, `--reset-in-run` and `--reset-in-present` reinit the driver as with Vulkan (`context_destroy`, a new
@@ -642,11 +644,12 @@ the host converting the Vulkan image to XRGB8888.
 
 `--compare opengl` runs the second child with `--opengl` instead, with the same rules read from the OpenGL log
 (`OpenGL frame output ready`, `OpenGL VDP2 renderer active`, no fallback or draw-only line, as many hardware frames as
-frames, more than 0 core GL calls); the GPU-only flags (`--reset-at`, `--reset-context-at`, ...) go to the OpenGL run
+frames, more than 0 core GL calls, and the debug output on: without it the error count proves nothing); the GPU-only flags (`--reset-at`, `--reset-context-at`, ...) go to the OpenGL run
 only, the dumps go to `<dump-dir>/opengl`, `BRIMIR_VKHOST_COMPARE_OPENGL_ARGS` is its test hook, and exit 4 means no
 OpenGL 4.3 core context. The result line: `compare: OK, 300 frames identical (software vs opengl VDP2 renderer: 300
 hardware frames, 107416 core GL calls, debug output on, 0 debug-output errors)`. It is refused with
-`--fake-gl-version` as well. The children's command lines and what the GPU child's log says are header-only
+`--fake-gl-version` as well, and with `--refuse-hw` or `--preferred-hw` (`--compare opengl cannot be combined with
+--refuse-hw or --preferred-hw (...)`). The children's command lines and what the GPU child's log says are header-only
 (`tools/vkhost/compare_child.hpp`) and unit-tested (`tests/unit/test_vkhost_compare_child.cpp`, tag `[vkhost]`).
 
 Each run also prints `vkhost: timing: X ms/frame (Y without the host readback)`: the wall time of the recorded frames'
