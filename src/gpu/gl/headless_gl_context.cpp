@@ -117,7 +117,7 @@ struct HeadlessGlContext::Native {
         }
     }
 
-    bool Create(std::string &reason) {
+    bool Create(std::string &reason, bool debug) {
         if (!RegisterWindowClass()) {
             reason = LastError("RegisterClassExW");
             return false;
@@ -175,7 +175,7 @@ struct HeadlessGlContext::Native {
                                       kWglContextProfileMaskArb,
                                       kWglContextCoreProfileBitArb,
                                       kWglContextFlagsArb,
-                                      kWglContextDebugBitArb,
+                                      debug ? kWglContextDebugBitArb : 0,
                                       0};
             context = createContextAttribs(dc, nullptr, attributes);
             if (context == nullptr) {
@@ -346,7 +346,7 @@ struct HeadlessGlContext::Native {
         }
     }
 
-    bool Create(std::string &reason) {
+    bool Create(std::string &reason, bool debug) {
         const Egl &egl = LoadEgl();
         if (!egl.error.empty()) {
             reason = egl.error;
@@ -401,7 +401,7 @@ struct HeadlessGlContext::Native {
                                             kEglContextOpenglProfileMask,
                                             kEglContextOpenglCoreProfileBit,
                                             egl15 ? kEglContextOpenglDebug : kEglContextFlagsKhr,
-                                            egl15 ? EGLint{kEglTrue} : kEglContextOpenglDebugBitKhr,
+                                            !debug ? EGLint{0} : egl15 ? EGLint{kEglTrue} : kEglContextOpenglDebugBitKhr,
                                             kEglNone};
         context = egl.createContext(display, config, kEglNoContext, contextAttributes);
         if (context == kEglNoContext) {
@@ -438,10 +438,10 @@ HeadlessGlContext::HeadlessGlContext() = default;
 
 HeadlessGlContext::~HeadlessGlContext() = default;
 
-std::unique_ptr<HeadlessGlContext> HeadlessGlContext::Create(std::string &reason) {
+std::unique_ptr<HeadlessGlContext> HeadlessGlContext::Create(std::string &reason, bool debug) {
     std::unique_ptr<HeadlessGlContext> context{new HeadlessGlContext()};
     context->m_native = std::make_unique<Native>();
-    if (!context->m_native->Create(reason)) {
+    if (!context->m_native->Create(reason, debug)) {
         return nullptr;
     }
     std::string missing;

@@ -360,7 +360,7 @@ bool LibretroHost::Load(const HostConfig& config, const std::string& systemDir, 
 #ifdef BRIMIR_OPENGL
     if (config.opengl && !config.refuseHw) {
         // Like a frontend's video driver, the context exists before the core is loaded.
-        m_gl = std::make_unique<GlProvider>(config.fakeGlMajor, config.fakeGlMinor, config.verbose);
+        m_gl = std::make_unique<GlProvider>(config.fakeGlMajor, config.fakeGlMinor, config.verbose, !config.noValidation);
     }
 #endif
 #ifdef BRIMIR_VULKAN

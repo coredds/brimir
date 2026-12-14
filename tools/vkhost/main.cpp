@@ -143,7 +143,8 @@ void PrintUsage(std::FILE* out) {
         "  --fail-compute-on-grow  with --grow-mask: the core's vkCreateComputePipelines fails after the growth\n"
         "  --fail-compute-on-reset  with --vulkan: the same for every context after the first (a reinit ends in\n"
         "                copy-only)\n"
-        "  --no-validation  with --vulkan/--compare: do not load the validation layer (timing runs)\n"
+        "  --no-validation  with --vulkan/--compare: do not load the validation layer (timing runs); with --opengl:\n"
+        "                a context without the debug flag and no debug output, as a frontend's (timing runs)\n"
         "  --probe       collect per-frame counters while recording and print a summary. With --vulkan, the\n"
         "                Vulkan VDP renderer's VDP2 counters (sets BRIMIR_VDP2_PROBE for the core): per feature the\n"
         "                frames using it, batches, arena and copy bytes per frame (median, maximum) and the\n"
@@ -816,8 +817,13 @@ ParseResult ParseArgs(int argc, char** argv, CliArgs& args) {
         std::fprintf(stderr, "--probe-passes needs --vulkan (and no --compare)\n");
         return ParseResult::Error;
     }
-    if (args.config.noValidation && !vulkanRun) {
-        std::fprintf(stderr, "--no-validation needs --vulkan or --compare\n");
+    if (args.config.noValidation && args.compare && args.compareApi == vkhost::CompareApi::OpenGl) {
+        // The OpenGL comparison counts debug-output errors, and fails without the debug output.
+        std::fprintf(stderr, "--no-validation cannot be combined with --compare opengl (it needs the debug output)\n");
+        return ParseResult::Error;
+    }
+    if (args.config.noValidation && !vulkanRun && !args.config.opengl) {
+        std::fprintf(stderr, "--no-validation needs --vulkan, --opengl or --compare\n");
         return ParseResult::Error;
     }
     if (!args.compare && !args.compareVulkanOptions.empty()) {

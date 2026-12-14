@@ -112,6 +112,27 @@ TEST_CASE("GL context: the current context's handle tells two contexts apart", "
     CloseAndCheckGlErrors(context);
 }
 
+// brimir_vkhost --opengl --no-validation: a context as a frontend's, without the debug flag (timing runs).
+TEST_CASE("GL context: the debug flag is set by default and left out on request", "[gl]") {
+    auto context = OpenGlContext();
+    const auto flags = [](const HeadlessGlContext &c) {
+        GLint value = 0;
+        c.Gl().glGetIntegerv(GL_CONTEXT_FLAGS, &value);
+        return value;
+    };
+    CHECK((flags(*context) & GL_CONTEXT_FLAG_DEBUG_BIT) != 0);
+    {
+        std::string reason;
+        auto plain = HeadlessGlContext::Create(reason, false);
+        INFO(reason);
+        REQUIRE(plain != nullptr);
+        CHECK((flags(*plain) & GL_CONTEXT_FLAG_DEBUG_BIT) == 0);
+        plain->ReleaseCurrent();
+    }
+    REQUIRE(context->MakeCurrent());
+    CloseAndCheckGlErrors(context);
+}
+
 TEST_CASE("GL context: a compute shader writes a storage buffer", "[gl]") {
     auto context = OpenGlContext();
     const GlFunctions &gl = context->Gl();

@@ -128,15 +128,15 @@ const char* PhaseName(CorePhase phase) {
 
 } // namespace
 
-GlProvider::GlProvider(unsigned fakeMajor, unsigned fakeMinor, bool verbose)
+GlProvider::GlProvider(unsigned fakeMajor, unsigned fakeMinor, bool verbose, bool debug)
     : m_fakeMajor(fakeMajor), m_fakeMinor(fakeMinor),
       m_fakeBelowCompute(fakeMajor != 0 && (fakeMajor < 4 || (fakeMajor == 4 && fakeMinor < 3))), m_verbose(verbose),
-      m_thread(std::this_thread::get_id()) {
+      m_debug(debug), m_thread(std::this_thread::get_id()) {
     if (g_provider != nullptr) {
         throw GlUnavailable("only one OpenGL provider per process");
     }
     std::string reason;
-    m_context = HeadlessGlContext::Create(reason);
+    m_context = HeadlessGlContext::Create(reason, m_debug);
     if (!m_context) {
         throw GlUnavailable(reason);
     }
@@ -164,7 +164,7 @@ GlProvider::~GlProvider() {
 bool GlProvider::CreateContext(unsigned width, unsigned height) {
     if (!m_context) {
         std::string reason;
-        m_context = HeadlessGlContext::Create(reason);
+        m_context = HeadlessGlContext::Create(reason, m_debug);
         if (!m_context) {
             AddProblem("creating an OpenGL context failed: " + reason);
             return false;

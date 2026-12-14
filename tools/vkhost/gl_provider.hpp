@@ -3,7 +3,7 @@
 // Licensed under GPL-3.0
 //
 // The OpenGL side of the host (--opengl), standing in for RetroArch's glcore driver: a GL 4.3 core context of its own
-// with the debug flag (brimir-gl-headless: a hidden window with WGL, surfaceless EGL on Linux), current on the host's
+// with the debug flag (none with --no-validation) (brimir-gl-headless: a hidden window with WGL, surfaceless EGL on Linux), current on the host's
 // thread; an RGBA8 framebuffer object of the core's maximum geometry as the frontend's framebuffer
 // (get_current_framebuffer; bound before every retro_run, as RetroArch's GL drivers leave it); and readback of each
 // hardware frame with glReadPixels, rows in the order bottom_left_origin gives. It also checks the core's side of the
@@ -55,8 +55,9 @@ public:
     // Creates the host's context (current on the calling thread, the one that drives the core), as a frontend's video
     // driver exists before the core is loaded. Throws GlUnavailable. fakeMajor.fakeMinor (--fake-gl-version; 0.0: off)
     // is the version the core's glGetString(GL_VERSION) and glGetIntegerv(GL_MAJOR_VERSION / GL_MINOR_VERSION) answer;
-    // below 4.3 the GL 4.x functions are still handed out and work, but every call to one is a problem.
-    explicit GlProvider(unsigned fakeMajor = 0, unsigned fakeMinor = 0, bool verbose = false);
+    // below 4.3 the GL 4.x functions are still handed out and work, but every call to one is a problem. debug false
+    // (--no-validation): contexts without the debug flag and no debug output, as a frontend's (timing runs).
+    explicit GlProvider(unsigned fakeMajor = 0, unsigned fakeMinor = 0, bool verbose = false, bool debug = true);
     ~GlProvider();
     GlProvider(const GlProvider&) = delete;
     GlProvider& operator=(const GlProvider&) = delete;
@@ -128,6 +129,7 @@ private:
     bool m_fakedOutReported = false;
     std::string m_fakeVersion;
     bool m_verbose = false;
+    bool m_debug = true;
     std::thread::id m_thread;
     bool m_videoEnabled = true;
     CorePhase m_phase = CorePhase::Other;

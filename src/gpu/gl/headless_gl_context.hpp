@@ -21,8 +21,9 @@ public:
     // requirement); never throws. A context already current on the calling thread is replaced and never made current
     // again: on Windows a failure leaves none current once the dummy context was made current (the window and its
     // pixel format were created), on Linux a failure before the new context is made current keeps the earlier one, and
-    // on either a failure after it (a missing function, an unmet requirement) leaves none current.
-    static std::unique_ptr<HeadlessGlContext> Create(std::string &reason);
+    // on either a failure after it (a missing function, an unmet requirement) leaves none current. debug false: no debug
+    // flag, as a frontend's context (timing runs).
+    static std::unique_ptr<HeadlessGlContext> Create(std::string &reason, bool debug = true);
 
     // Releases the context if it is current on the calling thread, and destroys it.
     ~HeadlessGlContext();

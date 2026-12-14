@@ -105,7 +105,7 @@ struct HostConfig {
     bool secondInstanceOnGl = false;
     uint32_t fakeApi = 0;  // --fake-api X.Y: the core is told the GPU supports only this Vulkan version
     int growMaskAt = -1;   // --grow-mask F: sync mask 0b1 until frame F, then 0b111
-    bool noValidation = false;      // --no-validation: do not load the validation layer (timing runs)
+    bool noValidation = false;      // --no-validation: no validation layer, or no GL debug context (timing runs)
     bool failComputeOnGrow = false; // --fail-compute-on-grow: the core's pipeline creation fails after the growth
     bool failComputeOnReset = false; // --fail-compute-on-reset: ... from the second context on (a reinit)
     // --probe: collect the core's per-frame VDP2 probe lines (BRIMIR_VDP2_PROBE) and per-retro_run VDP1 probe lines
