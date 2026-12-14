@@ -67,6 +67,9 @@ tests/fixtures/
 ### Without BIOS Files
 - Unit tests will run normally
 - Integration tests requiring BIOS will be **skipped** with a message
+- The host checks on the BIOS menu (`brimir_vkhost_vulkan`, `brimir_vkhost_opengl`, which use `mpr-17933.bin`) are
+  skipped: run them locally with the BIOS here. CI has no BIOS; its OpenGL job runs the OpenGL checks with a stand-in
+  instead (`tests/stub_ipl.py`; see `tools/README.md`, OpenGL host)
 - All other tests will pass
 
 ### With BIOS Files

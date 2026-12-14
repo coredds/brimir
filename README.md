@@ -52,6 +52,8 @@ The history of every release is in [CHANGELOG.md](CHANGELOG.md).
 - **Vulkan Renderer** (optional, 64-bit desktop and Android builds): VDP1 and VDP2 on the GPU, identical to the
   software renderer at native resolution, with an internal resolution of 2x-4x for sharper 3D on desktop (1x only on
   Android for now) (see [Vulkan renderer](#vulkan-renderer))
+- **OpenGL Renderer** (in development; Windows x64 and Linux builds): VDP2 on the GPU and VDP1 in software, at native
+  resolution only, for RetroArch's `glcore` video driver (see [OpenGL renderer](#opengl-renderer-in-development))
 - **Deinterlacing**: Multiple modes for interlaced video
   - Bob (smooth 60 FPS, no scanlines)
   - Weave (CRT-style scanlines)
@@ -489,6 +491,30 @@ Vulkan 1.2 baseline). Release builds include it, but it has not been tried on a 
 Developer notes: [src/gpu/shaders/vdp2/README.md](src/gpu/shaders/vdp2/README.md) (the GPU passes) and
 [tools/README.md](tools/README.md) (`brimir_vkhost`, the compare and fault-injection tool).
 
+## OpenGL renderer (in development)
+
+The OpenGL renderer is for RetroArch's `glcore` video driver (Windows x64 and Linux builds). At this stage it draws VDP2
+(backgrounds) on the GPU and VDP1 (polygons and sprites) in software, at native resolution (1x) only. In the BIOS menu
+and the opening minutes of six tested games every frame was identical to the software renderer's.
+
+### Turning it on (RetroArch)
+
+1. Settings > Drivers > Video: `glcore`. Restart RetroArch.
+2. Quick Menu > Core Options > Video Settings > Renderer: `OpenGL`. It applies when content is loaded, so close the
+   content (Quick Menu > Close Content) and load it again.
+
+With any other video driver the core uses the software renderer; it never asks RetroArch to switch drivers. Internal
+Resolution and VDP1 Upscaling are Vulkan options: OpenGL ignores them.
+
+### Requirements and fallbacks
+
+- OpenGL 4.3. With OpenGL 3.3 to 4.2 the core shows the software renderer's frames through OpenGL instead (the reason
+  is logged). Below 3.3 it cannot show frames at all: RetroArch keeps showing the last one.
+- The core links no OpenGL library; it takes every OpenGL function from RetroArch.
+- The first content load after installing or updating the core compiles the renderer's shaders: about 1.3 s on the
+  test GPU (a Radeon RX 9060 XT), about 0.15 s on later loads, once the GPU driver has cached them.
+- Run-ahead's "Use Second Instance" is not available, as with Vulkan: RetroArch runs run-ahead on one instance.
+
 ## Android
 
 Brimir runs on 64-bit Android (arm64, Android 8.0 and newer) as a core for RetroArch. It is a core, not an app: you
@@ -572,6 +598,10 @@ On Windows, run the commands from a *Developer PowerShell for VS 2022* (or any s
 cmake -P tools/shaders/build_shaders.cmake
 ```
 
+### OpenGL renderer
+
+`-DBRIMIR_OPENGL=ON` (the default on Windows x64 and Linux x64/arm64) builds the OpenGL renderer and its Renderer value; `brimir_vkhost` then also builds, with `--opengl`. The core links no GL library: it loads every function through the frontend's `get_proc_address`, with the vendored Khronos headers (`vendor/OpenGL-Registry/`). The GLSL of its compute shaders is generated from the same HLSL sources by the same command (`src/gpu/shaders/generated_gl/`; `glslangValidator` on the path too). Developer notes: [src/gpu/gl/README.md](src/gpu/gl/README.md).
+
 ## Testing
 
 Unit and regression tests use Catch2 (amalgamated, in `tests/`) and are registered with CTest:
@@ -634,7 +664,7 @@ The deployment helper uses its own `build` directory, not `build-release`. For t
 | System | SH-2 JIT (Experimental) | On/Off (default Off; for testing) |
 | System | SH-2 JIT Compile Thread (Experimental) | Auto/Off (default Auto; only used while the JIT is on, on x86-64 with at least 4 CPU threads) |
 | System | Performance Profiling | On/Off |
-| Video | Renderer (restart required) | Software, Vulkan (64-bit desktop and Android builds; see [Vulkan renderer](#vulkan-renderer)) |
+| Video | Renderer (restart required) | Software, Vulkan (64-bit desktop and Android builds; see [Vulkan renderer](#vulkan-renderer)), OpenGL (in development; Windows x64 and Linux builds; see [OpenGL renderer](#opengl-renderer-in-development)) |
 | Video | Internal Resolution (Vulkan) | 1x (Native), 2x, 3x, 4x (Android: 1x only) |
 | Video | VDP1 Upscaling (Vulkan) | Enabled/Disabled |
 | Video | Deinterlacing | On/Off |
@@ -668,7 +698,7 @@ brimir/
     libretro/         Libretro API implementation and core options
     jit/              SH-2 JIT library (experimental)
     gpu/              Vulkan GPU renderer (BRIMIR_VULKAN; shaders in gpu/shaders, regenerated with
-                      cmake -P tools/shaders/build_shaders.cmake)
+                      cmake -P tools/shaders/build_shaders.cmake); gpu/gl: the OpenGL renderer (BRIMIR_OPENGL)
   include/         Public headers (libretro.h, CoreWrapper)
   resources/info/  Libretro core info file
   vendor/          Vendored dependencies
@@ -693,6 +723,7 @@ All dependencies are vendored in the `vendor/` directory:
 - **volk** -- Vulkan function loader for the GPU renderer (MIT; `BRIMIR_VULKAN` builds only)
 - **Vulkan-Headers** -- Khronos Vulkan C headers (Apache-2.0 or MIT; `BRIMIR_VULKAN` builds only)
 - **libretro_vulkan.h** -- libretro Vulkan interface header from libretro-common, in `include/` (MIT)
+- **OpenGL-Registry** -- Khronos `glcorearb.h` and `khrplatform.h` for the OpenGL renderer, in `vendor/OpenGL-Registry/` (MIT; `BRIMIR_OPENGL` builds only)
 
 Upstream test suites, benchmarks and examples are not vendored.
 

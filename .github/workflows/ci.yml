@@ -38,6 +38,21 @@ jobs:
       - name: Build
         run: cmake --build build --target brimir_libretro brimir_tests brimir_bench brimir_vkhost --parallel
 
+      # The core gets every GL function from the frontend (get_proc_address): it must not import opengl32.dll
+      # (brimir_vkhost does, for a context of its own). A missing DLL or an empty import list fails too.
+      - name: The core imports no OpenGL library
+        run: |
+          $dll = 'build\bin\brimir_libretro.dll'
+          if (-not (Test-Path $dll)) { throw "$dll not found" }
+          $deps = dumpbin /nologo /dependents $dll
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin /dependents $dll failed" }
+          $imports = @($deps | Where-Object { $_ -match '^\s+\S+\.dll\s*$' } | ForEach-Object { $_.Trim() })
+          "imports of ${dll}: $($imports -join ', ')"
+          if ($imports.Count -eq 0) { throw "dumpbin listed no imports of $dll" }
+          if ($imports -contains 'opengl32.dll') {
+            throw "$dll imports opengl32.dll: the core must load GL through the frontend"
+          }
+
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
@@ -200,6 +215,15 @@ jobs:
   # GlVDPRenderer, 1x, VDP1 in software) against the software renderer, and check the summary for exactly 7 skipped
   # cases: the scale > 1 ones (the job sets none of the variables behind the other skips). Catch2 leaves zero columns
   # out of the summary, so "skipped" may end the line.
+  # A context older than 4.3 (draw-only frame output for 3.3, no usable context below) is pinned by the [gl] cases
+  # "GlOutput: GL 3.3, or no GL 4.x functions, is DrawOnly" and "GlOutput: GL 2.1 is None"
+  # (tests/unit/test_libretro_gl.cpp, fake GL_VERSION strings), and through the host by brimir_vkhost --fake-gl-version
+  # (the smoke run and the host checks below; MESA_GL_VERSION_OVERRIDE below 4.3 would take the host's own 4.3 context
+  # away). The job also builds the core and brimir_vkhost: the core must need no GL library, and it runs on OpenGL as a
+  # libretro core through the host. CI has no BIOS (the real one is copyrighted), so those runs use a stand-in
+  # (tests/stub_ipl.py: a few SH-2 instructions that show a red back screen): tests/gl_smoke.sh, then the host checks of
+  # tests/gl_checks.cmake. With one colour on screen their frame comparisons say little about VDP2; the host checks on
+  # the BIOS menu (ctest brimir_vkhost_opengl, which skips here without the BIOS) need the BIOS and run locally.
   gl-llvmpipe:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -229,7 +253,18 @@ jobs:
             -DBRIMIR_OPENGL=ON
 
       - name: Build
-        run: cmake --build build --target brimir_tests --parallel $(nproc)
+        run: cmake --build build --target brimir_tests brimir_libretro brimir_vkhost --parallel $(nproc)
+
+      # The core gets every GL function from the frontend (get_proc_address): no NEEDED entry for a GL library. No
+      # NEEDED entry at all (or no file) fails too.
+      - name: The core needs no GL library
+        run: |
+          lib=build/lib/brimir_libretro.so
+          needed=$(readelf -d "$lib" | grep '(NEEDED)') || { echo "readelf listed no NEEDED entry of $lib"; exit 1; }
+          echo "$needed"
+          if echo "$needed" | grep -Eq '\[lib(GL|EGL|OpenGL|GLX)(\.so|\])'; then
+            echo "$lib needs a GL library: the core must load GL through the frontend"; exit 1
+          fi
 
       - name: Test
         env:
@@ -256,8 +291,8 @@ jobs:
         # The tests print the renderer but not the version: eglinfo checks that the version override took. The [gl] run
         # has no shader cache (the step's env). The scenes get a fresh, empty cache of their own: each program compiled
         # once under 4.3, nothing from the first step's cache; it must hold files afterwards (the cache was enabled;
-        # whether a program was read back from it is not checked). The VDP2 back half logs
-        # its upload path (stderr): the scenes' output must name the plain one.
+        # whether a program was read back from it is not checked). The VDP2 back half logs its upload path (stderr):
+        # the scenes' output must name the plain one.
         run: |
           version=$(eglinfo -B | grep -m 1 'OpenGL core profile version' || true)
           echo "$version"
@@ -285,6 +320,33 @@ jobs:
           echo "shader cache files in $cache: $files"
           if [ "${files:-0}" -eq 0 ]; then
             echo "the VDP2 scenes left no file in their shader cache ($cache): the cache was not enabled"; exit 1
+          fi
+
+      # The core on OpenGL through brimir_vkhost --opengl with the stand-in BIOS: the compute frame output with every
+      # frame a hardware frame, --compare opengl, draw-only (--fake-gl-version 3.3) and no usable context (2.1); a
+      # software fallback fails it (tests/gl_smoke.sh).
+      - name: The core on OpenGL, stand-in BIOS (smoke)
+        env:
+          LIBGL_ALWAYS_SOFTWARE: 1
+        run: |
+          python3 tests/stub_ipl.py "$RUNNER_TEMP/mpr-17933.bin"
+          bash tests/gl_smoke.sh build/bin/brimir_vkhost "$RUNNER_TEMP/mpr-17933.bin" "$RUNNER_TEMP/gl-smoke"
+
+      # tests/gl_checks.cmake as ctest's brimir_vkhost_opengl runs it, with the stand-in instead of the BIOS: the
+      # frontend situations (refused context, other driver, older contexts, reinits, context loss, hidden frames,
+      # run-ahead, rollback, states across renderers) with the host's GL counters at 0. BRIMIR_REQUIRE_GL=1: no context
+      # fails; the stand-in is there, so the script must not report a skip.
+      - name: The host checks, stand-in BIOS
+        env:
+          BRIMIR_REQUIRE_GL: 1
+          LIBGL_ALWAYS_SOFTWARE: 1
+        run: |
+          set -o pipefail
+          python3 tests/stub_ipl.py "$RUNNER_TEMP/mpr-17933.bin"
+          cmake -DVKHOST=build/bin/brimir_vkhost -DSTATE_DIFF=build/bin/brimir_state_diff \
+            -DBIOS="$RUNNER_TEMP/mpr-17933.bin" -P tests/gl_checks.cmake 2>&1 | tee gl-checks.log
+          if grep -q 'GL_CHECKS_SKIPPED' gl-checks.log; then
+            echo "tests/gl_checks.cmake skipped with the stand-in BIOS present"; exit 1
           fi
 
   # The committed SPIR-V, layout and GLSL headers (src/gpu/shaders/generated, generated_gl) must match the HLSL sources.

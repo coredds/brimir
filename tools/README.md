@@ -617,9 +617,18 @@ usable context: 0 frames presented, logged, no GL call in `retro_run`), `--reset
 `--hide-every 2`, `--runahead`, `--rollback`, `--state-roundtrip 1`, and states across renderers: software to OpenGL
 and back, and, where the build has Vulkan and a device, Vulkan to OpenGL and back (else only that part is skipped).
 Every run with a context needs the debug output on, and every run with the renderer on the compute output 0 hidden
-frames without GL work. The draw-only and no-context runs use `--fake-gl-version` rather than `MESA_GL_VERSION_OVERRIDE`, which would take the host's own 4.3
-context away. It prints `GL_CHECKS_SKIPPED` (ctest: skipped) without the BIOS or when the host exits 4 (no OpenGL 4.3
-core context); `BRIMIR_REQUIRE_GL=1` makes the latter fail.
+frames without GL work. The draw-only and no-context runs use `--fake-gl-version` rather than
+`MESA_GL_VERSION_OVERRIDE`, which would take the host's own 4.3 context away. It prints `GL_CHECKS_SKIPPED` (ctest:
+skipped) without the BIOS or when the host exits 4 (no OpenGL 4.3 core context); `BRIMIR_REQUIRE_GL=1` makes the
+latter fail.
+
+The checks on the BIOS menu need the BIOS (copyrighted, not in the repository), so they run locally, with the BIOS in
+`tests/fixtures` (and at a stage's exit check); in CI the ctest entry skips. CI's `gl-llvmpipe` job runs the same
+script on Mesa llvmpipe with a stand-in instead, `tests/stub_ipl.py` (a few SH-2 instructions that turn the display on
+with a red back screen): `cmake -DVKHOST=... -DSTATE_DIFF=... -DBIOS=<stand-in> -P tests/gl_checks.cmake`, and
+`tests/gl_smoke.sh` (a plain run that must be on the compute output with every frame a hardware frame and the red
+picture, `--compare opengl`, draw-only and no usable context). With one colour on screen those runs check the frontend
+situations and the GL counters, not the VDP2 picture.
 
 ### Software vs Vulkan comparison (`--compare`)
 
@@ -665,8 +674,8 @@ the host converting the Vulkan image to XRGB8888.
 
 `--compare opengl` runs the second child with `--opengl` instead, with the same rules read from the OpenGL log
 (`OpenGL frame output ready`, `OpenGL VDP2 renderer active`, no fallback or draw-only line, as many hardware frames as
-frames, more than 0 core GL calls, and the debug output on: without it the error count proves nothing); the GPU-only flags (`--reset-at`, `--reset-context-at`, ...) go to the OpenGL run
-only, the dumps go to `<dump-dir>/opengl`, `BRIMIR_VKHOST_COMPARE_OPENGL_ARGS` is its test hook, and exit 4 means no
+frames, more than 0 core GL calls, and the debug output on: without it the error count proves nothing); the GPU-only
+flags (`--reset-at`, `--reset-context-at`, ...) go to the OpenGL run only, the dumps go to `<dump-dir>/opengl`, `BRIMIR_VKHOST_COMPARE_OPENGL_ARGS` is its test hook, and exit 4 means no
 OpenGL 4.3 core context. The result line: `compare: OK, 300 frames identical (software vs opengl VDP2 renderer: 300
 hardware frames, 107416 core GL calls, debug output on, 0 debug-output errors)`. It is refused with
 `--fake-gl-version` as well, with `--refuse-hw` or `--preferred-hw` (`--compare opengl cannot be combined with
