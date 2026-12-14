@@ -39,6 +39,11 @@ bool ParseVersion(const char *version, int &major, int &minor) {
 
 } // namespace
 
+bool GlContextVersion(const GlFunctions &gl, int &major, int &minor) {
+    const auto *versionString = reinterpret_cast<const char *>(gl.glGetString(GL_VERSION));
+    return versionString != nullptr && ParseVersion(versionString, major, minor);
+}
+
 std::string UnmetGlRequirement(const GlFunctions &gl) {
     const auto *versionString = reinterpret_cast<const char *>(gl.glGetString(GL_VERSION));
     if (versionString == nullptr) {

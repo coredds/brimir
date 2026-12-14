@@ -46,9 +46,11 @@ public:
     // VDP1 mode Software, internal resolution 1x. `frameContexts` as the core takes it (one arena serves them all).
     // The next frame uploads all of VRAM and CRAM and starts from a cleared composite. When already attached the old
     // back half is destroyed first: its objects are deleted if its own context is current, else forgotten (logged).
-    // On a new context (a context loss without context_destroy) call AbandonContext() first all the same: the order
-    // is then plain to read, though the handle check makes the other one safe. False, with the back half's failure in
-    // `error` (logged too), when the back half cannot be created: Attached() is false then.
+    // On a new context (a context loss without context_destroy) AbandonContext() first is required, not a matter of
+    // order: the new context may have the lost one's handle value, and the handle check would then delete the old
+    // names on it, which are the new context's objects (GlOutput::ContextReset, src/libretro/libretro_gl.cpp, abandons
+    // first). False, with the back half's failure in `error` (logged too), when the back half cannot be created:
+    // Attached() is false then.
     bool AttachContext(const GlFunctions &gl, uint32_t frameContexts, std::string &error);
     // The core's detach (GpuVdpRendererCore::DetachBackHalves): drops the pending frame and deletes the GL objects (the
     // context is current).

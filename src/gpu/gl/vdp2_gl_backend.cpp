@@ -75,7 +75,8 @@ Vdp2GlBackend::~Vdp2GlBackend() {
     }
     // Deleting needs their own context (unload after a context loss, a renderer destroyed at deinit, or a re-attach on
     // a new context without abandoning the old one first, where the names are the new context's objects): left to its
-    // destruction, which frees them.
+    // destruction, which frees them. The handle check cannot tell a new context that has the lost one's handle value:
+    // after a context loss, abandoning first (GlVDPRenderer::AbandonContext) is required.
     Log(current == nullptr ? "OpenGL VDP2 back half destroyed without a current GL context; its objects are left to "
                              "the context's destruction"
                            : "OpenGL VDP2 back half destroyed while another GL context is current; its objects are "

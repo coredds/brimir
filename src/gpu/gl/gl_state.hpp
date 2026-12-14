@@ -24,6 +24,10 @@ inline constexpr GLuint kNeutralUnits = 8;
 // - the viewport the blit set (the frame's w x h at the origin).
 void ResetToNeutral(const GlFunctions &gl, GLuint framebuffer, bool compute = true);
 
+// The bindings of ResetToNeutral alone (program, texture, sampler, image and buffer units, vertex array): after GL work
+// that drew nothing (the VDP2 passes of a hidden frame), which binds no framebuffer and enables nothing.
+void ResetBindingsToNeutral(const GlFunctions &gl, bool compute = true);
+
 // The state an upload from client memory needs whatever the frontend left: no pixel unpack buffer, rows tightly
 // packed (4-byte aligned) from the first pixel, bytes in their order. These are GL's initial values: left as set.
 void SetClientUnpack(const GlFunctions &gl);

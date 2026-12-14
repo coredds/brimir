@@ -31,15 +31,17 @@ types and `PFNGL...PROC` typedefs, never prototypes: `gl_functions.hpp` is the o
 Two tiers: a function of GL 3.3 or earlier (tier 33) is required, a context missing one is refused; a GL 4.x function
 (tier 43) is needed only by the compute passes, and a context missing one can still present (`ComputeLoaded()` false).
 Every one must be core in OpenGL 4.3, in the tier of its version: a `[gl-loader]` test checks the list against the
-vendored `glcorearb.h`. On Windows the GL 1.1 functions, which `wglGetProcAddress` does
-not answer, come from `opengl32.dll`'s exports. Write GL callbacks with `BRIMIR_GL_APIENTRY`.
+vendored `glcorearb.h`. On Windows the GL 1.1 functions, which `wglGetProcAddress` does not answer, come from
+`opengl32.dll`'s exports. Write GL callbacks with `BRIMIR_GL_APIENTRY`.
 
 ## The probe
 
 `GlCurrentContextHandle()` (and `GlContextCurrent()`, whether it is non-null) loads nothing: on Windows it asks
 `opengl32.dll`'s `wglGetCurrentContext` only when the process has the DLL loaded already (`GetModuleHandle`), on Linux
 `eglGetCurrentContext` and then `glXGetCurrentContext` through `dlsym(RTLD_DEFAULT, ...)`. The GL back half records the
-handle at its creation and deletes its GL objects only while that context is current. Other platforms do not compile
+handle at its creation and deletes its GL objects only while that context is current. The check cannot tell a new
+context that has a lost one's handle value: after a context loss (a `context_reset` without `context_destroy`) the
+objects are abandoned first (`GlVDPRenderer::AbandonContext`, `GlOutput::ContextReset`). Other platforms do not compile
 until their query is added.
 
 ## Headless contexts (tests and tools only)

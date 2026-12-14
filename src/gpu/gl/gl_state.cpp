@@ -9,6 +9,16 @@ static_assert(kRequiredGlStorageBuffers <= kNeutralUnits && kRequiredGlImages <=
               "a program may bind a unit the neutral state does not cover");
 
 void ResetToNeutral(const GlFunctions &gl, GLuint framebuffer, bool compute) {
+    ResetBindingsToNeutral(gl, compute);
+    gl.glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    for (const GLenum cap : {GL_SCISSOR_TEST, GL_BLEND, GL_DEPTH_TEST, GL_CULL_FACE, GL_STENCIL_TEST, GL_DITHER,
+                             GL_FRAMEBUFFER_SRGB, GL_RASTERIZER_DISCARD}) {
+        gl.glDisable(cap);
+    }
+    gl.glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+}
+
+void ResetBindingsToNeutral(const GlFunctions &gl, bool compute) {
     gl.glUseProgram(0);
     for (GLuint unit = 0; unit < kNeutralUnits; ++unit) {
         gl.glActiveTexture(GL_TEXTURE0 + unit);
@@ -32,13 +42,6 @@ void ResetToNeutral(const GlFunctions &gl, GLuint framebuffer, bool compute) {
         gl.glBindBuffer(target, 0);
     }
     gl.glBindVertexArray(0);
-
-    gl.glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-    for (const GLenum cap : {GL_SCISSOR_TEST, GL_BLEND, GL_DEPTH_TEST, GL_CULL_FACE, GL_STENCIL_TEST, GL_DITHER,
-                             GL_FRAMEBUFFER_SRGB, GL_RASTERIZER_DISCARD}) {
-        gl.glDisable(cap);
-    }
-    gl.glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 }
 
 void SetClientUnpack(const GlFunctions &gl) {

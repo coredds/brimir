@@ -229,6 +229,10 @@ if(BRIMIR_OPENGL)
         unit/scene_gpu_gl.cpp
         # CoreWrapper with the OpenGL VDP renderer: install, revert, VDP1 threading, device frames (no context needed)
         unit/test_core_wrapper_gl.cpp
+        # The libretro OpenGL frame output with a fake frontend (compiled directly from the libretro layer, as the
+        # options): the request, the modes, the frames drawn, hidden frames, context loss, the neutral GL state
+        ../src/libretro/libretro_gl.cpp
+        unit/test_libretro_gl.cpp
     )
     target_link_libraries(brimir_tests PRIVATE brimir-gl brimir-gl-headless)
     # The loader test reads the vendored header the function list must stay within (GL 4.3 core).

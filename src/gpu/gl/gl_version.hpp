@@ -59,4 +59,13 @@ inline constexpr std::array<RequiredGlLimit, 9> kRequiredGlLimits{{
 // <minimum>". Uses gl.glGetString, gl.glGetIntegerv and gl.glGetInteger64v only.
 std::string UnmetGlRequirement(const GlFunctions &gl);
 
+// What presenting a frame alone needs (GlBlit, GlFrameOutput::Upload, the GL functions of tier 33): OpenGL 3.3, either
+// profile. A context below the renderer's baseline but at this one still shows the core's frames.
+inline constexpr int kPresentGlMajor = 3;
+inline constexpr int kPresentGlMinor = 3;
+
+// The current context's GL_VERSION as major and minor (gl.glGetString only). False when there is none or it is not
+// understood.
+bool GlContextVersion(const GlFunctions &gl, int &major, int &minor);
+
 } // namespace brimir::gpu::gl
