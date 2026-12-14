@@ -195,6 +195,8 @@ jobs:
   # (the two are independent). BRIMIR_REQUIRE_GL=1 makes a missing GL 4.3 core debug context fail instead of SKIP. The
   # second run hides GL_ARB_buffer_storage and caps the version at 4.3: the plain GL 4.3 path stays tested. It runs
   # without Mesa's on-disk shader cache, so its programs are compiled under 4.3, not taken from the first run's cache.
+  # Both runs also take every VDP2 scene on OpenGL (BRIMIR_SCENE_API=gl: GlVDPRenderer, 1x, VDP1 in software) against
+  # the software renderer; the scale > 1 cases SKIP, and with BRIMIR_REQUIRE_GL=1 no other case may.
   gl-llvmpipe:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -230,7 +232,9 @@ jobs:
         env:
           BRIMIR_REQUIRE_GL: 1
           LIBGL_ALWAYS_SOFTWARE: 1
-        run: ./build/bin/brimir_tests "[gl],[gl-loader],[gpu-common]"
+        run: |
+          ./build/bin/brimir_tests "[gl],[gl-loader],[gpu-common]"
+          BRIMIR_SCENE_API=gl ./build/bin/brimir_tests "[gpu][vdp2][scene]"
 
       - name: Test plain OpenGL 4.3 (no GL_ARB_buffer_storage)
         env:
@@ -239,7 +243,8 @@ jobs:
           MESA_GL_VERSION_OVERRIDE: 4.3
           MESA_EXTENSION_OVERRIDE: -GL_ARB_buffer_storage
           MESA_SHADER_CACHE_DISABLE: true
-        # The tests print the renderer but not the version: eglinfo checks that the version override took.
+        # The tests print the renderer but not the version: eglinfo checks that the version override took. The VDP2
+        # back half logs its upload path (stderr): the scenes' output must name the plain one.
         run: |
           version=$(eglinfo -B | grep -m 1 'OpenGL core profile version' || true)
           echo "$version"
@@ -248,6 +253,13 @@ jobs:
             *) echo "MESA_GL_VERSION_OVERRIDE=4.3 did not give an OpenGL 4.3 core context"; exit 1 ;;
           esac
           ./build/bin/brimir_tests "[gl]"
+          set -o pipefail
+          BRIMIR_SCENE_API=gl ./build/bin/brimir_tests "[gpu][vdp2][scene]" 2>&1 | tee scenes-gl43.log
+          uploads=$(grep -c 'OpenGL VDP2 uploads: buffer orphaning' scenes-gl43.log || true)
+          echo "upload-path lines (buffer orphaning): $uploads"
+          if [ "$uploads" -eq 0 ]; then
+            echo "the VDP2 scenes did not log the plain upload path (OpenGL VDP2 uploads: buffer orphaning)"; exit 1
+          fi
 
   # The committed SPIR-V, layout and GLSL headers (src/gpu/shaders/generated, generated_gl) must match the HLSL sources.
   # Uses DXC, spirv-val, spirv-cross and glslangValidator from the LunarG Vulkan SDK the headers were generated with; the

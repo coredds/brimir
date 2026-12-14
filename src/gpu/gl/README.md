@@ -5,10 +5,10 @@ stage 2's decisions: `2026-12-13-opengl-stage2-decisions.md` beside it). Built w
 on Windows x64 and Linux x64/arm64, off elsewhere (Android, macOS, 32-bit). It links no GL library; consumers get
 `BRIMIR_OPENGL=1` through it, as `brimir-gpu` gives `BRIMIR_VULKAN=1`. The two options are independent.
 
-**Stage.** Stage 2a: the library, the generated GLSL and their tests (one of them runs the frame output program on GL
-against the software bridge). The renderer itself is not here yet: no GL back half (VDP2 or VDP1), no libretro output,
-and the core does not link `brimir-gl`. Stage 2b brings VDP2 on GL (VDP1 in software), 2c the core on GL (`GlOutput`,
-the libretro side, the test host).
+**Stage.** Stage 2b: VDP2 on GL. `GlVDPRenderer` renders VDP2 on the GPU through the GL back half (`Vdp2GlBackend`),
+VDP1 in software, at internal resolution 1x only. It is not in the core yet: nothing installs it, there is no libretro
+output, and the core does not link `brimir-gl`. Stage 2c brings the core on GL (`GlOutput`, the libretro side, the test
+host).
 
 | File | Holds |
 |---|---|
@@ -18,6 +18,8 @@ the libretro side, the test host).
 | `gl_program.hpp/.cpp` | `GlProgram`: a compute program from a generated `GlProgramSource`, bound by Vulkan binding |
 | `gl_program_list.hpp` | every generated program the renderer runs (the set the limit minimums come from) |
 | `headless_gl_context.hpp/.cpp` | `brimir-gl-headless`: GL 4.3 core contexts with no window, for tests and tools |
+| `gl_vdp_renderer.hpp/.cpp` | `GlVDPRenderer`: `GpuVdpRendererCore`'s back-half hooks on GL; VDP1 in software, 1x |
+| `vdp2_gl_backend.hpp/.cpp` | `Vdp2GlBackend`: the VDP2 back half (its GL resources; `Record` replays a frame) |
 
 ## The loader rule
 
@@ -34,8 +36,8 @@ not answer, come from `opengl32.dll`'s exports. Write GL callbacks with `BRIMIR_
 
 `GlContextCurrent()` loads nothing: on Windows it asks `opengl32.dll`'s `wglGetCurrentContext` only when the process
 has the DLL loaded already (`GetModuleHandle`), on Linux `eglGetCurrentContext` and `glXGetCurrentContext` through
-`dlsym(RTLD_DEFAULT, ...)`. The GL back half's teardown uses it from stage 2b on, to delete GL objects only with a
-context current. Other platforms do not compile until their query is added.
+`dlsym(RTLD_DEFAULT, ...)`. The GL back half's teardown uses it, to delete GL objects only with a context current.
+Other platforms do not compile until their query is added.
 
 ## Headless contexts (tests and tools only)
 
@@ -49,6 +51,26 @@ context without the debug flag. Any error the debug output or `glGetError` repor
 needs no GL. CI's `gl-llvmpipe` job runs both on Mesa llvmpipe (`LIBGL_ALWAYS_SOFTWARE=1`), once more with
 `MESA_GL_VERSION_OVERRIDE=4.3 MESA_EXTENSION_OVERRIDE=-GL_ARB_buffer_storage` for the plain 4.3 path, without Mesa's
 shader cache (`MESA_SHADER_CACHE_DISABLE=true`), so every program is compiled there again.
+
+## The VDP2 scenes on GL
+
+`tests/unit/test_gpu_vdp2_scenes.cpp` compares the GPU renderer with the software one scene by scene, on the API
+`BRIMIR_SCENE_API` selects (`vulkan` or `gl`; unset: Vulkan when it is built, else GL). On GL (`GlSceneGpu`,
+`tests/unit/scene_gpu_gl.cpp`) a headless context hosts a `GlVDPRenderer`. ctest's `brimir_tests_gl_vdp2_scenes` runs
+them so, and counts as skipped when every case SKIPs for want of a 4.3 context (CI's Windows runner). By hand:
+
+```sh
+BRIMIR_SCENE_API=gl BRIMIR_REQUIRE_GL=1 ./build/bin/brimir_tests "[gpu][vdp2][scene]"
+```
+
+Two differences from Vulkan: no poisoned layer images (`BRIMIR_VDP2_POISON=1` and the "with poisoned images" cases
+SKIP: GL 4.3 has no `glClearTexImage`), and 1x only (a scene at a higher internal resolution SKIPs). The Vulkan-only
+scenes (VDP1 on the GPU, dropped frames, FBRAM checkpoints, timestamps) SKIP too, or are not built without Vulkan.
+
+The uploads: each `Record` re-specifies one arena buffer (`glBufferData(nullptr)`, buffer orphaning: the commands
+issued before keep its old storage), fills it with `glBufferSubData` and copies from it with `glCopyBufferSubData`.
+The back half logs `OpenGL VDP2 uploads: buffer orphaning` with its first `Record` (on stderr without a log sink).
+`gl-llvmpipe` runs the scenes in both of its steps; the plain 4.3 one fails if that line is missing from the output.
 
 ## The GLSL
 
