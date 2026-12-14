@@ -50,27 +50,31 @@ Windows runner has only GDI Generic OpenGL 1.1); with `BRIMIR_REQUIRE_GL=1` they
 context without the debug flag. Any error the debug output or `glGetError` reports fails the test. `[gl-loader]`
 needs no GL. CI's `gl-llvmpipe` job runs both on Mesa llvmpipe (`LIBGL_ALWAYS_SOFTWARE=1`), once more with
 `MESA_GL_VERSION_OVERRIDE=4.3 MESA_EXTENSION_OVERRIDE=-GL_ARB_buffer_storage` for the plain 4.3 path, without Mesa's
-shader cache (`MESA_SHADER_CACHE_DISABLE=true`), so every program is compiled there again.
+shader cache (`MESA_SHADER_CACHE_DISABLE=true`), so every program is compiled there again. The VDP2 scenes in that run
+(below) get a fresh, empty cache of their own instead (`MESA_SHADER_CACHE_DIR`): each program compiled once under 4.3.
 
 ## The VDP2 scenes on GL
 
 `tests/unit/test_gpu_vdp2_scenes.cpp` compares the GPU renderer with the software one scene by scene, on the API
 `BRIMIR_SCENE_API` selects (`vulkan` or `gl`; unset: Vulkan when it is built, else GL). On GL (`GlSceneGpu`,
 `tests/unit/scene_gpu_gl.cpp`) a headless context hosts a `GlVDPRenderer`. ctest's `brimir_tests_gl_vdp2_scenes` runs
-them so, and counts as skipped when every case SKIPs for want of a 4.3 context (CI's Windows runner). By hand:
+them so, and counts as skipped when every case SKIPs for want of a 4.3 context (CI's `test-windows`, and its
+`test-linux-x64`, which installs no Mesa EGL). By hand:
 
 ```sh
 BRIMIR_SCENE_API=gl BRIMIR_REQUIRE_GL=1 ./build/bin/brimir_tests "[gpu][vdp2][scene]"
 ```
 
-Two differences from Vulkan: no poisoned layer images (`BRIMIR_VDP2_POISON=1` and the "with poisoned images" cases
-SKIP: GL 4.3 has no `glClearTexImage`), and 1x only (a scene at a higher internal resolution SKIPs). The Vulkan-only
-scenes (VDP1 on the GPU, dropped frames, FBRAM checkpoints, timestamps) SKIP too, or are not built without Vulkan.
+Two differences from Vulkan: no poisoned layer images (`BRIMIR_VDP2_POISON=1` SKIPs the scenes on GL; the "with poisoned
+images" cases SKIP in a build with Vulkan and are not built without it: GL 4.3 has no `glClearTexImage`), and 1x only
+(a scene at a higher internal resolution SKIPs). The Vulkan-only scenes (VDP1 on the GPU, dropped frames, FBRAM
+checkpoints, timestamps) SKIP too, or are not built without Vulkan.
 
 The uploads: each `Record` re-specifies one arena buffer (`glBufferData(nullptr)`, buffer orphaning: the commands
 issued before keep its old storage), fills it with `glBufferSubData` and copies from it with `glCopyBufferSubData`.
 The back half logs `OpenGL VDP2 uploads: buffer orphaning` with its first `Record` (on stderr without a log sink).
-`gl-llvmpipe` runs the scenes in both of its steps; the plain 4.3 one fails if that line is missing from the output.
+`gl-llvmpipe` runs the scenes in both of its steps, each failing unless the summary shows exactly 7 skipped cases (the
+2x ones); the plain 4.3 one also fails if that line is missing from the output or its shader cache holds no file.
 
 ## The GLSL
 

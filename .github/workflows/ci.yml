@@ -193,10 +193,12 @@ jobs:
 
   # The [gl] tests on Mesa's llvmpipe (software OpenGL) through EGL surfaceless, in a build with Vulkan off and OpenGL on
   # (the two are independent). BRIMIR_REQUIRE_GL=1 makes a missing GL 4.3 core debug context fail instead of SKIP. The
-  # second run hides GL_ARB_buffer_storage and caps the version at 4.3: the plain GL 4.3 path stays tested. It runs
-  # without Mesa's on-disk shader cache, so its programs are compiled under 4.3, not taken from the first run's cache.
+  # second run hides GL_ARB_buffer_storage and caps the version at 4.3: the plain GL 4.3 path stays tested. Its [gl] run
+  # has no Mesa on-disk shader cache, so its programs are compiled under 4.3, not taken from the first run's cache; its
+  # VDP2 scene run has a fresh, empty cache of its own (each program compiled once under 4.3; checked to be used).
   # Both runs also take every VDP2 scene on OpenGL (BRIMIR_SCENE_API=gl: GlVDPRenderer, 1x, VDP1 in software) against
-  # the software renderer; the scale > 1 cases SKIP, and with BRIMIR_REQUIRE_GL=1 no other case may.
+  # the software renderer, and check the summary for exactly 7 skipped cases: the scale > 1 ones (the job sets none of
+  # the variables behind the other skips).
   gl-llvmpipe:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -234,7 +236,14 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: 1
         run: |
           ./build/bin/brimir_tests "[gl],[gl-loader],[gpu-common]"
-          BRIMIR_SCENE_API=gl ./build/bin/brimir_tests "[gpu][vdp2][scene]"
+          set -o pipefail
+          BRIMIR_SCENE_API=gl ./build/bin/brimir_tests "[gpu][vdp2][scene]" 2>&1 | tee scenes-gl.log
+          summary=$(grep -m 1 '^test cases:' scenes-gl.log || true)
+          echo "summary: $summary"
+          skips='[|] +7 skipped [|]'
+          if ! [[ $summary =~ $skips ]]; then
+            echo "the VDP2 scenes: expected exactly 7 skipped cases (scale > 1): ${summary:-no summary line}"; exit 1
+          fi
 
       - name: Test plain OpenGL 4.3 (no GL_ARB_buffer_storage)
         env:
@@ -243,8 +252,10 @@ jobs:
           MESA_GL_VERSION_OVERRIDE: 4.3
           MESA_EXTENSION_OVERRIDE: -GL_ARB_buffer_storage
           MESA_SHADER_CACHE_DISABLE: true
-        # The tests print the renderer but not the version: eglinfo checks that the version override took. The VDP2
-        # back half logs its upload path (stderr): the scenes' output must name the plain one.
+        # The tests print the renderer but not the version: eglinfo checks that the version override took. The [gl] run
+        # has no shader cache (the step's env). The scenes get a fresh, empty cache of their own: each program compiled
+        # once under 4.3, nothing from the first step's cache; it must hold files afterwards. The VDP2 back half logs
+        # its upload path (stderr): the scenes' output must name the plain one.
         run: |
           version=$(eglinfo -B | grep -m 1 'OpenGL core profile version' || true)
           echo "$version"
@@ -254,11 +265,24 @@ jobs:
           esac
           ./build/bin/brimir_tests "[gl]"
           set -o pipefail
-          BRIMIR_SCENE_API=gl ./build/bin/brimir_tests "[gpu][vdp2][scene]" 2>&1 | tee scenes-gl43.log
+          cache=$(mktemp -d)
+          MESA_SHADER_CACHE_DISABLE=false MESA_SHADER_CACHE_DIR="$cache" BRIMIR_SCENE_API=gl \
+            ./build/bin/brimir_tests "[gpu][vdp2][scene]" 2>&1 | tee scenes-gl43.log
+          summary=$(grep -m 1 '^test cases:' scenes-gl43.log || true)
+          echo "summary: $summary"
+          skips='[|] +7 skipped [|]'
+          if ! [[ $summary =~ $skips ]]; then
+            echo "the VDP2 scenes: expected exactly 7 skipped cases (scale > 1): ${summary:-no summary line}"; exit 1
+          fi
           uploads=$(grep -c 'OpenGL VDP2 uploads: buffer orphaning' scenes-gl43.log || true)
           echo "upload-path lines (buffer orphaning): $uploads"
-          if [ "$uploads" -eq 0 ]; then
+          if [ "${uploads:-0}" -eq 0 ]; then
             echo "the VDP2 scenes did not log the plain upload path (OpenGL VDP2 uploads: buffer orphaning)"; exit 1
+          fi
+          files=$(find "$cache" -type f | wc -l)
+          echo "shader cache files in $cache: $files"
+          if [ "${files:-0}" -eq 0 ]; then
+            echo "the VDP2 scenes left no file in their shader cache ($cache): the cache was not used"; exit 1
           fi
 
   # The committed SPIR-V, layout and GLSL headers (src/gpu/shaders/generated, generated_gl) must match the HLSL sources.
