@@ -588,10 +588,14 @@ the run (exit 3) on: a GL call outside `retro_run` and the context callbacks (`r
 frame or one larger than the framebuffer; a debug-output error; a name `get_proc_address` was asked for that the host
 does not wrap; under a `--fake-gl-version` below 4.3, a call to a GL 4.x function (they are still handed out and work,
 as many older drivers do, but a core told the context is older must not use them). The host restores what its frame
-read changes (the read framebuffer, pack buffer and `GL_PACK_*` state). The summary is two lines; every counter of the second must be 0:
+read changes (the read framebuffer, pack buffer and `GL_PACK_*` state). The summary is two lines; every counter of the
+second must be 0. The first says what ran, with the frames with video disabled in which the core made no GL call in
+`retro_run` (`hidden frames without GL work`): 0 when the OpenGL VDP2 renderer is on the compute output (it records
+every frame's VDP2 work, shown or not), every hidden frame on the draw-only output (the software renderer's frames: a
+hidden one is not drawn):
 
 ```
-vkhost: opengl: context resets 1 (0 without context_destroy), core GL calls 77716 (retro_run 77495, context callbacks 221), debug output on
+vkhost: opengl: context resets 1 (0 without context_destroy), core GL calls 77716 (retro_run 77495, context callbacks 221), debug output on, hidden frames without GL work 0
 vkhost: opengl: debug-output errors 0, hidden-frame draws 0, hidden-frame frontend framebuffer binds 0, hidden-frame presents 0, GL calls outside retro_run and the context callbacks 0, unwrapped functions 0, GL 4.x calls under an older fake version 0
 ```
 

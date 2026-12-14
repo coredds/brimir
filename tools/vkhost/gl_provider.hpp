@@ -45,6 +45,9 @@ struct GlCallStats {
     uint64_t unwrappedFunctions = 0;     // get_proc_address names the host does not wrap (unchecked calls): 0
     // GL 4.x (tier 43) functions called while --fake-gl-version says the context is older than 4.3: 0
     uint64_t fakedOutCalls = 0;
+    // Frames with video disabled in which the core made no GL call: 0 with the renderer on the compute output (it
+    // records every frame's VDP2 work); every hidden frame of the draw-only output (the software renderer's frames)
+    uint64_t hiddenFramesWithoutWork = 0;
 };
 
 class GlProvider {
@@ -84,7 +87,7 @@ public:
     }
     // Around each retro_run: binds the frontend's framebuffer, then the core's calls count as retro_run's until EndRun.
     void BeginRun();
-    void EndRun() { m_phase = CorePhase::Other; }
+    void EndRun();
 
     // A hardware frame (video_cb with RETRO_HW_FRAME_BUFFER_VALID, w x h) must fit the framebuffer.
     void CheckFrameExtent(unsigned w, unsigned h);
@@ -131,6 +134,7 @@ private:
     bool m_debugOutput = false;
     uint64_t m_debugErrors = 0;
     GlCallStats m_calls;
+    HiddenFrameWork m_hiddenWork;
     bool m_outsideReported[5] = {}; // per CorePhase
     bool m_noContextReported = false;
     std::atomic<bool> m_otherThreadReported{false};

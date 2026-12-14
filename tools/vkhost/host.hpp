@@ -276,6 +276,7 @@ struct RunReport {
     uint64_t glHiddenFramebufferBinds = 0;
     uint64_t glUnwrappedFunctions = 0;
     uint64_t glFakedOutCalls = 0; // GL 4.x calls under a --fake-gl-version below 4.3
+    uint64_t glHiddenFramesWithoutWork = 0; // frames with video disabled and no GL call of the core in retro_run
     std::vector<std::string> problems; // anything that fails the run
 };
 
@@ -476,6 +477,7 @@ private:
     uint64_t m_glHiddenFramebufferBinds = 0;
     uint64_t m_glUnwrappedFunctions = 0;
     uint64_t m_glFakedOutCalls = 0;
+    uint64_t m_glHiddenFramesWithoutWork = 0;
     std::vector<std::string> m_problems;
 
     std::string m_systemDir;

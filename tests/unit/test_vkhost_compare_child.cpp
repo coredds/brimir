@@ -67,10 +67,10 @@ TEST_CASE("The OpenGL child's log: frame output, renderer, fallbacks, hardware f
                              "[core info] [Brimir] OpenGL VDP2 renderer active\r\n"
                              "vkhost: recorded 60 frames (60 hardware), warmup 120\n"
                              "vkhost: opengl: context resets 1 (0 without context_destroy), core GL calls 4321 (retro_run "
-                             "4000, context callbacks 321), debug output on\n"
+                             "4000, context callbacks 321), debug output on, hidden frames without GL work 0\n"
                              "vkhost: opengl: debug-output errors 0, hidden-frame draws 0, hidden-frame frontend "
                              "framebuffer binds 0, hidden-frame presents 0, GL calls outside retro_run and the context "
-                             "callbacks 0, unwrapped functions 0\n";
+                             "callbacks 0, unwrapped functions 0, GL 4.x calls under an older fake version 0\n";
     const GpuFacts facts = ParseGpuFacts(good, CompareApi::OpenGl);
     CHECK(facts.outputReady);
     CHECK(facts.rendererActive);
@@ -84,9 +84,10 @@ TEST_CASE("The OpenGL child's log: frame output, renderer, fallbacks, hardware f
         "[core warn] [Brimir] OpenGL compute frame output unavailable (x); using draw-only frame output\n"
         "[core error] [Brimir] OpenGL frame output failed: y\n"
         "vkhost: opengl: context resets 1 (0 without context_destroy), core GL calls 10 (retro_run 5, context "
-        "callbacks 5), debug output off\n"
+        "callbacks 5), debug output off, hidden frames without GL work 7\n"
         "vkhost: opengl: debug-output errors 3, hidden-frame draws 0, hidden-frame frontend framebuffer binds 0, "
-        "hidden-frame presents 0, GL calls outside retro_run and the context callbacks 0, unwrapped functions 0\n";
+        "hidden-frame presents 0, GL calls outside retro_run and the context callbacks 0, unwrapped functions 0, GL 4.x "
+        "calls under an older fake version 0\n";
     const GpuFacts bad = ParseGpuFacts(degraded, CompareApi::OpenGl);
     CHECK_FALSE(bad.outputReady);
     CHECK_FALSE(bad.rendererActive);

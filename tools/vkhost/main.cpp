@@ -1337,13 +1337,15 @@ int main(int argc, char** argv) {
     }
     if (args.config.opengl) {
         const auto u = [](uint64_t n) { return static_cast<unsigned long long>(n); };
-        // The first line says what ran; every counter of the second must be 0 (each one above 0 is also a problem).
+        // The first line says what ran (hidden frames without GL work: 0 on the compute output, every hidden frame on
+        // the draw-only one); every counter of the second must be 0 (each one above 0 is also a problem).
         std::fprintf(stderr,
                      "vkhost: opengl: context resets %llu (%llu without context_destroy), core GL calls %llu (retro_run "
-                     "%llu, context callbacks %llu), debug output %s\n",
+                     "%llu, context callbacks %llu), debug output %s, hidden frames without GL work %llu\n",
                      u(report.contextResets), u(report.contextLosses),
                      u(report.glRunCalls + report.glContextCalls + report.glOutsideCalls), u(report.glRunCalls),
-                     u(report.glContextCalls), report.glDebugOutput ? "on" : "off");
+                     u(report.glContextCalls), report.glDebugOutput ? "on" : "off",
+                     u(report.glHiddenFramesWithoutWork));
         std::fprintf(stderr,
                      "vkhost: opengl: debug-output errors %llu, hidden-frame draws %llu, hidden-frame frontend "
                      "framebuffer binds %llu, hidden-frame presents %llu, GL calls outside retro_run and the context "

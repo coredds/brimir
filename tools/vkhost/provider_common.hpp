@@ -45,6 +45,29 @@ struct SubmitWaitStats {
 // What the host is calling into the core (for SubmitWaitStats and the OpenGL call checks).
 enum class CorePhase { Other, Run, Serialize, Unserialize, Context };
 
+// Hidden frames (video disabled: run-ahead, fast-forward) in which the core made no GPU call: a GPU renderer records
+// every frame's work, shown or not, so a hidden frame without any is work gone missing. BeginRun / EndRun around each
+// retro_run with the provider's count of the core's calls inside retro_run.
+class HiddenFrameWork {
+public:
+    void BeginRun(bool videoEnabled, uint64_t runCalls) {
+        m_hidden = !videoEnabled;
+        m_runCallsAtBegin = runCalls;
+    }
+    void EndRun(uint64_t runCalls) {
+        if (m_hidden && runCalls == m_runCallsAtBegin) {
+            ++m_withoutWork;
+        }
+        m_hidden = false;
+    }
+    uint64_t WithoutWork() const { return m_withoutWork; }
+
+private:
+    bool m_hidden = false;
+    uint64_t m_runCallsAtBegin = 0;
+    uint64_t m_withoutWork = 0;
+};
+
 // No Vulkan loader or no device meeting the baseline, or a host built without BRIMIR_VULKAN (tests skip on this).
 class VulkanUnavailable : public std::runtime_error {
 public:

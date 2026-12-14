@@ -267,6 +267,13 @@ void GlProvider::BeginRun() {
         m_context->Gl().glBindFramebuffer(GL_FRAMEBUFFER, m_framebuffer);
     }
     m_phase = CorePhase::Run;
+    m_hiddenWork.BeginRun(m_videoEnabled, m_calls.runCalls);
+}
+
+void GlProvider::EndRun() {
+    m_hiddenWork.EndRun(m_calls.runCalls);
+    m_calls.hiddenFramesWithoutWork = m_hiddenWork.WithoutWork();
+    m_phase = CorePhase::Other;
 }
 
 bool GlProvider::OnCoreCall(const char* name, CallKind kind, bool computeTier) {

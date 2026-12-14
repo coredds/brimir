@@ -143,6 +143,8 @@ add_executable(brimir_tests
     unit/test_vkhost_sample_points.cpp
     # brimir_vkhost --compare's child command lines and log facts (tools/vkhost/compare_child.hpp, header-only)
     unit/test_vkhost_compare_child.cpp
+    # brimir_vkhost's hidden frames without GPU work (tools/vkhost/provider_common.hpp, header-only)
+    unit/test_vkhost_hidden_work.cpp
     # brimir_bench's --audio-hash and --save-state-every hashes (tools/stream_hash.hpp, header-only)
     unit/test_bench_stream_hash.cpp
     # brimir_bench's compatibility sweep options (tools/bench_sweep.hpp, header-only)
