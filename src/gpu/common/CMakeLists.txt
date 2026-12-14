@@ -16,6 +16,12 @@ target_include_directories(brimir-gpu-common PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_compile_features(brimir-gpu-common PUBLIC cxx_std_20)
 target_link_libraries(brimir-gpu-common PUBLIC brimir-vdp2-front brimir-vdp1-front brimir::brimir-core)
 
+# BRIMIR_GPU_RENDERER: a GPU renderer is built (Vulkan, OpenGL or both); guards what they share, e.g. CoreWrapper's
+# install path. The API-specific guards stay BRIMIR_VULKAN (brimir-gpu) and BRIMIR_OPENGL (brimir-gl).
+if(BRIMIR_VULKAN OR BRIMIR_OPENGL)
+    target_compile_definitions(brimir-gpu-common PUBLIC BRIMIR_GPU_RENDERER=1)
+endif()
+
 # Keep it out of the core's dynamic symbol table on ELF/Mach-O, like brimir-gpu.
 set_target_properties(brimir-gpu-common PROPERTIES
     CXX_VISIBILITY_PRESET hidden

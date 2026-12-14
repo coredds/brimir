@@ -231,6 +231,10 @@ target_link_libraries(brimir_libretro PRIVATE brimir-jit brimir::brimir-core)
 if(BRIMIR_VULKAN)
     target_link_libraries(brimir_libretro PRIVATE brimir-gpu)
 endif()
+# The bridge's objects create the OpenGL VDP renderer (CoreWrapper::InstallGlRenderer); brimir-gl links no GL library.
+if(BRIMIR_OPENGL)
+    target_link_libraries(brimir_libretro PRIVATE brimir-gl)
+endif()
 
 # Platform-specific link dependencies
 # The libretro API's symbols (retro_*), the only ones the Android, Linux and macOS cores export

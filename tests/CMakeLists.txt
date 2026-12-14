@@ -225,6 +225,8 @@ if(BRIMIR_OPENGL)
         unit/test_gl_vdp_renderer.cpp
         # The VDP2 scene harness on a headless GL context (scene_gpu.hpp GlSceneGpu)
         unit/scene_gpu_gl.cpp
+        # CoreWrapper with the OpenGL VDP renderer: install, revert, VDP1 threading, device frames (no context needed)
+        unit/test_core_wrapper_gl.cpp
     )
     target_link_libraries(brimir_tests PRIVATE brimir-gl brimir-gl-headless)
     # The loader test reads the vendored header the function list must stay within (GL 4.3 core).

@@ -35,8 +35,14 @@
 #include <stv/stv_system.hpp>
 #include <stv/stv_zip.hpp>
 
+#ifdef BRIMIR_GPU_RENDERER
+#include <gpu/common/gpu_vdp_renderer_core.hpp>
+#endif
 #ifdef BRIMIR_VULKAN
 #include <gpu/vdp/vulkan_vdp_renderer.hpp>
+#endif
+#ifdef BRIMIR_OPENGL
+#include <gpu/gl/gl_vdp_renderer.hpp>
 #endif
 
 #include <cassert>
@@ -451,7 +457,8 @@ void CoreWrapper::Shutdown() {
     }
 
     UnloadGame();
-    m_vulkanRenderer = nullptr;
+    m_gpuRenderer = nullptr;
+    m_gpuRendererApi.clear();
     m_deviceFrame = {};
     // UnloadGame persisted the RTC; the SMPC persists again from its destructor, when m_saturn is already null.
     if (m_saturn) {
@@ -486,7 +493,7 @@ bool CoreWrapper::LoadGame(const char* path, const char* save_directory, const c
         m_saturn->configuration.video.threadedVDP1 = true;
         m_saturn->configuration.video.threadedVDP2 = true;
         // Note: threadedDeinterlacer is controlled by DeinterlaceMode, don't override it here
-        ApplyVulkanRendererThreading();
+        ApplyGpuRendererThreading();
     } catch (const std::exception& e) {
         m_lastError = std::string("Exception setting threadedVDP: ") + e.what();
         return false;
@@ -740,7 +747,7 @@ bool CoreWrapper::LoadGame(const char* path, const char* save_directory, const c
         m_saturn->configuration.video.threadedVDP1 = true;
         m_saturn->configuration.video.threadedVDP2 = true;
         m_saturn->configuration.video.threadedDeinterlacer = true;
-        ApplyVulkanRendererThreading();
+        ApplyGpuRendererThreading();
         
         // Region auto-detection (if enabled in configuration)
         const auto& loadedDisc = m_saturn->GetDisc();
@@ -930,7 +937,7 @@ bool CoreWrapper::LoadSTVContent(const stv::DetectResult& detected, const std::f
     m_saturn->configuration.video.threadedVDP1 = true;
     m_saturn->configuration.video.threadedVDP2 = true;
     m_saturn->configuration.video.threadedDeinterlacer = true;
-    ApplyVulkanRendererThreading();
+    ApplyGpuRendererThreading();
 
     m_cartridgeDescription = std::string("ST-V ") + game.shortName + " ROM (" +
                              std::to_string(m_stv->Cartridge()->GetROMSize() / (1024 * 1024)) + " MiB)";
@@ -1315,7 +1322,7 @@ void CoreWrapper::UnloadGame() {
     // synchronously joins the worker threads, so no extra delay is needed.
     m_saturn->configuration.video.threadedVDP1 = false;
     m_saturn->configuration.video.threadedVDP2 = false;
-    ApplyVulkanRendererThreading();
+    ApplyGpuRendererThreading();
     
     // Save cartridge RAM if present (a failure is kept for TakeCartridgeSaveError)
     if (m_hasCartridge) {
@@ -2065,9 +2072,9 @@ bool CoreWrapper::SaveState(void* data, size_t size) {
         } else if (state.scu.cartType == ymir::savestate::SCUSaveState::CartType::ROM) {
             state.scu.cartData.clear();
         }
-#ifdef BRIMIR_VULKAN
+#ifdef BRIMIR_GPU_RENDERER
         // VDP1 on the GPU: no state with framebuffers older than the emulation (the renderer logged why)
-        if (m_vulkanRenderer && m_vulkanRenderer->SaveSyncFailed()) {
+        if (m_gpuRenderer && m_gpuRenderer->SaveSyncFailed()) {
             return false;
         }
 #endif
@@ -2864,8 +2871,8 @@ const char* CoreWrapper::GetActiveRenderer() const {
     if (!m_initialized || !m_saturn) {
         return "Unknown";
     }
-    if (m_vulkanRenderer) {
-        return "Vulkan";
+    if (m_gpuRenderer) {
+        return m_gpuRendererApi.c_str();
     }
     return "Software";
 }
@@ -2875,24 +2882,25 @@ void CoreWrapper::SetThreadedVDP1(bool enable) {
         return;
     }
     m_saturn->configuration.video.threadedVDP1 = enable;
-    ApplyVulkanRendererThreading();
+    ApplyGpuRendererThreading();
 }
 
-void CoreWrapper::ApplyVulkanRendererThreading() {
-#ifdef BRIMIR_VULKAN
-    if (m_vulkanRenderer && m_saturn) {
-        m_vulkanRenderer->EnableThreadedVDP1(m_saturn->configuration.video.threadedVDP1);
+void CoreWrapper::ApplyGpuRendererThreading() {
+#ifdef BRIMIR_GPU_RENDERER
+    if (m_gpuRenderer && m_saturn) {
+        m_gpuRenderer->EnableThreadedVDP1(m_saturn->configuration.video.threadedVDP1);
     }
 #endif
 }
 
-gpu::VulkanVDPRenderer* CoreWrapper::InstallVulkanRenderer() {
-#ifdef BRIMIR_VULKAN
-    if (!m_initialized || !m_saturn) {
+gpu::GpuVdpRendererCore* CoreWrapper::InstallGpuRenderer(GpuRendererFactory factory, const char* apiName) {
+#ifdef BRIMIR_GPU_RENDERER
+    if (!m_initialized || !m_saturn || !factory || apiName == nullptr) {
         return nullptr;
     }
-    if (m_vulkanRenderer) {
-        return m_vulkanRenderer;
+    if (m_gpuRenderer) {
+        // One GPU renderer at a time: another API's waits for UseSoftwareRenderer
+        return m_gpuRendererApi == apiName ? m_gpuRenderer : nullptr;
     }
     auto& vdp = m_saturn->VDP;
     // Renderer-held state (mesh framebuffers, NBG fetchers) is not part of an install: carry it over as a state
@@ -2900,53 +2908,99 @@ gpu::VulkanVDPRenderer* CoreWrapper::InstallVulkanRenderer() {
     auto carried = std::make_unique<ymir::savestate::VDPSaveState::VDPRendererSaveState>();
     vdp.GetRenderer().PreSaveStateSync();
     vdp.GetRenderer().SaveState(*carried);
-    gpu::VulkanVDPRenderer* created = nullptr;
+    gpu::GpuVdpRendererCore* created = nullptr;
     ymir::vdp::IVDPRenderer* installed = vdp.UseExternalRenderer(
-        [&created](ymir::vdp::VDPState& state, ymir::vdp::config::VDP2DebugRender& debugRender,
-                   const ymir::vdp::config::VDP2AccessPatternsConfig& accessPatterns) {
-            auto renderer = std::make_unique<gpu::VulkanVDPRenderer>(state, debugRender, accessPatterns);
+        [&created, &factory](ymir::vdp::VDPState& state, ymir::vdp::config::VDP2DebugRender& debugRender,
+                             const ymir::vdp::config::VDP2AccessPatternsConfig& accessPatterns) {
+            std::unique_ptr<gpu::GpuVdpRendererCore> renderer = factory(state, debugRender, accessPatterns);
             created = renderer.get();
             return renderer;
         });
-    if (installed == nullptr || installed != created) {
+    if (installed == nullptr || created == nullptr || installed != created) {
         return nullptr;
     }
-    m_vulkanRenderer = created;
+    m_gpuRenderer = created;
+    m_gpuRendererApi = apiName;
     m_rawWidth = 0; // a kept software frame is older than the renderer's frames
     m_rawHeight = 0;
-    m_vulkanRenderer->LoadState(*carried);
-    m_vulkanRenderer->PostLoadStateSync();
+    m_gpuRenderer->LoadState(*carried);
+    m_gpuRenderer->PostLoadStateSync();
     m_deviceFrame = {};
-    m_vulkanRenderer->FrameReady = [this](uint32_t width, uint32_t height) {
+    m_gpuRenderer->FrameReady = [this](uint32_t width, uint32_t height) {
         m_deviceFrame.width = width;
         m_deviceFrame.height = height;
         m_deviceFrame.settings.cropH = static_cast<uint32_t>(m_overscanCropH);
         m_deviceFrame.settings.cropV = static_cast<uint32_t>(m_overscanCropV);
         m_deviceFrame.settings.rotation = static_cast<uint32_t>(GetEffectiveRotation());
     };
-    ApplyVulkanRendererThreading();
-    return m_vulkanRenderer;
+    ApplyGpuRendererThreading();
+    return m_gpuRenderer;
+#else
+    (void)factory;
+    (void)apiName;
+    return nullptr;
+#endif
+}
+
+gpu::VulkanVDPRenderer* CoreWrapper::InstallVulkanRenderer() {
+#ifdef BRIMIR_VULKAN
+    return dynamic_cast<gpu::VulkanVDPRenderer*>(InstallGpuRenderer(
+        [](ymir::vdp::VDPState& state, ymir::vdp::config::VDP2DebugRender& debugRender,
+           const ymir::vdp::config::VDP2AccessPatternsConfig& accessPatterns) {
+            return std::make_unique<gpu::VulkanVDPRenderer>(state, debugRender, accessPatterns);
+        },
+        "Vulkan"));
+#else
+    return nullptr;
+#endif
+}
+
+gpu::gl::GlVDPRenderer* CoreWrapper::InstallGlRenderer() {
+#ifdef BRIMIR_OPENGL
+    return dynamic_cast<gpu::gl::GlVDPRenderer*>(InstallGpuRenderer(
+        [](ymir::vdp::VDPState& state, ymir::vdp::config::VDP2DebugRender& debugRender,
+           const ymir::vdp::config::VDP2AccessPatternsConfig& accessPatterns) {
+            return std::make_unique<gpu::gl::GlVDPRenderer>(state, debugRender, accessPatterns);
+        },
+        "OpenGL"));
+#else
+    return nullptr;
+#endif
+}
+
+gpu::VulkanVDPRenderer* CoreWrapper::GetVulkanRenderer() const {
+#ifdef BRIMIR_VULKAN
+    return dynamic_cast<gpu::VulkanVDPRenderer*>(m_gpuRenderer);
+#else
+    return nullptr;
+#endif
+}
+
+gpu::gl::GlVDPRenderer* CoreWrapper::GetGlRenderer() const {
+#ifdef BRIMIR_OPENGL
+    return dynamic_cast<gpu::gl::GlVDPRenderer*>(m_gpuRenderer);
 #else
     return nullptr;
 #endif
 }
 
 void CoreWrapper::UseSoftwareRenderer() {
-#ifdef BRIMIR_VULKAN
-    if (!m_vulkanRenderer || !m_saturn) {
+#ifdef BRIMIR_GPU_RENDERER
+    if (!m_gpuRenderer || !m_saturn) {
         return;
     }
     auto carried = std::make_unique<ymir::savestate::VDPSaveState::VDPRendererSaveState>();
-    m_vulkanRenderer->PreSaveStateSync();
-    m_vulkanRenderer->SaveState(*carried);
+    m_gpuRenderer->PreSaveStateSync();
+    m_gpuRenderer->SaveState(*carried);
     // Applies threadedVDP1/VDP2/Deinterlacer from the configuration and the frame callback (OnFrameComplete).
     ymir::vdp::SoftwareVDPRenderer* software = m_saturn->VDP.UseSoftwareRenderer();
     if (software == nullptr) {
-        return; // the Vulkan renderer stays installed
+        return; // the GPU renderer stays installed
     }
-    m_vulkanRenderer = nullptr;
+    m_gpuRenderer = nullptr;
+    m_gpuRendererApi.clear();
     m_deviceFrame = {};
-    m_rawWidth = 0; // the kept software frames predate the Vulkan renderer's
+    m_rawWidth = 0; // the kept software frames predate the GPU renderer's
     m_rawHeight = 0;
     software->LoadState(*carried);
     software->PostLoadStateSync();
