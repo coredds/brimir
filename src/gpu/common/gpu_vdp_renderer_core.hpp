@@ -385,12 +385,10 @@ protected:
     // (Vdp1ReadbackData): the back half calls this before that index's readback buffer is reused or stands for
     // another context (contexts it has added above the existing ones do not matter). False when that wait failed
     // (logged): nothing changed (the frame contexts, the sync context and its fence stay as they were), and the back
-    // half must not use the larger count; it detaches or abandons the GPU state (AbandonGpuState).
+    // half must not use the larger count; it detaches or abandons the GPU state (AbandonGpuState). The simplest order
+    // for a back half: call this before growing its own contexts, and grow them only after a true (Vulkan grows its
+    // own first: it adds contexts above the existing ones, and its sync submits always complete).
     bool GrowFrameContexts(uint32_t frameContexts);
-    // The VDP1 back half exists: the software VDP1 state becomes the GPU's (FBRAM uploaded with the next command buffer)
-    // and Gpu VDP1 mode starts, with `contexts` upload contexts (the caller's plus the sync context). AttachBackHalves
-    // calls it once Vdp1CreateBackend answered Ok.
-    void BeginGpuVdp1(uint32_t contexts);
     // Leaves Gpu VDP1 mode (when in it), then DestroyGpuVdp1. The caller need not have waited for the submitted
     // command buffers: the core polls every context's fence and merges the readbacks of those that have completed.
     // With `sync` it waits for the others too, then reads the GPU's framebuffers back (a sync submit), and VDP1
@@ -575,6 +573,10 @@ private:
     void SetFrameContexts(uint32_t n);
     // The effective internal resolution of a new VDP2 back half.
     void SetEffectiveInternalScale(uint32_t n);
+    // The VDP1 back half exists: the software VDP1 state becomes the GPU's (FBRAM uploaded with the next command buffer)
+    // and Gpu VDP1 mode starts, with `contexts` upload contexts (the caller's plus the sync context). AttachBackHalves
+    // calls it once Vdp1CreateBackend answered Ok.
+    void BeginGpuVdp1(uint32_t contexts);
 
     // Gpu VDP1 mode
     // VDP1 upscaling: the N x scale wanted at internal resolution n (0: none), and applying it to the VDP1 back half

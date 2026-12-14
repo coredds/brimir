@@ -42,9 +42,11 @@ public:
 
     // Attached with `frameContexts` frame contexts, in Gpu VDP1 mode or not: the core's attach loop, as a back half
     // attaches (the create hooks answer as configured; on their defaults, at the requested internal resolution).
-    void Attach(uint32_t frameContexts, bool gpuVdp1) {
+    // AttachBackHalves' result: false when no VDP2 back half could be created (a failed VDP1 one still answers true:
+    // check GpuVdp1()).
+    bool Attach(uint32_t frameContexts, bool gpuVdp1) {
         SetVdp1Mode(gpuVdp1 ? Vdp1Mode::Gpu : Vdp1Mode::Software);
-        AttachBackHalves(frameContexts, vdp2::kMaxRenderScale);
+        return AttachBackHalves(frameContexts, vdp2::kMaxRenderScale);
     }
     // The core's attach loop with the caller's cap, through the create hooks (vdp2MaxScale, vdp2CreateOk, vdp1Results).
     bool AttachWithFallback(uint32_t frameContexts, uint32_t maxScale) {
