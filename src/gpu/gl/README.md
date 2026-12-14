@@ -75,7 +75,8 @@ The uploads: each `Record` re-specifies one arena buffer (`glBufferData(nullptr)
 issued before keep its old storage), fills it with `glBufferSubData` and copies from it with `glCopyBufferSubData`.
 The back half logs `OpenGL VDP2 uploads: buffer orphaning` with its first `Record` (on stderr without a log sink).
 `gl-llvmpipe` runs the scenes in both of its steps, each failing unless the summary shows exactly 7 skipped cases (the
-2x ones); the plain 4.3 one also fails if that line is missing from the output or its shader cache holds no file.
+2x, 3x and 4x ones); the plain 4.3 one also fails if that line is missing from the output or its shader cache holds no
+file (the cache is checked to be enabled, not that a program was read back from it).
 
 ## The GLSL
 
