@@ -28,9 +28,10 @@
 // arena serves every frame context: the GL executes the frames' work in order. Every pass first sets the GL state it
 // reads (program, storage buffer ranges, image units, texture units with no sampler object), whatever a frontend left.
 //
-// The end: the destructor deletes the objects only while a GL context is current (GlContextCurrent); without one it
-// forgets them and logs it (the context's destruction frees them). Abandon forgets them without a GL call (a lost
-// context).
+// The end: the destructor deletes the objects only while the context they were created on is current (its handle,
+// GlCurrentContextHandle, recorded at creation); with no context or another one current it forgets them and logs it
+// (their context's destruction frees them; on another context the names would be that context's objects). Abandon
+// forgets them without a GL call (a lost context).
 
 #include "gl_functions.hpp"
 #include "gl_program.hpp"
@@ -48,7 +49,8 @@ namespace brimir::gpu::gl {
 class Vdp2GlBackend {
 public:
     // Creates the programs and the resources on the current context (`gl`'s, copied). Check Ok(): on failure Error()
-    // says what failed (logged too: to `log`, stderr when empty) and nothing is left of what was created.
+    // says what failed (logged too: to `log`, stderr when empty) and nothing is left of what was created. GL error
+    // flags the caller left set are taken first (logged), so a GL_OUT_OF_MEMORY flag after the creation is its own.
     Vdp2GlBackend(const GlFunctions &gl, std::function<void(const std::string &)> log);
     // See the top of this file.
     ~Vdp2GlBackend();
@@ -65,6 +67,12 @@ public:
     // the composite complete (shader and buffer reads). False when nothing was issued (not Ok, a parameter snapshot at
     // an offset the context cannot bind, or the arena could not be allocated): the frame's clears are kept for the
     // next Record (the last one inside the frame as a whole-composite clear) and the caller uploads everything again.
+    // The GL state a recorded frame leaves; its owner restores what a frontend sharing the context needs. The texture
+    // units, storage buffer bindings (indexed and generic) and image units its passes bound hold the back half's
+    // objects, those texture units' sampler bindings are 0, the last pass's program is current and the active texture
+    // unit is the last one it bound. After compose (the last pass of a frame that composes): GL_TEXTURE4 is active,
+    // units 0-4 hold the back half's textures (2D arrays; the colour calculation window, 2D, on unit 3) and the
+    // compose program is current. GL_COPY_READ_BUFFER and GL_COPY_WRITE_BUFFER end unbound.
     bool Record(const vdp2::Vdp2FrameRecord &frame);
 
     // The persistent composite: uint[704 * 512] of packed XBGR (0xAABBGGRR), pitch HRes (0: none).
@@ -117,6 +125,9 @@ private:
 
     // Empty when everything was created, else what failed.
     std::string Init();
+    // Takes the GL error flags set (glGetError until GL_NO_ERROR, 16 at most: a lost context may keep answering one):
+    // whether one was GL_OUT_OF_MEMORY, and the flags taken, in hex, in `flags` when given.
+    bool TakeErrors(std::string *flags = nullptr) const;
     // Sets what pass `program` reads and writes, from its binding table: the program, its storage buffers (the
     // parameter snapshot at `paramsOffset` in the arena), images and textures (no sampler object on their units).
     void BindPass(Program program, GLintptr paramsOffset) const;
@@ -136,6 +147,8 @@ private:
     GlFunctions m_gl; // before the programs, which refer to it
     std::function<void(const std::string &)> m_log;
     std::string m_error;
+    // The context the objects were created on (GlCurrentContextHandle at creation): the only one they are deleted on
+    void *m_context = nullptr;
     // The arena's placement alignment: kParamSnapshotAlignment, or GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT if larger
     uint32_t m_paramAlignment = vdp2::kParamSnapshotAlignment;
 
@@ -155,6 +168,8 @@ private:
     GLsizeiptr m_arenaSize = 0;
     bool m_uploadPathLogged = false;
     bool m_alignmentFailureLogged = false;
+    // An arena growth failed and was logged; reset when a growth succeeds
+    bool m_arenaFailureLogged = false;
     // The native frame size the composite holds.
     uint32_t m_compositeWidth = 0, m_compositeHeight = 0;
 };

@@ -14,10 +14,10 @@
 //   refused (logged; the renderer stays at 1x, attached). There are no N x sprite images.
 //
 // The GL table: the back half keeps its own copy of AttachContext's `gl` and makes every GL call through it, so the
-// caller's table need not outlive the call. GL is called by AttachContext, DetachContext, RecordPendingFrame and
-// SetInternalScale while attached, and by the destructor while attached: each needs that table's context current,
-// except the destructor, which without one forgets the back half's objects (logged once). AbandonContext makes no GL
-// call.
+// caller's table need not outlive the call. GL is called by AttachContext, DetachContext and RecordPendingFrame while
+// attached, and by the destructor while attached: each needs that table's context current, except the destructor (and
+// the back half destroyed by a re-attach), which without that context current forgets the back half's objects
+// (logged once). AbandonContext makes no GL call; neither does SetInternalScale (1x only).
 // rules and duties: gpu/common/gpu_vdp_renderer_core.hpp
 
 #include "gl_functions.hpp"
@@ -45,8 +45,10 @@ public:
     // The core's attach (GpuVdpRendererCore::AttachBackHalves) with the back half on the current context (`gl`'s):
     // VDP1 mode Software, internal resolution 1x. `frameContexts` as the core takes it (one arena serves them all).
     // The next frame uploads all of VRAM and CRAM and starts from a cleared composite. When already attached the old
-    // back half is destroyed first (on the current context). False, with the back half's failure in `error` (logged
-    // too), when the back half cannot be created: Attached() is false then.
+    // back half is destroyed first: its objects are deleted if its own context is current, else forgotten (logged).
+    // On a new context (a context loss without context_destroy) call AbandonContext() first all the same: the order
+    // is then plain to read, though the handle check makes the other one safe. False, with the back half's failure in
+    // `error` (logged too), when the back half cannot be created: Attached() is false then.
     bool AttachContext(const GlFunctions &gl, uint32_t frameContexts, std::string &error);
     // The core's detach (GpuVdpRendererCore::DetachBackHalves): drops the pending frame and deletes the GL objects (the
     // context is current).

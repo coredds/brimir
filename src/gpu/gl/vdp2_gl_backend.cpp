@@ -35,7 +35,7 @@ constexpr std::array<TextureDesc, Vdp2GlBackend::kTextureCount> kTextures{{
     {"background layers", GL_TEXTURE_2D_ARRAY, GL_RGBA8UI, ScaledResH(1), ScaledResV(1), kBGLayerImageLayers},
 }};
 
-// glGetError flags to read at most after the creation (a lost context may keep answering one).
+// glGetError flags to take at most (a lost context may keep answering one).
 constexpr int kMaxErrorFlags = 16;
 
 // The per-line arrays, at the start of the arena (the lines block of Vdp2VulkanBackend::Record)
@@ -56,7 +56,7 @@ constexpr GLintptr AlignUp(GLintptr value, GLintptr alignment) {
 } // namespace
 
 Vdp2GlBackend::Vdp2GlBackend(const GlFunctions &gl, std::function<void(const std::string &)> log)
-    : m_gl(gl), m_log(std::move(log)) {
+    : m_gl(gl), m_log(std::move(log)), m_context(GlCurrentContextHandle()) {
     m_error = Init();
     if (!m_error.empty()) {
         Log("OpenGL VDP2 back half: " + m_error);
@@ -68,18 +68,47 @@ Vdp2GlBackend::~Vdp2GlBackend() {
     if (!HoldsObjects()) {
         return;
     }
-    if (GlContextCurrent()) {
+    const void *current = GlCurrentContextHandle();
+    if (current != nullptr && current == m_context) {
         Destroy();
         return;
     }
-    // Deleting needs the context (unload after a context loss, a renderer destroyed at deinit): left to its
+    // Deleting needs their own context (unload after a context loss, a renderer destroyed at deinit, or a re-attach on
+    // a new context without abandoning the old one first, where the names are the new context's objects): left to its
     // destruction, which frees them.
-    Log("OpenGL VDP2 back half destroyed without a current GL context; its objects are left to the context's "
-        "destruction");
+    Log(current == nullptr ? "OpenGL VDP2 back half destroyed without a current GL context; its objects are left to "
+                             "the context's destruction"
+                           : "OpenGL VDP2 back half destroyed while another GL context is current; its objects are "
+                             "left to their own context's destruction");
     Abandon();
 }
 
+bool Vdp2GlBackend::TakeErrors(std::string *flags) const {
+    bool outOfMemory = false;
+    for (int i = 0; i < kMaxErrorFlags; ++i) {
+        const GLenum error = m_gl.glGetError();
+        if (error == GL_NO_ERROR) {
+            break;
+        }
+        outOfMemory = outOfMemory || error == GL_OUT_OF_MEMORY;
+        if (flags != nullptr) {
+            char hex[16];
+            std::snprintf(hex, sizeof(hex), "0x%04X", static_cast<unsigned>(error));
+            *flags += (flags->empty() ? "" : " ") + std::string(hex);
+        }
+    }
+    return outOfMemory;
+}
+
 std::string Vdp2GlBackend::Init() {
+    // Error flags left set before the creation are the caller's, not a failure of it: taken now, so the check after
+    // the allocations sees only theirs.
+    std::string stale;
+    TakeErrors(&stale);
+    if (!stale.empty()) {
+        Log("OpenGL VDP2 back half: GL error flags left set before its creation (" + stale + "), taken");
+    }
+
     // Parameter snapshots are kParamSnapshotAlignment-aligned within the arena, placed at a multiple of this, so every
     // snapshot offset is a valid glBindBufferRange offset (the GL caps the alignment at 256).
     GLint alignment = 0;
@@ -146,15 +175,7 @@ std::string Vdp2GlBackend::Init() {
     }
 
     // The GL reports a failed allocation as an error flag (the others are not this back half's concern here).
-    bool outOfMemory = false;
-    for (int i = 0; i < kMaxErrorFlags; ++i) {
-        const GLenum error = m_gl.glGetError();
-        if (error == GL_NO_ERROR) {
-            break;
-        }
-        outOfMemory = outOfMemory || error == GL_OUT_OF_MEMORY;
-    }
-    if (outOfMemory) {
+    if (TakeErrors()) {
         return "allocating the VDP2 buffers and textures failed (GL_OUT_OF_MEMORY)";
     }
     return {};
@@ -347,23 +368,24 @@ bool Vdp2GlBackend::Record(const Vdp2FrameRecord &frame) {
     const bool grows = needed > m_arenaSize;
     m_gl.glBindBuffer(GL_COPY_READ_BUFFER, arena); // the copies' source, until the end
     m_gl.glBufferData(GL_COPY_READ_BUFFER, std::max(m_arenaSize, needed), nullptr, GL_STREAM_DRAW);
+    // GL_OUT_OF_MEMORY is checked only when the arena grows: glGetError every frame would force a sync with the driver
+    // on drivers with threaded optimisation. A failure at the same size (a new store for the orphaned one) goes
+    // unnoticed: the GL state is undefined after it (GL 4.3 §2.3.1), so that frame's copies may read nothing or
+    // garbage, Record still answers true and the caller does not upload everything again: the VRAM and CRAM ranges
+    // that frame uploaded stay wrong on the GPU until the game writes them again.
     if (grows) {
-        bool outOfMemory = false;
-        for (int i = 0; i < kMaxErrorFlags; ++i) {
-            const GLenum error = m_gl.glGetError();
-            if (error == GL_NO_ERROR) {
-                break;
-            }
-            outOfMemory = outOfMemory || error == GL_OUT_OF_MEMORY;
-        }
-        if (outOfMemory) {
+        if (TakeErrors()) {
             m_arenaSize = 0; // no storage: specified again by the next Record
             m_gl.glBindBuffer(GL_COPY_READ_BUFFER, 0);
-            Log("OpenGL VDP2: the upload arena of " + std::to_string(needed >> 10) +
-                " KiB could not be allocated (GL_OUT_OF_MEMORY); the frame is not recorded");
+            if (!m_arenaFailureLogged) {
+                Log("OpenGL VDP2: the upload arena of " + std::to_string(needed >> 10) +
+                    " KiB could not be allocated (GL_OUT_OF_MEMORY); frames are not recorded until it can be");
+                m_arenaFailureLogged = true;
+            }
             return failed();
         }
         m_arenaSize = needed;
+        m_arenaFailureLogged = false;
     }
     if (!m_uploadPathLogged) {
         Log("OpenGL VDP2 uploads: buffer orphaning");

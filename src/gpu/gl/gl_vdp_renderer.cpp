@@ -13,7 +13,7 @@ GlVDPRenderer::GlVDPRenderer(VDPState &state, config::VDP2DebugRender &vdp2Debug
 
 GlVDPRenderer::~GlVDPRenderer() {
     DestroyGpuVdp1();
-    // m_backend goes next: it deletes its objects only while a context is current (Vdp2GlBackend)
+    // m_backend goes next: it deletes its objects only while its own context is current (Vdp2GlBackend)
 }
 
 // -----------------------------------------------------------------------------

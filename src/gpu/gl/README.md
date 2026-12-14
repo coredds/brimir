@@ -13,7 +13,7 @@ host).
 | File | Holds |
 |---|---|
 | `gl_functions.hpp/.cpp` | `GlFunctions`: every GL function the renderer uses (`BRIMIR_GL_FUNCTIONS`), loaded per context |
-| `gl_context_probe.hpp/.cpp` | `GlContextCurrent()`: is any GL context current on this thread |
+| `gl_context_probe.hpp/.cpp` | `GlCurrentContextHandle()`: which GL context is current on this thread, if any |
 | `gl_version.hpp/.cpp` | the baseline: OpenGL 4.3 core and `kRequiredGlLimits`; `UnmetGlRequirement` names the first miss |
 | `gl_program.hpp/.cpp` | `GlProgram`: a compute program from a generated `GlProgramSource`, bound by Vulkan binding |
 | `gl_program_list.hpp` | every generated program the renderer runs (the set the limit minimums come from) |
@@ -34,10 +34,11 @@ not answer, come from `opengl32.dll`'s exports. Write GL callbacks with `BRIMIR_
 
 ## The probe
 
-`GlContextCurrent()` loads nothing: on Windows it asks `opengl32.dll`'s `wglGetCurrentContext` only when the process
-has the DLL loaded already (`GetModuleHandle`), on Linux `eglGetCurrentContext` and `glXGetCurrentContext` through
-`dlsym(RTLD_DEFAULT, ...)`. The GL back half's teardown uses it, to delete GL objects only with a context current.
-Other platforms do not compile until their query is added.
+`GlCurrentContextHandle()` (and `GlContextCurrent()`, whether it is non-null) loads nothing: on Windows it asks
+`opengl32.dll`'s `wglGetCurrentContext` only when the process has the DLL loaded already (`GetModuleHandle`), on Linux
+`eglGetCurrentContext` and then `glXGetCurrentContext` through `dlsym(RTLD_DEFAULT, ...)`. The GL back half records the
+handle at its creation and deletes its GL objects only while that context is current. Other platforms do not compile
+until their query is added.
 
 ## Headless contexts (tests and tools only)
 
