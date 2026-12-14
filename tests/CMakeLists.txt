@@ -141,6 +141,8 @@ add_executable(brimir_tests
     unit/test_vdp1_front.cpp
     # brimir_vkhost's sample-point mapping and sharpness metric (tools/vkhost/sample_points.hpp, header-only)
     unit/test_vkhost_sample_points.cpp
+    # brimir_vkhost --compare's child command lines and log facts (tools/vkhost/compare_child.hpp, header-only)
+    unit/test_vkhost_compare_child.cpp
     # brimir_bench's --audio-hash and --save-state-every hashes (tools/stream_hash.hpp, header-only)
     unit/test_bench_stream_hash.cpp
     # brimir_bench's compatibility sweep options (tools/bench_sweep.hpp, header-only)
@@ -350,8 +352,9 @@ if(NOT CMAKE_CROSSCOMPILING)
 endif()
 
 # The libretro Vulkan context through brimir_vkhost (tests/vkhost_checks.cmake): BIOS menu frames, software vs
-# Vulkan, refused context, driver reinit, run-ahead. Skipped without the US BIOS fixture or a Vulkan device.
-if(TARGET brimir_vkhost)
+# Vulkan, refused context, driver reinit, run-ahead. Skipped without the US BIOS fixture or a Vulkan device. The host
+# is also built for OpenGL alone (--opengl): this entry needs its Vulkan provider.
+if(TARGET brimir_vkhost AND BRIMIR_VULKAN)
     add_test(NAME brimir_vkhost_vulkan
         COMMAND ${CMAKE_COMMAND}
             -DVKHOST=$<TARGET_FILE:brimir_vkhost>

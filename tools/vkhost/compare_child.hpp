@@ -1,0 +1,230 @@
+// Brimir - brimir_vkhost: headless libretro host
+// Copyright (C) 2026 coredds
+// Licensed under GPL-3.0
+//
+// --compare's children (compare.cpp): the API the GPU child runs (--compare [vulkan|opengl]), the command lines of the
+// software and the GPU child, and what the GPU child's log says about how it ran. Header-only (unit-tested in
+// tests/unit/test_vkhost_compare_child.cpp).
+
+#pragma once
+
+#include <cstdio>
+#include <cstdlib>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace vkhost {
+
+// The renderer the GPU child runs, against the software child.
+enum class CompareApi { Vulkan, OpenGl };
+
+// The optional value after --compare: "vulkan" or "opengl" (api set); anything else is not one (the next flag).
+inline bool ParseCompareApi(const std::string& text, CompareApi& api) {
+    if (text == "vulkan" || text == "opengl") {
+        api = text == "vulkan" ? CompareApi::Vulkan : CompareApi::OpenGl;
+        return true;
+    }
+    return false;
+}
+
+// "vulkan" / "opengl": the child's label, the --save-state-at suffix and the log's run name.
+inline const char* CompareApiName(CompareApi api) {
+    return api == CompareApi::Vulkan ? "vulkan" : "opengl";
+}
+
+// "Vulkan" / "OpenGL": as the core names the API in its log lines.
+inline const char* CompareApiTitle(CompareApi api) {
+    return api == CompareApi::Vulkan ? "Vulkan" : "OpenGL";
+}
+
+// Whether the argument after --fixed-date is its (optional) value: "1" or a date starting YYYY-; the core validates
+// the date itself.
+inline bool IsFixedDateValue(const std::string& text) {
+    if (text == "1") {
+        return true;
+    }
+    return text.size() >= 5 && text[4] == '-' && text.find_first_not_of("0123456789") == 4;
+}
+
+// A child's command line from the parent's (`in`, after argv[0]): the software child (gpu false) or the GPU child of
+// `api`, which gets --vulkan or --opengl at the end.
+inline std::vector<std::string> BuildChildArgs(const std::vector<std::string>& in, bool gpu, CompareApi api) {
+    // Command line flags that take no value; every other flag consumes the next argument.
+    static const std::set<std::string> kValueless = {"--hash",        "--verbose", "--vulkan",  "--refuse-hw",
+                                                     "--runahead",    "--compare", "--fail-compute-on-grow", "--fail-compute-on-reset", "--no-validation",
+                                                     "--fail-output-images-on-grow", "--gpu-vdp1", "--software-vdp1",
+                                                     "--probe", "--rollback", "--opengl"};
+    // Dropped from both children (the compare adds its own).
+    static const std::set<std::string> kDropped = {"--compare", "--hash",   "--vulkan",       "--dump-dir", "--dump-frame",
+                                                   "--system-dir", "--frames", "--compare-vulkan-option", "--compare-state",
+                                                   "--dump-every", "--opengl"};
+    // Only valid together with --vulkan or --opengl: dropped from the software child.
+    static const std::set<std::string> kGpuOnly = {"--reset-at",   "--reset-in-run", "--reset-in-present", "--preferred-hw",
+                                                   "--fake-api",   "--grow-mask",    "--fail-compute-on-grow", "--fail-compute-on-reset", "--no-validation",
+                                                   "--sharpness",  "--region",       "--fail-alloc-above", "--fail-alloc-total-above",
+                                                   "--fail-output-images-above", "--defer-image-read", "--fail-submit-at",
+                                                   "--fail-submits", "--fail-output-images-on-grow", "--reset-context-at",
+                                                   "--fake-gl-version"};
+    // Takes a frame number and a file; each child writes its own file (<file>.software, <file>.vulkan, <file>.opengl).
+    static const std::string kSaveStateAt = "--save-state-at";
+    // Takes a frame number and key=value; both children get it.
+    static const std::string kSetOptionAt = "--set-option-at";
+    // Take three values; both children get them.
+    static const std::set<std::string> kThreeValues = {"--dump-view-at", "--write-view-at", "--dump-ram-at"};
+    // The software child samples its 1x frames (the same excluded lattice); the GPU child the given N.
+    static const std::string kHashSample = "--hash-sample";
+    // Takes an optional date (IsFixedDateValue); both children get it.
+    static const std::string kFixedDate = "--fixed-date";
+
+    std::vector<std::string> out;
+    for (size_t i = 0; i < in.size(); ++i) {
+        const std::string& arg = in[i];
+        if (arg == kSaveStateAt && i + 2 < in.size()) {
+            out.push_back(arg);
+            out.push_back(in[i + 1]);
+            out.push_back(in[i + 2] + "." + (gpu ? CompareApiName(api) : "software"));
+            i += 2;
+            continue;
+        }
+        if ((arg == kSetOptionAt || arg == "--device") && i + 2 < in.size()) {
+            out.insert(out.end(), {arg, in[i + 1], in[i + 2]});
+            i += 2;
+            continue;
+        }
+        if (kThreeValues.count(arg) != 0 && i + 3 < in.size()) {
+            out.insert(out.end(), {arg, in[i + 1], in[i + 2], in[i + 3]});
+            i += 3;
+            continue;
+        }
+        if (arg == kFixedDate) { // an optional value; both children get it
+            out.push_back(arg);
+            if (i + 1 < in.size() && IsFixedDateValue(in[i + 1])) {
+                out.push_back(in[++i]);
+            }
+            continue;
+        }
+        if (arg == "--compare") { // an optional value; neither child gets either
+            CompareApi named = api;
+            if (i + 1 < in.size() && ParseCompareApi(in[i + 1], named)) {
+                ++i;
+            }
+            continue;
+        }
+        if (arg == kHashSample && i + 1 < in.size()) {
+            out.insert(out.end(), {arg, gpu ? in[i + 1] : std::string("1")});
+            i += 1;
+            continue;
+        }
+        const bool valueless = kValueless.count(arg) != 0;
+        const bool drop = kDropped.count(arg) != 0 || (!gpu && kGpuOnly.count(arg) != 0);
+        if (!drop) {
+            out.push_back(arg);
+        }
+        if (!valueless && i + 1 < in.size()) {
+            ++i;
+            if (!drop) {
+                out.push_back(in[i]);
+            }
+        }
+    }
+    if (gpu) {
+        out.push_back(api == CompareApi::Vulkan ? "--vulkan" : "--opengl");
+    }
+    return out;
+}
+
+// What the GPU child's stderr says about how it ran.
+struct GpuFacts {
+    bool outputReady = false;          // "<API> frame output ready"
+    bool rendererActive = false;       // "<API> VDP2 renderer active"
+    std::vector<std::string> degraded; // log lines that mean software, copy-only or draw-only output
+    long long hardwareFrames = -1;     // "recorded N frames (H hardware)"
+    long long work = -1;               // Vulkan: "core submits S"; OpenGL: "core GL calls C"
+    bool checksOn = false;             // Vulkan: validation on; OpenGL: debug output on
+    long long checkErrors = -1;        // validation errors / debug-output errors
+};
+
+inline GpuFacts ParseGpuFacts(const std::string& log, CompareApi api) {
+    static const char* const kVulkanDegraded[] = {"falling back to software",
+                                                  "frontend video driver is not Vulkan",
+                                                  "Vulkan context unusable",
+                                                  "using copy-only frame output",
+                                                  "Vulkan frame output changed to",
+                                                  "Vulkan frame output failed",
+                                                  "Vulkan context still live",
+                                                  "Vulkan VDP2 renderer unavailable",
+                                                  "Vulkan VDP2 renderer off"};
+    static const char* const kOpenGlDegraded[] = {"falling back to software",
+                                                  "frontend video driver is not OpenGL",
+                                                  "OpenGL context unusable",
+                                                  "using draw-only frame output",
+                                                  "OpenGL frame output failed",
+                                                  "OpenGL context still live",
+                                                  "OpenGL VDP2 renderer unavailable",
+                                                  "OpenGL VDP2 renderer off"};
+    const bool vulkan = api == CompareApi::Vulkan;
+    const std::string title = CompareApiTitle(api);
+    const std::string outputReady = title + " frame output ready";
+    const std::string rendererActive = title + " VDP2 renderer active";
+    GpuFacts facts;
+    std::istringstream lines(log);
+    std::string line;
+    while (std::getline(lines, line)) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        if (line.find(outputReady) != std::string::npos) {
+            facts.outputReady = true;
+        }
+        if (line.find(rendererActive) != std::string::npos) {
+            facts.rendererActive = true;
+        }
+        const auto degraded = [&](const auto& needles) {
+            for (const char* needle : needles) {
+                if (line.find(needle) != std::string::npos) {
+                    facts.degraded.push_back(line);
+                    break;
+                }
+            }
+        };
+        if (vulkan) {
+            degraded(kVulkanDegraded);
+        } else {
+            degraded(kOpenGlDegraded);
+        }
+        long long frames = 0;
+        long long hardware = 0;
+        if (std::sscanf(line.c_str(), "vkhost: recorded %lld frames (%lld hardware)", &frames, &hardware) == 2) {
+            facts.hardwareFrames = hardware;
+        }
+        long long resets = 0;
+        long long work = 0;
+        if (vulkan) {
+            if (std::sscanf(line.c_str(), "vkhost: vulkan: context resets %lld, core submits %lld,", &resets, &work) == 2) {
+                facts.work = work;
+                facts.checksOn = line.find("validation on,") != std::string::npos;
+                const size_t pos = line.find("validation errors ");
+                if (pos != std::string::npos) {
+                    facts.checkErrors = std::atoll(line.c_str() + pos + 18);
+                }
+            }
+            continue;
+        }
+        long long lost = 0;
+        if (std::sscanf(line.c_str(),
+                        "vkhost: opengl: context resets %lld (%lld without context_destroy), core GL calls %lld", &resets,
+                        &lost, &work) == 3) {
+            facts.work = work;
+            facts.checksOn = line.find("debug output on") != std::string::npos;
+        }
+        long long errors = 0;
+        if (std::sscanf(line.c_str(), "vkhost: opengl: debug-output errors %lld,", &errors) == 1) {
+            facts.checkErrors = errors;
+        }
+    }
+    return facts;
+}
+
+} // namespace vkhost

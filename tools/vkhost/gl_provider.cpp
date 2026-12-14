@@ -1,0 +1,378 @@
+// Brimir - brimir_vkhost: headless libretro host
+// Copyright (C) 2026 coredds
+// Licensed under GPL-3.0
+
+#include "gl_provider.hpp"
+
+#include "host.hpp"
+
+#include <gpu/gl/gl_functions.hpp>
+#include <gpu/gl/headless_gl_context.hpp>
+
+#include <cstdio>
+#include <cstring>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+
+namespace vkhost {
+
+namespace {
+
+using brimir::gpu::gl::GlFunctions;
+using brimir::gpu::gl::HeadlessGlContext;
+
+GlProvider* g_provider = nullptr;
+
+// One index per function of brimir-gl's list (the core loads exactly these through get_proc_address).
+enum FunctionIndex : size_t {
+#define VKHOST_GL_INDEX(type, name, tier) k_##name,
+    BRIMIR_GL_FUNCTIONS(VKHOST_GL_INDEX)
+#undef VKHOST_GL_INDEX
+        kFunctionCount
+};
+
+constexpr const char* kNames[kFunctionCount] = {
+#define VKHOST_GL_NAME(type, name, tier) #name,
+    BRIMIR_GL_FUNCTIONS(VKHOST_GL_NAME)
+#undef VKHOST_GL_NAME
+};
+
+// The current context's functions behind the wrappers (all null between contexts).
+void* g_real[kFunctionCount] = {};
+
+void SetReal(const GlFunctions* gl) {
+#define VKHOST_GL_REAL(type, name, tier) g_real[k_##name] = gl != nullptr ? reinterpret_cast<void*>(gl->name) : nullptr;
+    BRIMIR_GL_FUNCTIONS(VKHOST_GL_REAL)
+#undef VKHOST_GL_REAL
+}
+
+// The wrapper the core gets for function Index: counts and checks the call, then forwards it to the context's function.
+template <typename Fn, size_t Index>
+struct Wrapped;
+
+template <typename R, typename... Args, size_t Index>
+struct Wrapped<R(BRIMIR_GL_APIENTRY*)(Args...), Index> {
+    using Fn = R(BRIMIR_GL_APIENTRY*)(Args...);
+
+    static R BRIMIR_GL_APIENTRY Call(Args... args) {
+        GlProvider::CallKind kind = GlProvider::CallKind::Other;
+        if constexpr (Index == k_glDrawArrays || Index == k_glBlitFramebuffer || Index == k_glClearBufferuiv) {
+            kind = GlProvider::CallKind::Draw;
+        }
+        if constexpr (Index == k_glBindFramebuffer) {
+            const GLuint framebuffer = std::get<1>(std::forward_as_tuple(args...));
+            if (framebuffer != 0 && framebuffer == g_provider->Framebuffer()) {
+                kind = GlProvider::CallKind::FrontendBind;
+            }
+        }
+        if (!g_provider->OnCoreCall(kNames[Index], kind)) {
+            if constexpr (!std::is_void_v<R>) {
+                return R{};
+            } else {
+                return;
+            }
+        }
+        const Fn real = reinterpret_cast<Fn>(g_real[Index]);
+        if constexpr (Index == k_glGetString) {
+            const GLenum name = std::get<0>(std::forward_as_tuple(args...));
+            if (name == GL_VERSION && g_provider->FakeVersion() != nullptr) {
+                return reinterpret_cast<const GLubyte*>(g_provider->FakeVersion());
+            }
+        }
+        if constexpr (std::is_void_v<R>) {
+            real(args...);
+            if constexpr (Index == k_glGetIntegerv) {
+                const auto [pname, data] = std::forward_as_tuple(args...);
+                if (g_provider->FakeVersion() != nullptr && data != nullptr) {
+                    if (pname == GL_MAJOR_VERSION) {
+                        *data = static_cast<GLint>(g_provider->FakeMajor());
+                    } else if (pname == GL_MINOR_VERSION) {
+                        *data = static_cast<GLint>(g_provider->FakeMinor());
+                    }
+                }
+            }
+        } else {
+            return real(args...);
+        }
+    }
+};
+
+void* const kWrappers[kFunctionCount] = {
+#define VKHOST_GL_WRAPPER(type, name, tier) reinterpret_cast<void*>(&Wrapped<type, k_##name>::Call),
+    BRIMIR_GL_FUNCTIONS(VKHOST_GL_WRAPPER)
+#undef VKHOST_GL_WRAPPER
+};
+
+void BRIMIR_GL_APIENTRY DebugMessage(GLenum, GLenum type, GLuint id, GLenum severity, GLsizei, const GLchar* message,
+                                     const void* user) {
+    static_cast<GlProvider*>(const_cast<void*>(user))->OnDebugMessage(type, severity, id, message);
+}
+
+const char* PhaseName(CorePhase phase) {
+    switch (phase) {
+    case CorePhase::Serialize: return "retro_serialize";
+    case CorePhase::Unserialize: return "retro_unserialize";
+    case CorePhase::Run: return "retro_run";
+    case CorePhase::Context: return "a context callback";
+    default: return "neither retro_run nor a context callback";
+    }
+}
+
+} // namespace
+
+GlProvider::GlProvider(unsigned fakeMajor, unsigned fakeMinor, bool verbose)
+    : m_fakeMajor(fakeMajor), m_fakeMinor(fakeMinor), m_verbose(verbose), m_thread(std::this_thread::get_id()) {
+    if (g_provider != nullptr) {
+        throw GlUnavailable("only one OpenGL provider per process");
+    }
+    std::string reason;
+    m_context = HeadlessGlContext::Create(reason);
+    if (!m_context) {
+        throw GlUnavailable(reason);
+    }
+    g_provider = this;
+    const GlFunctions& gl = m_context->Gl();
+    const auto text = [&](GLenum name) {
+        const auto* value = reinterpret_cast<const char*>(gl.glGetString(name));
+        return std::string(value != nullptr ? value : "?");
+    };
+    std::fprintf(stderr, "vkhost: opengl: %s, %s\n", text(GL_RENDERER).c_str(), text(GL_VERSION).c_str());
+    if (m_fakeMajor != 0) {
+        m_fakeVersion = std::to_string(m_fakeMajor) + "." + std::to_string(m_fakeMinor) +
+                        " vkhost --fake-gl-version (the context's: " + text(GL_VERSION) + ")";
+        std::fprintf(stderr, "vkhost: opengl: the core is told GL_VERSION \"%s\"\n", m_fakeVersion.c_str());
+    }
+}
+
+GlProvider::~GlProvider() {
+    DestroyContext();
+    if (g_provider == this) {
+        g_provider = nullptr;
+    }
+}
+
+bool GlProvider::CreateContext(unsigned width, unsigned height) {
+    if (!m_context) {
+        std::string reason;
+        m_context = HeadlessGlContext::Create(reason);
+        if (!m_context) {
+            AddProblem("creating an OpenGL context failed: " + reason);
+            return false;
+        }
+    }
+    const GlFunctions& gl = m_context->Gl();
+    SetReal(&gl);
+
+    GLint flags = 0;
+    gl.glGetIntegerv(GL_CONTEXT_FLAGS, &flags);
+    m_debugOutput = (flags & GL_CONTEXT_FLAG_DEBUG_BIT) != 0 && gl.glDebugMessageCallback != nullptr;
+    if (m_debugOutput) {
+        gl.glEnable(GL_DEBUG_OUTPUT);
+        gl.glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS); // the message arrives inside the call that caused it
+        gl.glDebugMessageCallback(&DebugMessage, this);
+    }
+
+    // The frontend's framebuffer (RetroArch: an RGBA8 texture of the maximum geometry), black at first.
+    m_width = width;
+    m_height = height;
+    GLuint texture = 0;
+    gl.glGenTextures(1, &texture);
+    gl.glBindTexture(GL_TEXTURE_2D, texture);
+    gl.glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, static_cast<GLsizei>(width), static_cast<GLsizei>(height));
+    const std::vector<uint32_t> black(static_cast<size_t>(width) * height, 0);
+    gl.glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height), GL_RGBA,
+                       GL_UNSIGNED_BYTE, black.data());
+    gl.glBindTexture(GL_TEXTURE_2D, 0);
+    GLuint framebuffer = 0;
+    gl.glGenFramebuffers(1, &framebuffer);
+    gl.glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    gl.glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    const GLenum status = gl.glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    m_texture = texture;
+    m_framebuffer = framebuffer;
+    if (status != GL_FRAMEBUFFER_COMPLETE) {
+        char text[96];
+        std::snprintf(text, sizeof(text), "the frontend framebuffer (%ux%u) is incomplete (status 0x%04X)", width,
+                      height, static_cast<unsigned>(status));
+        AddProblem(text);
+        DestroyContext();
+        return false;
+    }
+    m_live = true;
+    return true;
+}
+
+void GlProvider::DestroyContext() {
+    if (!m_context) {
+        return;
+    }
+    const GlFunctions& gl = m_context->Gl();
+    if (m_framebuffer != 0) {
+        const GLuint framebuffer = m_framebuffer;
+        gl.glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        gl.glDeleteFramebuffers(1, &framebuffer);
+    }
+    if (m_texture != 0) {
+        const GLuint texture = m_texture;
+        gl.glDeleteTextures(1, &texture);
+    }
+    gl.glFinish();
+    LoseContext();
+}
+
+void GlProvider::LoseContext() {
+    SetReal(nullptr);
+    m_context.reset(); // released, then deleted
+    m_framebuffer = 0;
+    m_texture = 0;
+    m_live = false;
+}
+
+uintptr_t RETRO_CALLCONV GlProvider::CurrentFramebuffer() {
+    return g_provider != nullptr ? g_provider->m_framebuffer : 0;
+}
+
+retro_proc_address_t RETRO_CALLCONV GlProvider::ProcAddress(const char* name) {
+    if (g_provider == nullptr || name == nullptr) {
+        return nullptr;
+    }
+    for (size_t i = 0; i < kFunctionCount; ++i) {
+        if (std::strcmp(name, kNames[i]) == 0) {
+            // A function the context lacks stays null: the core must see it missing
+            return g_real[i] != nullptr ? reinterpret_cast<retro_proc_address_t>(kWrappers[i]) : nullptr;
+        }
+    }
+    return g_provider->UnwrappedFunction(name);
+}
+
+retro_proc_address_t GlProvider::UnwrappedFunction(const char* name) {
+    ++m_calls.unwrappedFunctions;
+    AddProblem(std::string("get_proc_address(\"") + name +
+               "\"): a function the host does not wrap (its calls are not checked; add it to brimir-gl's list)");
+    return m_context ? reinterpret_cast<retro_proc_address_t>(m_context->ProcAddress()(name)) : nullptr;
+}
+
+void GlProvider::BeginRun() {
+    if (m_live) {
+        m_context->Gl().glBindFramebuffer(GL_FRAMEBUFFER, m_framebuffer);
+    }
+    m_phase = CorePhase::Run;
+}
+
+bool GlProvider::OnCoreCall(const char* name, CallKind kind) {
+    if (std::this_thread::get_id() != m_thread) {
+        ++m_calls.outsideCalls;
+        if (!m_otherThreadReported.exchange(true)) {
+            AddProblem(std::string("GL calls from another thread than the one with the context current (the first: ") +
+                       name + ")");
+        }
+        return false;
+    }
+    if (!m_live) {
+        ++m_calls.outsideCalls;
+        if (!m_noContextReported) {
+            m_noContextReported = true;
+            AddProblem(std::string("GL calls with no context, after context_destroy or a lost context (the first: ") +
+                       name + ")");
+        }
+        return false;
+    }
+    switch (m_phase) {
+    case CorePhase::Run: ++m_calls.runCalls; break;
+    case CorePhase::Context: ++m_calls.contextCalls; break;
+    default:
+        ++m_calls.outsideCalls;
+        // Once per phase, naming the first call
+        if (!m_outsideReported[static_cast<size_t>(m_phase)]) {
+            m_outsideReported[static_cast<size_t>(m_phase)] = true;
+            AddProblem(std::string("GL calls outside retro_run and the context callbacks (in ") + PhaseName(m_phase) +
+                       "; the first: " + name + ")");
+        }
+        break;
+    }
+    if (m_phase == CorePhase::Run && !m_videoEnabled) {
+        if (kind == CallKind::Draw) {
+            ++m_calls.hiddenDraws;
+            AddProblem(std::string("draw (") + name + ") in a frame with video disabled");
+        } else if (kind == CallKind::FrontendBind) {
+            ++m_calls.hiddenFramebufferBinds;
+            AddProblem("the frontend's framebuffer bound in a frame with video disabled");
+        }
+    }
+    return true;
+}
+
+void GlProvider::OnDebugMessage(unsigned type, unsigned severity, unsigned id, const char* message) {
+    const bool error = type == GL_DEBUG_TYPE_ERROR || type == GL_DEBUG_TYPE_UNDEFINED_BEHAVIOR;
+    if (error) {
+        ++m_debugErrors;
+    }
+    // Errors (the first 20) always, the rest with --verbose
+    if ((error && m_debugErrors <= 20) || m_verbose) {
+        std::fprintf(stderr, "vkhost: opengl: debug output (%s, type 0x%04X, severity 0x%04X, id %u, in %s): %s\n",
+                     error ? "error" : "message", type, severity, id, PhaseName(m_phase),
+                     message != nullptr ? message : "");
+    }
+}
+
+void GlProvider::CheckFrameExtent(unsigned w, unsigned h) {
+    if (w == 0 || h == 0 || w > m_width || h > m_height) {
+        char text[128];
+        std::snprintf(text, sizeof(text), "a hardware frame of %ux%u does not fit the frontend's framebuffer (%ux%u)", w,
+                      h, m_width, m_height);
+        AddProblem(text);
+    }
+}
+
+bool GlProvider::ReadFrame(unsigned w, unsigned h, bool bottomLeftOrigin, HostFrame& out) {
+    if (!m_live || w == 0 || h == 0 || w > m_width || h > m_height) {
+        return false;
+    }
+    const GlFunctions& gl = m_context->Gl();
+    GLint readFramebuffer = 0;
+    GLint packBuffer = 0;
+    gl.glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &readFramebuffer);
+    gl.glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &packBuffer);
+    gl.glBindFramebuffer(GL_READ_FRAMEBUFFER, m_framebuffer);
+    gl.glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    // The initial pack state (the core leaves it so too): rows tightly packed at 4 bytes per pixel
+    gl.glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    gl.glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+    gl.glPixelStorei(GL_PACK_SKIP_ROWS, 0);
+    gl.glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
+    std::vector<uint32_t> pixels(static_cast<size_t>(w) * h);
+    // 0xAARRGGBB per pixel: XRGB8888 once alpha is masked (the software frames' X byte is 0)
+    gl.glReadPixels(0, 0, static_cast<GLsizei>(w), static_cast<GLsizei>(h), GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV,
+                    pixels.data());
+    gl.glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(readFramebuffer));
+    gl.glBindBuffer(GL_PIXEL_PACK_BUFFER, static_cast<GLuint>(packBuffer));
+
+    out.w = w;
+    out.h = h;
+    out.xrgb.resize(pixels.size());
+    for (unsigned y = 0; y < h; ++y) {
+        // glReadPixels' first row is the framebuffer's bottom one
+        const unsigned row = bottomLeftOrigin ? h - 1 - y : y;
+        const uint32_t* src = pixels.data() + static_cast<size_t>(row) * w;
+        uint32_t* dst = out.xrgb.data() + static_cast<size_t>(y) * w;
+        for (unsigned x = 0; x < w; ++x) {
+            dst[x] = src[x] & 0x00FFFFFFu;
+        }
+    }
+    return true;
+}
+
+void GlProvider::AddProblem(const std::string& text) {
+    // Each kind once; the counters carry the totals.
+    std::lock_guard lock(m_problemMutex);
+    for (const std::string& problem : m_problems) {
+        if (problem == text) {
+            return;
+        }
+    }
+    m_problems.push_back(text);
+    std::fprintf(stderr, "vkhost: problem: %s\n", text.c_str());
+}
+
+} // namespace vkhost

@@ -98,8 +98,12 @@ RunReport RunCore(const HostConfig& config, FrameSink& sink) {
     if (config.corePath.empty()) {
         throw std::runtime_error("no core library given");
     }
-    if ((config.resetAt >= 0 || config.resetInRun >= 0 || config.resetInPresent >= 0) && !config.vulkan) {
-        throw std::runtime_error("--reset-at, --reset-in-run and --reset-in-present need --vulkan");
+    if ((config.resetAt >= 0 || config.resetInRun >= 0 || config.resetInPresent >= 0) && !config.vulkan &&
+        !config.opengl) {
+        throw std::runtime_error("--reset-at, --reset-in-run and --reset-in-present need --vulkan or --opengl");
+    }
+    if (config.resetContextAt >= 0 && !config.opengl) {
+        throw std::runtime_error("--reset-context-at needs --opengl");
     }
 
     // Saves go to a fresh directory, so earlier runs never affect the result (as in brimir_bench), unless --save-dir
@@ -151,6 +155,10 @@ RunReport RunCore(const HostConfig& config, FrameSink& sink) {
     if (config.vulkan) {
         // The renderer option the Vulkan host is for; an explicit --option still wins.
         effective.options.insert(effective.options.begin(), {"brimir_renderer", "vulkan"});
+    }
+    if (config.opengl) {
+        // The same for the OpenGL host.
+        effective.options.insert(effective.options.begin(), {"brimir_renderer", "opengl"});
     }
 
     LibretroHost host;
@@ -208,9 +216,12 @@ RunReport RunCore(const HostConfig& config, FrameSink& sink) {
         second = effective;
         second.corePath = secondaryCopy.string();
         second.vulkan = false;
+        second.opengl = false;
         second.refuseHw = true;
         second.secondInstance = true;
         second.secondInstanceOnVulkan = config.vulkan;
+        second.secondInstanceOnGl = config.opengl;
+        second.resetContextAt = -1;
         loadSecondary();
     }
 
@@ -269,6 +280,9 @@ RunReport RunCore(const HostConfig& config, FrameSink& sink) {
         LibretroHost::SetInputFrame(i); // every retro_run of this iteration (hidden ones included) reads frame i's input
         if (i == config.resetAt) {
             host.ResetContext();
+        }
+        if (i == config.resetContextAt) {
+            host.LoseContext();
         }
         for (const HostConfig::OptionChange& change : config.optionChanges) {
             if (change.frame == i) {
@@ -433,6 +447,24 @@ RunReport RunCore(const HostConfig& config, FrameSink& sink) {
     }
     if (report.hiddenGpuCalls > 0) {
         report.problems.push_back(std::to_string(report.hiddenGpuCalls) + " GPU calls in frames with video disabled");
+    }
+    if (report.glDebugErrors > 0) {
+        report.problems.push_back(std::to_string(report.glDebugErrors) + " OpenGL debug-output errors");
+    }
+    if (report.glOutsideCalls > 0) {
+        report.problems.push_back(std::to_string(report.glOutsideCalls) +
+                                  " GL calls outside retro_run and the context callbacks");
+    }
+    if (report.glHiddenDraws > 0) {
+        report.problems.push_back(std::to_string(report.glHiddenDraws) + " draws in frames with video disabled");
+    }
+    if (report.glHiddenFramebufferBinds > 0) {
+        report.problems.push_back(std::to_string(report.glHiddenFramebufferBinds) +
+                                  " binds of the frontend's framebuffer in frames with video disabled");
+    }
+    if (report.glUnwrappedFunctions > 0) {
+        report.problems.push_back(std::to_string(report.glUnwrappedFunctions) +
+                                  " GL functions handed out unwrapped (unchecked)");
     }
     return report;
 }

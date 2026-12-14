@@ -15,6 +15,8 @@
 
 #pragma once
 
+#include "provider_common.hpp"
+
 #include <libretro.h>
 
 #include <algorithm>
@@ -38,44 +40,6 @@ class VulkanDevice;
 namespace vkhost {
 
 struct HostFrame;
-
-// The core's submits and waits by kind (the Global Constraints of GPU stage 2: at most one frame submit per retro_run,
-// plus an ops-only submit after a refused one; sync submits and their waits inside retro_run; fence waits in
-// retro_serialize; nothing else outside retro_run and the context callbacks). A sync submit is one with the fence the
-// core logs for its sync command context ("VDP1 sync submit fence 0x...").
-struct SubmitWaitStats {
-    uint64_t refusedSubmits = 0;   // --fail-submit-at: never reached the queue (not one of the run's submits)
-    uint64_t syncSubmits = 0;      // VDP1 sync submits (in retro_run or a context callback; the core's fence)
-    uint64_t contextSubmits = 0;   // in context_reset / context_destroy outside retro_run (a detach's sync submit)
-    uint64_t extraOpsOnlyRuns = 0; // runs with an accepted submit after a refused one, with the core's ops-only line
-    uint64_t outsideSubmits = 0;   // anywhere else (retro_serialize, retro_unserialize, ...): must stay 0
-    uint64_t frameWaits = 0;       // in retro_run, for fences of earlier runs (the frame slots, hidden contexts)
-    uint64_t syncWaits = 0;        // in retro_run, for a sync submit's fence
-    uint64_t serializeWaits = 0;   // in retro_serialize / retro_serialize_size (submitted before it)
-    uint64_t contextWaits = 0;     // in context_reset / context_destroy (vkDeviceWaitIdle included)
-    uint64_t outsideWaits = 0;     // anywhere else: must stay 0
-    void Add(const SubmitWaitStats& o) {
-        refusedSubmits += o.refusedSubmits;
-        syncSubmits += o.syncSubmits;
-        contextSubmits += o.contextSubmits;
-        extraOpsOnlyRuns += o.extraOpsOnlyRuns;
-        outsideSubmits += o.outsideSubmits;
-        frameWaits += o.frameWaits;
-        syncWaits += o.syncWaits;
-        serializeWaits += o.serializeWaits;
-        contextWaits += o.contextWaits;
-        outsideWaits += o.outsideWaits;
-    }
-};
-
-// What the host is calling into the core (for SubmitWaitStats).
-enum class CorePhase { Other, Run, Serialize, Unserialize, Context };
-
-// No Vulkan loader or no device meeting the baseline (tests skip on this).
-class VulkanUnavailable : public std::runtime_error {
-public:
-    using std::runtime_error::runtime_error;
-};
 
 class VulkanProvider {
 public:

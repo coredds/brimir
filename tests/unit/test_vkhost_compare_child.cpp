@@ -1,0 +1,120 @@
+// brimir_vkhost --compare's children (tools/vkhost/compare_child.hpp): the value of --compare, the command lines the
+// software and the GPU child get (the Vulkan ones unchanged, the OpenGL child with --opengl and the GPU-only flags), and
+// what the GPU child's log says about how it ran.
+#include "catch_amalgamated.hpp"
+
+#include "../../tools/vkhost/compare_child.hpp"
+
+#include <string>
+#include <vector>
+
+using vkhost::BuildChildArgs;
+using vkhost::CompareApi;
+using vkhost::GpuFacts;
+using vkhost::ParseCompareApi;
+using vkhost::ParseGpuFacts;
+
+namespace {
+
+using Args = std::vector<std::string>;
+
+} // namespace
+
+TEST_CASE("--compare takes vulkan or opengl as its optional value", "[vkhost]") {
+    CompareApi api = CompareApi::OpenGl;
+    CHECK(ParseCompareApi("vulkan", api));
+    CHECK(api == CompareApi::Vulkan);
+    CHECK(ParseCompareApi("opengl", api));
+    CHECK(api == CompareApi::OpenGl);
+    api = CompareApi::Vulkan;
+    CHECK_FALSE(ParseCompareApi("gl", api));
+    CHECK_FALSE(ParseCompareApi("--bios", api));
+    CHECK_FALSE(ParseCompareApi("", api));
+    CHECK(api == CompareApi::Vulkan);
+}
+
+TEST_CASE("Vulkan compare children get the command lines they always got", "[vkhost]") {
+    const Args in = {"--compare",  "--bios",      "b.bin",           "--frames", "60",     "--hash",
+                     "--reset-at", "10",          "--save-state-at", "5",        "s.bin",  "--fixed-date",
+                     "--warmup",   "30",          "--hash-sample",   "2",        "--vulkan"};
+    CHECK(BuildChildArgs(in, false, CompareApi::Vulkan) ==
+          Args{"--bios", "b.bin", "--save-state-at", "5", "s.bin.software", "--fixed-date", "--warmup", "30",
+               "--hash-sample", "1"});
+    CHECK(BuildChildArgs(in, true, CompareApi::Vulkan) ==
+          Args{"--bios", "b.bin", "--reset-at", "10", "--save-state-at", "5", "s.bin.vulkan", "--fixed-date",
+               "--warmup", "30", "--hash-sample", "2", "--vulkan"});
+    // "--compare vulkan" is the same as "--compare"
+    const Args named = {"--compare", "vulkan", "--bios", "b.bin"};
+    CHECK(BuildChildArgs(named, true, CompareApi::Vulkan) == Args{"--bios", "b.bin", "--vulkan"});
+    CHECK(BuildChildArgs(named, false, CompareApi::Vulkan) == Args{"--bios", "b.bin"});
+}
+
+TEST_CASE("OpenGL compare children: --opengl and the GPU-only flags for the GPU child only", "[vkhost]") {
+    const Args in = {"--bios",          "b.bin", "--compare", "opengl",          "--reset-context-at", "20",
+                     "--reset-at",      "10",    "--opengl",  "--fake-gl-version", "3.3",              "--save-state-at",
+                     "5",               "s.bin", "--option",  "brimir_overscan=1"};
+    CHECK(BuildChildArgs(in, false, CompareApi::OpenGl) ==
+          Args{"--bios", "b.bin", "--save-state-at", "5", "s.bin.software", "--option", "brimir_overscan=1"});
+    CHECK(BuildChildArgs(in, true, CompareApi::OpenGl) ==
+          Args{"--bios", "b.bin", "--reset-context-at", "20", "--reset-at", "10", "--fake-gl-version", "3.3",
+               "--save-state-at", "5", "s.bin.opengl", "--option", "brimir_overscan=1", "--opengl"});
+}
+
+TEST_CASE("The OpenGL child's log: frame output, renderer, fallbacks, hardware frames and the counters", "[vkhost]") {
+    const std::string good = "[core info] [Brimir] OpenGL frame output ready\n"
+                             "[core info] [Brimir] OpenGL VDP2 renderer active\r\n"
+                             "vkhost: recorded 60 frames (60 hardware), warmup 120\n"
+                             "vkhost: opengl: context resets 1 (0 without context_destroy), core GL calls 4321 (retro_run "
+                             "4000, context callbacks 321), debug output on\n"
+                             "vkhost: opengl: debug-output errors 0, hidden-frame draws 0, hidden-frame frontend "
+                             "framebuffer binds 0, hidden-frame presents 0, GL calls outside retro_run and the context "
+                             "callbacks 0, unwrapped functions 0\n";
+    const GpuFacts facts = ParseGpuFacts(good, CompareApi::OpenGl);
+    CHECK(facts.outputReady);
+    CHECK(facts.rendererActive);
+    CHECK(facts.degraded.empty());
+    CHECK(facts.hardwareFrames == 60);
+    CHECK(facts.work == 4321);
+    CHECK(facts.checksOn);
+    CHECK(facts.checkErrors == 0);
+
+    const std::string degraded =
+        "[core warn] [Brimir] OpenGL compute frame output unavailable (x); using draw-only frame output\n"
+        "[core error] [Brimir] OpenGL frame output failed: y\n"
+        "vkhost: opengl: context resets 1 (0 without context_destroy), core GL calls 10 (retro_run 5, context "
+        "callbacks 5), debug output off\n"
+        "vkhost: opengl: debug-output errors 3, hidden-frame draws 0, hidden-frame frontend framebuffer binds 0, "
+        "hidden-frame presents 0, GL calls outside retro_run and the context callbacks 0, unwrapped functions 0\n";
+    const GpuFacts bad = ParseGpuFacts(degraded, CompareApi::OpenGl);
+    CHECK_FALSE(bad.outputReady);
+    CHECK_FALSE(bad.rendererActive);
+    CHECK(bad.degraded.size() == 2);
+    CHECK(bad.hardwareFrames == -1);
+    CHECK(bad.work == 10);
+    CHECK_FALSE(bad.checksOn);
+    CHECK(bad.checkErrors == 3);
+
+    // A Vulkan log says nothing about the OpenGL path, and the reverse
+    const GpuFacts vulkanLog = ParseGpuFacts("[core info] [Brimir] Vulkan frame output ready\n", CompareApi::OpenGl);
+    CHECK_FALSE(vulkanLog.outputReady);
+    CHECK_FALSE(ParseGpuFacts(good, CompareApi::Vulkan).outputReady);
+}
+
+TEST_CASE("The Vulkan child's log is read as before", "[vkhost]") {
+    const std::string log = "[core info] [Brimir] Vulkan frame output ready\n"
+                            "[core info] [Brimir] Vulkan VDP2 renderer active\n"
+                            "[core warn] [Brimir] Vulkan renderer unavailable, falling back to software: z\n"
+                            "vkhost: recorded 300 frames (300 hardware), warmup 60\n"
+                            "vkhost: vulkan: context resets 1, core submits 360, queue-lock violations 0, hidden-frame "
+                            "GPU calls 0, validation on, validation errors 2, hidden-frame submits 0, max submits per "
+                            "retro_run 1\n";
+    const GpuFacts facts = ParseGpuFacts(log, CompareApi::Vulkan);
+    CHECK(facts.outputReady);
+    CHECK(facts.rendererActive);
+    REQUIRE(facts.degraded.size() == 1);
+    CHECK(facts.degraded[0] == "[core warn] [Brimir] Vulkan renderer unavailable, falling back to software: z");
+    CHECK(facts.hardwareFrames == 300);
+    CHECK(facts.work == 360);
+    CHECK(facts.checksOn);
+    CHECK(facts.checkErrors == 2);
+}

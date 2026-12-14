@@ -382,8 +382,9 @@ The fields match what MAME's debugger prints from watchpoint actions, so an ST-V
 A frontend without a window: it loads the built `brimir_libretro` library dynamically (LoadLibrary/dlopen), as
 RetroArch does, answers the core's environment calls, runs it and records every frame the core displays. Unlike
 `brimir_bench` it goes through the libretro API, so it exercises the core options, geometry and video callback paths
-that a frontend sees. It is built only with `BRIMIR_VULKAN` (the Vulkan context provider that hardware frames need is
-added to it):
+that a frontend sees. It is built with `BRIMIR_VULKAN` or `BRIMIR_OPENGL`: the context providers that hardware frames
+need are added to it, each with its option (the Vulkan one for `--vulkan`, the OpenGL one for `--opengl`; a flag whose
+provider is not built exits 4, as on a machine without the API):
 
 ```powershell
 cmake --build build --target brimir_vkhost
@@ -414,15 +415,19 @@ frame the core outputs.
 | `--dump-dir <dir>` | write each recorded frame as `frame_<i>.ppm` |
 | `--verbose` | also log core debug messages, geometry changes and AV info changes |
 | `--vulkan` | act as a Vulkan frontend (below) and select `brimir_renderer=vulkan` (an explicit `--option` wins) |
+| `--opengl` | act as an OpenGL frontend (RetroArch's glcore driver; below) and select `brimir_renderer=opengl` (an explicit `--option` wins). Not with `--vulkan` |
 | `--refuse-hw` | refuse `SET_HW_RENDER` and the negotiation interface, as RetroArch does on a gl/d3d driver without driver switching (and in a run-ahead second instance) |
-| `--reset-at F` | with `--vulkan`: a video driver reinit before frame F (counted from 0, warmup included): `context_destroy`, the old device destroyed, a new one through the negotiation, `context_reset` |
+| `--reset-at F` | with `--vulkan` or `--opengl`: a video driver reinit before frame F (counted from 0, warmup included): `context_destroy`, the old device destroyed, a new one through the negotiation (OpenGL: the context and the framebuffer destroyed, new ones made), `context_reset` |
+| `--reset-context-at F` | with `--opengl`: the context lost before frame F (counted as `--reset-at`): destroyed without `context_destroy`, a new one made (it may get the old one's handle value) and `context_reset` called. The core must forget the lost context's objects (no GL call on them: the debug output reports a call on a name the new context does not have) and attach again; the summary counts these resets apart (`without context_destroy`) |
+| `--fake-gl-version X.Y` | with `--opengl` (not `--compare`): the core's `glGetString(GL_VERSION)` answers `X.Y vkhost --fake-gl-version (the context's: <real>)` and `glGetIntegerv(GL_MAJOR_VERSION / GL_MINOR_VERSION)` X and Y, on any driver (`MESA_GL_VERSION_OVERRIDE` cannot do it: the host needs a 4.3 context itself). 3.3: the core's draw-only frame output (software frames through the blit); 2.1: no usable context (`OpenGL context unusable, no frames presented`; with no earlier frame to repeat nothing is recorded) |
 | `--reset-in-run F` | the same reinit from inside frame F's `retro_run`, at the core's first environment call, the way RetroArch reinits inside `SET_SYSTEM_AV_INFO` (PAL content). A `SET_SYSTEM_AV_INFO` that changes the frame rate or the maximum geometry while a context is live also triggers one |
 | `--reset-in-present F` | the same reinit at frame F's `GET_AUDIO_VIDEO_ENABLE`, after the core emulated the frame (its VDP2 frame ended) and before it records and presents it: that frame is lost with the device (a dupe) |
 | `--hide-every N` | before every Nth frame (frames N-1, 2N-1, ... counted from 0, warmup included) one extra frame with video disabled, not recorded (fast-forward or run-ahead frames); compare against a software run with the same N |
 | `--state-roundtrip N` | `retro_serialize` + `retro_unserialize` after every Nth frame |
-| `--save-state-at F <file>` | `retro_serialize` after frame F (counted from 0, warmup included) into `<file>`; with `--compare` each child writes `<file>.software` or `<file>.vulkan` |
+| `--save-state-at F <file>` | `retro_serialize` after frame F (counted from 0, warmup included) into `<file>`; with `--compare` each child writes `<file>.software` or `<file>.vulkan` (`<file>.opengl` with `--compare opengl`) |
 | `--load-state <file>` | `retro_unserialize` of `<file>` before the first frame (after `context_reset`, so with the Vulkan renderer installed) |
-| `--preferred-hw gl` | with `--vulkan`: `GET_PREFERRED_HW_RENDER` reports GL (RetroArch on the gl driver with driver switching allowed); `SET_HW_RENDER` would still be accepted. The core must not ask |
+| `--preferred-hw gl` | with `--vulkan`: `GET_PREFERRED_HW_RENDER` reports GL (RetroArch on the gl driver with driver switching allowed); `SET_HW_RENDER` would still be accepted. The core must not ask. With `--opengl`: it reports `RETRO_HW_CONTEXT_OPENGL` (RetroArch's gl driver, which makes core contexts too): the core asks |
+| `--preferred-hw vulkan` | with `--opengl`: `GET_PREFERRED_HW_RENDER` reports Vulkan (RetroArch on the vulkan driver); `SET_HW_RENDER` for OpenGL would still be accepted. The core must not ask (it runs the software renderer) |
 | `--fake-api X.Y` | with `--vulkan`: `vkGetPhysicalDeviceProperties` (through the core's `get_instance_proc_addr`) caps `apiVersion` at X.Y; with 1.1 the core uses its copy-only output |
 | `--grow-mask F` | with `--vulkan`: sync index mask `0b1` until frame F, then `0b111` (after waiting for the device) |
 | `--fail-compute-on-grow` | with `--grow-mask`: the core's `vkCreateComputePipelines` fails once the mask has grown (fault injection: the core degrades to copy-only) |
@@ -435,7 +440,8 @@ frame the core outputs.
 | `--probe` | not with `--compare`. With `--vulkan`: sets `BRIMIR_VDP2_PROBE=1` for the core, whose Vulkan VDP renderer then logs one `VDP2 probe:` debug line per VDP2 frame (the front half's `Vdp2FeatureCounters` and its CPU time for the frame; with VDP1 on the GPU also, since the previous frame, the VDP1 front half's CPU time `vdp1_front_us`, the CPU time recording the VDP1 work `vdp1_record_us` and its GPU time `vdp1_gpu_us` from timestamp queries, which trails by the frames in flight; 0 where the queue family has no timestamps (`timestampValidBits` 0), logged once as `VDP1 probe: no GPU timestamps on this queue`). The summary's `probe-vdp1:` lines also give each counter's total over the recorded frames. Any renderer: sets `BRIMIR_VDP1_PROBE=1`; a core configured with `-DBRIMIR_VDP1_PROBE=ON` (counters in `src/core/include/ymir/hw/vdp/renderer/vdp1_probe.hpp`; other builds compile them out) logs one `VDP1 probe:` debug line per `retro_run` with the software VDP1 renderer's work: commands, lines, pixel writes, `VDP1SyncFB` calls, those of them after a draw or erase (`dirtysyncs`), CPU framebuffer writes and erases, the GPU VDP1 front half's batches by end reason and the N× VDP1 generator's spans by kind (`nx_rect`, `nx_quad`, `nx_repl`), slots (`nx_slots`), sub-batches (`nx_subb`) and CPU time (`nx_gen_us`; all zero with VDP1 upscaling off). The host collects the recorded frames' lines instead of printing them and prints a summary (below; `probe-vdp1:` lines give median, maximum, mean and frames with a non-zero count) |
 | `--probe-passes` | with `--vulkan`, not with `--compare`: sets `BRIMIR_GPU_PASS_PROFILE=1` for the core (diagnostics; `src/gpu/gpu_pass_profile.hpp`), whose back halves then write a GPU timestamp after every VDP1 and VDP2 pass they record and log one `GPU passes:` debug line per VDP2 frame. The host prints, per pass kind with any time, the mean, median, 99th percentile and maximum microseconds per VDP2 frame, the frames with that kind of work (`active`) and their mean, then the VDP1 total (every `vdp1_*` and `nx_*` kind) and its N x part. The extra timestamps perturb the timing a little: measure frame times with `--probe` alone. Unavailable results (the frame's command buffer not complete when its context is reused) are dropped, never waited for |
 | `--compare` | run the content on the software and on the Vulkan renderer in two child processes and compare the frame hashes (below). Exit 3 on any difference or when the Vulkan run was not on the compute output with the Vulkan VDP2 renderer (log line `Vulkan VDP2 renderer active`) for every frame |
-| `--compare-vulkan-option key=value` | with `--compare`: a core option for the Vulkan run only (repeatable; to check that a difference is reported) |
+| `--compare opengl` | the same with the OpenGL renderer (`--opengl`) as the second run (below); `--compare vulkan` is plain `--compare` |
+| `--compare-vulkan-option key=value` | with `--compare`: a core option for the Vulkan (with `--compare opengl` the OpenGL) run only (repeatable; to check that a difference is reported) |
 | `--compare-state N` | with `--compare`, N at most `--frames` (otherwise a usage error: no state pair would be compared): both children save a state after every Nth recorded frame (`--save-state-every`) and each pair is diffed by `brimir_state_diff` (next to `brimir_vkhost`): the VDP1 framebuffers (`vdp.FBRAM`, `displayFB`) strictly, the rest of the VDP section (VDP1/VDP2 VRAM, CRAM, registers, VDP1 state, phases) strictly, the renderer section (`vdp1State` with `doubleV` and the mesh framebuffers, layer and rotation states, ...) up to its allowlist of line-local fetcher caches; differing work RAM offsets and SMPC output registers are named for information (two runs started at different host times differ there: the RTC follows the host clock). A differing pair fails the compare (exit 3); the first one's diff is printed and both states are copied to `<dump-dir>/states`. The other sections' differing bytes are printed for information (`compare: states:` line) |
 | `--save-state-every N <dir>` | `retro_serialize` after every Nth recorded frame (recorded frames N-1, 2N-1, ...) into `<dir>/state_<frame>.bin` (not with `--compare`) |
 | `--fixed-date [date]` | pin the RTC for deterministic runs from boot: sets `BRIMIR_RTC_FIXED` for the core (inherited by the `--compare` children, which also get the flag). After loading the content the core switches the RTC to the virtual (emulated-time) clock at that date and logs `RTC fixed to <date> (virtual clock, guest time <date>)`: the guest time is the date read back from the RTC after setting it. Without a date (or `1`): `brimir_bench --lockstep`'s date, 1994-11-22 00:00:00 (`brimir::kDeterministicRtcDate`); otherwise `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SS` (an invalid date, or one the host cannot represent, is logged as an error and leaves the RTC alone). **Host time zone:** Ymir converts the date to the RTC's timestamp and back through the host's local time zone (`mktime` with `tm_isdst` 0, `localtime`). The core therefore reads the guest time back and, where daylight saving time would make the guest read another hour, shifts the request once so the guest reads the requested date; a date the zone or C library cannot represent (east of UTC in the first hours of 1970, years beyond 3000 on MSVC) fails with the error above. The stored timestamp still depends on the host zone, so `--fixed-date` runs (and their `rtcTimestamp`) are comparable on one machine, not across machines in different zones; a zone-independent pin would need a fork change (`timegm`/`gmtime` in virtual mode), which has not been made. **Persistence:** on a real system directory the core rewrites `brimir_saturn_rtc_<jp\|us_eu>.smpc` on unload (and when the guest sets the time) with the pinned 1994 timestamp, so use a scratch copy (`--compare` copies the directory per child; a plain run does not). With it two runs of the same content are identical, including the SMPC RTC fields and the work RAM the BIOS keeps the time in. A `--load-state` state carries its own RTC time. With `--compare-state` the pairs are diffed with `brimir_state_diff --strict`: every section (SH-2s, work RAM, SCU, SMPC with its RTC fields, SCSP, CD block, ...) must be identical too, not only the VDP section |
@@ -468,7 +474,8 @@ frame the core outputs.
 Without `--save-dir` the save directory is a fresh temporary directory that is removed on exit. Core log messages go to stderr,
 prefixed `[core <level>]` (`[core#2 ...]` for the run-ahead instance); the Ymir library's own log lines (only in a build with the developer log on) go to stdout,
 so filter hash output for lines that start with `frame `. Exit codes: 0 success, 1 usage error, 2 load or setup
-failure, 3 a check failed (the `vkhost: FAILED:` lines say which), 4 `--vulkan` without a usable Vulkan device.
+failure, 3 a check failed (the `vkhost: FAILED:` lines say which), 4 `--vulkan` without a usable Vulkan device or
+`--opengl` without an OpenGL 4.3 core context (or a host built without that API).
 
 ### Vulkan host (`--vulkan`)
 
@@ -556,6 +563,41 @@ build\bin\brimir_bench.exe  --bios <bios> --system-dir <dirB> --warmup 120 --fra
 
 The `frame ...` lines are identical for the software path.
 
+### OpenGL host (`--opengl`)
+
+The host creates its own OpenGL 4.3 core context with the debug flag (`brimir-gl-headless`: a hidden window and WGL on
+Windows, surfaceless EGL on Linux; `LIBGL_ALWAYS_SOFTWARE=1` picks Mesa's llvmpipe) before loading the core, current on
+the thread that drives the core, then plays RetroArch's glcore driver: `GET_PREFERRED_HW_RENDER` answers
+`RETRO_HW_CONTEXT_OPENGL_CORE` (`--preferred-hw gl`: `RETRO_HW_CONTEXT_OPENGL`, `--preferred-hw vulkan`: Vulkan),
+`SET_HW_RENDER` is accepted for `RETRO_HW_CONTEXT_OPENGL_CORE` up to 4.3 and `RETRO_HW_CONTEXT_OPENGL`, and after
+`retro_load_game` it makes an RGBA8 framebuffer of the maximum geometry (the frontend's framebuffer:
+`get_current_framebuffer`; bound before every `retro_run`, as RetroArch's GL drivers leave it) and calls
+`context_reset`. Each `video_refresh(RETRO_HW_FRAME_BUFFER_VALID, w, h)` reads the framebuffer's w x h corner back
+with `glReadPixels` (`GL_BGRA`, alpha masked; rows flipped when the core set `bottom_left_origin`) and records it as
+XRGB8888, so `--hash` lines compare directly with a software run. A `SET_SYSTEM_AV_INFO` changing the maximum geometry
+reinits (a new context and framebuffer); unload is `context_destroy`, `retro_unload_game`, the context destroyed,
+`retro_deinit`.
+
+`get_proc_address` hands the core a wrapper for every function of brimir-gl's list (`src/gpu/gl/gl_functions.hpp`, the
+ones the core loads), forwarding to the context's function; the host's own GL calls do not go through them. Through
+them and the context's debug output (synchronous; `GL_DEBUG_TYPE_ERROR` and `GL_DEBUG_TYPE_UNDEFINED_BEHAVIOR` count,
+the first 20 are printed as `vkhost: opengl: debug output (error, ...)`, every message with `--verbose`) the host fails
+the run (exit 3) on: a GL call outside `retro_run` and the context callbacks (`retro_serialize`, `retro_unserialize`,
+`retro_load_game`, ...), from another thread, or with no context; a draw (`glDrawArrays`, `glBlitFramebuffer`,
+`glClearBufferuiv`) or a bind of the frontend's framebuffer in a frame with video disabled; a hardware frame in such a
+frame or one larger than the framebuffer; a debug-output error; a name `get_proc_address` was asked for that the host
+does not wrap. The summary is two lines; every counter of the second must be 0:
+
+```
+vkhost: opengl: context resets 1 (0 without context_destroy), core GL calls 77716 (retro_run 77495, context callbacks 221), debug output on
+vkhost: opengl: debug-output errors 0, hidden-frame draws 0, hidden-frame frontend framebuffer binds 0, hidden-frame presents 0, GL calls outside retro_run and the context callbacks 0, unwrapped functions 0
+```
+
+`--reset-at`, `--reset-in-run` and `--reset-in-present` reinit the driver as with Vulkan (`context_destroy`, a new
+context, `context_reset`); `--reset-context-at` loses the context instead (no `context_destroy`), and
+`--fake-gl-version` makes the core see an older context. With `--runahead` the second instance's
+`GET_PREFERRED_HW_RENDER` reports OpenGL core, as on RetroArch's glcore driver.
+
 ### Software vs Vulkan comparison (`--compare`)
 
 ```powershell
@@ -597,6 +639,15 @@ submits, validation on, 0 validation errors)`). `--compare` is refused (exit 1) 
 the vacuous cases fail). The hash covers the width, height and the
 XRGB8888 pixels exactly as `--hash` does; the output parity rule (RGB equal at 1x, alpha not compared) is satisfied by
 the host converting the Vulkan image to XRGB8888.
+
+`--compare opengl` runs the second child with `--opengl` instead, with the same rules read from the OpenGL log
+(`OpenGL frame output ready`, `OpenGL VDP2 renderer active`, no fallback or draw-only line, as many hardware frames as
+frames, more than 0 core GL calls); the GPU-only flags (`--reset-at`, `--reset-context-at`, ...) go to the OpenGL run
+only, the dumps go to `<dump-dir>/opengl`, `BRIMIR_VKHOST_COMPARE_OPENGL_ARGS` is its test hook, and exit 4 means no
+OpenGL 4.3 core context. The result line: `compare: OK, 300 frames identical (software vs opengl VDP2 renderer: 300
+hardware frames, 107416 core GL calls, debug output on, 0 debug-output errors)`. It is refused with
+`--fake-gl-version` as well. The children's command lines and what the GPU child's log says are header-only
+(`tools/vkhost/compare_child.hpp`) and unit-tested (`tests/unit/test_vkhost_compare_child.cpp`, tag `[vkhost]`).
 
 Each run also prints `vkhost: timing: X ms/frame (Y without the host readback)`: the wall time of the recorded frames'
 `retro_run` calls, minus the time spent hashing or writing PPMs. With `--vulkan`, X includes the host's readback of
