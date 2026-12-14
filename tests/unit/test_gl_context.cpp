@@ -74,7 +74,7 @@ TEST_CASE("GL context: a headless 4.3 core context loads every function", "[gl]"
     const GlFunctions &gl = context->Gl();
     INFO("GL_VERSION " << GlString(gl, GL_VERSION));
     INFO("GL_RENDERER " << GlString(gl, GL_RENDERER));
-#define BRIMIR_GL_CHECK_LOADED(type, name) CHECK(gl.name != nullptr);
+#define BRIMIR_GL_CHECK_LOADED(type, name, tier) CHECK(gl.name != nullptr);
     BRIMIR_GL_FUNCTIONS(BRIMIR_GL_CHECK_LOADED)
 #undef BRIMIR_GL_CHECK_LOADED
     CHECK(UnmetGlRequirement(gl).empty());

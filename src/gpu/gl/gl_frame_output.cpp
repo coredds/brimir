@@ -6,6 +6,7 @@
 #include "gpu/shaders/generated_gl/cs_frame_output.glsl.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <vector>
 
 namespace brimir::gpu::gl {
@@ -18,20 +19,39 @@ constexpr uint32_t kOutputBinding = 16; // u0 gOutput
 // glGetError flags to take at most (a lost context may keep answering one).
 constexpr int kMaxErrorFlags = 16;
 
-// Takes the GL error flags set: whether one was GL_OUT_OF_MEMORY.
-bool TakeOutOfMemory(const GlFunctions &gl) {
+} // namespace
+
+bool GlFrameOutput::TakeOutOfMemory() {
     bool outOfMemory = false;
+    std::string others;
     for (int i = 0; i < kMaxErrorFlags; ++i) {
-        const GLenum error = gl.glGetError();
+        const GLenum error = m_gl.glGetError();
         if (error == GL_NO_ERROR) {
             break;
         }
-        outOfMemory = outOfMemory || error == GL_OUT_OF_MEMORY;
+        if (error == GL_OUT_OF_MEMORY) {
+            outOfMemory = true;
+        } else {
+            char hex[16];
+            std::snprintf(hex, sizeof(hex), "0x%04X", static_cast<unsigned>(error));
+            others += (others.empty() ? "" : " ") + std::string(hex);
+        }
+    }
+    if (!others.empty() && !m_otherErrorsLogged) {
+        m_otherErrorsLogged = true;
+        Log("OpenGL frame output: GL error flags other than GL_OUT_OF_MEMORY taken (" + others +
+            "); not logged again");
     }
     return outOfMemory;
 }
 
-} // namespace
+void GlFrameOutput::Log(const std::string &text) const {
+    if (m_log) {
+        m_log(text);
+    } else {
+        std::fprintf(stderr, "[opengl] %s\n", text.c_str());
+    }
+}
 
 GlFrameOutput::GlFrameOutput(const GlFunctions &gl, bool compute) : m_gl(gl), m_context(GlCurrentContextHandle()) {
     if (compute) {
@@ -89,7 +109,9 @@ bool GlFrameOutput::Fit(OutputSize size) {
         return false;
     }
     SetClientUnpack(m_gl);
-    // One level; integer textures read with texelFetch are complete only with NEAREST filters.
+    // One level; integer textures read with texelFetch are complete only with NEAREST filters. On unit 0, which the
+    // neutral state clears (a frontend's active unit may be past the ones it covers).
+    m_gl.glActiveTexture(GL_TEXTURE0);
     m_gl.glBindTexture(GL_TEXTURE_2D, texture);
     m_gl.glTexImage2D(GL_TEXTURE_2D, 0, GL_R32UI, static_cast<GLsizei>(size.width), static_cast<GLsizei>(size.height),
                       0, GL_RED_INTEGER, GL_UNSIGNED_INT, nullptr);
@@ -97,7 +119,7 @@ bool GlFrameOutput::Fit(OutputSize size) {
     m_gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     m_gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
     // The GL reports a failed allocation as an error flag (the caller took the frontend's before its frame work).
-    if (TakeOutOfMemory(m_gl)) {
+    if (TakeOutOfMemory()) {
         m_gl.glDeleteTextures(1, &texture);
         return false;
     }
@@ -145,7 +167,7 @@ bool GlFrameOutput::RunRaw(const uint32_t *xbgr, uint32_t w, uint32_t h, const O
     m_gl.glBufferData(GL_COPY_WRITE_BUFFER, static_cast<GLsizeiptr>(size_t{w} * h * sizeof(uint32_t)), xbgr,
                       GL_STREAM_DRAW);
     m_gl.glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
-    if (TakeOutOfMemory(m_gl)) {
+    if (TakeOutOfMemory()) {
         return false;
     }
     return Run(m_source, w, h, settings);
@@ -160,6 +182,7 @@ bool GlFrameOutput::Upload(const uint32_t *xbgr, uint32_t w, uint32_t h) {
         return false;
     }
     SetClientUnpack(m_gl);
+    m_gl.glActiveTexture(GL_TEXTURE0);
     m_gl.glBindTexture(GL_TEXTURE_2D, m_texture);
     m_gl.glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, static_cast<GLsizei>(w), static_cast<GLsizei>(h), GL_RED_INTEGER,
                          GL_UNSIGNED_INT, xbgr);
@@ -186,6 +209,7 @@ void DrawCrosshairs(const GlFunctions &gl, GLuint texture, std::span<const Overl
         colour.assign(size_t{rw} * rh, word);
         if (!bound) {
             SetClientUnpack(gl);
+            gl.glActiveTexture(GL_TEXTURE0);
             gl.glBindTexture(GL_TEXTURE_2D, texture);
             bound = true;
         }

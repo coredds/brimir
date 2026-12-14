@@ -16,7 +16,8 @@
 // current, except at the end: the destructor deletes the objects only while the context they were created on is
 // current (GlCurrentContextHandle at creation), and otherwise forgets them (that context's destruction frees them);
 // Abandon forgets them without a GL call (a lost context). Each call leaves GL state bound (its program, storage
-// buffer, image unit, the texture on the active unit): ResetToNeutral (gl_state.hpp) after the frame's work.
+// buffer, image unit, the texture on unit 0, made active first: within the units the neutral state clears, whatever
+// unit a frontend left active): ResetToNeutral (gl_state.hpp) after the frame's work.
 
 #include "gl_functions.hpp"
 #include "gl_program.hpp"
@@ -26,6 +27,7 @@
 #include <brimir/peripheral_input.hpp>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -73,15 +75,26 @@ public:
     // makes no GL call.
     void Abandon();
 
+    // Where the output logs (GL error flags other than GL_OUT_OF_MEMORY it took after an allocation: once); stderr
+    // when unset.
+    void SetLog(std::function<void(const std::string &)> log) { m_log = std::move(log); }
+
 private:
     // The texture at `size` (a new one when the size differs). False on GL_OUT_OF_MEMORY (no texture then).
     bool Fit(OutputSize size);
     void Destroy();
+    // Takes the GL error flags set (16 at most: a lost context may keep answering one): whether one was
+    // GL_OUT_OF_MEMORY. The others are not the allocation's (the caller should have taken a frontend's before its
+    // frame work): logged, the first time only.
+    bool TakeOutOfMemory();
+    void Log(const std::string &text) const;
 
     GlFunctions m_gl; // before the program, which refers to it
     void *m_context = nullptr;
     bool m_abandoned = false;
     std::string m_error;
+    std::function<void(const std::string &)> m_log;
+    bool m_otherErrorsLogged = false;
     std::unique_ptr<GlProgram> m_program;
     GLuint m_texture = 0;
     OutputSize m_size;
@@ -92,7 +105,7 @@ private:
 // frame output's w x h texture, in order, before the blit: the marks the Vulkan output copies into its image and the
 // software frame gets (DrawCrosshair). Each rectangle is a glTexSubImage2D of its colour from client memory (GL 4.3 has
 // no glClearTexSubImage; a handful of small rectangles a frame), clipped to w x h. After Run, whose barrier orders the
-// pass's writes before these; leaves `texture` bound on the active unit.
+// pass's writes before these; leaves `texture` bound on unit 0, made active.
 void DrawCrosshairs(const GlFunctions &gl, GLuint texture, std::span<const OverlayRect> rects, uint32_t w, uint32_t h);
 
 } // namespace brimir::gpu::gl

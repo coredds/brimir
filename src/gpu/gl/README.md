@@ -27,9 +27,11 @@ GL is reached only through a `GlFunctions` table, loaded with `GlFunctions::Load
 `get_proc_address` (or a headless context's). The Khronos headers (`vendor/OpenGL-Registry/BRIMIR_VENDOR.md`) give
 types and `PFNGL...PROC` typedefs, never prototypes: `gl_functions.hpp` is the only file that includes
 `<GL/glcorearb.h>`, and it refuses `GL_GLEXT_PROTOTYPES`. To use a new function, add one line to `BRIMIR_GL_FUNCTIONS`
-(in its area); never call GL any other way, never link `opengl32`, `libGL` or `libEGL` into `brimir-gl`. Every function
-in the list is required: a context missing one is refused. Every one must be core in OpenGL 4.3: a `[gl-loader]` test
-checks the list against the vendored `glcorearb.h`. On Windows the GL 1.1 functions, which `wglGetProcAddress` does
+(in its area, with its tier); never call GL any other way, never link `opengl32`, `libGL` or `libEGL` into `brimir-gl`.
+Two tiers: a function of GL 3.3 or earlier (tier 33) is required, a context missing one is refused; a GL 4.x function
+(tier 43) is needed only by the compute passes, and a context missing one can still present (`ComputeLoaded()` false).
+Every one must be core in OpenGL 4.3, in the tier of its version: a `[gl-loader]` test checks the list against the
+vendored `glcorearb.h`. On Windows the GL 1.1 functions, which `wglGetProcAddress` does
 not answer, come from `opengl32.dll`'s exports. Write GL callbacks with `BRIMIR_GL_APIENTRY`.
 
 ## The probe

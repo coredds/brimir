@@ -9,6 +9,7 @@
 #include "frame_output_reference.hpp"
 #include "frame_path_cases.hpp"
 #include "gl_test_context.hpp"
+#include "gl_trap_table.hpp"
 
 #include <brimir/peripheral_input.hpp>
 #include <gpu/common/output_policy.hpp>
@@ -60,14 +61,14 @@ struct Counted<R(BRIMIR_GL_APIENTRY *)(Args...), Tag> {
     }
 };
 
-#define BRIMIR_COUNTED_TAG(type, name) struct name##Tag {};
+#define BRIMIR_COUNTED_TAG(type, name, tier) struct name##Tag {};
 BRIMIR_GL_FUNCTIONS(BRIMIR_COUNTED_TAG)
 #undef BRIMIR_COUNTED_TAG
 
 // `real` with every function counted. The wrappers are global: one counting table at a time.
 GlFunctions CountingTable(const GlFunctions &real) {
     GlFunctions counting;
-#define BRIMIR_COUNTED_ENTRY(type, name)                                                                              \
+#define BRIMIR_COUNTED_ENTRY(type, name, tier)                                                                        \
     Counted<type, name##Tag>::real = real.name;                                                                       \
     counting.name = &Counted<type, name##Tag>::Call;
     BRIMIR_GL_FUNCTIONS(BRIMIR_COUNTED_ENTRY)
@@ -528,5 +529,118 @@ TEST_CASE("GL presentation: abandoned or destroyed without a current context, no
         REQUIRE(context->MakeCurrent());
     }
     // The objects were left to the context, which frees them now.
+    CloseAndCheckGlErrors(context);
+}
+
+// A GL 3.3 context (the DrawOnly output) has none of the GL 4.x functions: the output built without compute, the blit
+// and the neutral state without compute call none of them (a table whose GL 4.x functions trap), and the picture is
+// the frame, crosshairs included.
+TEST_CASE("GL presentation: without compute, no GL 4.x function is called", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions trapping = brimir::test::TrappingTable(context->Gl());
+    {
+        brimir::test::TrappedGlCalls() = 0;
+        GlFrameOutput output(trapping, false);
+        GlBlit blit(trapping);
+        INFO(output.Error() << blit.Error());
+        REQUIRE(output.Ok());
+        REQUIRE(blit.Ok());
+        TestFramebuffer target(context->Gl(), 320, 240);
+        REQUIRE(target.complete);
+
+        const std::vector<uint32_t> frame = MakePatternFrame(320, 240);
+        std::vector<uint32_t> expected = ToXrgb(frame);
+        const Crosshair crosshair{CrosshairStyle::Cross, 0, 0, brimir::kCrosshairColors[0]};
+        brimir::DrawCrosshair(crosshair, expected.data(), 320, 240, 320);
+        std::array<OverlayRect, brimir::kMaxCrosshairRects> rects;
+        const size_t count = brimir::CrosshairRects(crosshair, 320, 240, rects);
+        for (const uint32_t w : {320u, 64u, 320u}) { // a size change reallocates the texture
+            const std::vector<uint32_t> sized = MakePatternFrame(w, 240);
+            REQUIRE(output.Upload(w == 320 ? frame.data() : sized.data(), w, 240));
+        }
+        gl::DrawCrosshairs(trapping, output.Texture(), std::span(rects.data(), count), 320, 240);
+        REQUIRE(blit.Draw(output.Texture(), 320, 240, target.framebuffer));
+        gl::ResetToNeutral(trapping, target.framebuffer, false);
+        CHECK_FALSE(output.Run(1, 320, 240, {})); // no pass to run
+        CHECK_FALSE(output.RunRaw(frame.data(), 320, 240, {}));
+        INFO("last trapped call: " << (brimir::test::LastTrappedGlCall().load() ? brimir::test::LastTrappedGlCall().load()
+                                                                                 : "none"));
+        CHECK(brimir::test::TrappedGlCalls() == 0);
+        bool opaque = false;
+        CHECK(CountMismatches(target.ReadShown(320, 240, opaque), expected, 320) == 0);
+        CHECK(opaque);
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// The neutral state clears texture units 0-7: a frontend that left a unit past them active must not find the frame's
+// texture bound there after the core's frame work.
+TEST_CASE("GL presentation: the frame's texture never lands on a frontend's active unit past 7", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        GlFrameOutput output(gl);
+        GlBlit blit(gl);
+        REQUIRE(output.Ok());
+        REQUIRE(blit.Ok());
+        TestFramebuffer target(gl, 64, 32);
+        const std::vector<uint32_t> frame = MakePatternFrame(64, 32);
+        const std::array<OverlayRect, 1> rect{{{1, 1, 4, 4, 0x123456}}};
+        auto boundOnUnit9 = [&] {
+            gl.glActiveTexture(GL_TEXTURE9);
+            GLint texture = -1;
+            gl.glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+            gl.glActiveTexture(GL_TEXTURE0);
+            return texture;
+        };
+        // An upload (a new texture, then the upload), the frame output pass at a new size (a new texture), and the
+        // crosshairs alone (the upload before them from unit 0, the same size: no new texture).
+        for (int path = 0; path < 3; ++path) {
+            CAPTURE(path);
+            gl.glActiveTexture(GL_TEXTURE9);
+            if (path == 0) {
+                REQUIRE(output.Upload(frame.data(), 64, 32));
+            } else if (path == 1) {
+                REQUIRE(output.RunRaw(frame.data(), 32, 32, {}));
+            } else {
+                gl.glActiveTexture(GL_TEXTURE0);
+                REQUIRE(output.Upload(frame.data(), 32, 32));
+                gl.glActiveTexture(GL_TEXTURE9);
+                gl::DrawCrosshairs(gl, output.Texture(), rect, 32, 32);
+            }
+            gl.glActiveTexture(GL_TEXTURE9);
+            REQUIRE(blit.Draw(output.Texture(), output.Size().width, output.Size().height, target.framebuffer));
+            gl::ResetToNeutral(gl, target.framebuffer);
+            CHECK(boundOnUnit9() == 0);
+        }
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// The frame output takes the error flags after an allocation to find GL_OUT_OF_MEMORY; any other flag there is not
+// the allocation's: it is taken all the same, and logged the first time only.
+TEST_CASE("GL frame output: error flags other than out of memory are logged once", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        GlFrameOutput output(gl);
+        REQUIRE(output.Ok());
+        std::vector<std::string> log;
+        output.SetLog([&](const std::string &line) { log.push_back(line); });
+        // A flag set the way a frontend's stray call would (debug output off: not one of the core's errors).
+        auto setFlag = [&] {
+            gl.glDisable(GL_DEBUG_OUTPUT);
+            gl.glEnable(0x7FFF); // GL_INVALID_ENUM
+            gl.glEnable(GL_DEBUG_OUTPUT);
+        };
+        for (const uint32_t w : {32u, 48u}) {
+            const std::vector<uint32_t> frame = MakePatternFrame(w, 16);
+            setFlag();
+            CHECK(output.Upload(frame.data(), w, 16)); // a new size: an allocation, and the check after it
+        }
+        REQUIRE(log.size() == 1);
+        CHECK(log[0].find("0x0500") != std::string::npos);
+        CHECK(gl.glGetError() == GL_NO_ERROR); // taken
+    }
     CloseAndCheckGlErrors(context);
 }

@@ -60,14 +60,14 @@ struct Counted<R(BRIMIR_GL_APIENTRY *)(Args...), Tag> {
     }
 };
 
-#define BRIMIR_COUNTED_TAG(type, name) struct name##Tag {};
+#define BRIMIR_COUNTED_TAG(type, name, tier) struct name##Tag {};
 BRIMIR_GL_FUNCTIONS(BRIMIR_COUNTED_TAG)
 #undef BRIMIR_COUNTED_TAG
 
 // `real` with every function counted. The wrappers are global: one counting table at a time.
 GlFunctions CountingTable(const GlFunctions &real) {
     GlFunctions counting;
-#define BRIMIR_COUNTED_ENTRY(type, name)                                                                              \
+#define BRIMIR_COUNTED_ENTRY(type, name, tier)                                                                        \
     Counted<type, name##Tag>::real = real.name;                                                                       \
     counting.name = &Counted<type, name##Tag>::Call;
     BRIMIR_GL_FUNCTIONS(BRIMIR_COUNTED_ENTRY)

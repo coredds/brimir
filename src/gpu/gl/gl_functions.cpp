@@ -39,25 +39,48 @@ void *Resolve(GlGetProcAddress get, const char *name) {
 
 } // namespace
 
-bool GlFunctions::Load(GlGetProcAddress get, std::string &missing) {
+bool GlFunctions::Load(GlGetProcAddress get, std::string &missing, std::string &missing4x) {
+    missing.clear();
+    missing4x.clear();
     if (get == nullptr) {
         *this = GlFunctions{};
         missing = "get_proc_address";
         return false;
     }
-    missing.clear();
-#define BRIMIR_GL_LOAD(type, name)                                                                                    \
+#define BRIMIR_GL_LOAD(type, name, tier)                                                                              \
     if (void *address = Resolve(get, #name); IsFunctionAddress(address)) {                                           \
         name = reinterpret_cast<type>(address);                                                                      \
     } else {                                                                                                         \
         name = nullptr;                                                                                              \
-        if (missing.empty()) {                                                                                       \
+        if constexpr (tier != 33) {                                                                                  \
+            missing4x += (missing4x.empty() ? "" : ", ") + std::string(#name);                                       \
+        } else if (missing.empty()) {                                                                                \
             missing = #name;                                                                                         \
         }                                                                                                            \
     }
     BRIMIR_GL_FUNCTIONS(BRIMIR_GL_LOAD)
 #undef BRIMIR_GL_LOAD
     return missing.empty();
+}
+
+bool GlFunctions::Load(GlGetProcAddress get, std::string &missing) {
+    std::string missing4x;
+    if (!Load(get, missing, missing4x)) {
+        return false;
+    }
+    if (!missing4x.empty()) {
+        missing = missing4x.substr(0, missing4x.find(','));
+        return false;
+    }
+    return true;
+}
+
+bool GlFunctions::ComputeLoaded() const {
+    bool loaded = true;
+#define BRIMIR_GL_LOADED(type, name, tier) loaded = loaded && (tier == 33 || name != nullptr);
+    BRIMIR_GL_FUNCTIONS(BRIMIR_GL_LOADED)
+#undef BRIMIR_GL_LOADED
+    return loaded;
 }
 
 } // namespace brimir::gpu::gl

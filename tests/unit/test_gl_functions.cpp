@@ -31,10 +31,19 @@ using brimir::gpu::gl::GlFunctions;
 namespace {
 
 const char *const kNames[] = {
-#define BRIMIR_GL_NAME(type, name) #name,
+#define BRIMIR_GL_NAME(type, name, tier) #name,
     BRIMIR_GL_FUNCTIONS(BRIMIR_GL_NAME)
 #undef BRIMIR_GL_NAME
 };
+
+const int kTiers[] = {
+#define BRIMIR_GL_TIER(type, name, tier) tier,
+    BRIMIR_GL_FUNCTIONS(BRIMIR_GL_TIER)
+#undef BRIMIR_GL_TIER
+};
+
+// The fake getter answers no function of tier 43 (a GL 3.3 driver's).
+bool g_without4x = false;
 
 // The fake getter's answer for a name of the list: distinct per name, non-null and none of wglGetProcAddress' error
 // values (1, 2, 3, -1).
@@ -57,7 +66,7 @@ void *FakeGetProcAddress(const char *name) {
     }
     for (size_t i = 0; i < std::size(kNames); ++i) {
         if (std::strcmp(name, kNames[i]) == 0) {
-            return FakeAddress(i);
+            return g_without4x && kTiers[i] != 33 ? nullptr : FakeAddress(i);
         }
     }
     return nullptr;
@@ -121,7 +130,7 @@ TEST_CASE("GL loader: every function loads from a getter that knows them", "[gl-
 
     // Each member holds its own name's address (so none is null and none got another's).
     size_t index = 0;
-#define BRIMIR_GL_CHECK(type, name)                                                                                   \
+#define BRIMIR_GL_CHECK(type, name, tier)                                                                             \
     CHECK(reinterpret_cast<void *>(gl.name) == FakeAddress(index));                                                  \
     ++index;
     BRIMIR_GL_FUNCTIONS(BRIMIR_GL_CHECK)
@@ -153,13 +162,72 @@ TEST_CASE("GL loader: every listed function is core in OpenGL 4.3 (the vendored 
     CHECK(versions.at("glDispatchCompute") == 43);
     CHECK(versions.at("glBufferStorage") == 44);
 
-    for (const char *name : kNames) {
+    size_t tier33 = 0;
+    for (size_t i = 0; i < std::size(kNames); ++i) {
+        const char *name = kNames[i];
         const auto it = versions.find(name);
         const int version = it == versions.end() ? 0 : it->second;
         INFO(name << ": " << (version == 0 ? "in no GL_VERSION section" : "GL " + std::to_string(version / 10) +
-                                                                                  "." + std::to_string(version % 10)));
+                                                                                  "." + std::to_string(version % 10))
+                  << ", tier " << kTiers[i]);
         CHECK((version != 0 && version <= 43));
+        // The tier is the version's: a GL 3.3 context has every function of tier 33 and none of tier 43.
+        CHECK(kTiers[i] == (version <= 33 ? 33 : 43));
+        tier33 += kTiers[i] == 33;
     }
+    // Both tiers are used
+    CHECK(tier33 > 0);
+    CHECK(tier33 < std::size(kNames));
+}
+
+// A GL 3.3 driver answers none of the GL 4.x functions: the load succeeds (the context can still present), the
+// compute tier is not loaded, and its missing functions are named.
+TEST_CASE("GL loader: a getter without the GL 4.x functions loads with compute unavailable", "[gl-loader]") {
+    GlFunctions gl;
+    std::string missing = "stale";
+    std::string missing4x = "stale";
+    REQUIRE(gl.Load(FakeGetProcAddress, missing, missing4x));
+    CHECK(missing.empty());
+    CHECK(missing4x.empty());
+    CHECK(gl.ComputeLoaded());
+
+    g_without4x = true;
+    const bool loaded = gl.Load(FakeGetProcAddress, missing, missing4x);
+    std::string strictMissing;
+    GlFunctions strict;
+    const bool strictLoaded = strict.Load(FakeGetProcAddress, strictMissing);
+    g_without4x = false;
+    REQUIRE(loaded);
+    CHECK(missing.empty());
+    CHECK_FALSE(gl.ComputeLoaded());
+    CHECK(gl.glDispatchCompute == nullptr);
+    CHECK(gl.glTexStorage2D == nullptr);
+    CHECK(gl.glGetString != nullptr);
+    CHECK(gl.glBindSampler != nullptr); // GL 3.3
+    // Every function of tier 43 is named, in list order
+    std::string expected;
+    for (size_t i = 0; i < std::size(kNames); ++i) {
+        if (kTiers[i] != 33) {
+            expected += (expected.empty() ? "" : ", ") + std::string(kNames[i]);
+        }
+    }
+    CHECK(missing4x == expected);
+    // The whole list (the headless context's load) fails, naming the first
+    CHECK_FALSE(strictLoaded);
+    CHECK(strictMissing == expected.substr(0, expected.find(',')));
+}
+
+TEST_CASE("GL loader: a missing GL 3.3 function fails the two-tier load", "[gl-loader]") {
+    GlFunctions gl;
+    std::string missing;
+    std::string missing4x;
+    g_specials[0] = {"glCreateShader", nullptr};
+    const bool loaded = gl.Load(FakeGetProcAddress, missing, missing4x);
+    g_specials[0] = {};
+    CHECK_FALSE(loaded);
+    CHECK(missing == "glCreateShader");
+    CHECK(missing4x.empty());
+    CHECK(gl.ComputeLoaded()); // the 4.x functions are there
 }
 
 TEST_CASE("GL loader: a missing function is named", "[gl-loader]") {
