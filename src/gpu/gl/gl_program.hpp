@@ -66,8 +66,11 @@ public:
     static std::unique_ptr<GlProgram> Create(const GlFunctions &gl, const shaders::GlProgramSource &source,
                                              std::string &error);
 
-    // Deletes the program (its context must be current).
+    // Deletes the program (its context must be current), unless it was abandoned.
     ~GlProgram();
+    // Forgets the program without a GL call (its context is lost, or not current): the destructor then makes none, and
+    // nothing else may be called.
+    void Abandon() { m_program = 0; }
     GlProgram(const GlProgram &) = delete;
     GlProgram &operator=(const GlProgram &) = delete;
 

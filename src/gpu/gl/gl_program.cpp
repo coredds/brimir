@@ -94,7 +94,9 @@ GlProgram::GlProgram(const GlFunctions &gl, const shaders::GlProgramSource &sour
     : m_gl(gl), m_source(source), m_program(program) {}
 
 GlProgram::~GlProgram() {
-    m_gl.glDeleteProgram(m_program);
+    if (m_program != 0) {
+        m_gl.glDeleteProgram(m_program);
+    }
 }
 
 void GlProgram::Use() const {

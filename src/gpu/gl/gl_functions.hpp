@@ -78,6 +78,7 @@ using GlGetProcAddress = void *(*)(const char *name);
     X(PFNGLTEXSTORAGE2DPROC, glTexStorage2D)                                                                         \
     X(PFNGLTEXSTORAGE3DPROC, glTexStorage3D)                                                                         \
     X(PFNGLTEXPARAMETERIPROC, glTexParameteri)                                                                       \
+    X(PFNGLGETTEXPARAMETERIVPROC, glGetTexParameteriv)                                                               \
     X(PFNGLTEXSUBIMAGE2DPROC, glTexSubImage2D)                                                                       \
     X(PFNGLGETTEXIMAGEPROC, glGetTexImage)                                                                           \
     X(PFNGLPIXELSTOREIPROC, glPixelStorei)                                                                           \

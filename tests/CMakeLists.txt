@@ -220,6 +220,9 @@ if(BRIMIR_OPENGL)
         unit/test_gl_programs.cpp
         # The frame output pass on GL against the software bridge and the N x reference
         unit/test_gl_frame_output.cpp
+        # GlVDPRenderer and its VDP2 back half: the attach (1x, VDP1 in software), the textures, no GL call without a
+        # current context or after an abandon
+        unit/test_gl_vdp_renderer.cpp
     )
     target_link_libraries(brimir_tests PRIVATE brimir-gl brimir-gl-headless)
     # The loader test reads the vendored header the function list must stay within (GL 4.3 core).

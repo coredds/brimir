@@ -1,0 +1,133 @@
+#pragma once
+
+// The OpenGL back half of the GPU VDP2 renderer (stage 2b): owns the VDP2 resources on a GL 4.3 context, as
+// Vdp2VulkanBackend (gpu/vdp2/vdp2_vulkan_backend.hpp) does on a device, and replays a Vdp2FrameRecord from the front
+// half (vdp2_front.hpp) with the four VDP2 programs (sprite, NBG fetch, bgs, compose; GlProgram). The frame lands in
+// the persistent composite buffer (packed XBGR, pitch HRes). Internal resolution 1x only: the background layer
+// texture and the composite are native.
+//
+// Every GL call goes through the back half's own copy of the GlFunctions table it was created with (the caller's
+// table need not outlive the constructor) and needs that table's context current, except at the end (below).
+//
+// Resources (bindings in gpu/vdp2/vdp2_bindings.hpp): storage buffers specified once with glBufferData(size, nullptr,
+// GL_DYNAMIC_COPY), the sizes Vdp2VulkanBackend allocates: VRAM, the CRAM colours and coefficients, the per-line arrays
+// (rotation parameter bases, LNCL/back colours, NBG lines), the sprite framebuffer, the NBG character table and the
+// composite. The arena buffer, which each Record re-specifies with the frame's snapshots, starts without storage. The
+// images are immutable integer textures (glTexStorage2D/3D, one level, GL_TEXTURE_MAX_LEVEL 0) with NEAREST min and
+// mag filters set at creation, so they are complete when a pass reads them with texelFetch; they are bound as images
+// where a pass writes them and as textures where one reads them. A new back half clears its composite (to black) and
+// zeroes its sprite framebuffer with its first Record.
+//
+// The end: the destructor deletes the objects only while a GL context is current (GlContextCurrent); without one it
+// forgets them and logs it (the context's destruction frees them). Abandon forgets them without a GL call (a lost
+// context).
+
+#include "gl_functions.hpp"
+#include "gl_program.hpp"
+
+#include "gpu/vdp2/vdp2_front.hpp"
+
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+
+namespace brimir::gpu::gl {
+
+class Vdp2GlBackend {
+public:
+    // Creates the programs and the resources on the current context (`gl`'s, copied). Check Ok(): on failure Error()
+    // says what failed (logged too: to `log`, stderr when empty) and nothing is left of what was created.
+    Vdp2GlBackend(const GlFunctions &gl, std::function<void(const std::string &)> log);
+    // See the top of this file.
+    ~Vdp2GlBackend();
+    // The programs refer to the back half's table: neither copied nor moved.
+    Vdp2GlBackend(const Vdp2GlBackend &) = delete;
+    Vdp2GlBackend &operator=(const Vdp2GlBackend &) = delete;
+
+    bool Ok() const { return m_error.empty(); }
+    std::string Error() const { return m_error; }
+    // The internal resolution (1x only).
+    uint32_t Scale() const { return 1; }
+
+    // Replays the frame: not implemented yet, records nothing and returns false (the caller then uploads everything
+    // with the next frame).
+    bool Record(const vdp2::Vdp2FrameRecord &frame);
+
+    // The persistent composite: uint[704 * 512] of packed XBGR (0xAABBGGRR), pitch HRes (0: none).
+    GLuint CompositeBuffer() const { return m_buffers[kComposite]; }
+    // The native frame size the composite holds (the last batch of the last successful Record; 0 before any).
+    uint32_t CompositeWidth() const { return m_compositeWidth; }
+    uint32_t CompositeHeight() const { return m_compositeHeight; }
+
+    // Where failures are logged; stderr when unset.
+    void SetLog(std::function<void(const std::string &)> log) { m_log = std::move(log); }
+
+    // Forgets every object without a GL call (its context is lost): the back half is no longer Ok() and its destructor
+    // makes no GL call.
+    void Abandon();
+
+    // The textures, for tests: what each holds, its target and name.
+    struct TextureForTest {
+        const char *name;
+        GLenum target;
+        GLuint texture;
+    };
+    static constexpr uint32_t kTextureCount = 5;
+    std::array<TextureForTest, kTextureCount> TexturesForTest() const;
+
+private:
+    enum Program : uint32_t { kSprite, kBgs, kCompose, kNBGFetch, kProgramCount };
+    enum Buffer : uint32_t {
+        kVRAM,
+        kCRAMColors,
+        kCRAMCoeffs,
+        kRotBases,
+        kLnclBack,
+        kNBGLines,
+        kSpriteFB,
+        kNBGChars,
+        kComposite, // uint[704 * 512]
+        kArena,     // the frame's snapshots: no storage until the first Record
+        kBufferCount
+    };
+    enum Texture : uint32_t {
+        kSpriteLayers,    // RGBA8UI 704x512, 2 layers (sprite, mesh)
+        kSpriteAttrs,     // R32UI 704x512, 2 layers
+        kRBGLineColor,    // RGBA8UI 352x512, 2 layers
+        kColorCalcWindow, // R32UI 704x512 (2D)
+        kBGLayers,        // RGBA8UI 704x512, 6 layers (NBG0-3, RBG0-1)
+    };
+    static_assert(kBGLayers + 1 == kTextureCount);
+
+    // Empty when everything was created, else what failed.
+    std::string Init();
+    // Deletes every object (a context is current).
+    void Destroy();
+    bool HoldsObjects() const;
+    void Log(const std::string &text) const;
+
+    GlFunctions m_gl; // before the programs, which refer to it
+    std::function<void(const std::string &)> m_log;
+    std::string m_error;
+    // The arena's placement alignment: kParamSnapshotAlignment, or GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT if larger
+    uint32_t m_paramAlignment = vdp2::kParamSnapshotAlignment;
+
+    std::array<std::unique_ptr<GlProgram>, kProgramCount> m_programs;
+    std::array<GLuint, kBufferCount> m_buffers{};
+    std::array<GLuint, kTextureCount> m_textures{};
+
+    // One-time work for the next Record: a new back half clears its composite to black and zeroes the sprite
+    // framebuffer.
+    struct PendingWork {
+        bool clearComposite = false;
+        uint32_t clearColor = 0xFF000000u;
+        bool zeroSpriteFB = false;
+    };
+    PendingWork m_pending{.clearComposite = true, .zeroSpriteFB = true};
+    // The native frame size the composite holds.
+    uint32_t m_compositeWidth = 0, m_compositeHeight = 0;
+};
+
+} // namespace brimir::gpu::gl
