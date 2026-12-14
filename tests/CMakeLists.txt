@@ -365,6 +365,27 @@ if(TARGET brimir_vkhost AND BRIMIR_VULKAN)
     set_tests_properties(brimir_vkhost_vulkan PROPERTIES SKIP_REGULAR_EXPRESSION "VKHOST_CHECKS_SKIPPED")
 endif()
 
+# The libretro OpenGL context through brimir_vkhost --opengl (tests/gl_checks.cmake): BIOS menu frames, software vs
+# OpenGL, refused context, an older context, driver reinit and context loss, hidden frames, run-ahead, states across
+# renderers (Vulkan's too when built). Skipped without the US BIOS fixture or a GL 4.3 core context; BRIMIR_REQUIRE_GL=1
+# makes a missing context fail.
+if(TARGET brimir_vkhost AND BRIMIR_OPENGL)
+    if(BRIMIR_VULKAN)
+        set(gl_checks_vulkan ON)
+    else()
+        set(gl_checks_vulkan OFF)
+    endif()
+    add_test(NAME brimir_vkhost_opengl
+        COMMAND ${CMAKE_COMMAND}
+            -DVKHOST=$<TARGET_FILE:brimir_vkhost>
+            -DSTATE_DIFF=$<TARGET_FILE:brimir_state_diff>
+            -DBIOS=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/mpr-17933.bin
+            -DVULKAN=${gl_checks_vulkan}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/gl_checks.cmake
+    )
+    set_tests_properties(brimir_vkhost_opengl PROPERTIES SKIP_REGULAR_EXPRESSION "GL_CHECKS_SKIPPED")
+endif()
+
 # Copy test fixtures if they exist
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
     file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/fixtures

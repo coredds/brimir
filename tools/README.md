@@ -600,6 +600,21 @@ context, `context_reset`); `--reset-context-at` loses the context instead (no `c
 `--fake-gl-version` makes the core see an older context. With `--runahead` the second instance's
 `GET_PREFERRED_HW_RENDER` reports OpenGL core, as on RetroArch's glcore driver.
 
+The ctest entry `brimir_vkhost_opengl` (`tests/gl_checks.cmake`, registered with `BRIMIR_OPENGL`) runs the BIOS menu
+(US BIOS from `tests/fixtures`, 60 + 300 frames) with `--opengl` and requires frame hashes identical to a software run
+with the same pattern, the two summary lines' counters at 0 and the debug output on, in: a plain run (the OpenGL VDP2
+renderer active, the device report, its state after frame 100 equal to software's up to `brimir_state_diff`'s
+allowlist), `--compare opengl`, `--refuse-hw` and `--preferred-hw vulkan` (software, the reason logged and in the device
+report, no GL call), `--fake-gl-version 3.3` (draw-only frame output; also with hidden frames and a context loss) and
+`2.1` (no usable context: 0 frames presented, logged, no GL call in `retro_run`), `--reset-at 120`,
+`--reset-in-run 150`, `--reset-in-present 150` (one repeated frame, as with Vulkan), `--reset-context-at 120` (and 101
+with `--hide-every 2`), `--hide-every 2` (more GL calls in `retro_run` than without: the hidden frames' VDP2 work),
+`--runahead`, `--rollback`, `--state-roundtrip 1`, and states across renderers: software to OpenGL and back, and,
+where the build has Vulkan and a device, Vulkan to OpenGL and back (else only that part is skipped). The draw-only and
+no-context runs use `--fake-gl-version` rather than `MESA_GL_VERSION_OVERRIDE`, which would take the host's own 4.3
+context away. It prints `GL_CHECKS_SKIPPED` (ctest: skipped) without the BIOS or when the host exits 4 (no OpenGL 4.3
+core context); `BRIMIR_REQUIRE_GL=1` makes the latter fail.
+
 ### Software vs Vulkan comparison (`--compare`)
 
 ```powershell
