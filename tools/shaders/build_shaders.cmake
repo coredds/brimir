@@ -246,7 +246,7 @@ function(brimir_layout_header json_file source_name symbol out_var)
         endforeach()
     endforeach()
     # Declared but unused StructuredBuffers (kept by -fspv-preserve-bindings) are in "ssbos" with the spirv-cross of
-    # vulkan-sdk-1.4.357.0. Their block types are in "types" either way, and are taken from there too, so the result
+    # Vulkan SDK 1.4.363.0. Their block types are in "types" either way, and are taken from there too, so the result
     # does not depend on the reflection listing them (a struct already taken is skipped).
     string(JSON type_count LENGTH "${types}")
     if(type_count GREATER 0)
