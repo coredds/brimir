@@ -722,195 +722,20 @@ bool CompareSamplePointPixels(const std::vector<uint32_t> &software, uint32_t wi
 
 } // namespace brimir::test
 
-#if BRIMIR_VULKAN
+#include "catch_amalgamated.hpp"
 
+#include <gpu/common/gpu_vdp_renderer_core.hpp>
+
+#if BRIMIR_VULKAN
     #include <gpu/vdp/vulkan_vdp_renderer.hpp>
     #include <gpu/vk_util.hpp>
+#endif
 
 namespace brimir::test {
 
 namespace {
 
-// The harness's fence wait: vk_util::WaitForFence (a bounded, yielding poll, then a blocking wait), bounded overall:
-// a device that never finishes fails the scene with this error instead of hanging the test run. The bound is 60 s on
-// a GPU and 600 s on a CPU device: on lavapipe, a submit of thousands of small VDP1 batches (fuzzer programs with tiny
-// batch limits) takes over 60 s when several test processes share the CPU.
-VkResult WaitBounded(gpu::VulkanDevice &device, VkFence fence) {
-    const bool cpu = device.Properties().deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
-    const uint64_t seconds = cpu ? 600 : 60;
-    const VkResult result = gpu::vk_util::WaitForFence(device, fence, 2000, seconds * 1'000'000'000ull);
-    if (result == VK_TIMEOUT) {
-        std::fprintf(stderr, "vdp2_scene: a submit did not complete within %llu s (VK_TIMEOUT)\n",
-                     static_cast<unsigned long long>(seconds));
-    }
-    return result;
-}
-// One command pool, command buffer and fence, reused by every submit (each recorded, submitted and waited for with
-// WaitBounded): the first submit of a newly allocated command buffer costs milliseconds on some drivers (about 2.5 ms
-// on the RX 9060 XT on Windows, against 0.05 ms for a reused one).
-class PolledSubmitter {
-public:
-    explicit PolledSubmitter(gpu::VulkanDevice &device)
-        : m_device(device) {
-        const auto &vk = device.Table();
-        VkCommandPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
-        poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-        poolInfo.queueFamilyIndex = device.QueueFamily();
-        m_ok = vk.vkCreateCommandPool(device.Device(), &poolInfo, nullptr, &m_pool) == VK_SUCCESS;
-        if (m_ok) {
-            VkCommandBufferAllocateInfo allocInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-            allocInfo.commandPool = m_pool;
-            allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-            allocInfo.commandBufferCount = 1;
-            m_ok = vk.vkAllocateCommandBuffers(device.Device(), &allocInfo, &m_cmd) == VK_SUCCESS;
-        }
-        if (m_ok) {
-            const VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-            m_ok = vk.vkCreateFence(device.Device(), &fenceInfo, nullptr, &m_fence) == VK_SUCCESS;
-        }
-    }
-    ~PolledSubmitter() {
-        const auto &vk = m_device.Table();
-        vk.vkDestroyFence(m_device.Device(), m_fence, nullptr);
-        vk.vkDestroyCommandPool(m_device.Device(), m_pool, nullptr); // frees m_cmd
-    }
-    PolledSubmitter(const PolledSubmitter &) = delete;
-    PolledSubmitter &operator=(const PolledSubmitter &) = delete;
-
-    // vk_util::SubmitOneShot's contract: records, submits and waits.
-    VkResult Submit(const std::function<void(VkCommandBuffer)> &record) {
-        return SubmitIf([&](VkCommandBuffer cmd) {
-            record(cmd);
-            return true;
-        });
-    }
-    // The same, but nothing is submitted when `record` returns false (VK_SUCCESS then).
-    VkResult SubmitIf(const std::function<bool(VkCommandBuffer)> &record) {
-        if (!m_ok) {
-            return VK_ERROR_INITIALIZATION_FAILED;
-        }
-        const auto &vk = m_device.Table();
-        VkResult result = vk.vkResetCommandBuffer(m_cmd, 0);
-        if (result == VK_SUCCESS) {
-            VkCommandBufferBeginInfo beginInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-            beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-            result = vk.vkBeginCommandBuffer(m_cmd, &beginInfo);
-        }
-        bool recorded = false;
-        if (result == VK_SUCCESS) {
-            recorded = record(m_cmd);
-            result = vk.vkEndCommandBuffer(m_cmd);
-        }
-        if (result != VK_SUCCESS || !recorded) {
-            return result;
-        }
-        result = vk.vkResetFences(m_device.Device(), 1, &m_fence);
-        if (result == VK_SUCCESS) {
-            VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-            submit.commandBufferCount = 1;
-            submit.pCommandBuffers = &m_cmd;
-            result = m_device.Submit(submit, m_fence);
-            if (result == VK_SUCCESS) {
-                result = WaitBounded(m_device, m_fence);
-            }
-        }
-        return result;
-    }
-
-private:
-    gpu::VulkanDevice &m_device;
-    VkCommandPool m_pool = VK_NULL_HANDLE;
-    VkCommandBuffer m_cmd = VK_NULL_HANDLE;
-    VkFence m_fence = VK_NULL_HANDLE;
-    bool m_ok = false;
-};
-
-VkResult SubmitPolled(gpu::VulkanDevice &device, const std::function<void(VkCommandBuffer)> &record) {
-    PolledSubmitter submitter(device);
-    return submitter.Submit(record);
-}
-
-} // namespace
-
-std::vector<uint32_t> ReadbackBuffer(gpu::VulkanDevice &device, VkBuffer buffer, uint32_t words) {
-    namespace vu = gpu::vk_util;
-    std::vector<uint32_t> out;
-    vu::Buffer host;
-    const VkDeviceSize bytes = VkDeviceSize{words} * sizeof(uint32_t);
-    // Host-cached memory where there is some (uncached reads are slow)
-    const auto create = [&](VkMemoryPropertyFlags extra) {
-        return vu::CreateBuffer(device, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | extra,
-                                host) == VK_SUCCESS;
-    };
-    if (words == 0 || (!create(VK_MEMORY_PROPERTY_HOST_CACHED_BIT) && !create(0))) {
-        return out;
-    }
-    const VkResult result = SubmitPolled(device, [&](VkCommandBuffer cmd) {
-        vu::GlobalBarrier(device, cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
-                          VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-        const VkBufferCopy region{0, 0, bytes};
-        device.Table().vkCmdCopyBuffer(cmd, buffer, host.buffer, 1, &region);
-        vu::GlobalBarrier(device, cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-                          VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
-    });
-    if (result == VK_SUCCESS && host.mapped != nullptr) {
-        const auto *words32 = static_cast<const uint32_t *>(host.mapped);
-        out.assign(words32, words32 + words);
-    }
-    vu::DestroyBuffer(device, host);
-    return out;
-}
-
-void InstallSyncSubmit(gpu::VulkanVDPRenderer &renderer, gpu::VulkanDevice &device, SyncSubmitCounter *counter) {
-    // One submitter for the renderer's lifetime (it holds the callback; the device must outlive the renderer)
-    auto submitter = std::make_shared<PolledSubmitter>(device);
-    renderer.SetSyncSubmit([submitter, counter](const gpu::VulkanVDPRenderer::SyncRecord &record) {
-        if (counter != nullptr && !counter->allowed) {
-            ++counter->refused;
-            return false;
-        }
-        bool recorded = false;
-        const VkResult result = submitter->SubmitIf([&](VkCommandBuffer cmd) {
-            recorded = record(cmd);
-            return recorded;
-        });
-        const bool ok = result == VK_SUCCESS && recorded;
-        if (counter != nullptr && (ok || recorded)) {
-            ++(ok ? counter->submits : counter->refused);
-        }
-        return ok;
-    });
-}
-
-namespace {
-
-// Records a command buffer and destroys it without submitting it.
-bool RecordWithoutSubmit(gpu::VulkanDevice &device, const std::function<void(VkCommandBuffer)> &record) {
-    const auto &vk = device.Table();
-    VkCommandPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
-    poolInfo.queueFamilyIndex = device.QueueFamily();
-    VkCommandPool pool = VK_NULL_HANDLE;
-    if (vk.vkCreateCommandPool(device.Device(), &poolInfo, nullptr, &pool) != VK_SUCCESS) {
-        return false;
-    }
-    VkCommandBufferAllocateInfo allocInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-    allocInfo.commandPool = pool;
-    allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    allocInfo.commandBufferCount = 1;
-    VkCommandBuffer cmd = VK_NULL_HANDLE;
-    bool ok = vk.vkAllocateCommandBuffers(device.Device(), &allocInfo, &cmd) == VK_SUCCESS;
-    if (ok) {
-        const VkCommandBufferBeginInfo beginInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-        ok = vk.vkBeginCommandBuffer(cmd, &beginInfo) == VK_SUCCESS;
-    }
-    if (ok) {
-        record(cmd);
-        ok = vk.vkEndCommandBuffer(cmd) == VK_SUCCESS;
-    }
-    vk.vkDestroyCommandPool(device.Device(), pool, nullptr);
-    return ok;
-}
+#if BRIMIR_VULKAN
 
 // The N x reference of RenderBothOptions::vdp1Upscaling: native FBRAM and (while the renderer has one) the N x surface,
 // following what the GPU replayed (VulkanVDPRenderer::Vdp1WorkEvent). Without a surface it replays at N = 1 so the
@@ -986,9 +811,70 @@ private:
     uint32_t m_scale = 0;
 };
 
+#endif // BRIMIR_VULKAN
+
+// RenderBoth's VDP1 mode: options.vdp1, else BRIMIR_VDP1_MODE=gpu (every scene with VDP1 on the GPU), else Software;
+// FBRAM checkpoints (RenderBothFBRAM) need it on the GPU.
+bool GpuVdp1Requested(const RenderBothOptions &options) {
+#if BRIMIR_VULKAN
+    if (options.fbram != nullptr) {
+        return true;
+    }
+    if (options.vdp1 != Vdp1Path::Default) {
+        return options.vdp1 == Vdp1Path::Gpu;
+    }
+#else
+    if (options.vdp1 != Vdp1Path::Default) {
+        return false;
+    }
+#endif
+    const char *mode = std::getenv("BRIMIR_VDP1_MODE");
+    return mode != nullptr && std::string(mode) == "gpu";
+}
+
+// Under an API other than Vulkan, a scene with a Vulkan-only option SKIPs, naming the option.
+void SkipVulkanOnlyOptions(const SceneGpu &sceneGpu, const RenderBothOptions &options) {
+    if (sceneGpu.Api() == SceneApi::Vulkan) {
+        return;
+    }
+    std::string option;
+#if BRIMIR_VULKAN
+    if (options.fbram != nullptr) {
+        option = "fbram (RenderBothFBRAM)";
+    } else if (options.poisonImages) {
+        option = "poisonImages";
+    } else if (options.dropFrame != UINT32_MAX) {
+        option = "dropFrame";
+    } else if (options.reloadFrame != UINT32_MAX) {
+        option = "reloadFrame";
+    } else if (options.beforeFrame) {
+        option = "beforeFrame";
+    } else if (options.afterFrame) {
+        option = "afterFrame";
+    } else if (options.gpuMilliseconds != nullptr) {
+        option = "gpuMilliseconds";
+    } else if (options.syncCounter != nullptr) {
+        option = "syncCounter";
+    } else if (options.vdp1Upscaling) {
+        option = "vdp1Upscaling";
+    } else if (options.nativeSpriteLayers) {
+        option = "nativeSpriteLayers";
+    } else if (options.nxInspect) {
+        option = "nxInspect";
+    }
+#endif
+    if (option.empty() && GpuVdp1Requested(options)) {
+        option = "VDP1 on the GPU (Vdp1Path::Gpu or BRIMIR_VDP1_MODE=gpu)";
+    }
+    if (!option.empty()) {
+        SKIP("the scene uses " << option << ", which is Vulkan-only (scene API " << SceneApiName(sceneGpu.Api())
+                               << ")");
+    }
+}
+
 // Compares the software frame with the composite (RGB) into result, at the renderer's internal resolution (N > 1:
 // `compare` with `lattice`). False (result.error set) when the harness failed.
-bool CompareFrame(gpu::VulkanDevice &device, gpu::VulkanVDPRenderer &vulkan, const std::vector<uint32_t> &software,
+bool CompareFrame(SceneGpu &sceneGpu, gpu::GpuVdpRendererCore &renderer, const std::vector<uint32_t> &software,
                   uint32_t width, uint32_t height, uint32_t gpuWidth, uint32_t gpuHeight, uint32_t frame,
                   ScaleCompare compare, const std::vector<SampleLatticeRow> &lattice, SceneResult &result) {
     result.frame = frame;
@@ -997,18 +883,19 @@ bool CompareFrame(gpu::VulkanDevice &device, gpu::VulkanVDPRenderer &vulkan, con
                        std::to_string(height) + ", gpu " + std::to_string(gpuWidth) + "x" + std::to_string(gpuHeight);
         return false;
     }
-    if (!vulkan.Attached()) {
+    if (!renderer.Attached()) {
         result.error = "no device attached after frame " + std::to_string(frame);
         return false;
     }
-    const uint32_t n = vulkan.InternalScale();
-    if (vulkan.Backend()->Scale() != n) {
+    const uint32_t n = renderer.InternalScale();
+    if (sceneGpu.BackHalfScale(renderer) != n) {
         result.error = "frame " + std::to_string(frame) + ": the back half renders at " +
-                       std::to_string(vulkan.Backend()->Scale()) + "x, the renderer reports " + std::to_string(n) + "x";
+                       std::to_string(sceneGpu.BackHalfScale(renderer)) + "x, the renderer reports " +
+                       std::to_string(n) + "x";
         return false;
     }
     if (n > 1) {
-        std::vector<uint32_t> scaled = ReadbackBuffer(device, vulkan.CompositeBuffer(), width * height * n * n);
+        std::vector<uint32_t> scaled = sceneGpu.ReadComposite(renderer, width * height * n * n);
         return compare == ScaleCompare::Nearest
                    ? CompareNearestPixels(software, width, height, std::move(scaled), n, result)
                    : CompareSamplePointPixels(software, width, height, std::move(scaled), n, lattice, result);
@@ -1020,7 +907,7 @@ bool CompareFrame(gpu::VulkanDevice &device, gpu::VulkanVDPRenderer &vulkan, con
     result.width = width;
     result.height = height;
     result.software = software;
-    result.gpu = ReadbackBuffer(device, vulkan.CompositeBuffer(), width * height);
+    result.gpu = sceneGpu.ReadComposite(renderer, width * height);
     if (result.gpu.size() != result.software.size()) {
         result.error = "composite readback failed";
         return false;
@@ -1050,7 +937,8 @@ bool CompareFrame(gpu::VulkanDevice &device, gpu::VulkanVDPRenderer &vulkan, con
 
 } // namespace
 
-SceneResult RenderBoth(const Vdp2Scene &scene, gpu::VulkanDevice &device, const RenderBothOptions &options) {
+SceneResult RenderBoth(const Vdp2Scene &scene, SceneGpu &sceneGpu, const RenderBothOptions &options) {
+    SkipVulkanOnlyOptions(sceneGpu, options);
     SceneResult result;
 
     struct Capture {
@@ -1061,8 +949,8 @@ SceneResult RenderBoth(const Vdp2Scene &scene, gpu::VulkanDevice &device, const 
 
     // Separate states: the front half maintains per-line VDPState fields that the software renderer also maintains.
     auto swState = std::make_unique<VDPState>();
-    auto vkState = std::make_unique<VDPState>();
-    config::VDP2DebugRender swDebug{}, vkDebug{};
+    auto gpuState = std::make_unique<VDPState>();
+    config::VDP2DebugRender swDebug{}, gpuDebug{};
     config::VDP2AccessPatternsConfig access{};
     auto software = std::make_unique<SoftwareVDPRenderer>(*swState, swDebug, access);
     software->SwCallbacks.FrameComplete.Rebind(&capture, [](uint32 *fb, uint32 w, uint32 h, void *context) {
@@ -1071,96 +959,66 @@ SceneResult RenderBoth(const Vdp2Scene &scene, gpu::VulkanDevice &device, const 
         out.width = w;
         out.height = h;
     });
-    auto vulkan = std::make_unique<gpu::VulkanVDPRenderer>(*vkState, vkDebug, access);
+    std::unique_ptr<gpu::GpuVdpRendererCore> renderer = sceneGpu.CreateRenderer(*gpuState, gpuDebug, access);
     uint32_t gpuWidth = 0, gpuHeight = 0;
-    vulkan->FrameReady = [&](uint32_t w, uint32_t h) {
+    renderer->FrameReady = [&](uint32_t w, uint32_t h) {
         gpuWidth = w;
         gpuHeight = h;
     };
-    // BRIMIR_VDP1_MODE=gpu runs every scene with VDP1 on the GPU.
-    Vdp1Path vdp1 = options.vdp1;
-    if (vdp1 == Vdp1Path::Default) {
-        const char *mode = std::getenv("BRIMIR_VDP1_MODE");
-        vdp1 = mode != nullptr && std::string(mode) == "gpu" ? Vdp1Path::Gpu : Vdp1Path::Software;
-    }
-    if (options.fbram != nullptr) {
-        vdp1 = Vdp1Path::Gpu;
-    }
-    vulkan->SetVdp1Mode(vdp1 == Vdp1Path::Gpu ? gpu::Vdp1Mode::Gpu : gpu::Vdp1Mode::Software);
+    const bool gpuVdp1 = GpuVdp1Requested(options);
+    renderer->SetVdp1Mode(gpuVdp1 ? gpu::Vdp1Mode::Gpu : gpu::Vdp1Mode::Software);
+    bool nxSpriteLayersShown = false; // the lattice's: VDP2 shows the N x VDP1 surface
+#if BRIMIR_VULKAN
+    // The Vulkan-only options (SkipVulkanOnlyOptions SKIPped a scene with one under another API) use these.
+    VulkanSceneGpu *vk = sceneGpu.Api() == SceneApi::Vulkan ? static_cast<VulkanSceneGpu *>(&sceneGpu) : nullptr;
+    gpu::VulkanVDPRenderer *vulkan = vk != nullptr ? &VulkanSceneGpu::Renderer(*renderer) : nullptr;
     // VDP1 upscaling: the N x reference follows what the GPU replays
     // (shared with the observer: the renderer reports the surface's end when it is destroyed, after this scope's model)
     std::shared_ptr<NxModel> nxModel;
-    // BRIMIR_VDP1_UPSCALING=1 runs every scene with VDP1 upscaling (with BRIMIR_VDP1_MODE=gpu and BRIMIR_VDP2_SCALE)
-    const char *upscalingEnv = std::getenv("BRIMIR_VDP1_UPSCALING");
-    const bool vdp1Upscaling =
-        options.vdp1Upscaling || (upscalingEnv != nullptr && std::string(upscalingEnv) == "1");
-    vulkan->SetVdp2NxSpritesForTest(!options.nativeSpriteLayers);
-    const bool nxSpriteLayersShown = vdp1Upscaling && vdp1 == Vdp1Path::Gpu && !options.nativeSpriteLayers;
-    if (vdp1Upscaling) {
-        vulkan->SetVdp1Upscaling(true);
-        if (options.fbram != nullptr) {
-            nxModel = std::make_shared<NxModel>();
-            vulkan->SetVdp1WorkObserverForTest(
-                [nxModel](const gpu::VulkanVDPRenderer::Vdp1WorkEvent &e) { nxModel->OnEvent(e); });
+    if (vulkan != nullptr) {
+        // BRIMIR_VDP1_UPSCALING=1 runs every scene with VDP1 upscaling (with BRIMIR_VDP1_MODE=gpu and
+        // BRIMIR_VDP2_SCALE)
+        const char *upscalingEnv = std::getenv("BRIMIR_VDP1_UPSCALING");
+        const bool vdp1Upscaling =
+            options.vdp1Upscaling || (upscalingEnv != nullptr && std::string(upscalingEnv) == "1");
+        vulkan->SetVdp2NxSpritesForTest(!options.nativeSpriteLayers);
+        nxSpriteLayersShown = vdp1Upscaling && gpuVdp1 && !options.nativeSpriteLayers;
+        if (vdp1Upscaling) {
+            vulkan->SetVdp1Upscaling(true);
+            if (options.fbram != nullptr) {
+                nxModel = std::make_shared<NxModel>();
+                vulkan->SetVdp1WorkObserverForTest(
+                    [nxModel](const gpu::VulkanVDPRenderer::Vdp1WorkEvent &e) { nxModel->OnEvent(e); });
+            }
         }
     }
-    InstallSyncSubmit(*vulkan, device, options.syncCounter);
-    vulkan->AttachDevice(device, options.frameContexts);
-    if (!vulkan->Attached()) {
-        result.error = "AttachDevice failed";
+#endif
+    if (!sceneGpu.Attach(*renderer, options, result.error)) {
         return result;
     }
-    if (vdp1 == Vdp1Path::Gpu && !vulkan->GpuVdp1()) {
+    // The run ends (Detach) on every return below, before the renderer is destroyed.
+    struct DetachAtExit {
+        SceneGpu &sceneGpu;
+        gpu::GpuVdpRendererCore &renderer;
+        ~DetachAtExit() {
+            sceneGpu.Detach(renderer);
+        }
+    } detachAtExit{sceneGpu, *renderer};
+    if (gpuVdp1 && !renderer->GpuVdp1()) {
         result.error = "VDP1 on the GPU unavailable";
         return result;
     }
     // BRIMIR_VDP2_SCALE=N runs every scene at internal resolution N.
     const uint32_t scale = options.scale != 0 ? options.scale : EnvScale();
-    if (!vulkan->SetInternalScale(scale)) {
+    if (!renderer->SetInternalScale(scale)) {
         result.error = "SetInternalScale(" + std::to_string(scale) + ") failed";
         return result;
     }
-    if (options.uploadBlockSize != 0) {
-        vulkan->Backend()->ForceUploadBlockSizeForTest(options.uploadBlockSize);
-    }
-    vulkan->EnableThreadedVDP1(options.threadedVDP1);
-    // BRIMIR_VDP2_POISON=1 runs every scene with poisoned layer images (read-before-write check).
-    const char *poison = std::getenv("BRIMIR_VDP2_POISON");
-    const bool poisonImages = options.poisonImages || (poison && std::string(poison) == "1");
-
-    // Optional GPU timing: two timestamps per submitted frame.
-    struct QueryPool {
-        const VolkDeviceTable *table = nullptr;
-        VkDevice device = VK_NULL_HANDLE;
-        VkQueryPool pool = VK_NULL_HANDLE;
-        ~QueryPool() {
-            if (pool != VK_NULL_HANDLE) {
-                table->vkDestroyQueryPool(device, pool, nullptr);
-            }
-        }
-    } timestamps;
-    double timestampPeriod = 0;
-    if (options.gpuMilliseconds != nullptr) {
-        uint32_t familyCount = 0;
-        vkGetPhysicalDeviceQueueFamilyProperties(device.Physical(), &familyCount, nullptr);
-        std::vector<VkQueueFamilyProperties> families(familyCount);
-        vkGetPhysicalDeviceQueueFamilyProperties(device.Physical(), &familyCount, families.data());
-        if (device.QueueFamily() < familyCount && families[device.QueueFamily()].timestampValidBits != 0) {
-            VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
-            info.queryType = VK_QUERY_TYPE_TIMESTAMP;
-            info.queryCount = 2;
-            timestamps.table = &device.Table();
-            timestamps.device = device.Device();
-            if (device.Table().vkCreateQueryPool(device.Device(), &info, nullptr, &timestamps.pool) != VK_SUCCESS) {
-                timestamps.pool = VK_NULL_HANDLE;
-            }
-            timestampPeriod = device.Properties().limits.timestampPeriod;
-        }
-    }
+    renderer->EnableThreadedVDP1(options.threadedVDP1);
 
     Vdp2SceneWriter writer{scene.enhancements};
     writer.Attach(*swState, *software);
-    writer.Attach(*vkState, *vulkan);
+    writer.Attach(*gpuState, *renderer);
     // The excluded sample-point lattice of the composite rows, from the lines that last wrote them.
     std::vector<SampleLatticeRow> lattice;
     writer.lineObserver = [&](const Vdp2SceneWriter &w, const VDPState &state, uint32_t y) {
@@ -1176,31 +1034,34 @@ SceneResult RenderBoth(const Vdp2Scene &scene, gpu::VulkanDevice &device, const 
             },
             nxSpriteLayersShown);
     };
-    // FBRAM checkpoints (RenderBothFBRAM): the pending VDP1 ops in an ops-only submit, then the GPU FBRAM read back and
-    // compared with software's.
-    PolledSubmitter submitter(device); // the frames' and checkpoints' submits
-    FbramResult *fbram = options.fbram;
-    bool fbramFailed = false;
-    // One host buffer for every checkpoint's readback (checkpoints can come after every op of a scene)
-    constexpr uint32_t kSlice = kVDP1FBRAMSize;
-    struct HostBuffer {
-        gpu::VulkanDevice &device;
-        gpu::vk_util::Buffer buffer;
-        ~HostBuffer() {
-            gpu::vk_util::DestroyBuffer(device, buffer);
-        }
-    } fbramHost{device, {}}, nxHost{device, {}};
-    uint32_t nxCheckpoint = 0;
     uint32_t currentFrame = 0;
     bool frameRecordedByCheckpoint = false;
     const auto frameContext = [&] {
         return options.contextForFrame ? options.contextForFrame(currentFrame)
                                        : currentFrame % std::max(options.frameContexts, 1u);
     };
+#if BRIMIR_VULKAN
+    // FBRAM checkpoints (RenderBothFBRAM): the pending VDP1 ops in an ops-only submit, then the GPU FBRAM read back and
+    // compared with software's (Vulkan-only; the frames' and checkpoints' submits are VulkanSceneGpu::Submit's).
+    FbramResult *fbram = options.fbram;
+    bool fbramFailed = false;
+    // One host buffer for every checkpoint's readback (checkpoints can come after every op of a scene)
+    constexpr uint32_t kSlice = kVDP1FBRAMSize;
+    struct HostBuffer {
+        gpu::VulkanDevice *device;
+        gpu::vk_util::Buffer buffer;
+        ~HostBuffer() {
+            if (device != nullptr) {
+                gpu::vk_util::DestroyBuffer(*device, buffer);
+            }
+        }
+    } fbramHost{vk != nullptr ? &vk->Device() : nullptr, {}}, nxHost{vk != nullptr ? &vk->Device() : nullptr, {}};
+    uint32_t nxCheckpoint = 0;
     const auto compareFbram = [&](const std::string &label) {
         if (fbram == nullptr || fbramFailed) {
             return;
         }
+        gpu::VulkanDevice &device = vk->Device();
         // Host-cached memory where there is some (the CPU reads all of it at every checkpoint)
         const auto createHost = [&](VkMemoryPropertyFlags extra) {
             return gpu::vk_util::CreateBuffer(device, VkDeviceSize{8} * kSlice, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
@@ -1241,7 +1102,7 @@ SceneResult RenderBoth(const Vdp2Scene &scene, gpu::VulkanDevice &device, const 
         const bool withFrame = pending && vulkan->HasPendingFrame();
         const uint32_t context = withFrame ? frameContext() : 0;
         bool recorded = !pending;
-        const VkResult submitted = submitter.Submit([&](VkCommandBuffer cmd) {
+        const VkResult submitted = vk->Submit([&](VkCommandBuffer cmd) {
             if (pending) {
                 recorded = withFrame ? vulkan->RecordPendingFrame(context, cmd) : vulkan->RecordPendingVdp1Work(0, cmd);
             }
@@ -1373,6 +1234,7 @@ SceneResult RenderBoth(const Vdp2Scene &scene, gpu::VulkanDevice &device, const 
     };
     uint32_t checkpointIndex = 0;
     writer.checkpoint = [&](Vdp2SceneWriter &) { compareFbram("checkpoint " + std::to_string(checkpointIndex++)); };
+#endif // BRIMIR_VULKAN
 
     if (scene.setup) {
         scene.setup(writer);
@@ -1380,98 +1242,73 @@ SceneResult RenderBoth(const Vdp2Scene &scene, gpu::VulkanDevice &device, const 
     for (uint32_t frame = 0; frame < scene.frames; ++frame) {
         currentFrame = frame;
         frameRecordedByCheckpoint = false;
+#if BRIMIR_VULKAN
         if (options.beforeFrame) {
-            options.beforeFrame(frame, *vulkan, device);
+            options.beforeFrame(frame, *vulkan, vk->Device());
         }
-        // Optionally a save and load of the Vulkan renderer between two lines: the VDP state and the renderer section
-        // are saved, a blank renderer section is loaded (the fetcher state is lost), then the saved state is loaded.
+#endif
+        // Optionally (Vulkan-only) a save and load of the GPU renderer between two lines: the VDP state and the
+        // renderer section are saved, a blank renderer section is loaded (the fetcher state is lost), then the saved
+        // state is loaded.
         const auto onLine = [&](Vdp2SceneWriter &w, uint32_t y) {
             if (scene.onLine) {
                 scene.onLine(w, y);
             }
+#if BRIMIR_VULKAN
             if (frame == options.reloadFrame && y == options.reloadLine) {
                 auto saved = std::make_unique<ymir::savestate::VDPSaveState>();
-                vkState->SaveState(*saved);
-                vulkan->PreSaveStateSync();
-                vulkan->SaveState(saved->renderer);
+                gpuState->SaveState(*saved);
+                renderer->PreSaveStateSync();
+                renderer->SaveState(saved->renderer);
                 auto blank = std::make_unique<ymir::savestate::VDPSaveState::VDPRendererSaveState>();
-                vulkan->LoadState(*blank);
-                vkState->LoadState(*saved);
-                vulkan->LoadState(saved->renderer);
-                vulkan->PostLoadStateSync();
+                renderer->LoadState(*blank);
+                gpuState->LoadState(*saved);
+                renderer->LoadState(saved->renderer);
+                renderer->PostLoadStateSync();
             }
+#endif
         };
         writer.RunFrame(onLine, 0, UINT32_MAX, scene.blanking);
         // A VDP1 sync submit in blanking (a CPU read or a save after VDP2EndFrame) may have recorded the frame.
-        const bool recordedBySync = vulkan->TakeFrameRecordedBySync() || frameRecordedByCheckpoint;
-        if (frame + 1 == scene.frames && !vulkan->HasPendingFrame() && !recordedBySync) {
+        const bool recordedBySync = renderer->TakeFrameRecordedBySync() || frameRecordedByCheckpoint;
+        if (frame + 1 == scene.frames && !renderer->HasPendingFrame() && !recordedBySync) {
             result.error = "the last frame has no recorded GPU frame";
             return result;
         }
+#if BRIMIR_VULKAN
         if (fbramFailed) {
             result.error = "FBRAM: " + fbram->error;
             return result;
         }
-        if (vulkan->HasPendingFrame() || vulkan->HasPendingVdp1Work()) {
-            const bool hasFrame = vulkan->HasPendingFrame();
-            vulkan->Backend()->SetPoisonImagesForTest(poisonImages); // the back half may be new (re-attached)
-            bool recorded = false;
-            const uint32_t context = options.contextForFrame ? options.contextForFrame(frame)
-                                                             : frame % std::max(options.frameContexts, 1u);
-            // The frame (with the VDP1 ops around it), or the VDP1 ops alone (no VDP2 frame ended: the ops-only submit)
-            const auto record = [&](VkCommandBuffer cmd) {
-                recorded = hasFrame ? vulkan->RecordPendingFrame(context, cmd)
-                                    : vulkan->RecordPendingVdp1Work(context, cmd);
-            };
+#endif
+        if (renderer->HasPendingFrame() || renderer->HasPendingVdp1Work()) {
+            const uint32_t context = frameContext();
+#if BRIMIR_VULKAN
             if (frame == options.dropFrame) {
-                if (!RecordWithoutSubmit(device, record) || !recorded) {
-                    result.error = "frame " + std::to_string(frame) + ": recording failed";
+                if (!vk->RecordAndDrop(*renderer, frame, context, result.error)) {
                     return result;
                 }
-                vulkan->RecordedFrameDropped();
                 continue;
             }
-            const VkResult submit = submitter.Submit([&](VkCommandBuffer cmd) {
-                if (timestamps.pool != VK_NULL_HANDLE) {
-                    device.Table().vkCmdResetQueryPool(cmd, timestamps.pool, 0, 2);
-                    device.Table().vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, timestamps.pool, 0);
-                }
-                record(cmd);
-                if (timestamps.pool != VK_NULL_HANDLE) {
-                    device.Table().vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, timestamps.pool, 1);
-                }
-            });
-            if (submit != VK_SUCCESS || !recorded) {
-                result.error = "frame " + std::to_string(frame) + ": recording or submission failed";
+#endif
+            if (!sceneGpu.RecordAndSubmit(*renderer, frame, context, result.error)) {
                 return result;
             }
-            vulkan->FrameSubmitted(context, VK_NULL_HANDLE); // completed (Submit waits)
-            if (hasFrame && vulkan->Backend()->LastRecordStatsForTest().scale != vulkan->InternalScale()) {
-                result.error = "frame " + std::to_string(frame) + " recorded at " +
-                               std::to_string(vulkan->Backend()->LastRecordStatsForTest().scale) + "x, expected " +
-                               std::to_string(vulkan->InternalScale()) + "x";
-                return result;
-            }
-            if (timestamps.pool != VK_NULL_HANDLE) {
-                uint64_t ticks[2] = {};
-                if (device.Table().vkGetQueryPoolResults(device.Device(), timestamps.pool, 0, 2, sizeof(ticks), ticks,
-                                          sizeof(uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) ==
-                    VK_SUCCESS) {
-                    options.gpuMilliseconds->push_back(static_cast<double>(ticks[1] - ticks[0]) * timestampPeriod *
-                                                       1e-6);
-                }
-            }
+#if BRIMIR_VULKAN
             if (options.afterFrame) {
-                options.afterFrame(frame, *vulkan, device);
+                options.afterFrame(frame, *vulkan, vk->Device());
             }
+#endif
         }
+#if BRIMIR_VULKAN
         compareFbram("frame " + std::to_string(frame));
         if (fbramFailed) {
             result.error = "FBRAM: " + fbram->error;
             return result;
         }
+#endif
         if (options.compareFrame && options.compareFrame(frame)) {
-            if (!CompareFrame(device, *vulkan, capture.pixels, capture.width, capture.height, gpuWidth, gpuHeight,
+            if (!CompareFrame(sceneGpu, *renderer, capture.pixels, capture.width, capture.height, gpuWidth, gpuHeight,
                               frame, options.scaleCompare, lattice, result)) {
                 return result;
             }
@@ -1483,7 +1320,7 @@ SceneResult RenderBoth(const Vdp2Scene &scene, gpu::VulkanDevice &device, const 
     }
 
     if (!options.compareFrame) {
-        CompareFrame(device, *vulkan, capture.pixels, capture.width, capture.height, gpuWidth, gpuHeight,
+        CompareFrame(sceneGpu, *renderer, capture.pixels, capture.width, capture.height, gpuWidth, gpuHeight,
                      scene.frames - 1, options.scaleCompare, lattice, result);
         result.comparedFrames = 1;
     }
@@ -1501,11 +1338,11 @@ uint32_t EnvScale() {
 
 namespace {
 
-SceneResult CompareScaled(const Vdp2Scene &scene, gpu::VulkanDevice &device, uint32_t n, RenderBothOptions options,
+SceneResult CompareScaled(const Vdp2Scene &scene, SceneGpu &sceneGpu, uint32_t n, RenderBothOptions options,
                           ScaleCompare compare) {
     options.scale = n;
     options.scaleCompare = compare;
-    SceneResult result = RenderBoth(scene, device, options);
+    SceneResult result = RenderBoth(scene, sceneGpu, options);
     if (!result.error.empty()) {
         result.identical = false;
         return result;
@@ -1523,6 +1360,21 @@ SceneResult CompareScaled(const Vdp2Scene &scene, gpu::VulkanDevice &device, uin
 }
 
 } // namespace
+
+SceneResult CompareNearest(const Vdp2Scene &scene, SceneGpu &sceneGpu, uint32_t n, RenderBothOptions options) {
+    return CompareScaled(scene, sceneGpu, n, std::move(options), ScaleCompare::Nearest);
+}
+
+SceneResult CompareSamplePoints(const Vdp2Scene &scene, SceneGpu &sceneGpu, uint32_t n, RenderBothOptions options) {
+    return CompareScaled(scene, sceneGpu, n, std::move(options), ScaleCompare::SamplePoints);
+}
+
+#if BRIMIR_VULKAN
+
+SceneResult RenderBoth(const Vdp2Scene &scene, gpu::VulkanDevice &device, const RenderBothOptions &options) {
+    VulkanSceneGpu sceneGpu{device};
+    return RenderBoth(scene, sceneGpu, options);
+}
 
 FbramResult RenderBothFBRAM(const Vdp2Scene &scene, gpu::VulkanDevice &device, RenderBothOptions options) {
     FbramResult result;
@@ -1573,14 +1425,16 @@ std::string FbramResult::Describe() const {
 }
 
 SceneResult CompareNearest(const Vdp2Scene &scene, gpu::VulkanDevice &device, uint32_t n, RenderBothOptions options) {
-    return CompareScaled(scene, device, n, std::move(options), ScaleCompare::Nearest);
+    VulkanSceneGpu sceneGpu{device};
+    return CompareScaled(scene, sceneGpu, n, std::move(options), ScaleCompare::Nearest);
 }
 
 SceneResult CompareSamplePoints(const Vdp2Scene &scene, gpu::VulkanDevice &device, uint32_t n,
                                 RenderBothOptions options) {
-    return CompareScaled(scene, device, n, std::move(options), ScaleCompare::SamplePoints);
+    VulkanSceneGpu sceneGpu{device};
+    return CompareScaled(scene, sceneGpu, n, std::move(options), ScaleCompare::SamplePoints);
 }
 
-} // namespace brimir::test
-
 #endif // BRIMIR_VULKAN
+
+} // namespace brimir::test

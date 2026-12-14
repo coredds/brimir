@@ -1,0 +1,127 @@
+#pragma once
+
+// The GPU half of the VDP2 scene harness (vdp2_scene.hpp RenderBoth): what RenderBoth needs of a graphics API to run a
+// scene on a GPU renderer (GpuVdpRendererCore plus that API's back halves), behind SceneGpu. OpenSceneGpu opens the API
+// BRIMIR_SCENE_API selects (vulkan or gl; default vulkan when the Vulkan renderer is built, else gl). The Vulkan
+// implementation (VulkanSceneGpu, scene_gpu_vulkan.cpp) also carries the Vulkan-only RenderBoth options (the hooks
+// with Vulkan types, dropped frames, FBRAM checkpoints, timestamps, poisoned images).
+
+#include <ymir/hw/vdp/vdp_configs.hpp>
+#include <ymir/hw/vdp/vdp_state.hpp>
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+#if BRIMIR_VULKAN
+    #include <volk.h>
+#endif
+
+namespace brimir::gpu {
+class GpuVdpRendererCore;
+#if BRIMIR_VULKAN
+class VulkanDevice;
+class VulkanVDPRenderer;
+#endif
+} // namespace brimir::gpu
+
+namespace brimir::test {
+
+struct RenderBothOptions;
+
+enum class SceneApi { Vulkan, Gl };
+
+inline const char *SceneApiName(SceneApi api) {
+    return api == SceneApi::Vulkan ? "Vulkan" : "OpenGL";
+}
+
+/// @brief BRIMIR_SCENE_API: vulkan or gl; unset, Vulkan when the Vulkan renderer is built, else GL. Any other value
+/// FAILs the test, naming it.
+SceneApi SelectedSceneApi();
+
+/// @brief One graphics API under RenderBoth. RenderBoth calls, per scene: CreateRenderer, Attach (once), then per
+/// frame with pending work RecordAndSubmit, per compared frame BackHalfScale and ReadComposite, and Detach at its end
+/// (before the renderer is destroyed), every run on one SceneGpu in turn. CloseAndCheck ends the SceneGpu.
+class SceneGpu {
+public:
+    virtual ~SceneGpu() = default;
+
+    virtual SceneApi Api() const = 0;
+    /// @brief The API's renderer on `state` (not attached yet).
+    virtual std::unique_ptr<gpu::GpuVdpRendererCore> CreateRenderer(
+        ymir::vdp::VDPState &state, ymir::vdp::config::VDP2DebugRender &debug,
+        const ymir::vdp::config::VDP2AccessPatternsConfig &access) = 0;
+    /// @brief Attaches the renderer (after its VDP1 mode is set, before its internal resolution) with the options'
+    /// frame contexts and upload block size, and prepares the run's submits. False with `error` set when it failed.
+    virtual bool Attach(gpu::GpuVdpRendererCore &renderer, const RenderBothOptions &options, std::string &error) = 0;
+    /// @brief Records the pending frame with the VDP1 work around it (or the pending VDP1 work alone when no frame is
+    /// pending) for `context`, submits it and waits for it. False with `error` set ("frame N...") when it failed.
+    virtual bool RecordAndSubmit(gpu::GpuVdpRendererCore &renderer, uint32_t frame, uint32_t context,
+                                 std::string &error) = 0;
+    /// @brief The internal resolution the attached back half renders at (the renderer's InternalScale must agree).
+    virtual uint32_t BackHalfScale(gpu::GpuVdpRendererCore &renderer) = 0;
+    /// @brief The first `words` words of the attached back half's composite (empty when the readback failed).
+    virtual std::vector<uint32_t> ReadComposite(gpu::GpuVdpRendererCore &renderer, uint32_t words) = 0;
+    /// @brief The end of a RenderBoth run, before the renderer is destroyed: frees what Attach prepared.
+    virtual void Detach(gpu::GpuVdpRendererCore &renderer) = 0;
+    /// @brief Closes the API (device or context) and checks that its validation or debug output reported no error.
+    virtual void CloseAndCheck() = 0;
+};
+
+/// @brief The selected API's SceneGpu (SelectedSceneApi): SKIPs as that API's fixture does without one (FAILs with
+/// BRIMIR_REQUIRE_VULKAN=1 for Vulkan), and SKIPs when the API is not built.
+std::unique_ptr<SceneGpu> OpenSceneGpu();
+
+#if BRIMIR_VULKAN
+
+/// @brief SceneGpu on a Vulkan device: the VulkanVDPRenderer recorded into one reused command buffer per run (a
+/// one-shot submit each, waited for), its sync submits installed (InstallSyncSubmit).
+class VulkanSceneGpu final : public SceneGpu {
+public:
+    /// @brief On the caller's device: CloseAndCheck does nothing (the caller closes it).
+    explicit VulkanSceneGpu(gpu::VulkanDevice &device);
+    /// @brief Owns the device: CloseAndCheck destroys it and checks that validation reported no error.
+    explicit VulkanSceneGpu(std::unique_ptr<gpu::VulkanDevice> device);
+    ~VulkanSceneGpu() override;
+    VulkanSceneGpu(const VulkanSceneGpu &) = delete;
+    VulkanSceneGpu &operator=(const VulkanSceneGpu &) = delete;
+
+    SceneApi Api() const override {
+        return SceneApi::Vulkan;
+    }
+    std::unique_ptr<gpu::GpuVdpRendererCore> CreateRenderer(
+        ymir::vdp::VDPState &state, ymir::vdp::config::VDP2DebugRender &debug,
+        const ymir::vdp::config::VDP2AccessPatternsConfig &access) override;
+    bool Attach(gpu::GpuVdpRendererCore &renderer, const RenderBothOptions &options, std::string &error) override;
+    bool RecordAndSubmit(gpu::GpuVdpRendererCore &renderer, uint32_t frame, uint32_t context,
+                         std::string &error) override;
+    uint32_t BackHalfScale(gpu::GpuVdpRendererCore &renderer) override;
+    std::vector<uint32_t> ReadComposite(gpu::GpuVdpRendererCore &renderer, uint32_t words) override;
+    void Detach(gpu::GpuVdpRendererCore &renderer) override;
+    void CloseAndCheck() override;
+
+    // For the Vulkan-only RenderBoth options:
+    gpu::VulkanDevice &Device() {
+        return *m_device;
+    }
+    /// @brief The renderer CreateRenderer made.
+    static gpu::VulkanVDPRenderer &Renderer(gpu::GpuVdpRendererCore &renderer);
+    /// @brief Records into the run's command buffer, submits it and waits (vk_util::SubmitOneShot's contract).
+    VkResult Submit(const std::function<void(VkCommandBuffer)> &record);
+    /// @brief RenderBothOptions::dropFrame: records as RecordAndSubmit would into a command buffer that is never
+    /// submitted, then RecordedFrameDropped. False with `error` set when recording failed.
+    bool RecordAndDrop(gpu::GpuVdpRendererCore &renderer, uint32_t frame, uint32_t context, std::string &error);
+
+private:
+    struct Run; // what Attach prepares for one RenderBoth run
+
+    std::unique_ptr<gpu::VulkanDevice> m_ownedDevice;
+    gpu::VulkanDevice *m_device = nullptr;
+    std::unique_ptr<Run> m_run;
+};
+
+#endif // BRIMIR_VULKAN
+
+} // namespace brimir::test
