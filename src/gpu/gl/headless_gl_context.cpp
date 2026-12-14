@@ -179,8 +179,10 @@ struct HeadlessGlContext::Native {
                                       0};
             context = createContextAttribs(dc, nullptr, attributes);
             if (context == nullptr) {
-                reason = "no OpenGL 4.3 core profile context: wglCreateContextAttribsARB failed (error " +
-                         Hex(GetLastError()) + "; OpenGL: " + CurrentRenderer() + ")";
+                // Read first: CurrentRenderer's calls may change it
+                const DWORD error = GetLastError();
+                reason = "no OpenGL 4.3 core profile context: wglCreateContextAttribsARB failed (error " + Hex(error) +
+                         "; OpenGL: " + CurrentRenderer() + ")";
             }
         }
         wglMakeCurrent(nullptr, nullptr);

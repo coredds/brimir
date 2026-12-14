@@ -40,6 +40,11 @@ void *Resolve(GlGetProcAddress get, const char *name) {
 } // namespace
 
 bool GlFunctions::Load(GlGetProcAddress get, std::string &missing) {
+    if (get == nullptr) {
+        *this = GlFunctions{};
+        missing = "get_proc_address";
+        return false;
+    }
     missing.clear();
 #define BRIMIR_GL_LOAD(type, name)                                                                                    \
     if (void *address = Resolve(get, #name); IsFunctionAddress(address)) {                                           \

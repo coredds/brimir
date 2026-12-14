@@ -18,7 +18,10 @@ class HeadlessGlContext {
 public:
     // A new context, current on the calling thread, its functions loaded and UnmetGlRequirement met. Null with
     // `reason` when the machine has no such context (no 4.3 core, no surfaceless EGL, a missing function, an unmet
-    // requirement); never throws.
+    // requirement); never throws. A context already current on the calling thread is replaced and never made current
+    // again: on Windows a failure leaves none current once the dummy context was made current (the window and its
+    // pixel format were created), on Linux a failure before the new context is made current keeps the earlier one, and
+    // on either a failure after it (a missing function, an unmet requirement) leaves none current.
     static std::unique_ptr<HeadlessGlContext> Create(std::string &reason);
 
     // Releases the context if it is current on the calling thread, and destroys it.

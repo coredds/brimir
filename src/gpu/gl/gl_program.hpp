@@ -73,7 +73,8 @@ public:
 
     void Use() const;
     // The storage buffer at `vulkanBinding`: [offset, offset + size) of `buffer` (glBindBufferRange), the whole buffer
-    // for size 0 (glBindBufferBase).
+    // for size 0 (glBindBufferBase). The caller keeps `offset` a multiple of the context's
+    // GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT (at most 256), or glBindBufferRange fails with GL_INVALID_VALUE.
     void BindStorageBuffer(uint32_t vulkanBinding, GLuint buffer, GLintptr offset, GLsizeiptr size) const;
     // The image at `vulkanBinding` (glBindImageTexture at its unit; `format` is the shader's declared format).
     void BindImage(uint32_t vulkanBinding, GLuint texture, GLint layer, GLboolean layered, GLenum access,

@@ -120,7 +120,8 @@ struct GlFunctions {
 
     // Loads every function through `get`. False when any is missing (null, or one of the values 1, 2, 3 and -1 that
     // wglGetProcAddress answers for some missing functions): `missing` names the first, and the missing ones are null.
-    // On Windows a function `get` does not answer is looked up in opengl32.dll's exports first (the GL 1.1 ones).
+    // `get` is asked first; on Windows a function it does not answer is then looked up in opengl32.dll's exports (the
+    // GL 1.1 ones). A null `get`: false, every function null, and `missing` is "get_proc_address".
     bool Load(GlGetProcAddress get, std::string &missing);
 };
 

@@ -236,7 +236,8 @@ GlResourceKind GlKindOf(vdp2::DescriptorKind kind) {
 } // namespace
 
 TEST_CASE("GL programs: every generated program compiles and links", "[gl]") {
-    STATIC_REQUIRE(std::size(kPrograms) == 31);
+    // tests/CMakeLists.txt counts src/gpu/shaders/generated_gl/*.glsl.h
+    STATIC_REQUIRE(std::size(kPrograms) == BRIMIR_GL_PROGRAM_COUNT);
     auto context = OpenGlContext();
     const GlFunctions &gl = context->Gl();
     REQUIRE(UnmetGlRequirement(gl).empty());

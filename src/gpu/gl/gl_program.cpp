@@ -150,7 +150,9 @@ void GlProgram::SetPush(const void *data, size_t bytes) const {
         return;
     }
     std::array<GLuint, 4 * kMaxPushVec4Count> words{};
-    std::memcpy(words.data(), data, bytes);
+    if (bytes != 0) { // `data` may be null then
+        std::memcpy(words.data(), data, bytes);
+    }
     m_gl.glProgramUniform4uiv(m_program, m_pushLocation, static_cast<GLsizei>(m_source.pushVec4Count), words.data());
 }
 

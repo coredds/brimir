@@ -222,6 +222,14 @@ if(BRIMIR_OPENGL)
         unit/test_gl_frame_output.cpp
     )
     target_link_libraries(brimir_tests PRIVATE brimir-gl brimir-gl-headless)
+    # The loader test reads the vendored header the function list must stay within (GL 4.3 core).
+    target_compile_definitions(brimir_tests PRIVATE
+        BRIMIR_GLCOREARB_H="${PROJECT_SOURCE_DIR}/vendor/OpenGL-Registry/api/GL/glcorearb.h")
+    # The program test's list must name every generated GL program: a new shader fails its build until it does.
+    file(GLOB brimir_gl_program_headers CONFIGURE_DEPENDS
+         "${PROJECT_SOURCE_DIR}/src/gpu/shaders/generated_gl/*.glsl.h")
+    list(LENGTH brimir_gl_program_headers brimir_gl_program_count)
+    target_compile_definitions(brimir_tests PRIVATE BRIMIR_GL_PROGRAM_COUNT=${brimir_gl_program_count})
 endif()
 
 target_include_directories(brimir_tests PRIVATE

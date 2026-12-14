@@ -7,9 +7,13 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <fstream>
 #include <initializer_list>
+#include <istream>
 #include <iterator>
+#include <map>
 #include <string>
+#include <string_view>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -71,6 +75,42 @@ void *Address(uintptr_t value) {
     return reinterpret_cast<void *>(value);
 }
 
+// The GL version (major * 10 + minor) of the first GL_VERSION_x_y section of glcorearb.h that declares each function
+// (`GLAPI <type> APIENTRY <name> (`). Every `#ifndef GL_...` line at the start of a line opens a section; the
+// extension sections (GL_ARB_..., GL_KHR_...) count for nothing.
+std::map<std::string, int> CoreFunctionVersions(std::istream &header) {
+    constexpr std::string_view kSection = "#ifndef GL_";
+    constexpr std::string_view kVersionSection = "#ifndef GL_VERSION_";
+    constexpr std::string_view kEntry = "APIENTRY ";
+    std::map<std::string, int> versions;
+    int section = 0; // 0: not a version section
+    std::string line;
+    while (std::getline(header, line)) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        if (line.starts_with(kVersionSection)) {
+            const std::string_view version = std::string_view(line).substr(kVersionSection.size()); // "4_3"
+            section = version.size() == 3 && version[1] == '_' ? (version[0] - '0') * 10 + (version[2] - '0') : 0;
+            continue;
+        }
+        if (line.starts_with(kSection)) {
+            section = 0;
+            continue;
+        }
+        if (section == 0 || !line.starts_with("GLAPI ")) {
+            continue;
+        }
+        const size_t entry = line.find(kEntry);
+        const size_t open = entry == std::string::npos ? std::string::npos : line.find(" (", entry);
+        if (open != std::string::npos) {
+            const size_t name = entry + kEntry.size();
+            versions.emplace(line.substr(name, open - name), section); // the sections are in version order
+        }
+    }
+    return versions;
+}
+
 } // namespace
 
 TEST_CASE("GL loader: every function loads from a getter that knows them", "[gl-loader]") {
@@ -87,6 +127,39 @@ TEST_CASE("GL loader: every function loads from a getter that knows them", "[gl-
     BRIMIR_GL_FUNCTIONS(BRIMIR_GL_CHECK)
 #undef BRIMIR_GL_CHECK
     CHECK(index == std::size(kNames));
+}
+
+TEST_CASE("GL loader: a null getter loads nothing", "[gl-loader]") {
+    GlFunctions gl;
+    std::string missing;
+    REQUIRE(gl.Load(FakeGetProcAddress, missing));
+    CHECK_FALSE(gl.Load(nullptr, missing));
+    CHECK(missing == "get_proc_address");
+    CHECK(gl.glGetString == nullptr);
+    CHECK(gl.glDispatchCompute == nullptr);
+}
+
+// The baseline is GL 4.3 core: a later function (glBufferStorage, glClearTexImage, glBindTextureUnit ...) would load on
+// a newer driver (llvmpipe answers it whatever the version override) and be missing on a 4.3 one, which then falls
+// back to software. The list is checked against the vendored header instead.
+TEST_CASE("GL loader: every listed function is core in OpenGL 4.3 (the vendored glcorearb.h)", "[gl-loader]") {
+    std::ifstream header(BRIMIR_GLCOREARB_H);
+    INFO(BRIMIR_GLCOREARB_H);
+    REQUIRE(header.is_open());
+    const std::map<std::string, int> versions = CoreFunctionVersions(header);
+    // The parse sees the versions: a 1.0, a 4.3 and a 4.4 function
+    REQUIRE(versions.size() > 300);
+    CHECK(versions.at("glGetString") == 10);
+    CHECK(versions.at("glDispatchCompute") == 43);
+    CHECK(versions.at("glBufferStorage") == 44);
+
+    for (const char *name : kNames) {
+        const auto it = versions.find(name);
+        const int version = it == versions.end() ? 0 : it->second;
+        INFO(name << ": " << (version == 0 ? "in no GL_VERSION section" : "GL " + std::to_string(version / 10) +
+                                                                                  "." + std::to_string(version % 10)));
+        CHECK((version != 0 && version <= 43));
+    }
 }
 
 TEST_CASE("GL loader: a missing function is named", "[gl-loader]") {

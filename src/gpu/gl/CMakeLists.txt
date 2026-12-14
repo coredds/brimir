@@ -32,8 +32,9 @@ if(MSVC)
 endif()
 
 # Headless GL 4.3 core contexts for tests and tools (decision 5), never linked into the core: a hidden window with WGL
-# on Windows (links opengl32), EGL surfaceless on Linux (libEGL.so.1 loaded with dlopen).
-add_library(brimir-gl-headless STATIC
+# on Windows (links opengl32), EGL surfaceless on Linux (libEGL.so.1 loaded with dlopen). Not in ALL: it is built as a
+# dependency of what links it (brimir_tests, tools).
+add_library(brimir-gl-headless STATIC EXCLUDE_FROM_ALL
     headless_gl_context.cpp
 )
 target_link_libraries(brimir-gl-headless PUBLIC brimir-gl)
