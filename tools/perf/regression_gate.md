@@ -614,3 +614,146 @@ On `274c4e3`, 2026-12-13, after run 2:
 - `Invoke-Pester tools/perf/tests` (Pester 3.4.0): `Passed: 128 Failed: 0 Skipped: 0 Pending: 0 Inconclusive: 0`.
 
 The result of CI on the pushed branch is not part of this entry.
+
+### 2026-12-13/14, `feature/opengl-renderer` stage 2a (`7b64ec2`) against `master` (`549cfd8`)
+
+Stage 2a of the branch builds the foundation of an OpenGL 4.3 renderer beside the software and Vulkan renderers (the
+library `brimir-gl`) and cleans up the shared layer of the GPU renderers (`src/gpu/common`). `549cfd8` is `master` at
+the branch point.
+
+What the gate covers here: `brimir_libretro` does not link `brimir-gl` yet (only `brimir_tests` does), so no OpenGL
+code is in either side's DLL, bench or host. The gate measures the shared-layer clean-up (Tasks 1 and 2 of the
+stage's plan) and the move of the frame-output parameters (Task 6), as they reach the software and Vulkan renderers.
+The OpenGL renderer itself has no gate check yet.
+
+Result: `GATE: PASS` at the default parameters, in the first and only run. The output is identical on both renderers.
+Below the limit, a consistent slowdown: on Vulkan, 11 of 12 cases are `SLOWER` in `total` or `cpu` (the largest
+median 1.84 %, `rally` 4x `cpu`), and on the software renderer 4 of 6 `brimir_bench` cells in the p50 (the largest
+0.89 %, `sfz3` `thr`). Its cause was not looked for in this run; what is known of it is below the tables.
+
+The run compared these two builds (its `gate.md` and `provenance.json`; SHA-256 in full):
+
+- base, commit `549cfd8260f93e4aeee98ba854d1e301c72f94d3`, `git status --porcelain` at build: clean (built by the
+  gate in a new worktree, 2 min):
+  `brimir_bench.exe` `D8752B7250F7E152A38AB565FE951F2C1330F665A2DF43631FBFEEC957E1B4CF`,
+  `brimir_libretro.dll` `66EEC77158C238858203131BDBEA3E04A1D8B5812970C056885C99B14D6F6AF6`,
+  `brimir_vkhost.exe` `EFF60C4EE81B2AC93C0132049C2F3F19662653AFABB0FDD03BDB638055C813EF`
+- tree, commit `7b64ec23f7ef1f90a5c4adc3fce466038c12bb46`, `git status --porcelain` at build: DIRTY:
+  `?? ocr_result.json` (an untracked file in the repository root, which no build file names; no change to a tracked
+  file):
+  `brimir_bench.exe` `0DC4FC157072D4FBEB11BCFC2184FD370865749D27FE4E139F754BE7AE50C384`,
+  `brimir_libretro.dll` `A587DBC3AE3EEE629E9952FAA584C6AA00592B259FF0774841532A7665D94374`,
+  `brimir_vkhost.exe` `3188B097C0D66BFC65F12A8A8F619728FC7D7D10EF04532B4D85E4618AD2336D`
+
+All three binaries differ between the two sides.
+
+Machine, from the run's `provenance.json`: Ryzen 7 5700G (8 cores, 16 logical), Radeon RX 9060 XT (driver
+32.0.32029.2010), Balanced power plan; every timed run pinned to CPUs 2,4,6,8,10,12,14 (`0x5554`) at High priority.
+The run was made at night with nothing else started on the machine. No timed run started above the 5 % load limit:
+the highest load sampled before a run was 4.7 %, and the longest wait for a quiet machine 9 s (one `sw-speed` run;
+2 s at most in `vk-speed`).
+
+#### Run 1: `GATE: PASS`
+
+`tools\perf\regression_gate.ps1 -Base master -Out <dir>`, 2026-12-13 23:46 to 2026-12-14 01:25 local time (100 min),
+exit 0. The builds took 4 min, `sw-output` 1.9 min, `vk-output` 21 min, `sw-speed` 17 min and `vk-speed` 56 min. From
+its `gate.md`:
+
+- sw-output: pass (18 window x mode pairs identical)
+- vk-output: pass (51 cases identical)
+- sw-speed: pass (6 cases, none SLOWER by 2 % or more in p50)
+- vk-speed: pass (12 cases, none SLOWER by 2 % or more in total or cpu)
+
+`GATE: PASS`. Its `gate.md` names no parameter that is not at its default and has no "same commit" line.
+
+Output: `sw-output` is `prove.ps1 -States` on the 9 windows x 2 modes, `vk-output` is `gpu_hash_runs.ps1 -Games` on
+each build, the 51 cases of the audit above. On these cases the branch changed no output.
+
+Software renderer (`sw-speed`, 00:13 to 00:29): `measure.ps1 -SelfCheck -SelfCheckWindows gh` on the windows `gh`,
+`vf2` and `sfz3`, threaded and unthreaded, 6 rounds, 1200 frames: 6 cells, 72 runs, none rejected or re-run.
+Self-check (the base against itself on `gh`, 4 rounds, limit 3 %): `gh` `thr` 0.03 % [-0.18..0.70] (spread 0.88 %),
+`gh` `unthr` 0.03 % [-0.10..2.30] (spread 2.40 %), both `noise`. The A and B columns are the median p50 ms/frame of
+`brimir_bench`.
+
+| window | mode | A p50 | B p50 | p50 change % [min..max] | p50 verdict | SH-2 change % | other change % |
+|---|---|---|---|---|---|---|---|
+| gh | thr | 5.196 | 5.116 | -1.01 [-2.43..3.54] | noise (3/6) | -1.08 noise (4/6) | -2.55 noise (4/6) |
+| gh | unthr | 6.806 | 6.854 | 0.70 [0.35..1.10] | SLOWER (6/6) | 0.54 SLOWER (6/6) | 0.82 SLOWER (6/6) |
+| vf2 | thr | 6.781 | 6.782 | -0.14 [-1.89..2.91] | noise (4/6) | -0.17 noise (3/6) | -0.26 noise (3/6) |
+| vf2 | unthr | 16.049 | 16.074 | 0.27 [-0.64..0.45] | SLOWER (5/6) | 0.57 SLOWER (6/6) | 0.08 noise (3/6) |
+| sfz3 | thr | 4.826 | 4.864 | 0.89 [0.39..2.17] | SLOWER (6/6) | 0.77 SLOWER (6/6) | 1.10 SLOWER (6/6) |
+| sfz3 | unthr | 7.472 | 7.531 | 0.73 [0.44..6.99] | SLOWER (6/6) | 1.16 SLOWER (6/6) | 0.44 SLOWER (6/6) |
+
+Four cells are `SLOWER` in the p50, by 0.27 to 0.89 %; the other two are `noise`.
+
+Vulkan renderer (`vk-speed`, 00:29 to 01:25): `gpu_measure.ps1 -SelfCheck` on the six games `rally`, `vf2`, `pdz`,
+`burning`, `gh` and `sfz3` at 1x and 4x, 6 rounds, 1200 frames: 12 cases, 144 runs used, 6 valid pairs in every
+case. Self-check (the base against itself on `gh`, 4 rounds, limit 3 %): `gh` 1x `total` 0.06 % [-0.63..0.15]
+(spread 0.78 %), `cpu` -0.13 % [-0.39..0.08] (0.47 %); `gh` 4x `total` 0.09 % [-0.01..0.20] (0.21 %), `cpu` 0.21 %
+[-0.07..0.34] (0.41 %); all `noise`. The A and B columns are the median `total`.
+
+| case | A total | B total | total change % [min..max] | total verdict | cpu change % [min..max] | cpu verdict |
+|---|---|---|---|---|---|---|
+| rally 1x | 7.734 | 7.843 | 1.28 [0.41..11.16] | SLOWER (6/6) | 1.81 [1.52..2.25] | SLOWER (6/6) |
+| rally 4x | 13.387 | 13.494 | 1.00 [0.31..1.14] | SLOWER (6/6) | 1.84 [0.96..2.15] | SLOWER (6/6) |
+| vf2 1x | 9.674 | 9.692 | 0.41 [-0.24..4.67] | SLOWER (5/6) | 0.10 [-0.25..0.44] | noise (4/6) |
+| vf2 4x | 24.547 | 24.481 | 0.11 [-0.56..1.90] | noise (4/6) | 0.68 [-0.87..5.49] | SLOWER (5/6) |
+| pdz 1x | 8.417 | 8.503 | 0.65 [-0.13..3.36] | SLOWER (5/6) | 0.78 [-0.05..4.52] | SLOWER (5/6) |
+| pdz 4x | 11.836 | 11.877 | 0.28 [0.07..0.84] | SLOWER (6/6) | 0.43 [-0.11..1.13] | SLOWER (5/6) |
+| burning 1x | 9.828 | 9.862 | 0.29 [-0.12..0.93] | SLOWER (5/6) | 0.11 [-0.44..0.67] | noise (4/6) |
+| burning 4x | 14.908 | 14.908 | -0.01 [-1.01..0.29] | noise (3/6) | -0.05 [-1.78..0.37] | noise (4/6) |
+| gh 1x | 7.451 | 7.485 | 0.13 [0.01..0.71] | SLOWER (6/6) | 0.57 [0.20..1.11] | SLOWER (6/6) |
+| gh 4x | 10.721 | 10.732 | 0.10 [-0.11..0.80] | noise (3/6) | 0.37 [0.07..1.48] | SLOWER (6/6) |
+| sfz3 1x | 7.565 | 7.651 | 1.03 [0.57..1.90] | SLOWER (6/6) | 1.26 [1.00..2.03] | SLOWER (6/6) |
+| sfz3 4x | 11.537 | 11.582 | 0.41 [0.09..0.87] | SLOWER (6/6) | 0.45 [0.03..1.35] | SLOWER (6/6) |
+
+No case fails: the largest median is 1.84 % (`rally` 4x, `cpu`) against the limit of 2 %. `total` is `SLOWER` in 9
+cases (0.13 to 1.28 %), `cpu` in 9 (0.37 to 1.84 %); only `burning` 4x is `noise` in both. Single rounds go above
+2 % in `cpu` in `rally` 1x and 4x, `vf2` 4x, `pdz` 1x and `sfz3` 1x.
+
+Six runs were rejected and re-run for being more than 8 % from their cell's median, none started above 2.1 % load:
+`rally` 1x A round 4, B round 3, B round 5 and its first two re-runs, and `vf2` 1x B round 3. Each was slower in
+`total` only (`cpu` at its cell's level). The third re-run of `rally` 1x B round 5 was used (`total` 8.586 ms,
+`cpu` 5.460, against a median of 7.867 for B at that point), which gives the round's `total` of 11.16 %, the
+largest of the cell's six rounds; the round's `cpu` is 1.56 %, inside the cell's [1.52..2.25]. `gpu_measure.ps1`
+used that run after three re-runs; nothing was changed by hand.
+
+#### The slowdown below the limit
+
+What was found: on this CPU, with these two builds, a consistent slowdown below the gate's limit on both renderers.
+On Vulkan (`brimir_libretro.dll` through `brimir_vkhost`), `cpu` 0.37 to 1.84 % `SLOWER` in 9 of 12 cases and `total`
+0.13 to 1.28 % in 9 (the table above; largest in `rally`, then `sfz3` 1x). On the software renderer
+(`brimir_bench.exe`), the p50 0.27 to 0.89 % `SLOWER` in 4 of 6 cells, in the SH-2 stage of the same four and in the
+"other" stage of three.
+
+What is known of it, without a look into its cause:
+
+- No OpenGL code is in the binaries measured; the code that differs is the shared-layer clean-up and the move of the
+  frame-output parameters, and the positions of the code linked behind it. All three binaries differ between the
+  two sides.
+- Unlike the run of 2026-12-13, the bench shows it as well, not only the DLL.
+- The entry of 2026-12-13 above showed that the position of code alone moved `brimir_libretro.dll` by about 1 %, and
+  by 2.48 % in one placement. Whether position is the cause here, or what the changed code does, was not measured.
+- It was measured in one gate run, on one CPU; it was not repeated.
+
+The decision on it is not part of this entry.
+
+#### Tests
+
+On `7b64ec2`, 2026-12-13, before the gate:
+
+- `ctest --test-dir build --output-on-failure` with `BRIMIR_REQUIRE_VULKAN=1` and `BRIMIR_REQUIRE_GL=1`, on the dev
+  build (up to date before the run: `ninja: no work to do`), 23:22 to 23:45, exit 0: `100% tests passed out of 7`,
+  `Total Test time (real) = 1369.97 sec`.
+- The build without Vulkan (`build-novk`, `BRIMIR_VULKAN=OFF`, target `brimir_tests`, up to date): its
+  `brimir_tests.exe "[gpu-common],[gl-loader]"` ends with `All tests passed (3445 assertions in 75 test cases)`.
+
+GL program compile times (all 31 programs of the renderer):
+
+- AMD Radeon RX 9060 XT, the development machine (Task 6 of the plan): 5.18 s cold, 0.31 s with the driver's shader
+  cache.
+- llvmpipe in CI run 49190340460 (on `7b64ec2`): 1083.8 ms in the first step, 1009.0 ms in the plain 4.3 run with
+  Mesa's shader cache off.
+
+CI run 49190340460 on `7b64ec2` was green on all 10 jobs. The result of CI on the commit of this entry is not part of
+it.
