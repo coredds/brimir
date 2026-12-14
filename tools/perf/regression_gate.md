@@ -633,10 +633,10 @@ median 1.84 %, `rally` 4x `cpu`), and on the software renderer 4 of 6 `brimir_be
 of the changed code: the software renderer executes none of the changed code, and on Vulkan the main added per-frame
 work (at most one more fence poll per outstanding context, 0.66 to 0.75 microseconds each) would take about 30 more
 polls per frame to reach even the smallest `cpu` slowdown, 21 microseconds (up to 114). No padded build was measured
-this time, so that is not proven, and part of the Vulkan figure could still be real. Decision: accepted for stage 2a without an investigation. Its cost: a real
-part, if there is one, is not found now; and with `rally` at 1.84 % `cpu`, close to the 2 % line, a later gate run of
-this branch can fail on placement alone, and the investigation is then owed ("What the slowdown is", below the
-tables).
+this time, so that is not proven, and part of the Vulkan figure could still be real. Decision: accepted for stage 2a
+without an investigation. Its cost: a real part, if there is one, is not found now; and with `rally` at 1.84 % `cpu`,
+close to the 2 % line, a later gate run of this branch can fail on placement alone, and the investigation is then
+owed ("What the slowdown is", below the tables).
 
 The run compared these two builds (its `gate.md` and `provenance.json`; SHA-256 in full):
 
