@@ -43,7 +43,7 @@ jobs:
 
       # ctest shows no output of a passing run: the [gl] cases again, for their SKIP reason in the log. The runner has
       # only Windows' own OpenGL 1.1 (GDI Generic), no 4.3 core context, so they skip; [gl-loader] needs no GL and passes.
-      - name: The GL cases skip (no OpenGL 4.3)
+      - name: The GL cases (SKIP reason in the log)
         run: ./build/bin/brimir_tests.exe "[gl],[gl-loader]"
 
   test-linux-x64:
@@ -193,7 +193,8 @@ jobs:
 
   # The [gl] tests on Mesa's llvmpipe (software OpenGL) through EGL surfaceless, in a build with Vulkan off and OpenGL on
   # (the two are independent). BRIMIR_REQUIRE_GL=1 makes a missing GL 4.3 core debug context fail instead of SKIP. The
-  # second run hides GL_ARB_buffer_storage and caps the version at 4.3: the plain GL 4.3 path stays tested.
+  # second run hides GL_ARB_buffer_storage and caps the version at 4.3: the plain GL 4.3 path stays tested. It runs
+  # without Mesa's on-disk shader cache, so its programs are compiled under 4.3, not taken from the first run's cache.
   gl-llvmpipe:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -237,6 +238,7 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: 1
           MESA_GL_VERSION_OVERRIDE: 4.3
           MESA_EXTENSION_OVERRIDE: -GL_ARB_buffer_storage
+          MESA_SHADER_CACHE_DISABLE: true
         # The tests print the renderer but not the version: eglinfo checks that the version override took.
         run: |
           version=$(eglinfo -B | grep -m 1 'OpenGL core profile version' || true)

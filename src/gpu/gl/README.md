@@ -6,9 +6,9 @@ on Windows x64 and Linux x64/arm64, off elsewhere (Android, macOS, 32-bit). It l
 `BRIMIR_OPENGL=1` through it, as `brimir-gpu` gives `BRIMIR_VULKAN=1`. The two options are independent.
 
 **Stage.** Stage 2a: the library, the generated GLSL and their tests (one of them runs the frame output program on GL
-against the software bridge). The renderer itself is not here yet: no GL back half (VDP2 or VDP1), no libretro output, and the
-core does not link `brimir-gl`. Stage 2b brings VDP2 on GL (VDP1 in software), 2c the core on GL (`GlOutput`, the
-libretro side, the test host).
+against the software bridge). The renderer itself is not here yet: no GL back half (VDP2 or VDP1), no libretro output,
+and the core does not link `brimir-gl`. Stage 2b brings VDP2 on GL (VDP1 in software), 2c the core on GL (`GlOutput`,
+the libretro side, the test host).
 
 | File | Holds |
 |---|---|
@@ -26,8 +26,9 @@ GL is reached only through a `GlFunctions` table, loaded with `GlFunctions::Load
 types and `PFNGL...PROC` typedefs, never prototypes: `gl_functions.hpp` is the only file that includes
 `<GL/glcorearb.h>`, and it refuses `GL_GLEXT_PROTOTYPES`. To use a new function, add one line to `BRIMIR_GL_FUNCTIONS`
 (in its area); never call GL any other way, never link `opengl32`, `libGL` or `libEGL` into `brimir-gl`. Every function
-in the list is required: a context missing one is refused. On Windows the GL 1.1 functions, which `wglGetProcAddress`
-does not answer, come from `opengl32.dll`'s exports. Write GL callbacks with `BRIMIR_GL_APIENTRY`.
+in the list is required: a context missing one is refused. Every one must be core in OpenGL 4.3: a `[gl-loader]` test
+checks the list against the vendored `glcorearb.h`. On Windows the GL 1.1 functions, which `wglGetProcAddress` does
+not answer, come from `opengl32.dll`'s exports. Write GL callbacks with `BRIMIR_GL_APIENTRY`.
 
 ## The probe
 
@@ -44,9 +45,10 @@ core debug context, load the functions and check `UnmetGlRequirement`; `Create` 
 
 The `[gl]` tests (`tests/unit/test_gl_*.cpp`, `gl_test_context.hpp`) need such a context and SKIP without one (CI's
 Windows runner has only GDI Generic OpenGL 1.1); with `BRIMIR_REQUIRE_GL=1` they FAIL instead, and FAIL too on a
-context without the debug flag. Any error the debug output or `glGetError` reports fails the test. `[gl-loader]` needs no GL. CI's
-`gl-llvmpipe` job runs both on Mesa llvmpipe (`LIBGL_ALWAYS_SOFTWARE=1`), once more with
-`MESA_GL_VERSION_OVERRIDE=4.3 MESA_EXTENSION_OVERRIDE=-GL_ARB_buffer_storage` for the plain 4.3 path.
+context without the debug flag. Any error the debug output or `glGetError` reports fails the test. `[gl-loader]`
+needs no GL. CI's `gl-llvmpipe` job runs both on Mesa llvmpipe (`LIBGL_ALWAYS_SOFTWARE=1`), once more with
+`MESA_GL_VERSION_OVERRIDE=4.3 MESA_EXTENSION_OVERRIDE=-GL_ARB_buffer_storage` for the plain 4.3 path, without Mesa's
+shader cache (`MESA_SHADER_CACHE_DISABLE=true`), so every program is compiled there again.
 
 ## The GLSL
 
