@@ -1,7 +1,8 @@
 // The generated OpenGL programs (src/gpu/shaders/generated_gl, gpu/gl/gl_program.hpp): every one compiles and links on
-// a real context ([gl]: SKIP without one, FAIL with BRIMIR_REQUIRE_GL=1), a compile error is reported; their binding
-// tables against the Vulkan ones, the push arrays against the reflected push blocks, and the limit minimums against
-// the programs' needs ([gl-loader], no GL needed).
+// a real context ([gl]: SKIP without one, FAIL with BRIMIR_REQUIRE_GL=1), compile and link errors are reported, and
+// GlProgram binds a sampled integer texture and a buffer range as small programs read them; their binding tables
+// against the Vulkan ones, the push arrays against the reflected push blocks, and the limit minimums against the
+// programs' needs ([gl-loader], no GL needed).
 #include "catch_amalgamated.hpp"
 
 #include "gl_test_context.hpp"
@@ -316,6 +317,178 @@ TEST_CASE("GL programs: a compile error is reported with the log", "[gl]") {
 
     // The driver may report the failed compile through debug output as well (Mesa does): expected here.
     CloseAndCheckGlErrors(context, true);
+}
+
+TEST_CASE("GL programs: a link error is reported with the log", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+
+    // Compiles (a declared function may be defined in another shader of the program), fails to link.
+    static constexpr const char *kChunks[] = {
+        "#version 430\nlayout(local_size_x = 1) in;\n",
+        "void brimirUndefined();\nvoid main() { brimirUndefined(); }\n",
+    };
+    const GlProgramSource unlinked{
+        .name = "unlinked_program",
+        .chunks = kChunks,
+        .chunkCount = 2,
+        .bindings = nullptr,
+        .bindingCount = 0,
+        .pushName = nullptr,
+        .pushVec4Count = 0,
+        .localSize = {1, 1, 1},
+    };
+    std::string error;
+    CHECK(GlProgram::Create(gl, unlinked, error) == nullptr);
+    INFO(error);
+    const std::string prefix = "unlinked_program: link failed: ";
+    REQUIRE(error.starts_with(prefix));
+    CHECK(error.find_first_not_of(" \t\r\n", prefix.size()) != std::string::npos);
+
+    // The driver may report the failed link through debug output as the compiler's error: expected here.
+    CloseAndCheckGlErrors(context, true);
+}
+
+TEST_CASE("GL programs: BindTexture binds a sampled integer texture on its unit", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+
+    // Vulkan binding 3: a sampled R32UI texture (texture unit 1); 16: the output buffer.
+    static constexpr const char *kChunks[] = {
+        "#version 430\nlayout(local_size_x = 1) in;\n"
+        "layout(binding = 0) uniform usampler2D brimirUnused;\n"
+        "layout(binding = 1) uniform usampler2D brimirSource;\n"
+        "layout(binding = 0, std430) buffer Out { uint brimirValue[]; };\n",
+        "void main() { brimirValue[0] = texelFetch(brimirSource, ivec2(1, 0), 0).r + 0u * texelFetch(brimirUnused, "
+        "ivec2(0), 0).r; }\n",
+    };
+    static constexpr GlBinding kBindings[] = {
+        {2, GlResourceKind::Texture, 0},
+        {3, GlResourceKind::Texture, 1},
+        {16, GlResourceKind::StorageBuffer, 0},
+    };
+    const GlProgramSource source{
+        .name = "sampled_integer_texture",
+        .chunks = kChunks,
+        .chunkCount = 2,
+        .bindings = kBindings,
+        .bindingCount = 3,
+        .pushName = nullptr,
+        .pushVec4Count = 0,
+        .localSize = {1, 1, 1},
+    };
+    std::string error;
+    auto program = GlProgram::Create(gl, source, error);
+    INFO(error);
+    REQUIRE(program != nullptr);
+
+    // NEAREST min and mag filters: an integer texture is complete only with those (the defaults make it incomplete).
+    const uint32_t texels[2] = {0x11111111u, 0xCAFEF00Du};
+    GLuint textures[2] = {};
+    gl.glGenTextures(2, textures);
+    for (const GLuint texture : textures) {
+        gl.glBindTexture(GL_TEXTURE_2D, texture);
+        gl.glTexStorage2D(GL_TEXTURE_2D, 1, GL_R32UI, 2, 1);
+        gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    }
+    gl.glBindTexture(GL_TEXTURE_2D, textures[1]);
+    gl.glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    gl.glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 2, 1, GL_RED_INTEGER, GL_UNSIGNED_INT, texels);
+    gl.glBindTexture(GL_TEXTURE_2D, 0);
+
+    GLuint buffer = 0;
+    gl.glGenBuffers(1, &buffer);
+    gl.glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffer);
+    gl.glBufferData(GL_SHADER_STORAGE_BUFFER, 4, nullptr, GL_DYNAMIC_COPY);
+
+    program->Use();
+    gl.glActiveTexture(GL_TEXTURE5); // another unit active: BindTexture selects the binding's own
+    program->BindTexture(2, textures[0], GL_TEXTURE_2D);
+    program->BindTexture(3, textures[1], GL_TEXTURE_2D);
+    program->BindStorageBuffer(16, buffer, 0, 0);
+    gl.glDispatchCompute(1, 1, 1);
+    gl.glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+
+    gl.glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffer);
+    const auto *mapped = static_cast<const uint32_t *>(gl.glMapBufferRange(GL_SHADER_STORAGE_BUFFER, 0, 4,
+                                                                           GL_MAP_READ_BIT));
+    REQUIRE(mapped != nullptr);
+    const uint32_t value = mapped[0];
+    gl.glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+    CHECK(value == 0xCAFEF00Du);
+
+    program.reset();
+    gl.glDeleteBuffers(1, &buffer);
+    gl.glDeleteTextures(2, textures);
+    CloseAndCheckGlErrors(context);
+}
+
+TEST_CASE("GL programs: BindStorageBuffer binds a range at an aligned offset", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+
+    // Adds 1 and the bound range's length in uints to its first word.
+    static constexpr const char *kChunks[] = {
+        "#version 430\nlayout(local_size_x = 1) in;\n"
+        "layout(binding = 0, std430) buffer Range { uint brimirWords[]; };\n",
+        "void main() { brimirWords[0] += 1u + uint(brimirWords.length()); }\n",
+    };
+    static constexpr GlBinding kBindings[] = {{17, GlResourceKind::StorageBuffer, 0}};
+    const GlProgramSource source{
+        .name = "ranged_storage_buffer",
+        .chunks = kChunks,
+        .chunkCount = 2,
+        .bindings = kBindings,
+        .bindingCount = 1,
+        .pushName = nullptr,
+        .pushVec4Count = 0,
+        .localSize = {1, 1, 1},
+    };
+    std::string error;
+    auto program = GlProgram::Create(gl, source, error);
+    INFO(error);
+    REQUIRE(program != nullptr);
+
+    GLint alignment = 0;
+    gl.glGetIntegerv(GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT, &alignment);
+    INFO("GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT " << alignment);
+    REQUIRE(alignment > 0);
+    REQUIRE(alignment % 4 == 0);
+    // The back half's parameter offsets: multiples of 256 and of the alignment (the GL caps it at 256). A range of 16
+    // words there, in a buffer of words 0, 1, 2 ... with 16 more after it.
+    const uint32_t offset = (256 + static_cast<uint32_t>(alignment) - 1) / static_cast<uint32_t>(alignment) *
+                            static_cast<uint32_t>(alignment);
+    constexpr uint32_t kRangeWords = 16;
+    std::vector<uint32_t> words(offset / 4 + 2 * kRangeWords);
+    for (uint32_t i = 0; i < words.size(); ++i) {
+        words[i] = i;
+    }
+    GLuint buffer = 0;
+    gl.glGenBuffers(1, &buffer);
+    gl.glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffer);
+    gl.glBufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(words.size() * 4), words.data(),
+                    GL_DYNAMIC_COPY);
+
+    program->Use();
+    program->BindStorageBuffer(17, buffer, offset, kRangeWords * 4);
+    gl.glDispatchCompute(1, 1, 1);
+    gl.glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+
+    gl.glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffer);
+    const auto *mapped = static_cast<const uint32_t *>(gl.glMapBufferRange(
+        GL_SHADER_STORAGE_BUFFER, 0, static_cast<GLsizeiptr>(words.size() * 4), GL_MAP_READ_BIT));
+    REQUIRE(mapped != nullptr);
+    const std::vector<uint32_t> after(mapped, mapped + words.size());
+    gl.glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+
+    std::vector<uint32_t> expected = words;
+    expected[offset / 4] += 1 + kRangeWords;
+    CHECK(after == expected);
+
+    program.reset();
+    gl.glDeleteBuffers(1, &buffer);
+    CloseAndCheckGlErrors(context);
 }
 
 TEST_CASE("GL programs: the binding tables cover the Vulkan bindings", "[gl-loader]") {
