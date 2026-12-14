@@ -174,8 +174,11 @@ tools\perf\gpu_measure.ps1 -A <bin dir> -B <bin dir> -Games 'vf2,burning' -Scale
   software at 1x only, so `-Api` with `opengl` needs `-Scales 1`. A valid OpenGL run shows one OpenGL VDP2 renderer on
   the compute frame output, every frame a hardware frame, at 1x (`Get-PerfGlFallback` in `common.ps1`). The
   self-check runs A's API. Without `-Api` the runs, the outputs and the exit codes are unchanged (the gate's
-  `vk-speed`); with it `provenance.json` gets an `api` field and `gpu_measure.md` names each side's API. The slowdown
-  rule still decides the exit code, which says little for two different renderers: read the table.
+  `vk-speed`; Pester pins the host arguments and the report text, `Get-GpuMeasureHostArgs` and
+  `Get-GpuMeasureApiText` in `common.ps1`); with it `provenance.json` gets an `api` field and `gpu_measure.md` names
+  each side's API. With two different APIs the slowdown rule still decides the verdicts, the FAIL column and the exit
+  code, across two different renderers: not a regression verdict, read the table (`gpu_measure.md` and the console
+  say so, and that the self-check covers A's API only).
 
 ## regression_gate.ps1 - the gate of a renderer branch
 

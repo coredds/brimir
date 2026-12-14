@@ -830,10 +830,13 @@ Two sessions, the roles swapped:
   4 rounds): both stopped at the self-check with a spread above the 3 % limit, `total` 4.81 % and 3.08 %, `cpu` 3.99 %
   and 2.78 %. The 8 OpenGL `gh` runs of each lay between 5.74 and 5.96 ms `total` (5.05 to 5.23 `cpu`): OpenGL varies
   run to run by about +-2 %, twice as much as Vulkan's self-check. So a difference of up to about 4 % between the two
-  APIs in one session is within the noise; the sessions themselves moved Vulkan's `total` by up to 10 % (below).
+  APIs in one session is within the noise. Between the sessions Vulkan's median `total` rose by 3.9 to 12.0 %
+  (`sfz3` 7.560 -> 8.469 ms, +12.0 %; `gh` 7.489 -> 8.302, +10.9 %; `rally` +9.0, `vf2` +8.0, `pdz` +7.1, `burning`
+  +3.9 %) while its `cpu` moved by -2.8 to +1.8 %, and OpenGL's `total` by 0 to +3.0 % (below).
 
-`total` is the host's ms/frame with its readback of every frame, `cpu` without it (means over the 1200 frames); each
-cell is the median of the 6 runs with [min..max] over them, in ms per frame.
+`total` is the host's ms/frame including its readback of every frame, `cpu` without the readback (means over the
+1200 frames). The readback is timed around the host's whole read of the frame, so it holds the wait for the frame's
+GPU work as well as the copy. Each cell is the median of the 6 runs with [min..max] over them, in ms per frame.
 
 | game | session | Vulkan total | OpenGL total | Vulkan cpu | OpenGL cpu |
 |---|---|---|---|---|---|
@@ -850,16 +853,18 @@ cell is the median of the 6 runs with [min..max] over them, in ms per frame.
 | sfz3 | 1 | 7.56 [7.48..8.12] | 5.90 [5.84..6.12] | 5.29 [5.27..5.40] | 5.18 [5.17..5.42] |
 | sfz3 | 2 | 8.47 [8.39..9.02] | 6.07 [5.94..6.22] | 5.38 [5.25..5.70] | 5.23 [5.12..5.33] |
 
-Paired, OpenGL against Vulkan (median over the rounds, [min..max]; session 2's Vulkan/OpenGL ratio inverted):
+Paired, OpenGL against Vulkan: per round the ratio OpenGL/Vulkan - 1, the median over the 6 rounds with [min..max]
+over them. Session 1 is `gpu_measure.md`'s B/A; session 2's is computed from its `gpu_measure.csv` (A/B per round,
+the runs it used), because there B is Vulkan.
 
 | game | total, session 1 | total, session 2 | cpu, session 1 | cpu, session 2 |
 |---|---|---|---|---|
-| rally | -24.8 % [-25.4..-20.6] | -29.6 % | -5.1 % [-6.4..-3.6] | -3.3 % |
-| vf2 | -18.4 % [-21.7..-15.8] | -25.0 % | -6.2 % [-11.9..-2.2] | -6.7 % |
-| pdz | -22.2 % [-25.8..-18.0] | -25.3 % | -3.0 % [-6.5..-1.1] | +0.4 % |
-| burning | -18.9 % [-23.8..-18.3] | -21.3 % | -4.2 % [-6.2..-2.7] | -4.9 % |
-| gh | -23.2 % [-27.0..-20.5] | -30.0 % | -0.9 % [-3.6..3.2] | -1.4 % |
-| sfz3 | -22.5 % [-26.4..-18.5] | -28.4 % | -1.9 % [-3.0..2.4] | -2.5 % |
+| rally | -24.8 % [-25.4..-20.6] | -29.6 % [-31.8..-28.4] | -5.1 % [-6.4..-3.6] | -3.3 % [-4.9..-1.6] |
+| vf2 | -18.4 % [-21.7..-15.8] | -25.0 % [-25.8..-22.0] | -6.2 % [-11.9..-2.2] | -6.7 % [-8.9..-5.3] |
+| pdz | -22.2 % [-25.8..-18.0] | -25.3 % [-26.7..-22.9] | -3.0 % [-6.5..-1.1] | +0.4 % [-1.6..1.3] |
+| burning | -18.9 % [-23.8..-18.3] | -21.3 % [-22.1..-21.0] | -4.2 % [-6.2..-2.7] | -4.9 % [-6.0..-4.3] |
+| gh | -23.2 % [-27.0..-20.5] | -30.0 % [-31.5..-28.1] | -0.9 % [-3.6..3.2] | -1.4 % [-2.8..1.4] |
+| sfz3 | -22.5 % [-26.4..-18.5] | -28.4 % [-32.3..-26.5] | -1.9 % [-3.0..2.4] | -2.5 % [-7.7..-0.3] |
 
 What this says, and what it does not:
 
@@ -867,15 +872,19 @@ What this says, and what it does not:
   (`vf2` and `burning`), about half the budget; the slowest Vulkan run 10.74 ms (`vf2`). Both renderers run all six
   games at full speed at 1x on this machine, with room to spare.
 - **`cpu` (the core's own frame time, without the host's readback)** is within a few per cent between the APIs:
-  OpenGL -6.7 to +0.4 % against Vulkan in the paired medians, with single rounds on either side in `gh`, `sfz3` and
-  `pdz`. Given OpenGL's run-to-run spread of about 4 % (its self-checks), only `vf2` and `burning` are lower by more
-  than that in both sessions (`rally` by 3 to 5 %), and by little. The work differs too: OpenGL draws VDP1 in
-  software on the emulator's threads, Vulkan on the GPU.
-- **`total` is not a renderer comparison.** It adds each host's own readback of every frame, and the two hosts read
-  back differently: the Vulkan host waits for the frame's fence and copies from a mapped buffer, the OpenGL host calls
-  `glReadPixels` on the frontend's framebuffer. A frontend does neither. The 18 to 30 % gap is mostly that difference
-  (OpenGL `total` - `cpu` is 0.6 to 1.5 ms, Vulkan's 2.3 to 3.7 ms), and Vulkan's `total` moved by up to 10 %
-  between the two sessions (`gh` 7.49 and 8.30 ms) while its `cpu` did not.
+  OpenGL -6.7 to +0.4 % against Vulkan in the paired medians. Single rounds fall on either side in `gh` (both
+  sessions), `sfz3` (session 1) and `pdz` (session 2). Given OpenGL's run-to-run spread of about 4 % (its
+  self-checks), only `vf2` and `burning` are lower by more than that in both sessions (`rally` by 3 to 5 %), and by
+  little. The work differs too: OpenGL draws VDP1 in software on the emulator's threads, so its VDP1 cost is in
+  `cpu`; Vulkan draws VDP1 on the GPU, outside `cpu`.
+- **`total` is not a renderer comparison.** `total` - `cpu` is the host's readback: the wait for the frame's GPU work
+  plus the copy (the Vulkan host waits for the frame's fence and copies from a mapped buffer, the OpenGL host calls
+  `glReadPixels` on the frontend's framebuffer, which waits for the GL work before it reads). It is 0.6 to 1.5 ms on
+  OpenGL and 2.3 to 3.7 ms on Vulkan. The GPU work it waits for differs: VDP1 runs on the GPU only on Vulkan, VDP2 on
+  both. So the 18 to 30 % gap fits Vulkan's extra GPU work as well as the two hosts' different copies; the two parts
+  were not measured separately. A frontend does neither readback. Vulkan's `total` also rose between the sessions by
+  up to 12.0 % (`sfz3`; `gh` 10.9 %) while its `cpu` held within 3 %, which fits variation on the GPU side (the wait),
+  not in the core's CPU work.
 - 4x was not measured: stage 2's OpenGL renderer has no internal resolution above 1x (stage 4).
 
 ### Compile time of `context_reset` (`GlOutput`'s log line)
@@ -884,6 +893,10 @@ The core logs `OpenGL programs compiled in T ms (frame output and blit F ms, VDP
 `context_reset`; that pair is the only breakdown the log has. Runs: `brimir_vkhost --bios mpr-17933.bin --opengl
 --no-validation --frames 5`, the build above, 2026-12-14.
 
+On both drivers below: a driver may finish compiling a program at its first use (the first draw or dispatch) instead
+of at link time. That part is not in this line, and the first frame's time was not measured separately, so the
+figures may be low.
+
 - **AMD RX 9060 XT** (driver above). The driver's OpenGL shader cache (`%LOCALAPPDATA%\AMD\OglCache`) keeps one file
   per executable path (a host at a new path wrote a new `14A59E09E0147056...parc` and ran cold). Cold = that file
   deleted before the run (the other applications' files left alone); warm = the cache that cold run wrote. 3 cycles
@@ -891,12 +904,15 @@ The core logs `OpenGL programs compiled in T ms (frame output and blit F ms, VDP
   - cold: 1264, 1236, 1269 ms (frame output and blit 105 to 109 ms, VDP2 renderer 1127 to 1160 ms); with the debug
     flag (no `--no-validation`), 2 cycles: 1227 and 1360 ms. The first run at the new path: 1400 ms.
   - warm: 131 to 148 ms over 9 runs (66 to 83 and 65 to 69 ms); with the debug flag 130 to 142 ms.
-  - Cold is above 1 s: the VDP2 renderer's programs take about 1.15 s of it. Reported to the maintainer; a
-    `glGetProgramBinary` cache is a later decision.
+  - Cold is above 1 s: the VDP2 renderer's programs take about 1.15 s of it. Because the driver caches per
+    executable path, a user pays it once per build per machine (the first `context_reset` after installing or
+    updating the core, or after a driver update or cache eviction); later starts are warm. Ruling R9 accepts it for
+    stage 2; a `glGetProgramBinary` cache is an open item for stage 4.
+  - The "5.18 s cold" of stage 2a above is another measurement: stage 2a's test that compiles all 31 programs of the
+    renderer, not `context_reset` of the core, so the two are not comparable.
 - **llvmpipe** (WSL Ubuntu 24.04, Mesa 25.2.8, LLVM 20.1.2, 256 bits; the OpenGL-only GCC 14 build of the same
   commit). Cold = an empty Mesa shader cache directory of its own (`MESA_SHADER_CACHE_DIR`), warm = what that cold run
   wrote; 3 cycles of one cold and three warm runs, and 3 runs with `MESA_SHADER_CACHE_DISABLE=true`:
   - cold: 334, 309, 312 ms (frame output and blit 8 to 11 ms, VDP2 renderer 301 to 323 ms); cache disabled: 314,
     324, 308 ms.
   - warm: 32 to 38 ms over 9 runs (6 to 7 and 26 to 32 ms).
-  - A driver may compile part of a program at its first use instead of at link time; those times are not in this line.

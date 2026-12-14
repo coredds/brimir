@@ -262,6 +262,39 @@ function Get-PerfGlFallback([string]$Log) {
     return ''
 }
 
+# gpu_measure.ps1's brimir_vkhost arguments for one timed run on $HostApi (vulkan, opengl): in game from $State after
+# $Warmup frames, $Frames recorded, at $Scale. The Vulkan run's are those the script always ran (the gate's vk-speed).
+function Get-GpuMeasureHostArgs([string]$HostApi, [string]$Bios, [string]$Rom, [string]$State, [int]$Warmup, [int]$Frames, [int]$Scale) {
+    $apiArgs = if ($HostApi -eq 'opengl') { @('--opengl', '--no-validation') } else { @('--vulkan', '--gpu-vdp1', '--no-validation') }
+    $a = @('--bios', $Bios, '--fixed-date') + $apiArgs + @('--hash', '--game', $Rom, '--load-state', $State,
+        '--warmup', "$Warmup", '--frames', "$Frames")
+    if ($Scale -gt 1) { $a += @('--internal-resolution', "$Scale") }
+    return , $a
+}
+
+# gpu_measure.md's text that depends on the sides' APIs: the title, what ran, when a run is valid, and for two different
+# APIs (mixed) the note that the slowdown verdict is not a regression verdict ('' otherwise). Both Vulkan: the text the
+# script always wrote.
+function Get-GpuMeasureApiText([string]$CommitA, [string]$CommitB, [string]$ApiA, [string]$ApiB) {
+    $ranText = @{ vulkan = 'Vulkan (`--vulkan --gpu-vdp1 --no-validation`)'; opengl = 'OpenGL (`--opengl --no-validation`)' }
+    if ($ApiA -eq 'vulkan' -and $ApiB -eq 'vulkan') {
+        return [pscustomobject]@{
+            title = "# gpu_measure: A $CommitA vs B $CommitB"; ran = $ranText.vulkan; mixed = ''
+            valid = 'its log shows the GPU renderer with VDP1 on the GPU at the case''s scale for the whole run'
+        }
+    }
+    $mixed = ''
+    if ($ApiA -ne $ApiB) {
+        $mixed = "Mixed APIs: the verdicts, the FAIL column and the exit code apply the gate's slowdown rule across two different renderers (A $ApiA, B $ApiB); they are not a regression verdict, read the table. A self-check (-SelfCheck) covers A's API ($ApiA) only."
+    }
+    return [pscustomobject]@{
+        title = "# gpu_measure: A $CommitA ($ApiA) vs B $CommitB ($ApiB)"
+        ran = if ($ApiA -eq $ApiB) { $ranText[$ApiA] } else { "A on $($ranText[$ApiA]), B on $($ranText[$ApiB])" }
+        valid = 'its log shows the whole run on the GPU renderer (Vulkan: VDP1 on the GPU at the case''s scale; OpenGL: the VDP2 renderer on the compute frame output, every frame a hardware frame at 1x)'
+        mixed = $mixed
+    }
+}
+
 # The paired result of the rounds' B/A ratios: the median as a change in percent, its min..max over the rounds and a
 # verdict that is faster/SLOWER only when at least 80 % of the ratios have the median's sign (n/a below two ratios).
 function Get-PerfRatioVerdict([double[]]$Ratios) {

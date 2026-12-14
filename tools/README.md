@@ -669,8 +669,9 @@ frames, more than 0 core GL calls, and the debug output on: without it the error
 only, the dumps go to `<dump-dir>/opengl`, `BRIMIR_VKHOST_COMPARE_OPENGL_ARGS` is its test hook, and exit 4 means no
 OpenGL 4.3 core context. The result line: `compare: OK, 300 frames identical (software vs opengl VDP2 renderer: 300
 hardware frames, 107416 core GL calls, debug output on, 0 debug-output errors)`. It is refused with
-`--fake-gl-version` as well, and with `--refuse-hw` or `--preferred-hw` (`--compare opengl cannot be combined with
---refuse-hw or --preferred-hw (...)`). The children's command lines and what the GPU child's log says are header-only
+`--fake-gl-version` as well, with `--refuse-hw` or `--preferred-hw` (`--compare opengl cannot be combined with
+--refuse-hw or --preferred-hw (...)`), and with `--no-validation` (a usage error, exit 1; `brimir_vkhost_opengl`
+checks it). The children's command lines and what the GPU child's log says are header-only
 (`tools/vkhost/compare_child.hpp`) and unit-tested (`tests/unit/test_vkhost_compare_child.cpp`, tag `[vkhost]`).
 
 Each run also prints `vkhost: timing: X ms/frame (Y without the host readback)`: the wall time of the recorded frames'

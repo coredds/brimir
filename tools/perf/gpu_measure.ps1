@@ -23,9 +23,11 @@
     brimir_vkhost --bios <bios> --fixed-date --opengl --no-validation --hash --game <rom> --load-state <state>
         --warmup <the window's> --frames <Frames>
   (--no-validation: a context without the debug flag, as a frontend's). -Api vulkan,opengl times A on Vulkan and B on
-  OpenGL (A and B may be one build); the self-check runs A's API. A run on OpenGL is valid when its log shows the
-  OpenGL VDP2 renderer on the compute frame output, every frame a hardware frame at 1x (Get-PerfGlFallback). Without
-  -Api (vulkan) the runs, outputs and exit codes are those of the Vulkan timing above.
+  OpenGL (A and B may be one build). A run on OpenGL is valid when its log shows the OpenGL VDP2 renderer on the
+  compute frame output, every frame a hardware frame at 1x (Get-PerfGlFallback). With two different APIs the
+  verdicts, the FAIL column and the exit code still apply the gate's slowdown rule, across two different renderers:
+  they are not a regression verdict (read the table; gpu_measure.md and the console say so), and the self-check covers
+  A's API only. Without -Api (vulkan) the runs, outputs and exit codes are those of the Vulkan timing above.
 .EXAMPLE
   tools\perf\gpu_measure.ps1 -A <base bin> -B <new bin> -SelfCheck
   tools\perf\gpu_measure.ps1 -A <base bin> -B <new bin> -Games vf2,burning -Scales 4 -Rounds 10
@@ -148,11 +150,7 @@ try {
     # with the reason): that run's times are another renderer's. The frame hashes on stdout are not kept.
     function Invoke-GpuRun([string]$Build, [string]$Exe, [string]$Game, [int]$Scale, [string]$Tag, [string]$HostApi) {
         $w = $PerfWindows[$Game]
-        $apiArgs = if ($HostApi -eq 'opengl') { @('--opengl', '--no-validation') } else { @('--vulkan', '--gpu-vdp1', '--no-validation') }
-        $hostArgs = @('--bios', (Join-Path $BiosDir $BiosFiles[$w.region]), '--fixed-date') + $apiArgs + @('--hash',
-            '--game', (Join-Path $Roms $w.game), '--load-state', (Join-Path $Records "states\$Game.state"),
-            '--warmup', "$($w.warmup)", '--frames', "$Frames")
-        if ($Scale -gt 1) { $hostArgs += @('--internal-resolution', "$Scale") }
+        $hostArgs = Get-GpuMeasureHostArgs $HostApi (Join-Path $BiosDir $BiosFiles[$w.region]) (Join-Path $Roms $w.game) (Join-Path $Records "states\$Game.state") $w.warmup $Frames $Scale
         $run = Invoke-PerfPinnedRun $Exe $hostArgs $mask $MaxLoad $QuietWaitSeconds -RequireQuiet:$RequireQuiet
         $m = [regex]::Match($run.stderr, 'vkhost: timing: ([\d.]+) ms/frame \(([\d.]+) without the host readback\)')
         $fallback = if ($run.exit -ne 0 -or -not $m.Success) { '' }
@@ -325,18 +323,11 @@ try {
     $f = { param($v) if ($v -is [double] -and [double]::IsNaN($v)) { '-' } else { '{0:n2}' -f $v } }
     $busy = @($rows | Where-Object { $_.status -eq 'used' -and $_.busy }).Count
     # Without -Api: the Vulkan timing's text as it always was.
-    $apiText = @{ vulkan = 'Vulkan (`--vulkan --gpu-vdp1 --no-validation`)'; opengl = 'OpenGL (`--opengl --no-validation`)' }
-    $title = "# gpu_measure: A $($prov.A.commit) vs B $($prov.B.commit)"
-    $ran = $apiText.vulkan
-    $valid = 'its log shows the GPU renderer with VDP1 on the GPU at the case''s scale for the whole run'
-    if (-not $defaultApi) {
-        $title = "# gpu_measure: A $($prov.A.commit) ($($apis.A)) vs B $($prov.B.commit) ($($apis.B))"
-        $ran = if ($apis.A -eq $apis.B) { $apiText[$apis.A] } else { "A on $($apiText[$apis.A]), B on $($apiText[$apis.B])" }
-        $valid = 'its log shows the whole run on the GPU renderer (Vulkan: VDP1 on the GPU at the case''s scale; OpenGL: the VDP2 renderer on the compute frame output, every frame a hardware frame at 1x)'
-    }
-    $md = @($title, '',
-        "$Rounds paired rounds (A,B / B,A alternating), $ran, in game from the recon states, $Frames frames per case after the window's warmup, CPUs $($prov.affinityCpus) at High priority, $power. GPU: $($prov.gpu). Wall $([math]::Round($sw.Elapsed.TotalMinutes)) min; $($rejected.Count) runs rejected and re-run (failed, started above $MaxLoad % background load, or > $OutlierPercent % from the cell median; self-check included); $busy used runs still started above $MaxLoad %.", '',
-        "total = ms/frame of the recorded frames with the host's readback of every frame (its wait for the GPU and its copy), cpu = without the readback; both are the host's means, medians over the rounds in the A and B columns. Change = median over rounds of B/A - 1, [min..max] over the rounds. Verdict faster/SLOWER needs the same sign in >= 80 % of the rounds. A case fails (FAIL) when total or cpu is SLOWER by $FailPercent % or more, or with fewer than $Rounds valid pairs (rounds with a valid A and B run). A run is valid when the host exits 0, prints its timing line and $valid.", '')
+    $text = Get-GpuMeasureApiText $prov.A.commit $prov.B.commit $apis.A $apis.B
+    $md = @($text.title, '',
+        "$Rounds paired rounds (A,B / B,A alternating), $($text.ran), in game from the recon states, $Frames frames per case after the window's warmup, CPUs $($prov.affinityCpus) at High priority, $power. GPU: $($prov.gpu). Wall $([math]::Round($sw.Elapsed.TotalMinutes)) min; $($rejected.Count) runs rejected and re-run (failed, started above $MaxLoad % background load, or > $OutlierPercent % from the cell median; self-check included); $busy used runs still started above $MaxLoad %.", '',
+        "total = ms/frame of the recorded frames with the host's readback of every frame (its wait for the GPU and its copy), cpu = without the readback; both are the host's means, medians over the rounds in the A and B columns. Change = median over rounds of B/A - 1, [min..max] over the rounds. Verdict faster/SLOWER needs the same sign in >= 80 % of the rounds. A case fails (FAIL) when total or cpu is SLOWER by $FailPercent % or more, or with fewer than $Rounds valid pairs (rounds with a valid A and B run). A run is valid when the host exits 0, prints its timing line and $($text.valid).", '')
+    if ($text.mixed) { $md += @($text.mixed, '') }
     foreach ($side in 'A', 'B') {
         $p = $prov[$side]
         $st = if ($null -eq $p.status) { '(no provenance.json)' } elseif ($p.status) { 'DIRTY: ' + (($p.status -split "`r?`n" | Where-Object { $_ }) -join '; ') } else { 'clean' }
@@ -361,6 +352,7 @@ try {
     $case = { param($list) ($list | ForEach-Object { "$($_.game) $($_.scale)x" }) -join ', ' }
     if ($slow.Count) { Write-Host "FAILED: SLOWER by $FailPercent % or more: $(& $case $slow)" -ForegroundColor Red }
     if ($short.Count) { Write-Host "NOT MEASURED: fewer than $Rounds valid pairs for $(& $case $short) (runs failed, printed no timing line or were not on the GPU renderer; see logs)" -ForegroundColor Red }
+    if ($text.mixed) { Write-Host $text.mixed -ForegroundColor Yellow }
     # An unmeasured case decides: the run is incomplete, whatever the measured cases show.
     if ($short.Count) { exit 2 }
     if ($slow.Count) { exit 1 }

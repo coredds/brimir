@@ -3,15 +3,15 @@
 // Licensed under GPL-3.0
 //
 // The OpenGL side of the host (--opengl), standing in for RetroArch's glcore driver: a GL 4.3 core context of its own
-// with the debug flag (none with --no-validation) (brimir-gl-headless: a hidden window with WGL, surfaceless EGL on Linux), current on the host's
-// thread; an RGBA8 framebuffer object of the core's maximum geometry as the frontend's framebuffer
-// (get_current_framebuffer; bound before every retro_run, as RetroArch's GL drivers leave it); and readback of each
-// hardware frame with glReadPixels, rows in the order bottom_left_origin gives. It also checks the core's side of the
-// contract through the functions get_proc_address hands out, each one wrapped (as the Vulkan host wraps vk*
-// functions): GL calls only inside retro_run and the context callbacks, on the host's thread; no draw and no bind of
-// the frontend's framebuffer in a frame with video disabled; and no error from the context's debug output (synchronous;
-// GL_DEBUG_TYPE_ERROR and GL_DEBUG_TYPE_UNDEFINED_BEHAVIOR). The host's own GL calls use the context's functions
-// directly and are not counted.
+// with the debug flag, none with --no-validation (brimir-gl-headless: a hidden window with WGL, surfaceless EGL on
+// Linux), current on the host's thread; an RGBA8 framebuffer object of the core's maximum geometry as the frontend's
+// framebuffer (get_current_framebuffer; bound before every retro_run, as RetroArch's GL drivers leave it); and
+// readback of each hardware frame with glReadPixels, rows in the order bottom_left_origin gives. It also checks the
+// core's side of the contract through the functions get_proc_address hands out, each one wrapped (as the Vulkan host
+// wraps vk* functions): GL calls only inside retro_run and the context callbacks, on the host's thread; no draw and no
+// bind of the frontend's framebuffer in a frame with video disabled; and no error from the context's debug output
+// (synchronous; GL_DEBUG_TYPE_ERROR and GL_DEBUG_TYPE_UNDEFINED_BEHAVIOR). The host's own GL calls use the context's
+// functions directly and are not counted.
 
 #pragma once
 

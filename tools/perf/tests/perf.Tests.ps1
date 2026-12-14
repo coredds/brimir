@@ -231,6 +231,47 @@ Describe 'Get-PerfGlFallback' {
         Get-PerfGlFallback ($ready + $active + $end) | Should Match 'Internal resolution'
     }
 }
+Describe 'Get-GpuMeasureHostArgs' {
+    It 'builds the Vulkan run as before -Api existed' {
+        (Get-GpuMeasureHostArgs 'vulkan' 'b.bin' 'g.chd' 's.state' 120 1200 1) -join ' ' |
+            Should BeExactly '--bios b.bin --fixed-date --vulkan --gpu-vdp1 --no-validation --hash --game g.chd --load-state s.state --warmup 120 --frames 1200'
+        (Get-GpuMeasureHostArgs 'vulkan' 'b.bin' 'g.chd' 's.state' 1000 600 4) -join ' ' |
+            Should BeExactly '--bios b.bin --fixed-date --vulkan --gpu-vdp1 --no-validation --hash --game g.chd --load-state s.state --warmup 1000 --frames 600 --internal-resolution 4'
+    }
+    It 'builds the OpenGL run' {
+        (Get-GpuMeasureHostArgs 'opengl' 'b.bin' 'g.chd' 's.state' 120 1200 1) -join ' ' |
+            Should BeExactly '--bios b.bin --fixed-date --opengl --no-validation --hash --game g.chd --load-state s.state --warmup 120 --frames 1200'
+    }
+    It 'keeps arguments with spaces as one element' {
+        $a = Get-GpuMeasureHostArgs 'vulkan' 'C:\x y\b.bin' 'C:\r\G H (USA).chd' 's.state' 120 1200 1
+        $a[1] | Should BeExactly 'C:\x y\b.bin'
+        $a[8] | Should BeExactly 'C:\r\G H (USA).chd'
+    }
+}
+Describe 'Get-GpuMeasureApiText' {
+    It 'keeps the Vulkan report text without -Api' {
+        $t = Get-GpuMeasureApiText 'c1' 'c2' 'vulkan' 'vulkan'
+        $t.title | Should BeExactly '# gpu_measure: A c1 vs B c2'
+        $t.ran | Should BeExactly 'Vulkan (`--vulkan --gpu-vdp1 --no-validation`)'
+        $t.valid | Should BeExactly "its log shows the GPU renderer with VDP1 on the GPU at the case's scale for the whole run"
+        $t.mixed | Should BeExactly ''
+    }
+    It 'names the API of both sides when both run OpenGL, with no mixed-API note' {
+        $t = Get-GpuMeasureApiText 'c1' 'c2' 'opengl' 'opengl'
+        $t.title | Should BeExactly '# gpu_measure: A c1 (opengl) vs B c2 (opengl)'
+        $t.ran | Should BeExactly 'OpenGL (`--opengl --no-validation`)'
+        $t.mixed | Should BeExactly ''
+    }
+    It 'says that a mixed-API verdict is not a regression verdict, and what the self-check covers' {
+        $t = Get-GpuMeasureApiText 'c1' 'c1' 'vulkan' 'opengl'
+        $t.title | Should BeExactly '# gpu_measure: A c1 (vulkan) vs B c1 (opengl)'
+        $t.ran | Should BeExactly 'A on Vulkan (`--vulkan --gpu-vdp1 --no-validation`), B on OpenGL (`--opengl --no-validation`)'
+        $t.mixed | Should Match 'two different renderers \(A vulkan, B opengl\)'
+        $t.mixed | Should Match 'not a regression verdict'
+        $t.mixed | Should Match 'read the table'
+        $t.mixed | Should Match "self-check \(-SelfCheck\) covers A's API \(vulkan\) only"
+    }
+}
 Describe 'gpu_measure.ps1 -Api' {
     # In a child PowerShell with bin directories that hold no build: it must stop at the parameter.
     $pwsh = (Get-Process -Id $PID).Path

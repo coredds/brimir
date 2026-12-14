@@ -244,6 +244,14 @@ endif()
 string(REGEX MATCH "compare: OK[^\r\n]*" compare_line "${compare_out}")
 message(STATUS "${compare_line}")
 
+# --no-validation (a context without the debug flag, for timing) is refused with --compare opengl, which counts
+# debug-output errors: a usage error (exit 1) before any run.
+run_vkhost(compare_no_validation --compare opengl --no-validation)
+if(NOT compare_no_validation_code EQUAL 1 OR compare_no_validation_hashes)
+    fail(compare_no_validation "--compare opengl --no-validation: exit ${compare_no_validation_code}, not a usage error")
+endif()
+require_log(compare_no_validation "--no-validation cannot be combined with --compare opengl \\(it needs the debug output\\)")
+
 # A frontend on another video driver refuses SET_HW_RENDER: software, with the fallback logged.
 run_vkhost(refused --opengl --refuse-hw)
 check_run(refused 0)
