@@ -521,6 +521,26 @@ RetroArch to switch drivers. Internal Resolution and VDP1 Upscaling are Vulkan o
   measured).
 - Run-ahead's "Use Second Instance" is not available, as with Vulkan: RetroArch runs run-ahead on one instance.
 
+### Shader presets cost more on `glcore`
+
+RetroArch's shader presets (Quick Menu > Shaders, `.slangp`) are run by the video driver, not by the core, and the
+same preset can cost far more on `glcore` than on `vulkan`. A preset saved for Brimir (`config/Brimir/Brimir.slangp`)
+is used with whichever driver is active, so switching to `glcore` for the OpenGL renderer also moves your shader to
+OpenGL.
+
+Measured on the test machine (Radeon RX 9060 XT, 2560x1440, Sega Rally in game) with `crt-geom-deluxe`:
+
+| Video driver | Core renderer | Shader preset | Frame rate |
+|---|---|---|---|
+| `vulkan` | Vulkan | `crt-geom-deluxe` | 60 fps (full speed) |
+| `glcore` | OpenGL | `crt-geom-deluxe` | 21 fps |
+| `glcore` | Software | `crt-geom-deluxe` | 21 fps |
+| `glcore` | OpenGL | none | 60 fps (full speed) |
+
+The core's renderer makes no difference here (software and OpenGL give the same 21 fps): the time goes to the preset
+on `glcore`. If a game runs slowly on `glcore`, turn the shader off (Quick Menu > Shaders > Video Shaders) to check, then
+use a lighter preset with `glcore`, or keep your preset and use `vulkan` with the Vulkan renderer.
+
 ## Android
 
 Brimir runs on 64-bit Android (arm64, Android 8.0 and newer) as a core for RetroArch. It is a core, not an app: you
