@@ -324,6 +324,33 @@ if(NOT content_srm_size EQUAL 32768 OR NOT content_srm_header STREQUAL "BackUpRa
 endif()
 message(STATUS "save_ram_with_content: formatted 32 KiB save RAM exposed, test disc.srm saved formatted")
 
+# av_info_region: the frame rate of the disc's region comes from retro_get_system_av_info after retro_load_game, with
+# no SET_SYSTEM_AV_INFO (libretro.h: only from retro_run; vkhost reports one elsewhere as a problem). RetroArch 1.22.2
+# built its drivers inside an in-load call and again after the load (at the 59.94 fps reported then), and its Vulkan
+# driver failed the second time: exit 0xC0000005 with PAL content on every renderer. The content is a generated data
+# disc: an ISO of 16 sectors of 2048 bytes holding only a Saturn header (area symbols E: Europe PAL, U: North America;
+# no file system, the BIOS refuses it), which the core's region autodetection reads at the load.
+foreach(area IN ITEMS E U)
+    set(header "SEGA SEGASATURN SEGA TP T-000   T-00000   V1.00020261215CD-1/1  ${area}")
+    string(LENGTH "${header}" header_length)
+    math(EXPR padding "16 * 2048 - ${header_length}")
+    string(REPEAT " " ${padding} rest)
+    file(WRITE "${disc_dir}/region ${area}.iso" "${header}${rest}")
+endforeach()
+foreach(case IN ITEMS "pal;E;50\\.00" "ntsc;U;59\\.94")
+    list(GET case 0 standard)
+    list(GET case 1 area)
+    list(GET case 2 fps)
+    set(name av_info_${standard})
+    run_vkhost(${name} --game "${disc_dir}/region ${area}.iso")
+    if(NOT ${name}_code EQUAL 0)
+        fail(${name} "exit ${${name}_code}")
+    endif()
+    require_log(${name} "vkhost: av: retro_get_system_av_info after retro_load_game: 320x224 \\(max [0-9]+x[0-9]+\\) ${fps} fps, 44100 Hz")
+    require_log(${name} "vkhost: av: SET_SYSTEM_AV_INFO calls 0,")
+endforeach()
+message(STATUS "av_info_region: PAL disc 50 fps, NTSC disc 59.94 fps from retro_get_system_av_info; no SET_SYSTEM_AV_INFO")
+
 # cheat_pins_ram: Action Replay codes through retro_cheat_set (vkhost --cheat) write work RAM before every frame, read
 # back at Saturn addresses (--dump-ram-at, Saturn byte order). On bytes the BIOS menu does not use: a 16-bit High RAM
 # write, a conditional that sees the earlier cheat's write (true) and one that does not match (false), a Low RAM
