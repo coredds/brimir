@@ -150,7 +150,11 @@ try {
     # with the reason): that run's times are another renderer's. The frame hashes on stdout are not kept.
     function Invoke-GpuRun([string]$Build, [string]$Exe, [string]$Game, [int]$Scale, [string]$Tag, [string]$HostApi) {
         $w = $PerfWindows[$Game]
-        $hostArgs = Get-GpuMeasureHostArgs $HostApi (Join-Path $BiosDir $BiosFiles[$w.region]) (Join-Path $Roms $w.game) (Join-Path $Records "states\$Game.state") $w.warmup $Frames $Scale
+        $hostArgParams = @{
+            HostApi = $HostApi; Bios = (Join-Path $BiosDir $BiosFiles[$w.region]); Rom = (Join-Path $Roms $w.game)
+            State = (Join-Path $Records "states\$Game.state"); Warmup = $w.warmup; Frames = $Frames; Scale = $Scale
+        }
+        $hostArgs = Get-GpuMeasureHostArgs @hostArgParams
         $run = Invoke-PerfPinnedRun $Exe $hostArgs $mask $MaxLoad $QuietWaitSeconds -RequireQuiet:$RequireQuiet
         $m = [regex]::Match($run.stderr, 'vkhost: timing: ([\d.]+) ms/frame \(([\d.]+) without the host readback\)')
         $fallback = if ($run.exit -ne 0 -or -not $m.Success) { '' }

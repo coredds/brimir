@@ -61,11 +61,13 @@ draw and pass needs whatever the frontend left, and after its frame work leaves 
 `ResetToNeutral`: no program; `GL_TEXTURE0` active with units 0-7 empty (textures and samplers); in `Compute` mode
 image units and storage buffer bindings 0-7 empty; no buffer on the generic bindings; vertex array 0; the framebuffer
 it drew into bound (libretro's contract); scissor, blend, depth, cull, stencil, dither, sRGB writes and rasterizer
-discard off; colour writes on; the viewport the blit set. A hidden frame binds no framebuffer
-(`ResetBindingsToNeutral`). Polygon mode, logic op, clip distances and the sample mask are neither set nor reset: a
-frontend is expected not to leave them set (RetroArch's `glcore` leaves none). `libretro_gl.hpp` has the full list,
-and a `[gl]` test reads the state back after a frame. Error flags (decision 10): flags the frontend left set are taken
-(and logged once per context) before the core's frame work, so its own out-of-memory checks see only theirs.
+discard off; colour writes on; the viewport the blit set; the pixel unpack state at GL's initial values after a frame
+that uploaded (the pack state untouched). A frame that stops before the blit (a hidden frame, a failed pass or upload)
+binds no framebuffer (`ResetBindingsToNeutral`); a failed blit binds it all the same. Polygon mode, logic op, clip
+distances and the sample mask are neither set nor reset: a frontend is expected not to leave them set (RetroArch's
+`glcore` leaves none). `libretro_gl.hpp` has the full list, and a `[gl]` test reads the state back after a frame. Error
+flags (decision 10): flags left set before the core's frame work (by the frontend or anything else on the context) are
+taken then (and logged once per context), so its own out-of-memory checks see only theirs.
 
 Context loss (decision 6): a `context_reset` with no `context_destroy` before it means the old context is gone and the
 new one may have its handle value, so nothing is deleted: the renderer's `AbandonContext()` first, then the output's
@@ -92,10 +94,11 @@ version strings (`tests/unit/test_libretro_gl.cpp`).
 `context_reset` compiles and links every program once and logs `OpenGL programs compiled in T ms (frame output and
 blit F ms, VDP2 renderer V ms)`. Measured at stage 2 (`tools/perf/regression_gate.md`, "Compile time of
 `context_reset`"): on an AMD RX 9060 XT about 1.25 s cold (the VDP2 renderer's programs about 1.15 s of it) and
-0.13-0.15 s warm; on llvmpipe 0.31-0.33 s cold and 0.03-0.04 s warm. The AMD driver caches per executable, so a
-frontend pays the cold time on the first launch with the core (presumably again after an update that changes the
-programs: not measured). Accepted for stage 2. Open item for stage 4: a program-binary cache (`glGetProgramBinary`,
-keyed on the driver and the programs) in the frontend's save or system directory.
+0.13-0.15 s warm; on llvmpipe 0.31-0.33 s cold and 0.03-0.04 s warm. The AMD driver caches per executable (the
+frontend's) and per set of programs, so a frontend pays the cold time on its first content load with the core, and
+again after a core update that changes the programs (that case was not measured). Accepted for stage 2. Open item
+for stage 4: a program-binary cache (`glGetProgramBinary`, keyed on the driver and the programs) in the frontend's
+save or system directory.
 
 ## The loader rule
 
@@ -153,7 +156,8 @@ checkpoints, timestamps) SKIP too, or are not built without Vulkan.
 
 The uploads: each `Record` re-specifies one arena buffer (`glBufferData(nullptr)`, buffer orphaning: the commands
 issued before keep its old storage), fills it with `glBufferSubData` and copies from it with `glCopyBufferSubData`.
-The back half logs `OpenGL VDP2 uploads: buffer orphaning` with its first `Record` (on stderr without a log sink).
+The back half logs `OpenGL VDP2 uploads: buffer orphaning` with its first `Record`, as information (`SetInfoLog`: the
+core logs it at INFO; the failures' sink without one, stderr without either).
 `gl-llvmpipe` runs the scenes in both of its steps, each failing unless the summary shows exactly 7 skipped cases (the
 2x, 3x and 4x ones); the plain 4.3 one also fails if that line is missing from the output or its shader cache holds no
 file (the cache is checked to be enabled, not that a program was read back from it).

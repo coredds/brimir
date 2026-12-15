@@ -876,7 +876,7 @@ What this says, and what it does not:
   sessions), `sfz3` (session 1) and `pdz` (session 2). Given OpenGL's run-to-run spread of about 4 % (its
   self-checks), only `vf2` and `burning` are lower by more than that in both sessions (`rally` by 3 to 5 %), and by
   little. The work differs too: OpenGL draws VDP1 in software on the emulator's threads, so its VDP1 cost is in
-  `cpu`; Vulkan draws VDP1 on the GPU, outside `cpu`.
+  `cpu`; Vulkan draws VDP1 on the GPU, mostly outside `cpu`.
 - **`total` is not a renderer comparison.** `total` - `cpu` is the host's readback: the wait for the frame's GPU work
   plus the copy (the Vulkan host waits for the frame's fence and copies from a mapped buffer, the OpenGL host calls
   `glReadPixels` on the frontend's framebuffer, which waits for the GL work before it reads). It is 0.6 to 1.5 ms on
@@ -904,10 +904,11 @@ figures may be low.
   - cold: 1264, 1236, 1269 ms (frame output and blit 105 to 109 ms, VDP2 renderer 1127 to 1160 ms); with the debug
     flag (no `--no-validation`), 2 cycles: 1227 and 1360 ms. The first run at the new path: 1400 ms.
   - warm: 131 to 148 ms over 9 runs (66 to 83 and 65 to 69 ms); with the debug flag 130 to 142 ms.
-  - Cold is above 1 s: the VDP2 renderer's programs take about 1.15 s of it. Because the driver caches per
-    executable path, a user pays it once per build per machine (the first `context_reset` after installing or
-    updating the core, or after a driver update or cache eviction); later starts are warm. Ruling R9 accepts it for
-    stage 2; a `glGetProgramBinary` cache is an open item for stage 4.
+  - Cold is above 1 s: the VDP2 renderer's programs take about 1.15 s of it. The driver caches per executable path
+    (the frontend's) and per set of programs, so a user pays it on the frontend's first `context_reset` with the
+    core, again after a core update that changes the programs (they are compiled again; not measured), and after a
+    driver update or cache eviction; later starts are warm. Stage 2c ruling: the cold compile is accepted for stage
+    2; a `glGetProgramBinary` cache is an open item for stage 4.
   - The "5.18 s cold" of stage 2a above is another measurement: stage 2a's test that compiles all 31 programs of the
     renderer, not `context_reset` of the core, so the two are not comparable.
 - **llvmpipe** (WSL Ubuntu 24.04, Mesa 25.2.8, LLVM 20.1.2, 256 bits; the OpenGL-only GCC 14 build of the same
