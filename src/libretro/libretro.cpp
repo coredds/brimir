@@ -1267,26 +1267,11 @@ RETRO_API void retro_get_system_av_info(struct retro_system_av_info* info) {
         info->geometry.aspect_ratio = g_core->GetDisplayAspectRatio();
     }
 
-    // Fallback timing. The actual regional framerate (NTSC/PAL) is set once the
-    // disc region is known via update_system_av_info_for_region() in retro_load_game.
-    info->timing.fps = 59.94;
+    // The frame rate of the console's region, known once retro_load_game has loaded the disc (region autodetection);
+    // the frontend calls this after the load. Not SET_SYSTEM_AV_INFO from retro_load_game: libretro.h allows it only
+    // from retro_run, and RetroArch 1.22.2 then built its drivers twice (its Vulkan driver crashed the second time).
+    info->timing.fps = g_core && g_core->GetConsoleRegion() == brimir::ConsoleRegion::PAL ? 50.0 : 59.94;
     info->timing.sample_rate = 44100.0;
-}
-
-static void update_system_av_info_for_region(void) {
-    if (!environ_cb || !g_core) return;
-
-    // retro_get_system_av_info() already reports 59.94 fps as the fallback.
-    // Only push a new system av info if the loaded region is actually PAL,
-    // to avoid an unnecessary video driver re-init on NTSC content.
-    if (g_core->GetConsoleRegion() != brimir::ConsoleRegion::PAL) {
-        return;
-    }
-
-    struct retro_system_av_info avi;
-    retro_get_system_av_info(&avi);
-    avi.timing.fps = 50.0;
-    environ_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &avi);
 }
 
 // Between frames (the frontend never calls it during retro_run); a state saved with another device loads with this one
@@ -2021,8 +2006,6 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game) {
     }
     note_internal_resolution(); // the software renderer: native frames
 #endif
-
-    update_system_av_info_for_region();
 
     g_core->SetRenderer("software");
 
