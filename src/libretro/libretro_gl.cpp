@@ -151,7 +151,7 @@ struct GlOutput::Impl {
         mode = GlOutputMode::None;
     }
 
-    // Takes the error flags the frontend left set before the core's frame work (decision 10), logged once per context.
+    // Takes the error flags left set before the core's frame work (decision 10), logged once per context.
     void TakeFrontendErrors() {
         std::string flags;
         for (int i = 0; i < kMaxErrorFlags; ++i) {
@@ -353,11 +353,14 @@ bool GlOutput::AttachRenderer(gpu::gl::GlVDPRenderer &renderer, std::string &err
     }
     m.renderer = nullptr;
     m.compositeValid = false;
+    // The attach's creation binds textures on the active unit: one the neutral state covers, not the frontend's (which
+    // may be past them)
+    m.gl.glActiveTexture(GL_TEXTURE0);
     const auto start = std::chrono::steady_clock::now();
     // One frame context: GL executes the frames' work in order (one arena serves them all)
     const bool attached = renderer.AttachContext(m.gl, 1, error);
     m.LogCompileTime(MillisecondsSince(start));
-    // The attach's creation binds as it goes (on the frontend's active texture unit too)
+    // The attach's creation binds as it goes
     gpu::gl::ResetBindingsToNeutral(m.gl, true);
     if (!attached) {
         return false;
@@ -455,11 +458,12 @@ bool GlOutput::PresentCopy(const void *xrgb, uint32_t w, uint32_t h, size_t pitc
         error = "the OpenGL frame output is not active";
         return false;
     }
-    // Either side up to 704 (a rotated frame), 704 x 512 pixels at most (GlFrameOutput::Upload)
+    // Either side up to 704 (a rotated frame), 704 x 512 pixels at most (GlFrameOutput::Upload); rows of whole 32-bit
+    // words (read as uint32_t below)
     if (xrgb == nullptr || w == 0 || h == 0 || w > GlFrameOutput::kMaxSourceWidth ||
         h > GlFrameOutput::kMaxSourceWidth ||
         size_t{w} * h > size_t{GlFrameOutput::kMaxSourceWidth} * GlFrameOutput::kMaxSourceHeight ||
-        pitch < size_t{w} * 4) {
+        pitch < size_t{w} * 4 || pitch % 4 != 0) {
         error = FrameSizeText(w, h);
         return false;
     }

@@ -458,7 +458,9 @@ void CoreWrapper::Shutdown() {
 
     UnloadGame();
     m_gpuRenderer = nullptr;
-    m_gpuRendererApi.clear();
+    m_vulkanRenderer = nullptr;
+    m_glRenderer = nullptr;
+    m_gpuRendererApi = nullptr;
     m_deviceFrame = {};
     // UnloadGame persisted the RTC; the SMPC persists again from its destructor, when m_saturn is already null.
     if (m_saturn) {
@@ -2872,7 +2874,7 @@ const char* CoreWrapper::GetActiveRenderer() const {
         return "Unknown";
     }
     if (m_gpuRenderer) {
-        return m_gpuRendererApi.c_str();
+        return m_gpuRendererApi;
     }
     return "Software";
 }
@@ -2900,7 +2902,7 @@ gpu::GpuVdpRendererCore* CoreWrapper::InstallGpuRenderer(GpuRendererFactory fact
     }
     if (m_gpuRenderer) {
         // One GPU renderer at a time: another API's waits for UseSoftwareRenderer
-        return m_gpuRendererApi == apiName ? m_gpuRenderer : nullptr;
+        return std::strcmp(m_gpuRendererApi, apiName) == 0 ? m_gpuRenderer : nullptr;
     }
     auto& vdp = m_saturn->VDP;
     // Renderer-held state (mesh framebuffers, NBG fetchers) is not part of an install: carry it over as a state
@@ -2920,6 +2922,12 @@ gpu::GpuVdpRendererCore* CoreWrapper::InstallGpuRenderer(GpuRendererFactory fact
         return nullptr;
     }
     m_gpuRenderer = created;
+#ifdef BRIMIR_VULKAN
+    m_vulkanRenderer = dynamic_cast<gpu::VulkanVDPRenderer*>(created);
+#endif
+#ifdef BRIMIR_OPENGL
+    m_glRenderer = dynamic_cast<gpu::gl::GlVDPRenderer*>(created);
+#endif
     m_gpuRendererApi = apiName;
     m_rawWidth = 0; // a kept software frame is older than the renderer's frames
     m_rawHeight = 0;
@@ -2969,19 +2977,11 @@ gpu::gl::GlVDPRenderer* CoreWrapper::InstallGlRenderer() {
 }
 
 gpu::VulkanVDPRenderer* CoreWrapper::GetVulkanRenderer() const {
-#ifdef BRIMIR_VULKAN
-    return dynamic_cast<gpu::VulkanVDPRenderer*>(m_gpuRenderer);
-#else
-    return nullptr;
-#endif
+    return m_vulkanRenderer;
 }
 
 gpu::gl::GlVDPRenderer* CoreWrapper::GetGlRenderer() const {
-#ifdef BRIMIR_OPENGL
-    return dynamic_cast<gpu::gl::GlVDPRenderer*>(m_gpuRenderer);
-#else
-    return nullptr;
-#endif
+    return m_glRenderer;
 }
 
 void CoreWrapper::UseSoftwareRenderer() {
@@ -2998,7 +2998,9 @@ void CoreWrapper::UseSoftwareRenderer() {
         return; // the GPU renderer stays installed
     }
     m_gpuRenderer = nullptr;
-    m_gpuRendererApi.clear();
+    m_vulkanRenderer = nullptr;
+    m_glRenderer = nullptr;
+    m_gpuRendererApi = nullptr;
     m_deviceFrame = {};
     m_rawWidth = 0; // the kept software frames predate the GPU renderer's
     m_rawHeight = 0;

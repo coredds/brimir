@@ -72,18 +72,23 @@ enum class GlOutputMode {
 // uniform bindings; vertex array 0; the framebuffer it drew into bound (GL_FRAMEBUFFER: read and draw; libretro's
 // contract); scissor, blend, depth, cull, stencil, dither, sRGB writes and rasterizer discard disabled (GL_DITHER is
 // on in a new context; off is what the blit draws with, and dithering has no effect on 8-bit colour); colour writes on
-// for every channel; the viewport the blit set (the frame's w x h at the origin). A frame with nothing drawn (a hidden
-// frame, a failed one) leaves the same bindings and binds no framebuffer (gpu::gl::ResetBindingsToNeutral). Neither
-// set nor reset: polygon mode, logic op, clip distances and the sample mask, which would change the blit's picture: a
-// frontend is expected not to leave them set (fill, off, off, all samples) when it calls retro_run (RetroArch's glcore
-// driver leaves none set). Nor what the draw does not depend on with the tests above off (blend equation and colour,
-// depth and stencil functions, primitive restart, provoking vertex): left as the frontend set it.
+// for every channel; the viewport the blit set (the frame's w x h at the origin). The pixel unpack state (alignment 4,
+// row length, skip rows and skip pixels 0, no byte swap: GL's initial values) after a frame that uploaded (a new frame
+// texture, a software frame in DrawOnly mode, crosshairs), else as the frontend left it; the pixel pack state is not
+// touched. A frame that stops before the blit (a hidden frame, nothing to show yet, a failed pass or upload) leaves the
+// same bindings and binds no framebuffer (gpu::gl::ResetBindingsToNeutral); a failed blit binds the framebuffer all
+// the same (the neutral state, with the viewport as it was). Neither set nor reset: polygon mode, logic op, clip
+// distances and the sample mask, which would change the blit's picture: a frontend is expected not to leave them set
+// (fill, off, off, all samples) when it calls retro_run (RetroArch's glcore driver leaves none set). Nor what the draw
+// does not depend on with the tests above off (blend equation and colour, depth and stencil functions, primitive
+// restart, provoking vertex): left as the frontend set it.
 //
 // Context loss (decision 6): a context_reset with no context_destroy before it means the old context is gone and the
 // new one may reuse its handle value, so GL objects are only forgotten: the attached renderer's AbandonContext()
 // first, then the output's own objects, before anything is created on the new context. The renderer is detached then:
-// attach it again. Error flags (decision 10): the GL error flags a frontend left set are taken (and logged once per
-// context) before the core's frame work, so the core's own out-of-memory checks see only theirs.
+// attach it again. Error flags (decision 10): the GL error flags left set before the core's frame work (by the
+// frontend or anything else on the context) are taken then (and logged once per context), so the core's own
+// out-of-memory checks see only theirs.
 class GlOutput {
 public:
     GlOutput();
@@ -116,8 +121,8 @@ public:
     const ContextInfo &Context() const;
 
     // Compute mode: attaches the OpenGL VDP renderer to the context (GlVDPRenderer::AttachContext: 1x, VDP1 in
-    // software, one frame context), detaching another one first. Call between frames. False (renderer not attached)
-    // with error otherwise.
+    // software, one frame context; its objects created with GL_TEXTURE0 active), detaching another one first. Call
+    // between frames. False (renderer not attached) with error otherwise.
     bool AttachRenderer(gpu::gl::GlVDPRenderer &renderer, std::string &error);
     // Detaches the renderer (GlVDPRenderer::DetachContext; its pending frame dropped). No-op without one. Call between
     // frames with the context current. `discardState`: the emulation state is being thrown away (content unloaded).
@@ -137,9 +142,9 @@ public:
     bool Present(const uint32_t *xbgr, uint32_t w, uint32_t h, const GlFrameSettings &settings, unsigned &outW,
                  unsigned &outH, std::string &error);
     // DrawOnly mode (Compute too), the software renderer's frames as the bridge converted them (CoreWrapper::
-    // GetFramebuffer: XRGB8888 rows `pitch` bytes apart, crop and rotation applied, w x h): converted to packed XBGR
-    // on the CPU, uploaded and drawn by the blit (no compute; research §3.4's PresentCopy). False with error when
-    // nothing was drawn.
+    // GetFramebuffer: XRGB8888 rows `pitch` bytes apart, a multiple of 4, crop and rotation applied, w x h): converted
+    // to packed XBGR on the CPU, uploaded and drawn by the blit (no compute; research §3.4's PresentCopy). False with
+    // error when nothing was drawn.
     bool PresentCopy(const void *xrgb, uint32_t w, uint32_t h, size_t pitch, std::string &error);
     // Renderer path with video disabled (run-ahead, fast-forward without video): records the renderer's frame (its
     // VRAM copy and composite stay current) and draws nothing: no framebuffer is bound or drawn into. True when there

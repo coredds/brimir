@@ -11,6 +11,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -363,8 +364,8 @@ bool GlProvider::ReadFrame(unsigned w, unsigned h, bool bottomLeftOrigin, HostFr
     gl.glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &packBuffer);
     static constexpr GLenum kPack[] = {GL_PACK_ALIGNMENT, GL_PACK_ROW_LENGTH, GL_PACK_SKIP_ROWS, GL_PACK_SKIP_PIXELS};
     static constexpr GLint kPackValues[] = {4, 0, 0, 0}; // rows tightly packed at 4 bytes per pixel
-    GLint packState[4] = {};
-    for (size_t i = 0; i < 4; ++i) {
+    GLint packState[std::size(kPack)] = {};
+    for (size_t i = 0; i < std::size(kPack); ++i) {
         gl.glGetIntegerv(kPack[i], &packState[i]);
         gl.glPixelStorei(kPack[i], kPackValues[i]);
     }
@@ -376,7 +377,7 @@ bool GlProvider::ReadFrame(unsigned w, unsigned h, bool bottomLeftOrigin, HostFr
                     pixels.data());
     gl.glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(readFramebuffer));
     gl.glBindBuffer(GL_PIXEL_PACK_BUFFER, static_cast<GLuint>(packBuffer));
-    for (size_t i = 0; i < 4; ++i) {
+    for (size_t i = 0; i < std::size(kPack); ++i) {
         gl.glPixelStorei(kPack[i], packState[i]);
     }
 

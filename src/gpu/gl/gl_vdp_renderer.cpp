@@ -1,6 +1,7 @@
 #include "gl_vdp_renderer.hpp"
 
 #include <cassert>
+#include <utility>
 
 namespace brimir::gpu::gl {
 
@@ -56,6 +57,13 @@ GLuint GlVDPRenderer::CompositeBuffer() const {
     return m_backend ? m_backend->CompositeBuffer() : 0;
 }
 
+void GlVDPRenderer::SetInfoLog(std::function<void(const std::string &)> log) {
+    m_infoLog = std::move(log);
+    if (m_backend) {
+        m_backend->SetInfoLog(m_infoLog);
+    }
+}
+
 // -----------------------------------------------------------------------------
 // GpuVdpRendererCore hooks: VDP2
 
@@ -75,6 +83,7 @@ bool GlVDPRenderer::Vdp2CreateBackend(uint32_t contexts, uint32_t scale, uint32_
         m_attachError = backend->Error(); // logged by the back half
         return false;
     }
+    backend->SetInfoLog(m_infoLog);
     m_backend = std::move(backend);
     return true;
 }

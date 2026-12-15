@@ -358,10 +358,10 @@ public:
 
     /// @brief Installs the GPU VDP renderer `factory` creates (BRIMIR_GPU_RENDERER builds) in place of the software
     /// renderer, carrying the renderer save-state section over, with VDP1 threading as configured. Its frames stay on
-    /// the device (LastDeviceFrame); the caller attaches it to a device or context. `apiName` ("Vulkan", "OpenGL") is
-    /// what GetActiveRenderer answers while it is installed. Call between frames. Returns the renderer (also when one
-    /// of the same API was installed already), or nullptr with the current renderer kept (the factory failed, or a
-    /// renderer of another API is installed: UseSoftwareRenderer first).
+    /// the device (LastDeviceFrame); the caller attaches it to a device or context. `apiName` ("Vulkan", "OpenGL"; a
+    /// string literal: it is kept, not copied) is what GetActiveRenderer answers while it is installed. Call between
+    /// frames. Returns the renderer (also when one of the same API was installed already), or nullptr with the current
+    /// renderer kept (the factory failed, or a renderer of another API is installed: UseSoftwareRenderer first).
     gpu::GpuVdpRendererCore* InstallGpuRenderer(GpuRendererFactory factory, const char* apiName);
 
     /// @brief InstallGpuRenderer with the Vulkan VDP renderer (VDP2 on the GPU, VDP1 in software; BRIMIR_VULKAN
@@ -561,6 +561,8 @@ public:
     /// @brief Set renderer type (Ymir hw layer only supports software)
     /// @param renderer Renderer string: "software"
     void SetRenderer(const char* renderer);
+    /// @brief "Software", the installed GPU renderer's API name, or "Unknown" before Initialize: a string with static
+    /// storage, valid after the renderer is gone
     const char* GetActiveRenderer() const;
 
     /// @brief Set threaded VDP1 rendering
@@ -747,9 +749,12 @@ private:
     uint32_t m_rawHeight = 0;
     FrameOutputSettings m_rawSettings;
 
-    // The installed GPU VDP renderer (owned by the VDP), its API's name (InstallGpuRenderer) and its last frame
+    // The installed GPU VDP renderer (owned by the VDP), the same as each API's type (set at the install: no cast per
+    // call), its API's name (InstallGpuRenderer's string, which outlives the core) and its last frame
     gpu::GpuVdpRendererCore* m_gpuRenderer = nullptr;
-    std::string m_gpuRendererApi;
+    gpu::VulkanVDPRenderer* m_vulkanRenderer = nullptr;
+    gpu::gl::GlVDPRenderer* m_glRenderer = nullptr;
+    const char* m_gpuRendererApi = nullptr;
     DeviceFrame m_deviceFrame;
 
     /// @brief Passes the configured VDP1 threading to the GPU VDP renderer (the VDP's observers only reach the

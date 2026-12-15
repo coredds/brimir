@@ -710,7 +710,13 @@ static void sync_vulkan_vdp_renderer(void) {
         if (!g_vulkanOutput->RendererAttached()) {
             g_vulkanRendererFailed = true;
             g_deviceReport.fallbackReason = "Vulkan VDP2 renderer unavailable: " + error;
-            g_core->UseSoftwareRenderer();
+            if (g_core->GetGpuRenderer() == nullptr || g_core->GetVulkanRenderer() != nullptr) {
+                g_core->UseSoftwareRenderer();
+            } else {
+                // Another API's renderer (one API at a time: never expected); its output may still point to it
+                brimir_log(RETRO_LOG_ERROR, "Vulkan VDP2 renderer: the %s VDP renderer is installed; left as it is",
+                           g_core->GetActiveRenderer());
+            }
             brimir_log(RETRO_LOG_WARN, "Vulkan VDP2 renderer unavailable (%s); software renderer with the GPU frame output",
                        error.c_str());
         }
@@ -738,7 +744,9 @@ static void sync_gl_vdp_renderer(void) {
         if (renderer == nullptr) {
             error = "installing it failed";
         } else {
+            // Failures as warnings; information (the upload path) as information
             renderer->SetLog([](const std::string& text) { brimir_log(RETRO_LOG_WARN, "%s", text.c_str()); });
+            renderer->SetInfoLog([](const std::string& text) { brimir_log(RETRO_LOG_INFO, "%s", text.c_str()); });
             renderer->SetVdp1Mode(brimir::gpu::Vdp1Mode::Software);
             if (g_glOutput->AttachRenderer(*renderer, error)) {
                 set_vdp2_probe(*renderer);
@@ -748,9 +756,15 @@ static void sync_gl_vdp_renderer(void) {
         if (!g_glOutput->RendererAttached()) {
             g_glRendererFailed = true;
             g_deviceReport.fallbackReason = "OpenGL VDP2 renderer unavailable: " + error;
-            // The output forgets the renderer before the core destroys it
-            g_glOutput->DetachRenderer();
-            g_core->UseSoftwareRenderer();
+            if (g_core->GetGpuRenderer() == nullptr || g_core->GetGlRenderer() != nullptr) {
+                // The output forgets the renderer before the core destroys it
+                g_glOutput->DetachRenderer();
+                g_core->UseSoftwareRenderer();
+            } else {
+                // Another API's renderer (one API at a time: never expected); its output may still point to it
+                brimir_log(RETRO_LOG_ERROR, "OpenGL VDP2 renderer: the %s VDP renderer is installed; left as it is",
+                           g_core->GetActiveRenderer());
+            }
             brimir_log(RETRO_LOG_WARN, "OpenGL VDP2 renderer unavailable (%s); software renderer with the GPU frame output",
                        error.c_str());
         }
@@ -1145,6 +1159,9 @@ static void prepare_gpu_frame(void) {
 
 // Detaches the installed GPU VDP renderer from its output, the emulation state being thrown away (no VDP1 readback),
 // then reverts the core to the software renderer: in this order, as the output keeps a pointer to the renderer.
+// libretro requires context_destroy before retro_unload_game, so the renderer is normally detached already. A frontend
+// that unloads without it makes the detach's GPU calls here, outside a GpuWorkScope and possibly without its context
+// current (Vulkan and OpenGL alike).
 static void revert_gpu_renderer(void) {
 #ifdef BRIMIR_VULKAN
     std::string error;

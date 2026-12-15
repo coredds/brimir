@@ -83,6 +83,8 @@ public:
 
     // Where failures are logged; stderr when unset.
     void SetLog(std::function<void(const std::string &)> log) { m_log = std::move(log); }
+    // Where information is logged (the upload path, with the first Record); the failures' log when unset.
+    void SetInfoLog(std::function<void(const std::string &)> log) { m_infoLog = std::move(log); }
 
     // Forgets every object without a GL call (its context is lost): the back half is no longer Ok() and its destructor
     // makes no GL call.
@@ -143,9 +145,11 @@ private:
     void Destroy();
     bool HoldsObjects() const;
     void Log(const std::string &text) const;
+    void Info(const std::string &text) const;
 
     GlFunctions m_gl; // before the programs, which refer to it
     std::function<void(const std::string &)> m_log;
+    std::function<void(const std::string &)> m_infoLog;
     std::string m_error;
     // The context the objects were created on (GlCurrentContextHandle at creation): the only one they are deleted on
     void *m_context = nullptr;

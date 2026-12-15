@@ -1,8 +1,9 @@
 #pragma once
 
 // The OpenGL VDP renderer (stage 2b): VDP2 on the GPU through the GL back half (Vdp2GlBackend), VDP1 in software,
-// internal resolution 1x. An External renderer (VDP::UseExternalRenderer) as VulkanVDPRenderer is; nothing installs
-// it yet (stage 2c: the core on GL).
+// internal resolution 1x. An External renderer (VDP::UseExternalRenderer) as VulkanVDPRenderer is: the libretro core
+// installs it (CoreWrapper::InstallGlRenderer) and attaches it to the frontend's context through GlOutput
+// (src/libretro/libretro_gl.hpp) while that context's compute frame output is live (stage 2c).
 //
 // The API-neutral part (the front halves, the work queue, save states, scales, the order of the attach and of the
 // detach) is GpuVdpRendererCore; this class implements its back-half hooks for GL, an API that executes work when it is
@@ -67,6 +68,10 @@ public:
     // The persistent composite (0 while detached): the frame size FrameReady reports, pitch HRes.
     GLuint CompositeBuffer() const;
 
+    // Where the back half logs information rather than failures (its upload path, with its first Record): SetLog's
+    // sink when unset. Kept across attaches.
+    void SetInfoLog(std::function<void(const std::string &)> log);
+
     // The back half, for tests (nullptr while detached).
     Vdp2GlBackend *Backend() { return m_backend.get(); }
 
@@ -106,6 +111,7 @@ private:
     void ReportPassProfile() override;
 
     std::unique_ptr<Vdp2GlBackend> m_backend;
+    std::function<void(const std::string &)> m_infoLog;
     // AttachContext's, for the create hook: set for its duration
     const GlFunctions *m_attachGl = nullptr;
     std::string m_attachError; // the create hook's failure, for AttachContext

@@ -218,6 +218,14 @@ void Vdp2GlBackend::Log(const std::string &text) const {
     }
 }
 
+void Vdp2GlBackend::Info(const std::string &text) const {
+    if (m_infoLog) {
+        m_infoLog(text);
+    } else {
+        Log(text);
+    }
+}
+
 void Vdp2GlBackend::BindPass(Program program, GLintptr paramsOffset) const {
     const GlProgram &glProgram = *m_programs[program];
     glProgram.Use();
@@ -389,7 +397,7 @@ bool Vdp2GlBackend::Record(const Vdp2FrameRecord &frame) {
         m_arenaFailureLogged = false;
     }
     if (!m_uploadPathLogged) {
-        Log("OpenGL VDP2 uploads: buffer orphaning");
+        Info("OpenGL VDP2 uploads: buffer orphaning");
         m_uploadPathLogged = true;
     }
     m_gl.glBufferSubData(GL_COPY_READ_BUFFER, 0, kRotBasesBytes, frame.rotBases.data());
