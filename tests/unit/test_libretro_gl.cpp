@@ -89,6 +89,10 @@ struct FakeFrontend {
     const char *version = nullptr;
     Gl4x gl4x = Gl4x::Real;
     int countingGeneration = -1;
+    // glCreateShader answers 0 for a compute shader (a compute program that cannot be built)
+    bool failComputeShaders = false;
+    // Every object the core creates is recorded in g_created
+    bool recordObjects = false;
     std::vector<std::string> log;
 
     size_t LinesWith(const std::string &text) const {
@@ -141,9 +145,92 @@ const GLubyte *BRIMIR_GL_APIENTRY FakeGetString(GLenum name) {
     return g_realGetString(name);
 }
 
+PFNGLCREATESHADERPROC g_realCreateShader = nullptr;
+
+GLuint BRIMIR_GL_APIENTRY FakeCreateShader(GLenum type) {
+    return type == GL_COMPUTE_SHADER ? 0 : g_realCreateShader(type);
+}
+
+// The objects the core created and deleted through the frontend's functions (recordObjects), by kind.
+enum ObjectKind : size_t { kPrograms, kTextures, kBuffers, kVertexArrays, kFramebuffers, kObjectKinds };
+std::array<std::vector<GLuint>, kObjectKinds> g_created;
+std::array<std::vector<GLuint>, kObjectKinds> g_deleted;
+
+PFNGLCREATEPROGRAMPROC g_realCreateProgram = nullptr;
+PFNGLDELETEPROGRAMPROC g_realDeleteProgram = nullptr;
+// glGen* and glDelete* of each kind but programs (one signature each)
+std::array<PFNGLGENTEXTURESPROC, kObjectKinds> g_realGen{};
+std::array<PFNGLDELETETEXTURESPROC, kObjectKinds> g_realDelete{};
+
+GLuint BRIMIR_GL_APIENTRY RecordCreateProgram() {
+    const GLuint program = g_realCreateProgram();
+    g_created[kPrograms].push_back(program);
+    return program;
+}
+
+void BRIMIR_GL_APIENTRY RecordDeleteProgram(GLuint program) {
+    g_deleted[kPrograms].push_back(program);
+    g_realDeleteProgram(program);
+}
+
+template <ObjectKind Kind>
+void BRIMIR_GL_APIENTRY RecordGen(GLsizei n, GLuint *names) {
+    g_realGen[Kind](n, names);
+    g_created[Kind].insert(g_created[Kind].end(), names, names + n);
+}
+
+template <ObjectKind Kind>
+void BRIMIR_GL_APIENTRY RecordDelete(GLsizei n, const GLuint *names) {
+    g_deleted[Kind].insert(g_deleted[Kind].end(), names, names + n);
+    g_realDelete[Kind](n, names);
+}
+
+// The recording wrapper of `name` at `real` (`real` itself for a function that neither creates nor deletes).
+void *RecordingAddress(const char *name, void *real) {
+    if (std::strcmp(name, "glCreateProgram") == 0) {
+        g_realCreateProgram = reinterpret_cast<PFNGLCREATEPROGRAMPROC>(real);
+        return reinterpret_cast<void *>(&RecordCreateProgram);
+    }
+    if (std::strcmp(name, "glDeleteProgram") == 0) {
+        g_realDeleteProgram = reinterpret_cast<PFNGLDELETEPROGRAMPROC>(real);
+        return reinterpret_cast<void *>(&RecordDeleteProgram);
+    }
+    struct Entry {
+        const char *gen;
+        const char *del;
+        ObjectKind kind;
+        PFNGLGENTEXTURESPROC genWrapper;
+        PFNGLDELETETEXTURESPROC deleteWrapper;
+    };
+    static constexpr std::array<Entry, 4> kEntries{{
+        {"glGenTextures", "glDeleteTextures", kTextures, &RecordGen<kTextures>, &RecordDelete<kTextures>},
+        {"glGenBuffers", "glDeleteBuffers", kBuffers, &RecordGen<kBuffers>, &RecordDelete<kBuffers>},
+        {"glGenVertexArrays", "glDeleteVertexArrays", kVertexArrays, &RecordGen<kVertexArrays>,
+         &RecordDelete<kVertexArrays>},
+        {"glGenFramebuffers", "glDeleteFramebuffers", kFramebuffers, &RecordGen<kFramebuffers>,
+         &RecordDelete<kFramebuffers>},
+    }};
+    for (const Entry &e : kEntries) {
+        if (std::strcmp(name, e.gen) == 0) {
+            g_realGen[e.kind] = reinterpret_cast<PFNGLGENTEXTURESPROC>(real);
+            return reinterpret_cast<void *>(e.genWrapper);
+        }
+        if (std::strcmp(name, e.del) == 0) {
+            g_realDelete[e.kind] = reinterpret_cast<PFNGLDELETETEXTURESPROC>(real);
+            return reinterpret_cast<void *>(e.deleteWrapper);
+        }
+    }
+    return real;
+}
+
 retro_proc_address_t RETRO_CALLCONV FakeGetProcAddress(const char *name) {
     void *address = g_frontend.real(name);
-    if (g_frontend.version != nullptr && std::strcmp(name, "glGetString") == 0) {
+    if (g_frontend.failComputeShaders && std::strcmp(name, "glCreateShader") == 0) {
+        g_realCreateShader = reinterpret_cast<PFNGLCREATESHADERPROC>(address);
+        address = reinterpret_cast<void *>(&FakeCreateShader);
+    } else if (g_frontend.recordObjects && address != nullptr) {
+        address = RecordingAddress(name, address);
+    } else if (g_frontend.version != nullptr && std::strcmp(name, "glGetString") == 0) {
         g_realGetString = reinterpret_cast<PFNGLGETSTRINGPROC>(address);
         address = reinterpret_cast<void *>(&FakeGetString);
     } else if (void *trap = brimir::test::TrappedGlAddress(name); trap != nullptr && g_frontend.gl4x != Gl4x::Real) {
@@ -455,6 +542,43 @@ std::vector<uint32_t> Pitched(const std::vector<uint32_t> &frame, uint32_t w, ui
     return out;
 }
 
+// The names recorded in g_created of `kind`, each once (a name may be used again after a delete).
+std::vector<GLuint> CreatedNames(size_t kind) {
+    std::vector<GLuint> names = g_created[kind];
+    std::sort(names.begin(), names.end());
+    names.erase(std::unique(names.begin(), names.end()), names.end());
+    return names;
+}
+
+// How many of the names recorded in g_created were created more often than deleted, by kind: the objects not deleted.
+std::array<size_t, kObjectKinds> UndeletedObjects() {
+    std::array<size_t, kObjectKinds> undeleted{};
+    for (size_t kind = 0; kind < kObjectKinds; ++kind) {
+        for (const GLuint name : CreatedNames(kind)) {
+            const auto created = std::count(g_created[kind].begin(), g_created[kind].end(), name);
+            const auto deleted = std::count(g_deleted[kind].begin(), g_deleted[kind].end(), name);
+            undeleted[kind] += name != 0 && created > deleted ? 1 : 0;
+        }
+    }
+    return undeleted;
+}
+
+// How many of the objects recorded in g_created still exist on the context, by kind. (llvmpipe answers glIsProgram
+// true for the blit's program after its glDeleteProgram with no program in use: programs are checked by
+// UndeletedObjects alone.)
+std::array<size_t, kObjectKinds> LiveObjects(const HeadlessGlContext &context) {
+    static constexpr std::array<const char *, kObjectKinds> kIs{"glIsProgram", "glIsTexture", "glIsBuffer",
+                                                                "glIsVertexArray", "glIsFramebuffer"};
+    std::array<size_t, kObjectKinds> live{};
+    for (size_t kind = 0; kind < kObjectKinds; ++kind) {
+        const auto is = Extra<PFNGLISPROGRAMPROC>(context, kIs[kind]); // one signature for all five
+        for (const GLuint name : CreatedNames(kind)) {
+            live[kind] += name != 0 && is(name) == GL_TRUE ? 1 : 0;
+        }
+    }
+    return live;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -722,6 +846,11 @@ TEST_CASE("GlOutput: GL 3.3, or no GL 4.x functions, is DrawOnly", "[gl]") {
         }
         CHECK_FALSE(output.PresentCopy(raw.data(), 320, 224, 319 * 4, error)); // a pitch shorter than a row
         CHECK_FALSE(output.PresentCopy(nullptr, 320, 224, 320 * 4, error));
+        // A pitch that is not a multiple of 4: the rows are read as 32-bit words
+        const std::vector<uint32_t> roomy(size_t{321} * 224);
+        error.clear();
+        CHECK_FALSE(output.PresentCopy(roomy.data(), 320, 224, 320 * 4 + 2, error));
+        CHECK_FALSE(error.empty());
         INFO("last trapped call: " << (brimir::test::LastTrappedGlCall().load() != nullptr
                                            ? brimir::test::LastTrappedGlCall().load()
                                            : "none"));
@@ -857,6 +986,128 @@ TEST_CASE("GlOutput: context destroy, then reset: the renderer attaches again", 
         REQUIRE(output.PresentRenderer(r.width, r.height, {}, w, h, error));
         CheckShown(target, CompositeXrgb(gl, *r.renderer, w, h), w, h);
         output.ContextDestroy();
+        PrintLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// context_destroy: the context is still alive, so the core deletes what it made on it (the frame output's, the blit's
+// and the renderer's back half's objects); a context loss (Abandon) only forgets them, left to the context.
+TEST_CASE("GlOutput: context destroy deletes the context's objects; abandon forgets them", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 352, 240);
+        ConnectFrontend(*context, target.framebuffer);
+        g_frontend.recordObjects = true;
+        for (const bool destroy : {true, false}) {
+            CAPTURE(destroy);
+            g_created = {};
+            g_deleted = {};
+            GlOutput output;
+            std::string reason, error;
+            REQUIRE(output.ContextReset(reason));
+            Renderer r;
+            REQUIRE(output.AttachRenderer(*r.renderer, error));
+            SetUpBitmapScene(r.writer);
+            unsigned w = 0, h = 0;
+            r.writer.RunFrame();
+            REQUIRE(output.PresentRenderer(r.width, r.height, {}, w, h, error));
+            const std::vector<uint32_t> raw = MakePatternFrame(64, 32);
+            REQUIRE(output.Present(raw.data(), 64, 32, {}, w, h, error)); // the software frames' source buffer too
+            gl.glFinish();
+            const std::array<size_t, kObjectKinds> undeleted = UndeletedObjects();
+            const std::array<size_t, kObjectKinds> live = LiveObjects(*context);
+            CHECK(undeleted[kPrograms] > 0);
+            for (const ObjectKind kind : {kTextures, kBuffers, kVertexArrays}) {
+                CAPTURE(kind);
+                CHECK(undeleted[kind] > 0);
+                CHECK(live[kind] == undeleted[kind]);
+            }
+            if (destroy) {
+                output.ContextDestroy();
+                CHECK(UndeletedObjects() == std::array<size_t, kObjectKinds>{});
+                for (const ObjectKind kind : {kTextures, kBuffers, kVertexArrays, kFramebuffers}) {
+                    CAPTURE(kind);
+                    CHECK(LiveObjects(*context)[kind] == 0);
+                }
+            } else {
+                output.Abandon();
+                CHECK(UndeletedObjects() == undeleted);
+                CHECK(LiveObjects(*context) == live);
+            }
+            CHECK_FALSE(output.Live());
+            CHECK_FALSE(r.renderer->Attached());
+        }
+        PrintLog();
+    }
+    // The forgotten objects go with the context.
+    CloseAndCheckGlErrors(context);
+}
+
+// A compute frame output that cannot be built (its program fails) falls back to DrawOnly: the bridge's frames still
+// reach the framebuffer, and the renderer does not attach.
+TEST_CASE("GlOutput: a compute frame output that fails to build is DrawOnly", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 320, 224);
+        ConnectFrontend(*context, target.framebuffer);
+        g_frontend.failComputeShaders = true;
+        GlOutput output;
+        std::string reason;
+        REQUIRE(output.ContextReset(reason));
+        INFO(reason);
+        CHECK(output.Live());
+        CHECK(output.Mode() == GlOutputMode::DrawOnly);
+        CHECK(reason.find("creating the compute frame output failed") != std::string::npos);
+        CHECK(output.Context().computeIssue == reason);
+        Renderer r;
+        std::string error;
+        CHECK_FALSE(output.AttachRenderer(*r.renderer, error));
+        CHECK_FALSE(r.renderer->Attached());
+        const std::vector<uint32_t> frame = ToXrgb(MakePatternFrame(320, 224));
+        REQUIRE(output.PresentCopy(frame.data(), 320, 224, 320 * 4, error));
+        CheckNeutral(gl, target.framebuffer, 320, 224, false);
+        CheckShown(target, frame, 320, 224);
+        output.ContextDestroy();
+        PrintLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// The renderer's attach creates its textures on unit 0 (one the neutral state covers), not on the frontend's active
+// unit: a frontend's textures on a unit past those stay bound.
+TEST_CASE("GlOutput: the renderer's attach leaves the frontend's textures on a unit past 7", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 352, 240);
+        ConnectFrontend(*context, target.framebuffer);
+        GlOutput output;
+        std::string reason, error;
+        REQUIRE(output.ContextReset(reason));
+        std::array<GLuint, 2> textures{};
+        gl.glGenTextures(2, textures.data());
+        constexpr GLuint kUnit = brimir::gpu::gl::kNeutralUnits + 1;
+        gl.glActiveTexture(GL_TEXTURE0 + kUnit);
+        gl.glBindTexture(GL_TEXTURE_2D, textures[0]);
+        gl.glBindTexture(GL_TEXTURE_2D_ARRAY, textures[1]);
+
+        Renderer r;
+        REQUIRE(output.AttachRenderer(*r.renderer, error));
+        GLint active = -1;
+        gl.glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+        CHECK(active == GL_TEXTURE0);
+        gl.glActiveTexture(GL_TEXTURE0 + kUnit);
+        GLint bound2D = -1, boundArray = -1;
+        gl.glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound2D);
+        gl.glGetIntegerv(GL_TEXTURE_BINDING_2D_ARRAY, &boundArray);
+        CHECK(bound2D == static_cast<GLint>(textures[0]));
+        CHECK(boundArray == static_cast<GLint>(textures[1]));
+        gl.glActiveTexture(GL_TEXTURE0);
+        output.ContextDestroy();
+        gl.glDeleteTextures(2, textures.data());
         PrintLog();
     }
     CloseAndCheckGlErrors(context);

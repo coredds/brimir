@@ -582,6 +582,39 @@ TEST_CASE("GL renderer: a creation that runs out of memory leaves nothing behind
     CloseAndCheckGlErrors(context);
 }
 
+// The upload path line is information, not a failure: with an info log set it goes there (the libretro core logs it at
+// INFO), not to the log (WARN). Set after an attach it reaches that back half; a new back half logs the line again
+// with its first Record.
+TEST_CASE("GL renderer: the upload path line goes to the info log", "[gl]") {
+    auto context = OpenGlContext();
+    {
+        Renderer r;
+        std::vector<std::string> info;
+        const std::string line = "OpenGL VDP2 uploads: buffer orphaning";
+        const auto infoLines = [&] { return std::count(info.begin(), info.end(), line); };
+        std::string error;
+        REQUIRE(r.renderer->AttachContext(context->Gl(), 1, error));
+        r.renderer->SetInfoLog([&info](const std::string &text) { info.push_back(text); });
+        Vdp2SceneWriter writer;
+        writer.Attach(*r.state, *r.renderer);
+        BitmapNBGScene().setup(writer);
+        CHECK(RecordFrame(r, writer));
+        CHECK(RecordFrame(r, writer));
+        CHECK(infoLines() == 1);
+
+        r.renderer->DetachContext(false);
+        REQUIRE(r.renderer->AttachContext(context->Gl(), 1, error));
+        CHECK(RecordFrame(r, writer));
+        CHECK(infoLines() == 2);
+        CHECK(r.LinesWith("buffer orphaning") == 0);
+        r.renderer->DetachContext(false);
+        for (const std::string &text : r.log) {
+            UNSCOPED_INFO(text);
+        }
+    }
+    CloseAndCheckGlErrors(context);
+}
+
 // Review Minor 4: an arena that cannot grow fails the frame (the next one uploads everything again), logged once until
 // a growth succeeds. Three frames fail, one records (the arena grows to all of VRAM), one with more uploads than that
 // (each line writes 32 words of the bitmap below it: a batch per line) fails, logged again, and the next records.

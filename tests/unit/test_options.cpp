@@ -574,8 +574,11 @@ TEST_CASE("The renderer text says what OpenGL needs and draws (OpenGL builds)", 
     // The core asks for its context on RetroArch's gl driver too (GET_PREFERRED_HW_RENDER answering OPENGL)
     CHECK(std::strstr(found->info, "(the gl driver is accepted too)") != nullptr);
     CHECK(std::strstr(found->info, "OpenGL 4.3") != nullptr);
-    // Software frames through the blit need OpenGL 3.3 (draw-only); below it no frame is presented
-    CHECK(std::strstr(found->info, "(OpenGL 3.3 to 4.2 get software frames)") != nullptr);
+    // Software frames through the blit need OpenGL 3.3 (draw-only); below it no frame is presented. Whether a frontend
+    // gives an older context to a core asking for 4.3 is its driver's choice: the text says what happens if it does.
+    CHECK(std::strstr(found->info,
+                      "(if the driver gives the core OpenGL 3.3 to 4.2, it shows software frames)") != nullptr);
+    CHECK(std::strstr(found->info, "OpenGL 3.3 to 4.2 get") == nullptr);
 }
 #else
 TEST_CASE("The renderer option has no OpenGL value without OpenGL", "[options][libretro]") {

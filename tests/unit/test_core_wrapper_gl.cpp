@@ -1,6 +1,6 @@
-// Brimir CoreWrapper with the OpenGL VDP renderer (BRIMIR_OPENGL builds): install, revert, threading, device frames,
-// the active renderer's name. No GL context needed: installing the renderer does not attach it (its front half still
-// runs). The cases mirror test_core_wrapper_vulkan.cpp.
+// Brimir CoreWrapper with the OpenGL VDP renderer (BRIMIR_OPENGL builds): install, InstallGpuRenderer's refusals,
+// revert, threading, device frames, the active renderer's name. No GL context needed: installing the renderer does not
+// attach it (its front half still runs). The cases mirror test_core_wrapper_vulkan.cpp.
 // Copyright (C) 2026 coredds
 // Licensed under GPL-3.0
 
@@ -16,6 +16,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -122,6 +123,85 @@ TEST_CASE("CoreWrapper reports the OpenGL VDP renderer's frames as device frames
     core.SetRotation(0);
     core.RunFrame();
     CHECK(core.GetFramebufferWidth() >= 320);
+}
+
+// InstallGpuRenderer's refusals: not ready (not initialized, no factory, no API name), another API's renderer
+// installed, or the factory gave no renderer. Each keeps the current renderer.
+TEST_CASE("CoreWrapper InstallGpuRenderer refuses and keeps the current renderer", "[core][opengl]") {
+    int created = 0;
+    const CoreWrapper::GpuRendererFactory glFactory =
+        [&created](ymir::vdp::VDPState &state, ymir::vdp::config::VDP2DebugRender &debugRender,
+                   const ymir::vdp::config::VDP2AccessPatternsConfig &access) {
+            ++created;
+            return std::make_unique<gpu::gl::GlVDPRenderer>(state, debugRender, access);
+        };
+    const CoreWrapper::GpuRendererFactory noRenderer =
+        [&created](ymir::vdp::VDPState &, ymir::vdp::config::VDP2DebugRender &,
+                   const ymir::vdp::config::VDP2AccessPatternsConfig &) -> std::unique_ptr<gpu::GpuVdpRendererCore> {
+        ++created;
+        return nullptr;
+    };
+
+    CoreWrapper uninitialized;
+    CHECK(uninitialized.InstallGpuRenderer(glFactory, "OpenGL") == nullptr);
+    CHECK(created == 0);
+
+    CoreWrapper core;
+    REQUIRE(core.Initialize());
+    const auto softwareKept = [&core] {
+        CHECK(core.GetGpuRenderer() == nullptr);
+        CHECK(core.GetSaturn()->VDP.GetRendererAs<ymir::vdp::VDPRendererType::Software>() != nullptr);
+        CHECK(std::strcmp(core.GetActiveRenderer(), "Software") == 0);
+    };
+    CHECK(core.InstallGpuRenderer(nullptr, "OpenGL") == nullptr);
+    CHECK(core.InstallGpuRenderer(glFactory, nullptr) == nullptr);
+    CHECK(created == 0);
+    softwareKept();
+
+    // The factory gives no renderer
+    CHECK(core.InstallGpuRenderer(noRenderer, "OpenGL") == nullptr);
+    CHECK(created == 1);
+    softwareKept();
+    // The software renderer still runs
+    core.RunFrame();
+    CHECK(core.GetFramebufferWidth() >= 320);
+
+    // Another API's renderer installed: refused without calling the factory, the installed one kept
+    gpu::gl::GlVDPRenderer *gl = core.InstallGlRenderer();
+    REQUIRE(gl != nullptr);
+    created = 0;
+    CHECK(core.InstallGpuRenderer(glFactory, "Other") == nullptr);
+    CHECK(core.InstallGpuRenderer(noRenderer, "Other") == nullptr);
+    CHECK(created == 0);
+    CHECK(core.GetGpuRenderer() == gl);
+    CHECK(&core.GetSaturn()->VDP.GetRenderer() == gl);
+    CHECK(std::strcmp(core.GetActiveRenderer(), "OpenGL") == 0);
+    // The same API's: the installed one, again without the factory
+    CHECK(core.InstallGpuRenderer(glFactory, "OpenGL") == gl);
+    CHECK(created == 0);
+    core.UseSoftwareRenderer();
+    softwareKept();
+}
+
+// GetActiveRenderer's text stays valid after the renderer it named is gone (a static string, not the core's copy).
+TEST_CASE("CoreWrapper GetActiveRenderer's text outlives the renderer", "[core][opengl]") {
+    CoreWrapper core;
+    REQUIRE(core.Initialize());
+    REQUIRE(core.InstallGlRenderer() != nullptr);
+    const char *name = core.GetActiveRenderer();
+    REQUIRE(std::strcmp(name, "OpenGL") == 0);
+
+    core.UseSoftwareRenderer();
+    REQUIRE(core.InstallGpuRenderer(
+                [](ymir::vdp::VDPState &state, ymir::vdp::config::VDP2DebugRender &debugRender,
+                   const ymir::vdp::config::VDP2AccessPatternsConfig &access) {
+                    return std::make_unique<gpu::gl::GlVDPRenderer>(state, debugRender, access);
+                },
+                "Custom") != nullptr);
+    CHECK(std::strcmp(core.GetActiveRenderer(), "Custom") == 0);
+    CHECK(std::strcmp(name, "OpenGL") == 0);
+    core.Shutdown();
+    CHECK(std::strcmp(name, "OpenGL") == 0);
 }
 
 #ifdef BRIMIR_VULKAN
