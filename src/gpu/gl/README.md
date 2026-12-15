@@ -7,7 +7,8 @@ on Windows x64 and Linux x64/arm64, off elsewhere (Android, macOS, 32-bit). It l
 
 **Stage.** Stage 2c: the core on GL. `GlVDPRenderer` renders VDP2 on the GPU through the GL back half
 (`Vdp2GlBackend`), VDP1 in software, at internal resolution 1x only, and the core runs it in a libretro frontend:
-`brimir_renderer = opengl` asks for a GL 4.3 core context (RetroArch's `glcore` driver; never a driver switch),
+`brimir_renderer = opengl` asks for a GL 4.3 core context when the frontend's preferred context is `OPENGL_CORE` or
+`OPENGL` (RetroArch's `glcore` driver, the one to use, or its `gl` driver; never a driver switch),
 `CoreWrapper::InstallGlRenderer` installs the renderer (the same install path as Vulkan's), and `GlOutput`
 (`src/libretro/libretro_gl.*`) presents through the frontend's framebuffer. The core links `brimir-gl` but no GL
 library (CI checks the core's imports: `dumpbin /dependents` on Windows, `readelf -d` on Linux).
@@ -93,9 +94,8 @@ blit F ms, VDP2 renderer V ms)`. Measured at stage 2 (`tools/perf/regression_gat
 `context_reset`"): on an AMD RX 9060 XT about 1.25 s cold (the VDP2 renderer's programs about 1.15 s of it) and
 0.13-0.15 s warm; on llvmpipe 0.31-0.33 s cold and 0.03-0.04 s warm. The AMD driver caches per executable, so a
 frontend pays the cold time on the first launch with the core (presumably again after an update that changes the
-programs: not measured). Accepted
-for stage 2. Open item for stage 4: a program-binary cache (`glGetProgramBinary`, keyed on the driver and the
-programs) in the frontend's save or system directory.
+programs: not measured). Accepted for stage 2. Open item for stage 4: a program-binary cache (`glGetProgramBinary`,
+keyed on the driver and the programs) in the frontend's save or system directory.
 
 ## The loader rule
 

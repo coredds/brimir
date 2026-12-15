@@ -494,8 +494,9 @@ Developer notes: [src/gpu/shaders/vdp2/README.md](src/gpu/shaders/vdp2/README.md
 ## OpenGL renderer (in development)
 
 The OpenGL renderer is for RetroArch's `glcore` video driver (Windows x64 and Linux builds). At this stage it draws VDP2
-(backgrounds) on the GPU and VDP1 (polygons and sprites) in software, at native resolution (1x) only. In the BIOS menu
-and the opening minutes of six tested games every frame was identical to the software renderer's.
+(backgrounds) on the GPU and VDP1 (polygons and sprites) in software, at native resolution (1x) only. In tests of the
+BIOS menu and six games (each game for 20 s from 10 s after boot, and for 10 s from a saved state), every frame was
+identical to the software renderer's.
 
 ### Turning it on (RetroArch)
 
@@ -503,16 +504,18 @@ and the opening minutes of six tested games every frame was identical to the sof
 2. Quick Menu > Core Options > Video Settings > Renderer: `OpenGL`. It applies when content is loaded, so close the
    content (Quick Menu > Close Content) and load it again.
 
-With any other video driver the core uses the software renderer; it never asks RetroArch to switch drivers. Internal
-Resolution and VDP1 Upscaling are Vulkan options: OpenGL ignores them.
+RetroArch's `gl` video driver is accepted too (the core asks it for the same OpenGL 4.3 core context); `glcore` is the
+one to use. With any other video driver (`vulkan`, `d3d11`, ...) the core uses the software renderer; it never asks
+RetroArch to switch drivers. Internal Resolution and VDP1 Upscaling are Vulkan options: OpenGL ignores them.
 
 ### Requirements and fallbacks
 
 - OpenGL 4.3. With OpenGL 3.3 to 4.2 the core shows the software renderer's frames through OpenGL instead (the reason
   is logged). Below 3.3 it cannot show frames at all: RetroArch keeps showing the last one.
 - The core links no OpenGL library; it takes every OpenGL function from RetroArch.
-- The first content load after installing or updating the core compiles the renderer's shaders: about 1.3 s on the
-  test GPU (a Radeon RX 9060 XT), about 0.15 s on later loads, once the GPU driver has cached them.
+- The first content load after installing the core compiles the renderer's shaders: about 1.3 s on the test GPU (a
+  Radeon RX 9060 XT), about 0.15 s on later loads, once the GPU driver has cached them (probably again after an update
+  that changes the shaders; not measured).
 - Run-ahead's "Use Second Instance" is not available, as with Vulkan: RetroArch runs run-ahead on one instance.
 
 ## Android

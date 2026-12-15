@@ -18,6 +18,8 @@ Which components are in which download
   x86-64 builds only (Windows x64, Linux x64): asmjit (section 21).
   Builds with the Vulkan renderer (all of the downloads above): volk, the
   Khronos Vulkan headers and libretro_vulkan.h (sections 22 to 24).
+  Builds with the OpenGL renderer (Windows x64, Linux x64, Linux arm64): the
+  Khronos OpenGL headers (section 26).
   Android only: the C++ runtime statically linked into the core (section
   25).
 
@@ -50,6 +52,7 @@ Index
    23. Khronos Vulkan-Headers
    24. libretro.h and libretro_vulkan.h
    25. LLVM libc++, libc++abi and libunwind (Android NDK)
+   26. Khronos OpenGL headers (glcorearb.h, khrplatform.h)
 
 ==============================================================================
 1. Ymir
@@ -1139,3 +1142,57 @@ Licensed under the Apache License, v2.0 with LLVM Exceptions. The Apache-2.0 tex
 is in section 23; the LLVM exception, at https://llvm.org/LICENSE.txt, allows
 embedded portions to be redistributed in object form without the Apache-2.0
 attribution conditions 4(a), 4(b) and 4(d); this notice is given anyway.
+
+==============================================================================
+26. Khronos OpenGL headers (glcorearb.h, khrplatform.h)
+==============================================================================
+URL:      https://github.com/KhronosGroup/OpenGL-Registry (glcorearb.h),
+          https://github.com/KhronosGroup/EGL-Registry (khrplatform.h)
+Licence:  MIT
+Used in:  builds with the OpenGL renderer (Windows x64, Linux x64, Linux arm64): the headers only, no OpenGL library
+          is linked (vendor/OpenGL-Registry; commits in vendor/OpenGL-Registry/BRIMIR_VENDOR.md)
+
+glcorearb.h carries "Copyright 2013-2026 The Khronos Group Inc." and "SPDX-License-Identifier: MIT"; the MIT text
+follows. khrplatform.h carries its own text, after it.
+
+------------------------------------------------------------------------------
+glcorearb.h
+
+Copyright 2013-2026 The Khronos Group Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
+persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+------------------------------------------------------------------------------
+khrplatform.h
+
+Copyright (c) 2008-2018 The Khronos Group Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and/or associated documentation files (the
+"Materials"), to deal in the Materials without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Materials, and to
+permit persons to whom the Materials are furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be included
+in all copies or substantial portions of the Materials.
+
+THE MATERIALS ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+MATERIALS OR THE USE OR OTHER DEALINGS IN THE MATERIALS.

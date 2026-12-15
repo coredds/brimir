@@ -6,11 +6,16 @@
 #
 #   python3 tests/stub_ipl.py <output file>
 #
+# Never written over a file, nor anywhere under tests/fixtures, where real BIOS dumps live (under the names the core
+# looks for, which the stand-in takes too): it exits 1 instead. tests/test_stub_ipl.sh checks this.
+#
 # Every vector points at the program: the core resets the CPUs before it loads the IPL, so the master SH-2 starts at
 # PC 0 and reaches it through an exception vector (an illegal instruction in the vector table).
 
+import os
 import struct
 import sys
+from pathlib import Path
 
 IPL_SIZE = 512 * 1024
 ENTRY = 0x20000400  # cache-through address of the program at ROM offset 0x400
@@ -41,8 +46,28 @@ def build() -> bytes:
     return bytes(rom)
 
 
+def under_fixtures(path: Path) -> bool:
+    # The path or one of its directories is tests/fixtures: compared as files (samefile), so links, ".." and another
+    # letter case on a case-insensitive file system still match
+    fixtures = Path(__file__).resolve().parent / "fixtures"
+    target = path.resolve()
+    for candidate in (target, *target.parents):
+        try:
+            if candidate.exists() and os.path.samefile(candidate, fixtures):
+                return True
+        except OSError:
+            pass
+    return False
+
+
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         sys.exit("usage: stub_ipl.py <output file>")
-    with open(sys.argv[1], "wb") as f:
-        f.write(build())
+    out = Path(sys.argv[1])
+    if under_fixtures(out):
+        sys.exit(f"stub_ipl.py: refusing {out}: it is under tests/fixtures, where real BIOS dumps live")
+    try:
+        with open(out, "xb") as f:
+            f.write(build())
+    except FileExistsError:
+        sys.exit(f"stub_ipl.py: refusing {out}: the file exists (it may be a real BIOS dump)")

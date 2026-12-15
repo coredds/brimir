@@ -262,7 +262,7 @@ jobs:
           lib=build/lib/brimir_libretro.so
           needed=$(readelf -d "$lib" | grep '(NEEDED)') || { echo "readelf listed no NEEDED entry of $lib"; exit 1; }
           echo "$needed"
-          if echo "$needed" | grep -Eq '\[lib(GL|EGL|OpenGL|GLX)(\.so|\])'; then
+          if echo "$needed" | grep -Eq '\[lib(GL|EGL|OpenGL|GLX|GLESv2|GLESv1_CM|GLdispatch)(\.so|\])'; then
             echo "$lib needs a GL library: the core must load GL through the frontend"; exit 1
           fi
 
@@ -322,29 +322,39 @@ jobs:
             echo "the VDP2 scenes left no file in their shader cache ($cache): the cache was not enabled"; exit 1
           fi
 
+      # The stand-in BIOS, written once for the two steps below (tests/stub_ipl.py refuses an existing file and any path
+      # under tests/fixtures: tests/test_stub_ipl.sh checks that first).
+      - name: The stand-in BIOS
+        timeout-minutes: 5
+        run: |
+          bash tests/test_stub_ipl.sh
+          mkdir -p "$RUNNER_TEMP/stand-in"
+          python3 tests/stub_ipl.py "$RUNNER_TEMP/stand-in/mpr-17933.bin"
+
       # The core on OpenGL through brimir_vkhost --opengl with the stand-in BIOS: the compute frame output with every
       # frame a hardware frame, --compare opengl, draw-only (--fake-gl-version 3.3) and no usable context (2.1); a
       # software fallback fails it (tests/gl_smoke.sh).
       - name: The core on OpenGL, stand-in BIOS (smoke)
+        timeout-minutes: 10
         env:
           LIBGL_ALWAYS_SOFTWARE: 1
         run: |
-          python3 tests/stub_ipl.py "$RUNNER_TEMP/mpr-17933.bin"
-          bash tests/gl_smoke.sh build/bin/brimir_vkhost "$RUNNER_TEMP/mpr-17933.bin" "$RUNNER_TEMP/gl-smoke"
+          bash tests/gl_smoke.sh build/bin/brimir_vkhost "$RUNNER_TEMP/stand-in/mpr-17933.bin" \
+            "$RUNNER_TEMP/gl-smoke"
 
       # tests/gl_checks.cmake as ctest's brimir_vkhost_opengl runs it, with the stand-in instead of the BIOS: the
       # frontend situations (refused context, other driver, older contexts, reinits, context loss, hidden frames,
       # run-ahead, rollback, states across renderers) with the host's GL counters at 0. BRIMIR_REQUIRE_GL=1: no context
       # fails; the stand-in is there, so the script must not report a skip.
       - name: The host checks, stand-in BIOS
+        timeout-minutes: 10
         env:
           BRIMIR_REQUIRE_GL: 1
           LIBGL_ALWAYS_SOFTWARE: 1
         run: |
           set -o pipefail
-          python3 tests/stub_ipl.py "$RUNNER_TEMP/mpr-17933.bin"
           cmake -DVKHOST=build/bin/brimir_vkhost -DSTATE_DIFF=build/bin/brimir_state_diff \
-            -DBIOS="$RUNNER_TEMP/mpr-17933.bin" -P tests/gl_checks.cmake 2>&1 | tee gl-checks.log
+            -DBIOS="$RUNNER_TEMP/stand-in/mpr-17933.bin" -P tests/gl_checks.cmake 2>&1 | tee gl-checks.log
           if grep -q 'GL_CHECKS_SKIPPED' gl-checks.log; then
             echo "tests/gl_checks.cmake skipped with the stand-in BIOS present"; exit 1
           fi

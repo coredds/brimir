@@ -10,13 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **OpenGL renderer (VDP2 on the GPU, 1x) — in development on this branch** - for RetroArch's `glcore` video driver
-  (Windows x64 and Linux builds): Renderer = `OpenGL` draws VDP2 (backgrounds) on the GPU and VDP1 (polygons and
-  sprites) in software, at native resolution (1x) only. In the BIOS menu and the opening minutes of six tested games
-  every frame was identical to the software renderer's. It needs OpenGL 4.3; with OpenGL 3.3 to 4.2 the core shows the
-  software renderer's frames through OpenGL, and with any other video driver it runs the software renderer (it never
-  switches drivers). The core links no OpenGL library. Internal Resolution and VDP1 Upscaling stay Vulkan options
-  (README, OpenGL renderer).
+- **OpenGL renderer (VDP2 on the GPU, 1x) - in development on this branch** - for RetroArch's `glcore` video driver
+  (its `gl` driver is accepted too; Windows x64 and Linux builds): Renderer = `OpenGL` draws VDP2 (backgrounds) on the
+  GPU and VDP1 (polygons and sprites) in software, at native resolution (1x) only. In tests of the BIOS menu and six
+  games (each game for 20 s from 10 s after boot, and for 10 s from a saved state), every frame was identical to the
+  software renderer's. It needs OpenGL 4.3; with OpenGL 3.3 to 4.2 the core shows the software renderer's frames
+  through OpenGL, and with any other video driver it runs the software renderer (it never switches drivers). The core
+  links no OpenGL library. Internal Resolution and VDP1 Upscaling stay Vulkan options (README, OpenGL renderer).
 
 ### Changed
 - **Ten more tested ST-V games** (23 in all): Dynamite Deka (`dnmtdeka`), Final Fight Revenge 990714 V1.000

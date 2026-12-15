@@ -571,6 +571,8 @@ TEST_CASE("The renderer text says what OpenGL needs and draws (OpenGL builds)", 
     CHECK(std::strstr(found->info, "OpenGL draws VDP2 (backgrounds) on the GPU and VDP1 on the CPU") != nullptr);
     CHECK(std::strstr(found->info, "at 1x (native resolution) for now") != nullptr);
     CHECK(std::strstr(found->info, "RetroArch's glcore video driver") != nullptr);
+    // The core asks for its context on RetroArch's gl driver too (GET_PREFERRED_HW_RENDER answering OPENGL)
+    CHECK(std::strstr(found->info, "(the gl driver is accepted too)") != nullptr);
     CHECK(std::strstr(found->info, "OpenGL 4.3") != nullptr);
     // Software frames through the blit need OpenGL 3.3 (draw-only); below it no frame is presented
     CHECK(std::strstr(found->info, "(OpenGL 3.3 to 4.2 get software frames)") != nullptr);
