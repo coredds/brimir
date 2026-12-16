@@ -303,6 +303,17 @@ if(TARGET brimir_vkhost)
     set_tests_properties(brimir_vkhost_vulkan PROPERTIES SKIP_REGULAR_EXPRESSION "VKHOST_CHECKS_SKIPPED")
 endif()
 
+# MSVC: the emulator's code at the start of .text in the core and the bench (src/core/CMakeLists.txt,
+# BRIMIR_CORE_CODE_SECTION), read from their link maps (tests/code_layout_check.cmake). Fails when the option is OFF.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    add_test(NAME code_layout
+        COMMAND ${CMAKE_COMMAND}
+            -DCORE=$<TARGET_FILE:brimir_libretro>
+            -DBENCH=$<TARGET_FILE:brimir_bench>
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/code_layout_check.cmake
+    )
+endif()
+
 # Copy test fixtures if they exist
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
     file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/fixtures

@@ -262,6 +262,46 @@ runs beside another check):
   `gpu_measure.ps1` runs). A build from scratch adds about 2.5 min for each side (a base already built is reused, an
   unchanged tree takes seconds), and runs that wait for a quiet machine add their waits (3 s at most in that run).
 
+## Code layout (MSVC)
+
+The emulator's machine code runs 1 to 2.7 % faster or slower depending only on where the linker puts it, and code
+linked ahead of it (the frontend, the renderers, the C++ runtime's static initializers) moved it with every change in
+their size (`.superpowers/sdd/2026-12-16-sw-slowdown/phase1-report.md`, not in git). With MSVC the core's code
+therefore has a fixed place at the start of `.text` (`src/core/CMakeLists.txt`, `BRIMIR_CORE_CODE_SECTION`, ON):
+
+- The linker sorts the `.text$<x>` sections by `<x>`. `.text$a0` and `.text$a1` come ahead of `.text$di` (static
+  initializers) and `.text$mn` (all other code), so `.text` starts with the core whatever is linked ahead of it.
+- `.text$a0` holds the per-frame code: `sh2.cpp`, `saturn.cpp`, `memory.cpp`, `scu.cpp`, `scu_dsp.cpp`, `vdp.cpp`,
+  `vdp_renderer_sw.cpp`, `scsp.cpp`, `scsp_slot.cpp`, `scsp_dsp.cpp`, `m68k.cpp`. Each is compiled through a generated
+  unit (`<build>/src/core/code_seg_hot/<name>.cpp`) that includes `code_seg/hot.h` behind the precompiled header and
+  then the source. `.text$a1` holds the rest of the core: `code_seg/rest.h` is force-included (`/FI`) into every unit
+  of `brimir-core`, its precompiled header included, so the PCH carries the pragma.
+- A per-source `/FI` does not work here: with `/Yu` the compiler skips everything ahead of the precompiled header, so
+  such a pragma is dropped without a warning (tried: the objects had `.text$mn` only).
+- Only `brimir-core` gets the pragma. The frontend, the bridge, the renderers, the JIT, the tests and the tools keep
+  `.text$mn`; the targets that build their own PCH from `brimir-core`'s header list do not get it.
+- Not with clang-cl, GCC or Clang: their layout is as before. GCC's `-falign-functions` is not used.
+- The static initializers, `memcpy` / `memset` and the `std::` functions shared with other targets stay in `.text$mn`
+  and still move with the code ahead of them.
+- In a Release+LTO build `.text$a0` and every core function in it are at the same offsets in `brimir_bench.exe` and
+  `brimir_libretro.dll`, so `sw-speed` (the bench) and the DLL time the same layout of the hot code.
+
+**The check.** MSVC links `brimir_libretro.dll` and `brimir_bench.exe` with `/MAP` (`bin\<name>.map`; it leaves the
+image as it is: a relink without it gave the same `.text`, 0 bytes different). The ctest entry `code_layout`
+(`tests/code_layout_check.cmake`, MSVC builds only, run by CI's Windows job) reads both maps and fails unless:
+
+- `.text` starts with `.text$a0` at offset 0, then `.text$a1`;
+- every function below the end of `.text$a1` comes from `brimir-core` (or is folded by `/OPT:ICF` into one of its
+  functions, at the same address);
+- the SH-2 interpreter (`SH2::Advance`), the scheduler (`Saturn::Run`), `SCU::RunDMA`, `VDP::VDP1ProcessCommand`,
+  `SoftwareVDPRenderer::VDP2DrawLine`, `SCSP::SCSPThreadLoop` and `MC68EC000::Execute` are in `.text$a0`;
+- `CoreWrapper::RunFrame` (and `retro_run` in the DLL) come after the core;
+- the map's timestamp is the binary's (a stale map fails).
+
+It prints each hot function's offset and its offset mod 64. A build with `-DBRIMIR_CORE_CODE_SECTION=OFF` (the layout
+before) fails it: ".text does not start with .text$a0 at offset 0 and .text$a1 (it starts with .text$di, .text$mn,
+...)".
+
 ## The bar for a renderer branch
 
 A branch that changes a renderer, or code a renderer shares, is ready to merge when all four hold:
