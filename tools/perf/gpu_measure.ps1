@@ -12,7 +12,10 @@
   at least 80 % of the rounds. A case fails when total or cpu is SLOWER by -FailPercent or more, or when fewer than
   -Rounds rounds have a valid A and B run. A run is valid when the host exits 0, prints the timing line and its log
   shows the GPU renderer with VDP1 on the GPU at the case's resolution for the whole run (Get-PerfGpuFallback: a run
-  that fell back to software also exits 0 with a timing line). Writes gpu_measure.csv (every run),
+  that fell back to software also exits 0 with a timing line). -Api software times the software renderer through
+  the same core instead (the path of a frontend without Vulkan): no --vulkan --gpu-vdp1 --no-validation, 1x only, and a
+  run is valid when its log shows the software renderer and no hardware frame (Get-PerfSwFallback); there total
+  and cpu are the same figure. Writes gpu_measure.csv (every run),
   gpu_measure-summary.csv, gpu_measure.md, rejected.csv, provenance.json and logs\ (each run's stderr); its earlier
   outputs in -Out are deleted first. The self-check fails when the A-vs-A spread of total or of cpu exceeds
   -SelfCheckLimit, or when a round of it has no valid pair.
@@ -22,12 +25,14 @@
 .EXAMPLE
   tools\perf\gpu_measure.ps1 -A <base bin> -B <new bin> -SelfCheck
   tools\perf\gpu_measure.ps1 -A <base bin> -B <new bin> -Games vf2,burning -Scales 4 -Rounds 10
+  tools\perf\gpu_measure.ps1 -A <base bin> -B <new bin> -Api software -Games gh,vf2,sfz3 -SelfCheck
 #>
 param(
     [Parameter(Mandatory)][string]$A,
     [Parameter(Mandatory)][string]$B,
     [string[]]$Games = @('rally', 'vf2', 'pdz', 'burning', 'gh', 'sfz3'),
-    [string[]]$Scales = @('1', '4'),   # internal resolutions (1-4)
+    [ValidateSet('vulkan', 'software')][string]$Api = 'vulkan', # software: no hardware context, the core's software renderer
+    [string[]]$Scales = @('1', '4'),   # internal resolutions (1-4); 1 with -Api software
     [int]$Rounds = 6,
     [int]$Frames = 1200,
     [double]$FailPercent = 2,          # a case SLOWER by this much or more (total or cpu) fails
@@ -80,6 +85,11 @@ try {
             $n
         })
     if (-not $scaleList.Count) { throw 'No scale given (1-4)' }
+    if ($Api -eq 'software') {
+        if (-not $PSBoundParameters.ContainsKey('Scales')) { $scaleList = @(1) }
+        if (@($scaleList | Where-Object { $_ -ne 1 }).Count) { throw "The software renderer has no internal resolution: -Scales $($scaleList -join ',') (1 only)" }
+    }
+    $rendererName = @{ vulkan = 'GPU'; software = 'software' }[$Api]
     if ($Rounds -lt 2) { throw '-Rounds must be at least 2' }
     if ($SelfCheckRounds -lt 2) { throw '-SelfCheckRounds must be at least 2: a result needs two paired rounds' }
     if ($Rounds -lt 5) { Write-Warning "Only $Rounds rounds: the verdict needs 5 or more to be meaningful" }
@@ -110,7 +120,7 @@ try {
         gpu = (@(Get-CimInstance Win32_VideoController | ForEach-Object { "$($_.Name) (driver $($_.DriverVersion))" }) -join '; ')
         affinity = ('0x{0:X}' -f $mask); affinityCpus = ($maskCpus -join ','); priority = 'High'
         powerScheme = $power; maxLoad = $MaxLoad; rounds = $Rounds; frames = $Frames
-        games = ($gameList -join ','); scales = ($scaleList -join ','); failPercent = $FailPercent
+        games = ($gameList -join ','); scales = ($scaleList -join ','); failPercent = $FailPercent; api = $Api
     }
     $prov | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $Out 'provenance.json') -Encoding utf8
     foreach ($side in 'A', 'B') {
@@ -123,19 +133,20 @@ try {
     Write-Host "out: $Out"
 
     # One pinned, High-priority vkhost run on a quiet machine; returns its parsed row. total and cpu are NaN without a
-    # timing line, and for a run that did not stay on the GPU renderer at $Scale (rejected, with the reason): that run's
-    # times are another renderer's. The frame hashes on stdout are not kept.
+    # timing line, and for a run that did not stay on the renderer timed (the GPU renderer at $Scale, or the software
+    # renderer; rejected, with the reason): that run's times are another renderer's. The frame hashes on stdout are not
+    # kept.
     function Invoke-GpuRun([string]$Build, [string]$Exe, [string]$Game, [int]$Scale, [string]$Tag) {
         $w = $PerfWindows[$Game]
-        $hostArgs = @('--bios', (Join-Path $BiosDir $BiosFiles[$w.region]), '--fixed-date', '--vulkan', '--gpu-vdp1', '--no-validation', '--hash',
-            '--game', (Join-Path $Roms $w.game), '--load-state', (Join-Path $Records "states\$Game.state"),
-            '--warmup', "$($w.warmup)", '--frames', "$Frames")
-        if ($Scale -gt 1) { $hostArgs += @('--internal-resolution', "$Scale") }
+        $hostArgs = Get-GpuMeasureHostArgs -HostApi $Api -Bios (Join-Path $BiosDir $BiosFiles[$w.region]) -Rom (Join-Path $Roms $w.game) `
+            -State (Join-Path $Records "states\$Game.state") -Warmup $w.warmup -Frames $Frames -Scale $Scale
         $run = Invoke-PerfPinnedRun $Exe $hostArgs $mask $MaxLoad $QuietWaitSeconds -RequireQuiet:$RequireQuiet
         $m = [regex]::Match($run.stderr, 'vkhost: timing: ([\d.]+) ms/frame \(([\d.]+) without the host readback\)')
-        $fallback = if ($run.exit -eq 0 -and $m.Success) { Get-PerfGpuFallback $run.stderr $Scale } else { '' }
+        $fallback = if ($run.exit -ne 0 -or -not $m.Success) { '' }
+            elseif ($Api -eq 'software') { Get-PerfSwFallback $run.stderr }
+            else { Get-PerfGpuFallback $run.stderr $Scale }
         $log = $run.stderr
-        if ($fallback) { $log += "gpu_measure: run rejected, not on the GPU renderer at ${Scale}x: $fallback`n" }
+        if ($fallback) { $log += "gpu_measure: run rejected, not on the $rendererName renderer at ${Scale}x: $fallback`n" }
         Set-Content -LiteralPath (Join-Path $Out "logs\$Tag.txt") -Value $log
         $timed = $m.Success -and -not $fallback
         return [pscustomobject]@{
@@ -146,7 +157,7 @@ try {
         }
     }
 
-    # A run that counts: exit 0 and both figures of the timing line, on the GPU renderer.
+    # A run that counts: exit 0 and both figures of the timing line, on the renderer timed.
     function Test-GpuRunValid($Row) {
         return $Row.exit -eq 0 -and $Row.total -gt 0 -and $Row.cpu -gt 0
     }
@@ -154,7 +165,7 @@ try {
     # What is wrong with a run, for the progress lines.
     function Get-GpuRunNote($Row) {
         return $(if ($Row.busy) { "  BUSY $($Row.load) %" }) + $(if ($Row.exit) { "  EXIT $($Row.exit)" }) +
-            $(if ($Row.fallback) { "  REJECTED, not on the GPU renderer: $($Row.fallback)" })
+            $(if ($Row.fallback) { "  REJECTED, not on the $rendererName renderer: $($Row.fallback)" })
     }
 
     # The slowdown rule on a summary row: total or cpu SLOWER by FailPercent or more.
@@ -190,7 +201,7 @@ try {
         return ,$rows
     }
 
-    # Re-runs a run that failed (non-zero exit, no timing line or not on the GPU renderer), started on a busy machine
+    # Re-runs a run that failed (non-zero exit, no timing line or not on the renderer timed), started on a busy machine
     # (load above MaxLoad after QuietWaitSeconds), or lies more than OutlierPercent from its cell's median total (median
     # of the cell's quiet runs), up to MaxReruns times each; the last try is used in its round. Rejected runs go to
     # $Rejected.
@@ -299,9 +310,14 @@ try {
     $short = @($summary | Where-Object { $_.pairs -lt $Rounds })
     $f = { param($v) if ($v -is [double] -and [double]::IsNaN($v)) { '-' } else { '{0:n2}' -f $v } }
     $busy = @($rows | Where-Object { $_.status -eq 'used' -and $_.busy }).Count
+    $rendererText = if ($Api -eq 'software') { 'the software renderer through the core (no `--vulkan`)' } else { 'Vulkan (`--vulkan --gpu-vdp1 --no-validation`)' }
+    $validText = if ($Api -eq 'software') { "its log shows the software renderer and no hardware frame" }
+        else { "its log shows the GPU renderer with VDP1 on the GPU at the case's scale for the whole run" }
+    $metricText = if ($Api -eq 'software') { "total = cpu = ms/frame of the recorded frames (no GPU readback on the software renderer); the host's means" }
+        else { "total = ms/frame of the recorded frames with the host's readback of every frame (its wait for the GPU and its copy), cpu = without the readback; both are the host's means" }
     $md = @("# gpu_measure: A $($prov.A.commit) vs B $($prov.B.commit)", '',
-        "$Rounds paired rounds (A,B / B,A alternating), Vulkan (``--vulkan --gpu-vdp1 --no-validation``), in game from the recon states, $Frames frames per case after the window's warmup, CPUs $($prov.affinityCpus) at High priority, $power. GPU: $($prov.gpu). Wall $([math]::Round($sw.Elapsed.TotalMinutes)) min; $($rejected.Count) runs rejected and re-run (failed, started above $MaxLoad % background load, or > $OutlierPercent % from the cell median; self-check included); $busy used runs still started above $MaxLoad %.", '',
-        "total = ms/frame of the recorded frames with the host's readback of every frame (its wait for the GPU and its copy), cpu = without the readback; both are the host's means, medians over the rounds in the A and B columns. Change = median over rounds of B/A - 1, [min..max] over the rounds. Verdict faster/SLOWER needs the same sign in >= 80 % of the rounds. A case fails (FAIL) when total or cpu is SLOWER by $FailPercent % or more, or with fewer than $Rounds valid pairs (rounds with a valid A and B run). A run is valid when the host exits 0, prints its timing line and its log shows the GPU renderer with VDP1 on the GPU at the case's scale for the whole run.", '')
+        "$Rounds paired rounds (A,B / B,A alternating), $rendererText, in game from the recon states, $Frames frames per case after the window's warmup, CPUs $($prov.affinityCpus) at High priority, $power. GPU: $($prov.gpu). Wall $([math]::Round($sw.Elapsed.TotalMinutes)) min; $($rejected.Count) runs rejected and re-run (failed, started above $MaxLoad % background load, or > $OutlierPercent % from the cell median; self-check included); $busy used runs still started above $MaxLoad %.", '',
+        "$metricText, medians over the rounds in the A and B columns. Change = median over rounds of B/A - 1, [min..max] over the rounds. Verdict faster/SLOWER needs the same sign in >= 80 % of the rounds. A case fails (FAIL) when total or cpu is SLOWER by $FailPercent % or more, or with fewer than $Rounds valid pairs (rounds with a valid A and B run). A run is valid when the host exits 0, prints its timing line and $validText.", '')
     foreach ($side in 'A', 'B') {
         $p = $prov[$side]
         $st = if ($null -eq $p.status) { '(no provenance.json)' } elseif ($p.status) { 'DIRTY: ' + (($p.status -split "`r?`n" | Where-Object { $_ }) -join '; ') } else { 'clean' }
@@ -325,7 +341,7 @@ try {
     Write-Host ("{0} runs in {1:n1} min; results in {2}" -f $rows.Count, $sw.Elapsed.TotalMinutes, $Out)
     $case = { param($list) ($list | ForEach-Object { "$($_.game) $($_.scale)x" }) -join ', ' }
     if ($slow.Count) { Write-Host "FAILED: SLOWER by $FailPercent % or more: $(& $case $slow)" -ForegroundColor Red }
-    if ($short.Count) { Write-Host "NOT MEASURED: fewer than $Rounds valid pairs for $(& $case $short) (runs failed, printed no timing line or were not on the GPU renderer; see logs)" -ForegroundColor Red }
+    if ($short.Count) { Write-Host "NOT MEASURED: fewer than $Rounds valid pairs for $(& $case $short) (runs failed, printed no timing line or were not on the $rendererName renderer; see logs)" -ForegroundColor Red }
     # An unmeasured case decides: the run is incomplete, whatever the measured cases show.
     if ($short.Count) { exit 2 }
     if ($slow.Count) { exit 1 }

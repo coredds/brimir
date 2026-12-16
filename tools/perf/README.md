@@ -167,17 +167,27 @@ tools\perf\gpu_measure.ps1 -A <bin dir> -B <bin dir> -Games 'vf2,burning' -Scale
   `selfcheck*.csv`, `logs\` (each run's stderr), `provenance.json` (host and core SHA-256, commit, GPU and driver).
 - Time: a gh run at 1x takes about 15 s; the default (6 rounds x 6 games x 2 scales x 2 builds, with the self-check:
   162 runs) took 56 min as the gate's `vk-speed` on 2026-12-13.
+- **`-Api software`** times the software renderer through the same `brimir_libretro.dll` instead, the path of a
+  frontend without Vulkan (RetroArch's `gl` or `d3d` drivers): the host offers no hardware context
+  (`--bios <bios> --fixed-date --hash --game <rom> --load-state <state> --warmup <warmup> --frames <Frames>`), so the
+  core runs its software renderer, threaded VDP as by default. 1x only (`-Scales` defaults to 1; another scale is
+  refused at the start). A valid run's log has the core's `Device report: renderer software` and the host's
+  `recorded N frames (0 hardware)` (`Get-PerfSwFallback`); `total` and `cpu` are then the same figure. Everything else
+  (self-check, rounds, re-runs, verdicts, the 2 % rule, the outputs and exit codes) is as above. Without `-Api` the
+  runs are the Vulkan runs above, unchanged (`Get-GpuMeasureHostArgs`). Time: a software run takes 9 to 14 s (gh, sfz3,
+  vf2); `-Games gh,vf2,sfz3 -SelfCheck` is 46 runs, about 9 min.
 
 ## regression_gate.ps1 - the gate of a renderer branch
 
 ```powershell
-tools\perf\regression_gate.ps1 -Base <commit>    # the working tree against <commit>: the four checks at their defaults
-tools\perf\regression_gate.ps1 -Base <commit> [-Out <dir>] [-Skip 'sw-speed,vk-speed'] [-Rounds 6] [-FailPercent 2]
+tools\perf\regression_gate.ps1 -Base <commit>    # the working tree against <commit>: the five checks at their defaults
+tools\perf\regression_gate.ps1 -Base <commit> [-Out <dir>] [-Skip 'sw-speed,sw-dll-speed,vk-speed'] [-Rounds 6]
+    [-FailPercent 2]
     [-SwWindows 'gh,vf2,sfz3'] [-VkGames 'rally,vf2,pdz,burning,gh,sfz3'] [-VkScales '1,4']
 ```
 
 Builds the base (`baseline.ps1 -Commit <Base>`) and the working tree with its uncommitted changes (`baseline.ps1 -Tree`,
-into `.\build-lto\bin`), then runs four checks of the tree against the base, one after the other (a timing check never
+into `.\build-lto\bin`), then runs five checks of the tree against the base, one after the other (a timing check never
 runs beside another check):
 
 | check | what runs | passes when |
@@ -185,6 +195,7 @@ runs beside another check):
 | `sw-output` | `prove.ps1 -States` | frames, audio and states are identical on the 9 windows x 2 modes |
 | `vk-output` | `gpu_hash_runs.ps1 -Games` on each build | both runs exit 0 (no case failed or left the GPU renderer), each has a `<case>.txt` for every case of its `cases.txt` and no other (51 cases, the same list on both sides), and the files are the same on both sides |
 | `sw-speed` | `measure.ps1 -SelfCheck -SelfCheckWindows gh` on `-SwWindows`, `-Rounds` rounds | no window x mode is `SLOWER` by `-FailPercent` or more in p50 |
+| `sw-dll-speed` | `gpu_measure.ps1 -Api software -SelfCheck` on the windows of `-SwWindows` that load a game, at 1x, `-Rounds` rounds | no game is `SLOWER` by `-FailPercent` or more in total or cpu (the software renderer through `brimir_libretro.dll` and `brimir_vkhost`) |
 | `vk-speed` | `gpu_measure.ps1 -SelfCheck` on `-VkGames` x `-VkScales`, `-Rounds` rounds | no game x scale is `SLOWER` by `-FailPercent` or more in total or cpu |
 
 - **A check ends as** `pass`; `FAIL` (a difference or a slowdown, with the cases); `NOT MEASURED` (the self-check of a
@@ -197,7 +208,8 @@ runs beside another check):
   (`Get-GateProveStatus`, `Get-GateHashStatus`, `Get-GateSpeedStatus`), and the statuses to the exit code and the
   verdict (`Test-GateSameSource`, `Get-GateExitCode`, `Get-GateVerdict`; all tested in `tests\perf.Tests.ps1`). A
   result must have exactly one row for every case the check asked for: 18 window x mode pairs in `prove.csv`,
-  `-SwWindows` x 2 modes in `measure-summary.csv`, `-VkGames` x `-VkScales` in `gpu_measure-summary.csv`. For
+  `-SwWindows` x 2 modes in `measure-summary.csv`, the games of `-SwWindows` at 1x in `sw-dll-speed`'s and
+  `-VkGames` x `-VkScales` in `vk-speed`'s `gpu_measure-summary.csv`. For
   `vk-output` each `gpu_hash_runs.ps1` run writes the cases it set out to run to `<Out>-logs\cases.txt`, the cases of
   a skipped game included; its `<case>.txt` files must be exactly that list, and the two runs' lists the same, so two
   runs that are short alike do not compare as identical. An exit code that is not listed, no exit code at all, a
@@ -208,23 +220,27 @@ runs beside another check):
 - **The timing rule** is `Test-PerfSlowdownFails`: only a consistent slowdown fails, verdict `SLOWER` (the same sign in
   80 % of the rounds) with a median of `-FailPercent` (2 %) or more. `noise` passes, and so does a consistent slowdown
   below the limit (it is in `measure.md` or `gpu_measure.md`; explain it in the results).
+- **`sw-dll-speed`** (added 2026-12-16) times the software renderer in the DLL, the path RetroArch users without
+  Vulkan run: `sw-speed` times `brimir_bench.exe`, whose layout is not the DLL's, and in the 2026-12-16 investigation
+  the two disagreed in sign for one build. It takes the games of `-SwWindows` (gh, vf2, sfz3 at the defaults; the BIOS
+  window loads no game and is left out: a `-SwWindows` without a game is refused unless the check is skipped), 1x,
+  `-Rounds` rounds, the self-check on gh, and the 2 % rule on total and cpu.
 - **What the timing checks cannot see or tell.** `sw-speed` times `brimir_bench.exe`, not the `brimir_libretro.dll` a
-  frontend loads. `vk-speed` runs the DLL, on the Vulkan renderer only. No check times the software renderer in the
-  DLL, and the gate cannot tell a slower renderer from an effect of where the linker placed the code. In the gate run
-  of 2026-12-13 and the runs made after it, the DLL needed about 1 % more CPU time per frame on the development
-  machine, on both renderers, and the bench did not. Those runs point to the position of code in the DLL as the
-  cause (a change in the size of code linked ahead of the emulator had moved the code behind it), without showing
-  which code is sensitive or why. The slowdown was accepted and stays in the DLL until a later change moves the code
-  again. One tested position was 2.48 % slower than `master` in one game on the software renderer through the DLL,
-  above the limit; it was not run on Vulkan. If Vulkan follows, as it did for the 1 %, `vk-speed` can fail a branch
-  whose logic costs nothing, and a move to a faster position can hide a slowdown of that size. A consistent slowdown
-  below the limit is listed in the gate run's record with what is known of its cause (`regression_gate.md`, "Gate
-  runs").
+  frontend loads; `sw-dll-speed` and `vk-speed` run the DLL. The gate cannot tell a slower renderer from an effect of
+  where the linker placed the code. In the gate run of 2026-12-13 and the runs made after it, the DLL needed about 1 %
+  more CPU time per frame on the development machine, on both renderers, and the bench did not: a change in the size
+  of code linked ahead of the emulator had moved the code behind it. The 2026-12-16 investigation measured 1 to 2.7 %
+  for such moves of identical machine code, in the bench and in the DLL. Since then the core's code has a fixed place
+  at the start of `.text` with MSVC ("Code layout" below), so code added ahead of it no longer moves it; the code
+  outside the core (the C runtime's `memcpy` and `memset` among it) still moves, and the Linux, Android and macOS
+  builds keep their layout. A consistent slowdown below the limit is listed in the gate run's record with what is
+  known of its cause (`regression_gate.md`, "Gate runs").
 - **`gate.md`** in `-Out` (default `%TEMP%\opencode\gate\<timestamp>`): the two builds (commit, `git status --porcelain`
   at build, `DIRTY` with its lines for uncommitted changes, the SHA-256 of bench, core and host), the parameters that
   are not at their defaults, one line per check, and the verdict: `GATE: PASS`, `GATE: PASS (reduced: ...)`,
   `GATE: FAIL` or `GATE: INCOMPLETE (...)`. The scripts' output is in `logs\<name>.log`, their results in `sw-output`,
-  `hash-base`, `hash-new` (with `hash-base-logs` and `hash-new-logs`), `sw-speed` and `vk-speed`. An earlier `gate.md`
+  `hash-base`, `hash-new` (with `hash-base-logs` and `hash-new-logs`), `sw-speed`, `sw-dll-speed` and `vk-speed`. An
+  earlier `gate.md`
   in `-Out` is deleted as soon as the gate starts; the gate's other earlier results there are deleted once the
   parameters are checked, so a typo on a rerun costs only the old `gate.md`.
 - **Base and tree the same commit.** When `-Base` is the tree's own commit and the tree's `git status --porcelain` at
@@ -246,7 +262,7 @@ runs beside another check):
   ends with exit 1 before the script runs: nothing is written, and an earlier `gate.md` in `-Out` stays as it was.
   The verdict of a run is the `gate.md` with that run's date.
 - **`-Skip` never passes.** It is for working on the gate itself, or for the output checks alone on a machine in use
-  (`-Skip 'sw-speed,vk-speed'`): the best such a run can end with is exit 3.
+  (`-Skip 'sw-speed,sw-dll-speed,vk-speed'`): the best such a run can end with is exit 3.
 - **Other parameters than the defaults** (fewer rounds, windows, games or scales, another limit) are named in
   `gate.md`, and in the verdict when the run passes: `GATE: PASS (reduced: -Rounds 2 -SwWindows gh)`, exit 0. Every
   parameter that is not at its default is named so, whichever way it differs. Such a run is not the bar below, which
@@ -261,6 +277,48 @@ runs beside another check):
   about 23 min before the timing checks, then `sw-speed` 16 min (90 `measure.ps1` runs) and `vk-speed` 56 min (162
   `gpu_measure.ps1` runs). A build from scratch adds about 2.5 min for each side (a base already built is reused, an
   unchanged tree takes seconds), and runs that wait for a quiet machine add their waits (3 s at most in that run).
+  `sw-dll-speed`, added after that run, adds about 9 min at the defaults (46 runs: one discarded run per build, 8 of
+  the self-check, 36 in 6 rounds of 3 games), so about 105 min in all.
+
+## Code layout (MSVC)
+
+The emulator's machine code runs 1 to 2.7 % faster or slower depending only on where the linker puts it, and code
+linked ahead of it (the frontend, the renderers, the C++ runtime's static initializers) moved it with every change in
+their size (`.superpowers/sdd/2026-12-16-sw-slowdown/phase1-report.md`, not in git). With MSVC the core's code
+therefore has a fixed place at the start of `.text` (`src/core/CMakeLists.txt`, `BRIMIR_CORE_CODE_SECTION`, ON):
+
+- The linker sorts the `.text$<x>` sections by `<x>`. `.text$a0` and `.text$a1` come ahead of `.text$di` (static
+  initializers) and `.text$mn` (all other code), so `.text` starts with the core whatever is linked ahead of it.
+- `.text$a0` holds the per-frame code: `sh2.cpp`, `saturn.cpp`, `memory.cpp`, `scu.cpp`, `scu_dsp.cpp`, `vdp.cpp`,
+  `vdp_renderer_sw.cpp`, `scsp.cpp`, `scsp_slot.cpp`, `scsp_dsp.cpp`, `m68k.cpp`. Each is compiled through a generated
+  unit (`<build>/src/core/code_seg_hot/<name>.cpp`) that includes `code_seg/hot.h` behind the precompiled header and
+  then the source. `.text$a1` holds the rest of the core: `code_seg/rest.h` is force-included (`/FI`) into every unit
+  of `brimir-core`, its precompiled header included, so the PCH carries the pragma.
+- A per-source `/FI` does not work here: with `/Yu` the compiler skips everything ahead of the precompiled header, so
+  such a pragma is dropped without a warning (tried: the objects had `.text$mn` only).
+- Only `brimir-core` gets the pragma. The frontend, the bridge, the renderers, the JIT, the tests and the tools keep
+  `.text$mn`; the targets that build their own PCH from `brimir-core`'s header list do not get it.
+- Not with clang-cl, GCC or Clang: their layout is as before. GCC's `-falign-functions` is not used.
+- The static initializers, `memcpy` / `memset` and the `std::` functions shared with other targets stay in `.text$mn`
+  and still move with the code ahead of them.
+- In a Release+LTO build `.text$a0` and every core function in it are at the same offsets in `brimir_bench.exe` and
+  `brimir_libretro.dll`, so `sw-speed` (the bench) and the DLL time the same layout of the hot code.
+
+**The check.** MSVC links `brimir_libretro.dll` and `brimir_bench.exe` with `/MAP` (`bin\<name>.map`; it leaves the
+image as it is: a relink without it gave the same `.text`, 0 bytes different). The ctest entry `code_layout`
+(`tests/code_layout_check.cmake`, MSVC builds only, run by CI's Windows job) reads both maps and fails unless:
+
+- `.text` starts with `.text$a0` at offset 0, then `.text$a1`;
+- every function below the end of `.text$a1` comes from `brimir-core` (or is folded by `/OPT:ICF` into one of its
+  functions, at the same address);
+- the SH-2 interpreter (`SH2::Advance`), the scheduler (`Saturn::Run`), `SCU::RunDMA`, `VDP::VDP1ProcessCommand`,
+  `SoftwareVDPRenderer::VDP2DrawLine`, `SCSP::SCSPThreadLoop` and `MC68EC000::Execute` are in `.text$a0`;
+- `CoreWrapper::RunFrame` (and `retro_run` in the DLL) come after the core;
+- the map's timestamp is the binary's (a stale map fails).
+
+It prints each hot function's offset and its offset mod 64. A build with `-DBRIMIR_CORE_CODE_SECTION=OFF` (the layout
+before) fails it: ".text does not start with .text$a0 at offset 0 and .text$a1 (it starts with .text$di, .text$mn,
+...)".
 
 ## The bar for a renderer branch
 

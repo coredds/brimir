@@ -319,6 +319,14 @@ foreach(target IN ITEMS brimir-core brimir-jit brimir-gpu brimir-vdp2-front brim
     endif()
 endforeach()
 
+# MSVC: link maps of the core and the bench (bin/<name>.map) for tests/code_layout_check.cmake, which checks that the
+# emulator's code is at the start of .text (src/core/CMakeLists.txt, BRIMIR_CORE_CODE_SECTION). /MAP leaves the image
+# unchanged.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    target_link_options(brimir_libretro PRIVATE /MAP)
+    target_link_options(brimir_bench PRIVATE /MAP)
+endif()
+
 # Installation
 install(TARGETS brimir_libretro
     RUNTIME DESTINATION bin
@@ -343,6 +351,9 @@ message(STATUS "  Core IPO: ${Brimir_ENABLE_IPO}")
 message(STATUS "  AVX2: ${Brimir_AVX2}")
 message(STATUS "  Extra inlining: ${Brimir_EXTRA_INLINING}")
 message(STATUS "  Disable force inline: ${Brimir_DISABLE_FORCE_INLINE}")
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    message(STATUS "  Core code first in .text: ${BRIMIR_CORE_CODE_SECTION}")
+endif()
 message(STATUS "  SH-2 JIT x64 backend: ${BRIMIR_JIT_X64_EFFECTIVE}")
 message(STATUS "  Vulkan GPU renderer: ${BRIMIR_VULKAN}")
 message(STATUS "")
