@@ -33,12 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the work above on Vulkan.
 
 ### Fixed
-- **PAL games crashed RetroArch on its Vulkan driver** (exit 0xC0000005, software and Vulkan renderers alike). The
-  core sent `RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO` from `retro_load_game`, which libretro.h allows only from
-  `retro_run`: RetroArch built its drivers inside that call and again after the load, and its Vulkan driver failed the
-  second time; where it survived, it kept the 59.94 fps that `retro_get_system_av_info` reported. That function now
-  reports the region's frame rate (50 fps for PAL, 59.94 for NTSC as before), and the load sends no
-  `SET_SYSTEM_AV_INFO`.
+- **PAL games crashed RetroArch on its Vulkan driver** - a European (PAL) game closed RetroArch right after loading
+  when its video driver was Vulkan, with the software renderer as with Vulkan. On other drivers RetroArch treated PAL
+  games as 59.94 fps games. PAL games now start at 50 fps on every driver; NTSC games are unchanged (59.94 fps).
 - **ST-V PDR2** - the SMPC's port 2 idle input pins read with bit 7 low, as in MAME (`0x7E | DO`, was `0xFE | DO`); no visible change in the tested games.
 
 ## [0.15.0] - 2026-12-11

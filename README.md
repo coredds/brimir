@@ -71,7 +71,7 @@ The history of every release is in [CHANGELOG.md](CHANGELOG.md).
 - Action Replay cheats (`retro_cheat_set`) for the Saturn cheat files in RetroArch's database
 - Deterministic save states (`savestate_features = "deterministic"`): run-ahead, rewind and netplay
 - Control Pad, 3D Control Pad, Arcade Racer, Mission Stick, Shuttle Mouse and Virtua Gun on ports 1 and 2
-- Real NTSC/PAL region reporting with dynamic AV timing updates
+- Real NTSC/PAL region reporting; the region's frame rate (59.94 or 50 fps) reported at load
 - Performance profiling option (gated via core option)
 - Full controller remapping support
 

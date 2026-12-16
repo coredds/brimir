@@ -866,7 +866,7 @@ if(NOT device_report_count EQUAL 1)
     fail(reset "${device_report_count} device report lines, expected 1")
 endif()
 
-# The same from inside retro_run (RetroArch reinits inside SET_SYSTEM_AV_INFO, which PAL content sends): the core
+# The same from inside retro_run (as RetroArch reinits inside a SET_SYSTEM_AV_INFO from retro_run): the core
 # gets context_destroy and context_reset while it holds its own lock.
 run_vkhost(reset_in_run --vulkan --reset-in-run 150)
 check_run(reset_in_run 300)
