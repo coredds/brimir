@@ -416,7 +416,7 @@ frame the core outputs.
 | `--vulkan` | act as a Vulkan frontend (below) and select `brimir_renderer=vulkan` (an explicit `--option` wins) |
 | `--refuse-hw` | refuse `SET_HW_RENDER` and the negotiation interface, as RetroArch does on a gl/d3d driver without driver switching (and in a run-ahead second instance) |
 | `--reset-at F` | with `--vulkan`: a video driver reinit before frame F (counted from 0, warmup included): `context_destroy`, the old device destroyed, a new one through the negotiation, `context_reset` |
-| `--reset-in-run F` | the same reinit from inside frame F's `retro_run`, at the core's first environment call, the way RetroArch reinits inside `SET_SYSTEM_AV_INFO` (PAL content). A `SET_SYSTEM_AV_INFO` that changes the frame rate or the maximum geometry while a context is live also triggers one |
+| `--reset-in-run F` | the same reinit from inside frame F's `retro_run`, at the core's first environment call, the way RetroArch reinits inside a `SET_SYSTEM_AV_INFO` from `retro_run`. A `SET_SYSTEM_AV_INFO` that changes the frame rate or the maximum geometry while a context is live also triggers one |
 | `--reset-in-present F` | the same reinit at frame F's `GET_AUDIO_VIDEO_ENABLE`, after the core emulated the frame (its VDP2 frame ended) and before it records and presents it: that frame is lost with the device (a dupe) |
 | `--hide-every N` | before every Nth frame (frames N-1, 2N-1, ... counted from 0, warmup included) one extra frame with video disabled, not recorded (fast-forward or run-ahead frames); compare against a software run with the same N |
 | `--state-roundtrip N` | `retro_serialize` + `retro_unserialize` after every Nth frame |
@@ -622,7 +622,11 @@ changes (`--set-option-at`) and fallbacks. The N given to `--hash-sample` / `--s
 logs a scale (the software renderer without a Vulkan output logs none). Each SET_GEOMETRY and SET_SYSTEM_AV_INFO is
 printed (`vkhost: geometry: ...`) and the summary counts them (`vkhost: av: SET_SYSTEM_AV_INFO calls A, SET_GEOMETRY
 calls G`): a change of the internal resolution must be a SET_GEOMETRY of M x the native size, never a
-SET_SYSTEM_AV_INFO.
+SET_SYSTEM_AV_INFO. The AV info the host reads after `retro_load_game` (where RetroArch takes the frame rate) is
+printed as `vkhost: av: retro_get_system_av_info after retro_load_game: WxH (max MWxMH) F fps, R Hz` (50 fps for a PAL
+disc, 59.94 otherwise), and a SET_SYSTEM_AV_INFO outside `retro_run` is the problem `SET_SYSTEM_AV_INFO outside
+retro_run` (libretro.h allows it only there; RetroArch 1.22.2, given one inside `retro_load_game`, built its drivers
+twice and its Vulkan driver failed).
 
 The sample point of native output pixel (x, y) of a frame at scale M (native output size W/M x H/M) is the N x pixel
 that shows N x source pixel (M px, M py), where (px, py) is the pre-rotation native pixel the presenter reads for (x,

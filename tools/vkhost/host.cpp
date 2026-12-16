@@ -497,8 +497,12 @@ bool LibretroHost::Load(const HostConfig& config, const std::string& systemDir, 
         }
     }
 
+    // RetroArch takes the timing from here (runloop_event_load_core), over any SET_SYSTEM_AV_INFO made during the load.
     m_api->get_system_av_info(&m_avInfo);
     m_geometry = m_avInfo.geometry;
+    std::fprintf(stderr, "vkhost: av: retro_get_system_av_info after retro_load_game: %ux%u (max %ux%u) %.2f fps, %.0f Hz\n",
+                 m_geometry.base_width, m_geometry.base_height, m_geometry.max_width, m_geometry.max_height,
+                 m_avInfo.timing.fps, m_avInfo.timing.sample_rate);
     if (m_pixelFormat != RETRO_PIXEL_FORMAT_XRGB8888) {
         std::fprintf(stderr, "vkhost: the core did not select XRGB8888 (the only format this host reads)\n");
         return false;
@@ -704,7 +708,9 @@ bool LibretroHost::RunFrame(FrameSink* sink) {
     g_inputCalls.pollsThisRun = 0;
     g_inputCalls.stateThisRun = false;
     g_inputCalls.runStart = std::chrono::steady_clock::now();
+    m_inRun = true;
     m_api->run();
+    m_inRun = false;
     g_inputCalls.runSum +=
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - g_inputCalls.runStart).count();
     g_inputCalls.inRun = false;
@@ -1255,6 +1261,12 @@ bool LibretroHost::Environment(unsigned rawCmd, void* data) {
         return true;
     case kEnv(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO): {
         const auto& info = *static_cast<const retro_system_av_info*>(data);
+        // libretro.h allows the call only from retro_run. RetroArch 1.22.2 takes it anywhere: inside retro_load_game it
+        // builds its drivers there and again after the load, from retro_get_system_av_info (the call's timing lost);
+        // its Vulkan driver failed the second time (exit 0xC0000005, PAL content).
+        if (!m_inRun) {
+            Problem("SET_SYSTEM_AV_INFO outside retro_run");
+        }
         // RetroArch reinits the video driver (context_destroy, context_reset) inside the call when the maximum
         // geometry or the frame rate changes.
         const bool reinit = m_contextLive && (info.geometry.max_width != m_avInfo.geometry.max_width ||
