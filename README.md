@@ -504,8 +504,8 @@ after it), every frame was identical to the software renderer's.
 2. Quick Menu > Core Options > Video Settings > Renderer: `OpenGL`. It applies when content is loaded, so close the
    content (Quick Menu > Close Content) and load it again.
 
-RetroArch's `gl` video driver is accepted too (the core asks it for the same OpenGL 4.3 core context); `glcore` is the
-one to use. With any other video driver (`vulkan`, `d3d11`, ...) the core uses the software renderer; it never asks
+RetroArch's `gl` video driver is accepted too (the core asks it for the same OpenGL 4.3 core context), but RetroArch
+1.22 then switches to `glcore` by itself ("glcore driver forced" in its log); `glcore` is the one to use. With any other video driver (`vulkan`, `d3d11`, ...) the core uses the software renderer; it never asks
 RetroArch to switch drivers. Internal Resolution and VDP1 Upscaling are Vulkan options: OpenGL ignores them.
 
 ### Requirements and fallbacks
