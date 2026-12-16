@@ -28,6 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (with the step down in internal resolution when the GPU is short of memory) and detaching moved into it, and the
   duties of a second graphics API's renderer are written down in `gpu_vdp_renderer_core.hpp`. No change in what the
   renderers draw: frames, save states and options are the same.
+- **Windows: steadier, slightly faster emulation** - the emulator's code has a fixed place in the core, so its speed no
+  longer shifts when other code changes (the same code had run 1 to 2.7 % faster or slower depending on where it
+  landed). With it the software renderer and Vulkan run a little faster, about 1 to 2 % in the measured games. No
+  change in output. Linux, Android and macOS cores are built as before. Internal: the regression gate also times the
+  software renderer through the core, as RetroArch runs it (`sw-dll-speed`).
 - **Vulkan, after a lost device** - when the core then leaves GPU VDP1 mode, the VDP1 framebuffers stay as of the last
   readback the GPU completed (it used to merge readbacks the GPU may not have written). The one intended difference of
   the work above on Vulkan.
