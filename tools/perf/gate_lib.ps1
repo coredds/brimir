@@ -1,6 +1,17 @@
 # The decisions of regression_gate.ps1, as functions without side effects (dot-sourced after common.ps1; tested in
 # tests\perf.Tests.ps1). See tools/perf/README.md.
 
+# The gate's checks, in the order it runs them (the names -Skip takes).
+function Get-GateCheckNames {
+    return @('sw-output', 'vk-output', 'sw-speed', 'sw-dll-speed', 'vk-speed')
+}
+
+# The windows of a list that load a game (common.ps1 $PerfWindows), in their order: brimir_vkhost times games from
+# their recon states, so sw-dll-speed leaves the BIOS window out.
+function Get-GateGameWindows([string[]]$Windows) {
+    return @($Windows | Where-Object { $PerfWindows.Contains($_) -and $PerfWindows[$_].game })
+}
+
 # A script's exit code as the gate reads it: the integer, or $null when there is none ($null, '', anything that is not
 # an integer). A missing exit code must never read as 0, so no status function takes it as [int].
 function Get-GateExit($Exit) {

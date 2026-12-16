@@ -1,7 +1,8 @@
 # Shared by baseline.ps1, prove.ps1, measure.ps1, gpu_measure.ps1, gpu_hash_runs.ps1 and regression_gate.ps1
 # (dot-sourced; gate_lib.ps1 and tests\perf.Tests.ps1 use it too): the recon windows, scratch system directories, build
 # provenance, the timing pieces (CPU load, affinity mask, the pinned run on a quiet machine, paired verdict, the
-# slowdown rule) and the check that a brimir_vkhost run stayed on the GPU renderer. See tools/perf/README.md.
+# slowdown rule), brimir_vkhost's arguments and the check that its run stayed on the GPU or the software renderer. See
+# tools/perf/README.md.
 
 # Decimal points in CSV and markdown whatever the host locale.
 [cultureinfo]::CurrentCulture = [cultureinfo]::InvariantCulture
@@ -262,24 +263,48 @@ function Get-PerfGlFallback([string]$Log) {
     return ''
 }
 
-# gpu_measure.ps1's brimir_vkhost arguments for one timed run on $HostApi (vulkan, opengl): in game from $State after
-# $Warmup frames, $Frames recorded, at $Scale. The Vulkan run's are those the script always ran (the gate's vk-speed).
-function Get-GpuMeasureHostArgs([string]$HostApi, [string]$Bios, [string]$Rom, [string]$State, [int]$Warmup, [int]$Frames, [int]$Scale) {
-    $apiArgs = if ($HostApi -eq 'opengl') { @('--opengl', '--no-validation') } else { @('--vulkan', '--gpu-vdp1', '--no-validation') }
+# Why the log (stderr) of a brimir_vkhost run without --vulkan does not show the whole run on the software renderer;
+# '' when it does. The core's device report names the renderer, and the host counts the hardware frames it recorded.
+function Get-PerfSwFallback([string]$Log) {
+    $report = [regex]::Match($Log, 'Device report: renderer (\S+?);')
+    if (-not $report.Success) { return "no 'Device report: renderer' line" }
+    if ($report.Groups[1].Value -ne 'software') { return "Device report: renderer $($report.Groups[1].Value), not software" }
+    $frames = [regex]::Match($Log, 'vkhost: recorded \d+ frames \((\d+) hardware\)')
+    if (-not $frames.Success) { return "no 'vkhost: recorded N frames' line" }
+    if ($frames.Groups[1].Value -ne '0') { return "$($frames.Groups[1].Value) hardware frames recorded" }
+    return ''
+}
+
+# gpu_measure.ps1's brimir_vkhost arguments for one timed run on $HostApi: vulkan (the Vulkan renderer with VDP1 on the
+# GPU at internal resolution $Scale; those the script always ran, the gate's vk-speed), opengl (the OpenGL renderer,
+# 1x) or software (no hardware context offered, so the core runs its software renderer, which has no internal
+# resolution). In game from $State after $Warmup frames, $Frames recorded.
+function Get-GpuMeasureHostArgs([string]$HostApi, [string]$Bios, [string]$Rom, [string]$State, [int]$Warmup, [int]$Frames, [int]$Scale = 1) {
+    if ($HostApi -notin 'vulkan', 'opengl', 'software') { throw "Unknown API '$HostApi' (vulkan, opengl, software)" }
+    if ($HostApi -eq 'software' -and $Scale -ne 1) { throw "The software renderer has no internal resolution (scale $Scale)" }
+    $apiArgs = switch ($HostApi) {
+        'vulkan' { @('--vulkan', '--gpu-vdp1', '--no-validation') }
+        'opengl' { @('--opengl', '--no-validation') }
+        default { @() }
+    }
     $a = @('--bios', $Bios, '--fixed-date') + $apiArgs + @('--hash', '--game', $Rom, '--load-state', $State,
         '--warmup', "$Warmup", '--frames', "$Frames")
     if ($Scale -gt 1) { $a += @('--internal-resolution', "$Scale") }
     return , $a
 }
 
-# gpu_measure.md's text that depends on the sides' APIs: the title, what ran, when a run is valid, and for two different
-# APIs (mixed) the note that the slowdown verdict is not a regression verdict ('' otherwise). Both Vulkan: the text the
-# script always wrote.
+# gpu_measure.md's text that depends on the sides' APIs: the title, what ran, what the metrics are, when a run is valid,
+# and for two different APIs (mixed) the note that the slowdown verdict is not a regression verdict ('' otherwise).
+# Both Vulkan: the text the script always wrote.
 function Get-GpuMeasureApiText([string]$CommitA, [string]$CommitB, [string]$ApiA, [string]$ApiB) {
-    $ranText = @{ vulkan = 'Vulkan (`--vulkan --gpu-vdp1 --no-validation`)'; opengl = 'OpenGL (`--opengl --no-validation`)' }
+    $ranText = @{
+        vulkan = 'Vulkan (`--vulkan --gpu-vdp1 --no-validation`)'; opengl = 'OpenGL (`--opengl --no-validation`)'
+        software = 'the software renderer through the core (no `--vulkan`)'
+    }
+    $metric = "total = ms/frame of the recorded frames with the host's readback of every frame (its wait for the GPU and its copy), cpu = without the readback; both are the host's means"
     if ($ApiA -eq 'vulkan' -and $ApiB -eq 'vulkan') {
         return [pscustomobject]@{
-            title = "# gpu_measure: A $CommitA vs B $CommitB"; ran = $ranText.vulkan; mixed = ''
+            title = "# gpu_measure: A $CommitA vs B $CommitB"; ran = $ranText.vulkan; mixed = ''; metric = $metric
             valid = 'its log shows the GPU renderer with VDP1 on the GPU at the case''s scale for the whole run'
         }
     }
@@ -287,10 +312,18 @@ function Get-GpuMeasureApiText([string]$CommitA, [string]$CommitB, [string]$ApiA
     if ($ApiA -ne $ApiB) {
         $mixed = "Mixed APIs: the verdicts, the FAIL column and the exit code apply the gate's slowdown rule across two different renderers (A $ApiA, B $ApiB); they are not a regression verdict, read the table. A self-check (-SelfCheck) covers A's API ($ApiA) only."
     }
+    $valid = 'its log shows the whole run on the GPU renderer (Vulkan: VDP1 on the GPU at the case''s scale; OpenGL: the VDP2 renderer on the compute frame output, every frame a hardware frame at 1x)'
+    if ($ApiA -eq 'software' -and $ApiB -eq 'software') {
+        $valid = 'its log shows the software renderer and no hardware frame'
+        $metric = "total = cpu = ms/frame of the recorded frames (no GPU readback on the software renderer); the host's means"
+    } elseif ($ApiA -eq 'software' -or $ApiB -eq 'software') {
+        $valid = 'its log shows the whole run on its side''s renderer (Vulkan: VDP1 on the GPU at the case''s scale; OpenGL: the VDP2 renderer on the compute frame output, every frame a hardware frame at 1x; software: the software renderer and no hardware frame)'
+    }
     return [pscustomobject]@{
         title = "# gpu_measure: A $CommitA ($ApiA) vs B $CommitB ($ApiB)"
         ran = if ($ApiA -eq $ApiB) { $ranText[$ApiA] } else { "A on $($ranText[$ApiA]), B on $($ranText[$ApiB])" }
-        valid = 'its log shows the whole run on the GPU renderer (Vulkan: VDP1 on the GPU at the case''s scale; OpenGL: the VDP2 renderer on the compute frame output, every frame a hardware frame at 1x)'
+        metric = $metric
+        valid = $valid
         mixed = $mixed
     }
 }

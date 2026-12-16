@@ -49,6 +49,62 @@ Describe 'The timing scripts refuse -SelfCheckRounds below 2' {
         }
     }
 }
+Describe 'gpu_measure.ps1 -Api software' {
+    # In a child PowerShell, with bin directories that hold no build: it must stop at the parameter.
+    $pwsh = (Get-Process -Id $PID).Path
+    It 'refuses an internal resolution above 1x, with the reason' {
+        $out = & $pwsh -NoProfile -File (Join-Path $PSScriptRoot '..\gpu_measure.ps1') -A $TestDrive -B $TestDrive -Api software -Scales 4 2>&1 | Out-String
+        $LASTEXITCODE | Should Be 2
+        $out | Should Match 'software renderer has no internal resolution'
+    }
+    It 'refuses an API it does not know, naming software among the known' {
+        $out = & $pwsh -NoProfile -File (Join-Path $PSScriptRoot '..\gpu_measure.ps1') -A $TestDrive -B $TestDrive -Api metal 2>&1 | Out-String
+        $LASTEXITCODE | Should Not Be 0
+        $out | Should Match "Unknown API 'metal' \(vulkan, opengl, software\)"
+    }
+    It 'refuses a scale above 1x when one side runs software' {
+        $out = & $pwsh -NoProfile -File (Join-Path $PSScriptRoot '..\gpu_measure.ps1') -A $TestDrive -B $TestDrive -Api 'vulkan,software' -Scales '1,4' 2>&1 | Out-String
+        $LASTEXITCODE | Should Be 2
+        $out | Should Match 'software renderer has no internal resolution'
+    }
+}
+Describe 'Get-GpuMeasureHostArgs' {
+    $common = { param($r) Get-GpuMeasureHostArgs -HostApi $r -Bios 'b.bin' -Rom 'g.chd' -State 's.state' -Warmup 120 -Frames 1200 }
+    It 'gives the Vulkan arguments gpu_measure.ps1 has always used' {
+        (& $common vulkan) -join ' ' | Should Be '--bios b.bin --fixed-date --vulkan --gpu-vdp1 --no-validation --hash --game g.chd --load-state s.state --warmup 120 --frames 1200'
+        (Get-GpuMeasureHostArgs -HostApi vulkan -Bios 'b.bin' -Rom 'g.chd' -State 's.state' -Warmup 120 -Frames 1200 -Scale 4) -join ' ' |
+            Should Be '--bios b.bin --fixed-date --vulkan --gpu-vdp1 --no-validation --hash --game g.chd --load-state s.state --warmup 120 --frames 1200 --internal-resolution 4'
+    }
+    It 'gives the software renderer without a Vulkan context' {
+        (& $common software) -join ' ' | Should Be '--bios b.bin --fixed-date --hash --game g.chd --load-state s.state --warmup 120 --frames 1200'
+    }
+    It 'keeps a path with spaces as one argument' {
+        $a = Get-GpuMeasureHostArgs -HostApi software -Bios 'C:\a b\bios.bin' -Rom 'g.chd' -State 's.state' -Warmup 1 -Frames 2
+        $a[1] | Should Be 'C:\a b\bios.bin'
+    }
+    It 'refuses an internal resolution with the software renderer, and an API it does not know' {
+        { Get-GpuMeasureHostArgs -HostApi software -Bios 'b' -Rom 'g' -State 's' -Warmup 1 -Frames 2 -Scale 2 } | Should Throw 'software renderer has no internal resolution'
+        { Get-GpuMeasureHostArgs -HostApi metal -Bios 'b' -Rom 'g' -State 's' -Warmup 1 -Frames 2 } | Should Throw "Unknown API 'metal'"
+    }
+}
+Describe 'Get-PerfSwFallback' {
+    # Lines of a brimir_vkhost run without --vulkan (68dded3): the software renderer, every frame a software frame.
+    $report = "[core info] [Brimir] Device report: renderer software; GPU `"none`"; Vulkan API none (renderer needs 1.2); host threads 16; fallback `"none`"`n"
+    $frames = "vkhost: recorded 1200 frames (0 hardware), warmup 120`n"
+    $end = "vkhost: timing: 7.331 ms/frame (7.331 without the host readback), 1200 frames`n"
+    It 'accepts a run on the software renderer' { Get-PerfSwFallback ($report + $frames + $end) | Should Be '' }
+    It 'rejects a run on another renderer' {
+        $log = $report.Replace('renderer software', 'renderer vulkan') + $frames + $end
+        Get-PerfSwFallback $log | Should Match 'renderer vulkan'
+    }
+    It 'rejects a run with hardware frames' {
+        Get-PerfSwFallback ($report + "vkhost: recorded 1200 frames (1200 hardware), warmup 120`n" + $end) | Should Match '1200 hardware'
+    }
+    It 'rejects a log without the device report or the frame count' {
+        Get-PerfSwFallback ($frames + $end) | Should Match 'Device report'
+        Get-PerfSwFallback ($report + $end) | Should Match 'recorded'
+    }
+}
 Describe 'Test-PerfSlowdownFails' {
     It 'fails a consistent slowdown of 2 % or more' { Test-PerfSlowdownFails 'SLOWER' 2.0 | Should Be $true }
     It 'passes a consistent slowdown below 2 %'    { Test-PerfSlowdownFails 'SLOWER' 1.99 | Should Be $false }
@@ -255,6 +311,21 @@ Describe 'Get-GpuMeasureApiText' {
         $t.ran | Should BeExactly 'Vulkan (`--vulkan --gpu-vdp1 --no-validation`)'
         $t.valid | Should BeExactly "its log shows the GPU renderer with VDP1 on the GPU at the case's scale for the whole run"
         $t.mixed | Should BeExactly ''
+        $t.metric | Should BeExactly "total = ms/frame of the recorded frames with the host's readback of every frame (its wait for the GPU and its copy), cpu = without the readback; both are the host's means"
+    }
+    It 'describes the software renderer when both run software' {
+        $t = Get-GpuMeasureApiText 'c1' 'c2' 'software' 'software'
+        $t.title | Should BeExactly '# gpu_measure: A c1 (software) vs B c2 (software)'
+        $t.ran | Should BeExactly 'the software renderer through the core (no `--vulkan`)'
+        $t.valid | Should BeExactly 'its log shows the software renderer and no hardware frame'
+        $t.metric | Should Match '^total = cpu = '
+        $t.mixed | Should BeExactly ''
+    }
+    It 'names each side''s renderer when one side runs software' {
+        $t = Get-GpuMeasureApiText 'c1' 'c1' 'opengl' 'software'
+        $t.ran | Should BeExactly 'A on OpenGL (`--opengl --no-validation`), B on the software renderer through the core (no `--vulkan`)'
+        $t.valid | Should Match 'software: the software renderer and no hardware frame'
+        $t.mixed | Should Match 'two different renderers \(A opengl, B software\)'
     }
     It 'names the API of both sides when both run OpenGL, with no mixed-API note' {
         $t = Get-GpuMeasureApiText 'c1' 'c2' 'opengl' 'opengl'
@@ -555,6 +626,38 @@ Describe 'Get-GateSpeedStatus' {
         $s = & $measure $null (& $swRows)
         $s.status | Should Be 'error'; $s.detail | Should Be 'no exit code'
         (& $gpu '' (& $vkRows)).status | Should Be 'error'
+    }
+}
+Describe 'Get-GateCheckNames' {
+    It 'names the five checks in the order the gate runs them' {
+        (Get-GateCheckNames) -join ',' | Should Be 'sw-output,vk-output,sw-speed,sw-dll-speed,vk-speed'
+    }
+}
+Describe 'Get-GateGameWindows' {
+    It 'keeps the windows that load a game, in their order' {
+        (Get-GateGameWindows @('gh', 'bios', 'vf2', 'sfz3')) -join ',' | Should Be 'gh,vf2,sfz3'
+    }
+    It 'is empty when no window loads a game' { @(Get-GateGameWindows @('bios')).Count | Should Be 0 }
+}
+Describe 'regression_gate.ps1 -Skip' {
+    # In a child PowerShell: every parameter is checked before the first build, -Skip before -Rounds.
+    $pwsh = (Get-Process -Id $PID).Path
+    $gate = Join-Path $PSScriptRoot '..\regression_gate.ps1'
+    It 'knows sw-dll-speed' {
+        $out = & $pwsh -NoProfile -File $gate -Base HEAD -Skip 'sw-dll-speed' -Rounds 1 -Out (Join-Path $TestDrive 'gate1') 2>&1 | Out-String
+        $LASTEXITCODE | Should Be 2
+        $out | Should Match '-Rounds must be at least 2'
+    }
+    It 'names sw-dll-speed among the known checks' {
+        $out = & $pwsh -NoProfile -File $gate -Base HEAD -Skip 'sw-dll' -Out (Join-Path $TestDrive 'gate2') 2>&1 | Out-String
+        $LASTEXITCODE | Should Be 2
+        $out | Should Match "Unknown check 'sw-dll'.*sw-dll-speed"
+    }
+    It 'refuses software windows without a game while sw-dll-speed runs, and not when it is skipped' {
+        $out = & $pwsh -NoProfile -File $gate -Base HEAD -SwWindows 'bios' -Rounds 1 -Out (Join-Path $TestDrive 'gate3') 2>&1 | Out-String
+        $out | Should Match 'sw-dll-speed needs a window with a game'
+        $out = & $pwsh -NoProfile -File $gate -Base HEAD -SwWindows 'bios' -Skip 'sw-dll-speed' -Rounds 1 -Out (Join-Path $TestDrive 'gate4') 2>&1 | Out-String
+        $out | Should Match '-Rounds must be at least 2'
     }
 }
 Describe 'Test-GateSameSource' {
