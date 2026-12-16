@@ -637,3 +637,216 @@ On `274c4e3`, 2026-12-13, after run 2:
 - `Invoke-Pester tools/perf/tests` (Pester 3.4.0): `Passed: 128 Failed: 0 Skipped: 0 Pending: 0 Inconclusive: 0`.
 
 The result of CI on the pushed branch is not part of this entry.
+
+### 2026-12-16, `perf/core-code-section` (`83a90d2`) against `master` (`68dded3`)
+
+The branch gives the core's code a fixed place at the start of `.text` with MSVC (`README.md`, "Code layout") and
+adds the `sw-dll-speed` check ("Method" above). It changes no source of the emulator. `68dded3` is `master` at the
+branch point.
+
+Result: all five checks passed, but **in two runs of the same tree, not one**. Run 1 passed four checks, and its
+`vk-speed` was not measured. Two runs of `vk-speed` alone followed: the first was again not measured, and the second,
+after a reboot with Task Manager closed, passed. So no single `gate.md` says `GATE: PASS`: run 1 ends `GATE: FAIL`
+(the unmeasured `vk-speed`), and the passing `vk-speed` run ends `GATE: INCOMPLETE`, because it skipped the other
+four checks.
+
+Findings:
+
+- The output is identical on both renderers.
+- The bench (`sw-speed`) is `SLOWER` below 2 % in 4 of 6 cells. That is the placement only, accepted under ruling R17
+  and explained below.
+- The DLL is the same or faster:
+  - the software renderer (`sw-dll-speed`): 2 games `noise`, 1 `faster`;
+  - Vulkan (`vk-speed`): `cpu` `faster` in 9 of 12 cases, by 0.24 to 1.44 %, and `SLOWER` in none.
+
+All three runs compared the same two builds (the runs' `gate.md` and `provenance.json`; SHA-256 in full):
+
+- base, commit `68dded33bbb39b3d96c5723be236a72025a768e0`, `git status --porcelain` at build: clean (reused in each
+  run):
+  `brimir_bench.exe` `864B9E1B1E17E73392878F89050A7E6660DFE556F712C703F3B5689C5FB0A88B`,
+  `brimir_libretro.dll` `DE7B07A42D412E60C04CD4BDB576468B7BF5D92D8DB697BCDFB8ADCEAD329658`,
+  `brimir_vkhost.exe` `2B58D83D30A31132E59FB86386322F27D3B856F90710EAB55AF20042323A5B60`
+- tree, commit `83a90d258917aea765f361e468c89091122efcd1`, `git status --porcelain` at build: clean:
+  `brimir_bench.exe` `81AE7CA9A2279670B4A92D4BF121D7286A75CB33654F3586CDDC468138BD3C77`,
+  `brimir_libretro.dll` `84B009F0B2994C5D101E75AEB16D185C727E5D55172BD0428060B7002837F2D9`,
+  `brimir_vkhost.exe` `FB7357F67501F7CA77010C29D381F002CBC7D6E105434F97DDF61166B5BF74C9`
+
+Machine, from the runs' `provenance.json`: Ryzen 7 5700G (8 cores, 16 logical), Radeon RX 9060 XT (driver
+32.0.32029.2010), Balanced power plan; every timed run pinned to CPUs 2,4,6,8,10,12,14 (`0x5554`) at High priority.
+No timed run of the three started above the 5 % load limit: the highest load sampled before a run was 4.7 %, and the
+longest wait for a quiet machine was 5 s.
+
+#### Run 1: `GATE: FAIL`, the Vulkan timing not measured
+
+`tools\perf\regression_gate.ps1 -Base master`, 15:56 to 16:46 local time (50 min), exit 1, results in
+`%TEMP%\opencode\gate\core-section`. From its `gate.md`:
+
+- sw-output: pass (18 window x mode pairs identical)
+- vk-output: pass (51 cases identical)
+- sw-speed: pass (6 cases, none SLOWER by 2 % or more in p50)
+- sw-dll-speed: pass (3 cases, none SLOWER by 2 % or more in total or cpu)
+- vk-speed: NOT MEASURED (the self-check failed; gpu_measure.ps1 exit 3: SELF-CHECK FAILED: A vs A paired spread
+  5.22 % > 3 % (total or cpu): the machine is too noisy to measure (logs\vk-speed.log))
+
+**Output.** `sw-output` is `prove.ps1 -States` on the 9 windows x 2 modes, and `vk-output` is `gpu_hash_runs.ps1
+-Games` on each build, the 51 cases of the audit above. On these cases the branch changed no output.
+
+**Software renderer, the bench** (`sw-speed`, 16:18 to 16:34):
+
+- What ran: `measure.ps1 -SelfCheck -SelfCheckWindows gh` on `gh`, `vf2` and `sfz3`, threaded and unthreaded, 6
+  rounds, 1200 frames after the window's warmup. 72 runs, none rejected or re-run.
+- Self-check (the base against itself on `gh`, 4 rounds, limit 3 %), spread of the paired p50 ratios: `gh` `thr`
+  0.57 % [-0.33..0.24], `gh` `unthr` 0.64 % [-0.60..0.04].
+- The A and B columns are the median p50 ms/frame of `brimir_bench`.
+
+| window | mode | A p50 | B p50 | p50 change % [min..max] | p50 verdict | SH-2 change % [min..max] | other change % [min..max] |
+|---|---|---|---|---|---|---|---|
+| gh | thr | 5.078 | 5.124 | 0.86 [0.35..1.16] | SLOWER (6/6) | 1.37 [0.94..1.67] SLOWER (6/6) | 0.06 [-0.29..0.59] noise (4/6) |
+| gh | unthr | 6.814 | 6.825 | 0.38 [-1.33..1.92] | SLOWER (5/6) | 0.88 [-2.34..1.51] SLOWER (5/6) | -0.01 [-5.15..3.70] noise (3/6) |
+| vf2 | thr | 6.780 | 6.842 | 0.61 [-0.74..1.53] | noise (4/6) | 1.32 [0.62..2.32] SLOWER (6/6) | -0.25 [-1.84..2.00] noise (3/6) |
+| vf2 | unthr | 15.934 | 16.014 | 0.39 [-0.04..2.31] | SLOWER (5/6) | 1.27 [0.65..2.10] SLOWER (6/6) | -0.23 [-0.65..0.49] noise (4/6) |
+| sfz3 | thr | 4.810 | 4.860 | 0.97 [-1.16..1.14] | SLOWER (5/6) | 1.25 [-1.33..1.37] SLOWER (5/6) | 0.58 [-1.40..0.71] SLOWER (5/6) |
+| sfz3 | unthr | 7.435 | 7.444 | 0.12 [-0.52..0.45] | noise (4/6) | 1.14 [0.27..1.79] SLOWER (6/6) | -0.73 [-1.60..-0.14] faster (6/6) |
+
+**Software renderer through the DLL** (`sw-dll-speed`, 16:35 to 16:42):
+
+- What ran: `gpu_measure.ps1 -Api software -SelfCheck` on `gh`, `vf2` and `sfz3` at 1x, 6 rounds, 1200 frames after
+  the window's warmup. 44 runs, none rejected or re-run, 6 valid pairs in every case.
+- Self-check (`gh` 1x, 4 rounds, limit 3 %): spread 2.55 % [-1.71..0.84].
+- `total` and `cpu` are the same figure on the software renderer; the A and B columns are the median ms/frame.
+
+| case | A | B | change % [min..max] | verdict |
+|---|---|---|---|---|
+| gh 1x | 4.967 | 4.906 | -1.05 [-2.19..0.72] | noise (4/6) |
+| vf2 1x | 7.237 | 7.242 | 0.07 [-1.22..4.03] | noise (3/6) |
+| sfz3 1x | 4.978 | 4.922 | -1.22 [-1.92..0.40] | faster (5/6) |
+
+**Vulkan, not measured** (16:42 to 16:46). The self-check of `vk-speed` (the base against itself on `gh`, 4 rounds,
+limit 3 %) had these spreads:
+
+| case | `total` spread | `cpu` spread |
+|---|---|---|
+| `gh` 1x | 5.22 % [-5.08..0.14] | 0.70 % [-0.18..0.52] |
+| `gh` 4x | 0.43 % | 0.47 % |
+
+`cpu` held while `total` did not. The eight `gh` 1x runs had `cpu` 5.016 to 5.054 ms. Their `total` fell into two
+groups: 7.800 and 7.847 ms in two runs, 8.138 to 8.267 ms in the other six. None of the 16 runs started above 3.3 %
+load.
+
+#### `vk-speed` again: not measured
+
+`tools\perf\regression_gate.ps1 -Base master -Skip 'sw-output,vk-output,sw-speed,sw-dll-speed'`, 16:47 to 16:52, exit
+1, results in `%TEMP%\opencode\gate\core-section-vk`. `vk-speed`: NOT MEASURED, A vs A paired spread 11.63 % > 3 %.
+
+| case | `total` spread | `cpu` spread |
+|---|---|---|
+| `gh` 1x | 11.63 % [-5.97..5.67] | 1.67 % [-0.77..0.90] |
+| `gh` 4x | 1.43 % | 1.79 % |
+
+Again `total` was bimodal at 1x (7.863 and 7.941 ms in two runs, 8.242 to 8.391 ms in six) while `cpu` stayed at
+5.012 to 5.068 ms. None of the runs started above 2.9 % load.
+
+What differs between `total` and `cpu` is the host's wait for the GPU and its readback copy. Task Manager was open
+throughout both attempts, and it polls the GPU's counters; that is the likely cause. It was not shown, because
+Task Manager was not closed with the machine otherwise unchanged.
+
+#### `vk-speed` again: pass
+
+The same command after a reboot, with Task Manager closed, 18:55 to 19:51 (56 min), exit 3 (`GATE: INCOMPLETE
+(skipped: sw-output, vk-output, sw-speed, sw-dll-speed)`), results in `%TEMP%\opencode\gate\core-section-vk2`.
+`vk-speed`: pass (12 cases, none SLOWER by 2 % or more in total or cpu).
+
+What ran: `gpu_measure.ps1 -SelfCheck` on the six games at 1x and 4x, 6 rounds, 1200 frames after the window's
+warmup. Three runs were re-run, each more than 8 % from its cell's median `total` and none busy:
+
+| run | `total` | re-run |
+|---|---|---|
+| `rally` 1x A, round 2 | 8.742 | 7.788 |
+| `pdz` 1x B, round 1 | 8.821 | 8.358 |
+| `pdz` 4x A, round 1 | 12.917 | 11.894 |
+
+Every case then had 6 valid pairs. Self-check spreads:
+
+| case | `total` | `cpu` |
+|---|---|---|
+| `gh` 1x | 1.71 % [-0.90..0.82] | 1.06 % [-0.48..0.58] |
+| `gh` 4x | 1.86 % [-1.64..0.21] | 0.59 % [-0.66..-0.07] |
+
+The A and B columns of the table are the median `total`.
+
+| case | A total | B total | total change % [min..max] | total verdict | cpu change % [min..max] | cpu verdict |
+|---|---|---|---|---|---|---|
+| rally 1x | 7.602 | 7.531 | -0.32 [-1.43..3.18] | noise (4/6) | -0.66 [-1.49..-0.11] | faster (6/6) |
+| rally 4x | 12.997 | 13.026 | -0.17 [-0.51..0.65] | noise (3/6) | -0.64 [-1.77..0.69] | noise (4/6) |
+| vf2 1x | 9.404 | 9.336 | -0.49 [-4.00..0.39] | faster (5/6) | -0.59 [-1.76..-0.06] | faster (6/6) |
+| vf2 4x | 23.944 | 23.999 | 0.19 [-0.21..1.63] | noise (4/6) | -0.44 [-0.53..0.47] | faster (5/6) |
+| pdz 1x | 8.277 | 8.090 | -1.08 [-5.88..-0.45] | faster (6/6) | -1.05 [-1.38..-0.50] | faster (6/6) |
+| pdz 4x | 11.729 | 11.659 | -0.51 [-1.10..2.83] | faster (5/6) | -1.44 [-2.56..-0.38] | faster (6/6) |
+| burning 1x | 9.662 | 9.982 | 0.07 [-0.49..6.33] | noise (3/6) | -0.24 [-0.51..0.00] | faster (5/6) |
+| burning 4x | 14.598 | 14.674 | 0.03 [-2.55..1.83] | noise (3/6) | -0.10 [-4.58..3.04] | noise (4/6) |
+| gh 1x | 7.418 | 7.283 | -0.80 [-3.12..-0.46] | faster (6/6) | -0.91 [-1.23..-0.64] | faster (6/6) |
+| gh 4x | 10.741 | 10.734 | -0.01 [-0.66..0.53] | noise (3/6) | -0.43 [-0.94..1.05] | noise (4/6) |
+| sfz3 1x | 7.545 | 7.506 | -0.68 [-1.92..0.92] | noise (4/6) | -0.70 [-2.48..0.00] | faster (5/6) |
+| sfz3 4x | 11.599 | 11.546 | -0.09 [-0.53..0.19] | noise (4/6) | -0.37 [-1.50..-0.19] | faster (6/6) |
+
+No case is `SLOWER` in either metric.
+
+- `cpu` is `faster` in 9 of 12 cases, by 0.24 to 1.44 %, and `noise` in 3 (medians -0.10 to -0.64 %).
+- `total` is `faster` in 4 cases (0.49 to 1.08 %) and `noise` in 8.
+- `burning` 1x has medians of 9.662 and 9.982 ms although its paired change is 0.07 %. Its `total` runs again split
+  into two groups, and the medians fell in different ones.
+
+#### What the result is
+
+**Why the result combines two runs.** The checks of run 1 that measured something passed, and only `vk-speed` was
+missing. The two attempts that followed failed the self-check of the base against itself. `cpu` was steady in both;
+`total`, which includes the host's wait for the GPU, was split into two groups. The third attempt was made with Task
+Manager closed after a reboot and passed with spreads below 2 %. The builds were the same in all three runs (the
+SHA-256 above). The tree is therefore taken as passing all five checks, but as two runs, not one `GATE: PASS`.
+
+**The bench's `SLOWER` cells are the placement, not slower code.**
+
+- The branch changes no source of the emulator, only where the linker puts it.
+- The output of both builds is identical frame for frame and state for state (`sw-output`).
+- The bench is `SLOWER` by 0.38 to 0.97 % in the p50 of 4 cells, with the SH-2 stage `SLOWER` by 0.88 to 1.37 % in all
+  6.
+- Phase 2 of the investigation had predicted a slower bench: its build with a single section for the core, in the
+  bench, was `SLOWER` against `master` in 5 of 6 p50 cells (2026-12-16, `.superpowers/sdd/2026-12-16-sw-slowdown/`,
+  not in git).
+- Ruling R17 accepts it.
+- What software users run is the DLL, and there `sw-dll-speed` shows `noise` in 2 games and `faster` in 1 (-1.22 %).
+
+**What the run cannot tell.** In this build the core's hot code (`.text$a0`) is at the same offsets in the bench and
+the DLL, yet the two disagree in sign. So the difference lies outside the hot code's offsets: in the rest of the core
+(`.text$a1`), the C runtime, the data, or the code each binary links in itself. Which of these it is, this run cannot
+say.
+
+**The noise of `sw-dll-speed`.** Its self-check passed here (2.55 %). Before this run, during the branch's work and in
+phase 2's runs by the same method, it failed in 5 of 10 attempts (spreads 3.06 to 3.96 %, each from one outlying run;
+the passing spreads were 1.5 to 2.6 %). With this run it is 5 of 11. That is about as often as the Vulkan self-check
+failed in phase 2, and more often than the bench's. Expect it to end `NOT MEASURED` in a fair share of gate runs on a
+machine like this one. The limit was not changed.
+
+**Not covered:**
+
+- The Linux, Android and macOS builds keep their layout, and nothing was timed on them. The codegen difference of the
+  Linux `.so` under GCC LTO that phase 1 found, in a few SH-2 functions, remains open.
+- One CPU (Ryzen 7 5700G), one GPU and driver.
+- The layout is new against `master`: every hot function is at a new offset. It was measured once, in this run. It
+  stays put when code is added ahead of the core.
+
+#### Tests
+
+On the tree's build (the same binaries as the gate's tree, SHA-256 above; the later commits change only scripts and
+docs), 2026-12-16, before the gate:
+
+- `ctest --test-dir build -E vkhost --output-on-failure` with `BRIMIR_REQUIRE_VULKAN=1`, on a non-LTO tests build:
+  `100% tests passed out of 7`. The 7 are `brimir_tests`, `brimir_tests_jit_ir`, `brimir_tests_gpu_vdp1`,
+  `brimir_tests_gpu_vdp1_upscaled`, the two `stv_db` entries and the new `code_layout`.
+- `brimir_tests "[gpu][vdp2][scene]"` with `BRIMIR_REQUIRE_VULKAN=1`: `test cases: 139 | 133 passed | 6 failed as
+  expected` (the baseline).
+- `ctest -R vkhost_vulkan` with `BRIMIR_REQUIRE_VULKAN=1`: passed (367.8 s).
+- `code_layout` fails on a build with `-DBRIMIR_CORE_CODE_SECTION=OFF` (".text does not start with .text$a0 ...").
+- `Invoke-Pester tools/perf/tests` (Pester 3.4.0): `Passed: 144 Failed: 0`.
+
+The result of CI on the pushed branch is not part of this entry.
