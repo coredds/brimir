@@ -5,6 +5,29 @@ result of each run. It starts with the audit of the shared-layer refactor; the s
 (`baseline.ps1`, `prove.ps1`, `measure.ps1`, `gpu_measure.ps1`, `regression_gate.ps1`) and `gpu_hash_runs.md`
 (`gpu_hash_runs.ps1`).
 
+## Method
+
+`regression_gate.ps1` builds the base and the tree (Release+LTO) and runs its checks one after the other. Output:
+`sw-output` (`prove.ps1 -States`, software renderer) and `vk-output` (`gpu_hash_runs.ps1 -Games`, Vulkan renderer).
+Timing, every one by the same method (each run pinned to one logical CPU per physical core without CPU 0's core, at
+High priority, started after the wait for a quiet machine; one discarded run per build; an A-against-A self-check of 4
+rounds on `gh` with a 3 % spread limit; paired rounds alternating A,B and B,A; a run more than 8 % from its cell's
+median re-run; per case the median B/A with its range and a verdict that needs the same sign in 80 % of the rounds; a
+case fails when it is `SLOWER` by 2 % or more):
+
+| check | binary | what | cases at the defaults |
+|---|---|---|---|
+| `sw-speed` | `brimir_bench.exe` | `measure.ps1`, p50 | `gh`, `vf2`, `sfz3`, threaded and unthreaded |
+| `sw-dll-speed` | `brimir_libretro.dll` through `brimir_vkhost` | `gpu_measure.ps1 -Api software`, total and cpu | `gh`, `vf2`, `sfz3` at 1x |
+| `vk-speed` | `brimir_libretro.dll` through `brimir_vkhost` | `gpu_measure.ps1`, total and cpu | six games at 1x and 4x |
+
+`sw-dll-speed` was added on 2026-12-16. It times the software renderer in the DLL, the path RetroArch users without
+Vulkan run, which no check timed before: in the 2026-12-13 gate run that path was 1 % slower and no check reported it,
+and in the 2026-12-16 investigation the bench and the DLL gave opposite signs for one build. Its games are the
+`-SwWindows` that load a game; its rounds are `-Rounds` (6). It adds about 9 minutes (46 runs) to the gate. The
+defaults of the other checks are unchanged. On the same date the core's code got a fixed place at the start of
+`.text` with MSVC (`README.md`, "Code layout"): the earlier entries below were measured without it.
+
 ## Audit of the shared-layer refactor (2026-12-12)
 
 The refactor is the merge `a8c72d5` (`refactor/gpu-shared-layer`). Three Release+LTO builds

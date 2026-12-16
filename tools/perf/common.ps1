@@ -1,7 +1,8 @@
 # Shared by baseline.ps1, prove.ps1, measure.ps1, gpu_measure.ps1, gpu_hash_runs.ps1 and regression_gate.ps1
 # (dot-sourced; gate_lib.ps1 and tests\perf.Tests.ps1 use it too): the recon windows, scratch system directories, build
 # provenance, the timing pieces (CPU load, affinity mask, the pinned run on a quiet machine, paired verdict, the
-# slowdown rule) and the check that a brimir_vkhost run stayed on the GPU renderer. See tools/perf/README.md.
+# slowdown rule), brimir_vkhost's arguments and the check that its run stayed on the GPU or the software renderer. See
+# tools/perf/README.md.
 
 # Decimal points in CSV and markdown whatever the host locale.
 [cultureinfo]::CurrentCulture = [cultureinfo]::InvariantCulture
@@ -238,6 +239,31 @@ function Get-PerfGpuFallback([string]$Log, [int]$Scale) {
     return ''
 }
 
+# Why the log (stderr) of a brimir_vkhost run without --vulkan does not show the whole run on the software renderer;
+# '' when it does. The core's device report names the renderer, and the host counts the hardware frames it recorded.
+function Get-PerfSwFallback([string]$Log) {
+    $report = [regex]::Match($Log, 'Device report: renderer (\S+?);')
+    if (-not $report.Success) { return "no 'Device report: renderer' line" }
+    if ($report.Groups[1].Value -ne 'software') { return "Device report: renderer $($report.Groups[1].Value), not software" }
+    $frames = [regex]::Match($Log, 'vkhost: recorded \d+ frames \((\d+) hardware\)')
+    if (-not $frames.Success) { return "no 'vkhost: recorded N frames' line" }
+    if ($frames.Groups[1].Value -ne '0') { return "$($frames.Groups[1].Value) hardware frames recorded" }
+    return ''
+}
+
+# gpu_measure.ps1's brimir_vkhost arguments for one timed run on $HostApi: vulkan (the Vulkan renderer with VDP1 on the
+# GPU at internal resolution $Scale; those the script always ran, the gate's vk-speed) or software (no hardware context
+# offered, so the core runs its software renderer, which has no internal resolution). In game from $State after
+# $Warmup frames, $Frames recorded.
+function Get-GpuMeasureHostArgs([string]$HostApi, [string]$Bios, [string]$Rom, [string]$State, [int]$Warmup, [int]$Frames, [int]$Scale = 1) {
+    if ($HostApi -notin 'vulkan', 'software') { throw "Unknown API '$HostApi' (vulkan, software)" }
+    if ($HostApi -eq 'software' -and $Scale -ne 1) { throw "The software renderer has no internal resolution (scale $Scale)" }
+    $apiArgs = if ($HostApi -eq 'vulkan') { @('--vulkan', '--gpu-vdp1', '--no-validation') } else { @() }
+    $a = @('--bios', $Bios, '--fixed-date') + $apiArgs + @('--hash', '--game', $Rom, '--load-state', $State,
+        '--warmup', "$Warmup", '--frames', "$Frames")
+    if ($Scale -gt 1) { $a += @('--internal-resolution', "$Scale") }
+    return , $a
+}
 # The paired result of the rounds' B/A ratios: the median as a change in percent, its min..max over the rounds and a
 # verdict that is faster/SLOWER only when at least 80 % of the ratios have the median's sign (n/a below two ratios).
 function Get-PerfRatioVerdict([double[]]$Ratios) {

@@ -1,17 +1,20 @@
 <#
 .SYNOPSIS
   The regression gate of a renderer branch: builds a base commit and the working tree (baseline.ps1, Release+LTO) and
-  runs four checks of the tree against the base, one after the other:
-    sw-output  prove.ps1 -States: the software renderer's frames, audio and states are identical;
-    vk-output  gpu_hash_runs.ps1 -Games on each build: the Vulkan renderer's cases are identical, and each run has a
-               file for every case of its list (cases.txt);
-    sw-speed   measure.ps1 -SelfCheck: no window x mode is SLOWER by -FailPercent or more in p50;
-    vk-speed   gpu_measure.ps1 -SelfCheck: no game x scale is SLOWER by -FailPercent or more in total or cpu.
+  runs five checks of the tree against the base, one after the other:
+    sw-output     prove.ps1 -States: the software renderer's frames, audio and states are identical;
+    vk-output     gpu_hash_runs.ps1 -Games on each build: the Vulkan renderer's cases are identical, and each run has a
+                  file for every case of its list (cases.txt);
+    sw-speed      measure.ps1 -SelfCheck: no window x mode is SLOWER by -FailPercent or more in p50 (brimir_bench);
+    sw-dll-speed  gpu_measure.ps1 -Api software -SelfCheck on the games of -SwWindows: the software renderer
+                  through brimir_libretro.dll and brimir_vkhost (what a frontend runs), no game SLOWER by -FailPercent
+                  or more in total or cpu;
+    vk-speed      gpu_measure.ps1 -SelfCheck: no game x scale is SLOWER by -FailPercent or more in total or cpu.
   Each script runs in a child PowerShell, so the exit code read is its own; a check's status is decided in gate_lib.ps1
   from that exit code and the rows of the script's result, and a result without a row for every case the check asked
   for is an error. Writes <Out>\gate.md: the two builds, the parameters that are not at their defaults, one line per
   check and the verdict. The scripts' output is in <Out>\logs\<name>.log and their results in <Out>\sw-output,
-  hash-base, hash-new, sw-speed and vk-speed. An earlier gate.md in -Out is deleted at once, the gate's other earlier
+  hash-base, hash-new, sw-speed, sw-dll-speed and vk-speed. An earlier gate.md in -Out is deleted at once, the gate's other earlier
   results there once the parameters are checked.
   Exit 0 every check passed (GATE: PASS; with parameters that are not at their defaults the verdict names them:
   GATE: PASS (reduced: -Rounds 2)); 1 a check failed, or a timing check could not be measured (GATE: FAIL); 2 a build,
@@ -23,13 +26,13 @@
 .EXAMPLE
   tools\perf\regression_gate.ps1 -Base master
 .EXAMPLE
-  tools\perf\regression_gate.ps1 -Base master -Skip 'sw-speed,vk-speed'
+  tools\perf\regression_gate.ps1 -Base master -Skip 'sw-speed,sw-dll-speed,vk-speed'
   # the output checks alone, on a machine that is in use: exit 3 at best
 #>
 param(
     [string]$Base = '',                # the commit the working tree is compared with (needed)
     [string]$Out = '',                 # default: %TEMP%\opencode\gate\<timestamp>
-    [string]$Skip = '',                # checks to leave out: sw-output, vk-output, sw-speed, vk-speed
+    [string]$Skip = '',                # checks to leave out: sw-output, vk-output, sw-speed, sw-dll-speed, vk-speed
     [int]$Rounds = 6,
     [string]$SwWindows = 'gh,vf2,sfz3',
     [string]$VkGames = 'rally,vf2,pdz,burning,gh,sfz3',
@@ -40,7 +43,7 @@ $ErrorActionPreference = 'Stop'
 try {
     . (Join-Path $PSScriptRoot 'common.ps1')
     . (Join-Path $PSScriptRoot 'gate_lib.ps1')
-    $checkNames = 'sw-output', 'vk-output', 'sw-speed', 'vk-speed'
+    $checkNames = Get-GateCheckNames
     $roms = 'F:\OneDrive\Roms\saturn'
     # The defaults of the param block above, to name the parameters of a run that is not the full gate.
     $defaults = @{}
@@ -67,12 +70,14 @@ try {
     foreach ($s in $skipList) {
         if ($checkNames -notcontains $s) { throw "Unknown check '$s' in -Skip (known: $($checkNames -join ', '); $quote)" }
     }
-    if ($Rounds -lt 2) { throw '-Rounds must be at least 2' }
     $windows = @(Split-GateList $SwWindows)
     if (-not $windows.Count) { throw '-SwWindows names no window' }
     foreach ($w in $windows) {
         if (-not $PerfWindows.Contains($w)) { throw "Unknown window '$w' in -SwWindows (known: $($PerfWindows.Keys -join ', '); $quote)" }
     }
+    $dllGames = @(Get-GateGameWindows $windows)
+    if (-not $dllGames.Count -and $skipList -notcontains 'sw-dll-speed') { throw 'sw-dll-speed needs a window with a game in -SwWindows (bios has none)' }
+    if ($Rounds -lt 2) { throw '-Rounds must be at least 2' }
     $knownGames = @($PerfWindows.Keys | Where-Object { $PerfWindows[$_].game })
     $games = @(Split-GateList $VkGames)
     if (-not $games.Count) { throw '-VkGames names no game' }
@@ -92,11 +97,12 @@ try {
     # measure.ps1 run every mode.
     $proveCases = @(foreach ($w in $PerfWindows.Keys) { foreach ($m in $PerfModes.Keys) { "$w $m" } })
     $swCases = @(foreach ($w in $windows) { foreach ($m in $PerfModes.Keys) { "$w $m" } })
+    $dllCases = @(foreach ($g in $dllGames) { "$g 1" })
     $vkCases = @(foreach ($g in $games) { foreach ($s in $scales) { "$g $s" } })
 
     # Results of an earlier run into the same directory would read as this run's after an early exit.
     New-Item -ItemType Directory -Force $Out | Out-Null
-    'logs', 'sw-output', 'hash-base', 'hash-base-logs', 'hash-new', 'hash-new-logs', 'sw-speed', 'vk-speed' |
+    'logs', 'sw-output', 'hash-base', 'hash-base-logs', 'hash-new', 'hash-new-logs', 'sw-speed', 'sw-dll-speed', 'vk-speed' |
         ForEach-Object { Join-Path $Out $_ } | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { Remove-Item -LiteralPath $_ -Recurse -Force }
     New-Item -ItemType Directory -Force (Join-Path $Out 'logs') | Out-Null
 
@@ -166,7 +172,7 @@ try {
         if ($builds.base.vkhost.coreSha256 -and $builds.base.vkhost.coreSha256 -eq $builds.new.vkhost.coreSha256) { $same += 'brimir_libretro.dll' }
     }
 
-    # 2.-5. The checks, each returning its status (pass, fail, error, not-measured) and the details of its line.
+    # 2.-6. The checks, each returning its status (pass, fail, error, not-measured) and the details of its line.
     $checkBlocks = @{
         'sw-output' = {
             $dir = Join-Path $Out 'sw-output'
@@ -194,6 +200,13 @@ try {
             $rows = Read-GateRows (Join-Path $dir 'measure-summary.csv')
             return Get-GateLine (Get-GateSpeedStatus -Exit $r.exit -Rows $rows -Cases $swCases -Metrics 'p50' -FailPercent $FailPercent -ResultCodes 0) $r
         }
+        'sw-dll-speed' = {
+            $dir = Join-Path $Out 'sw-dll-speed'
+            $r = Invoke-GateScript 'sw-dll-speed' 'gpu_measure.ps1' @('-A', $bins.base, '-B', $bins.new, '-Api', 'software', '-Games', ($dllGames -join ','),
+                '-Scales', '1', '-Rounds', "$Rounds", '-FailPercent', "$FailPercent", '-SelfCheck', '-Out', $dir)
+            $rows = Read-GateRows (Join-Path $dir 'gpu_measure-summary.csv')
+            return Get-GateLine (Get-GateSpeedStatus -Exit $r.exit -Rows $rows -Cases $dllCases -Metrics 'total', 'cpu' -FailPercent $FailPercent -ResultCodes 0, 1) $r
+        }
         'vk-speed' = {
             $dir = Join-Path $Out 'vk-speed'
             $r = Invoke-GateScript 'vk-speed' 'gpu_measure.ps1' @('-A', $bins.base, '-B', $bins.new, '-Games', ($games -join ','), '-Scales', ($scales -join ','),
@@ -212,7 +225,7 @@ try {
         })
     $sw.Stop()
 
-    # 6. gate.md and the exit code.
+    # 7. gate.md and the exit code.
     $code = Get-GateExitCode $checks $sameSource
     $verdict = Get-GateVerdict $checks $changed $sameSource
     $sha = { param($s) if ($s) { $s.Substring(0, 16) } else { '(none)' } }
