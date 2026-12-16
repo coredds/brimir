@@ -83,11 +83,12 @@ frames, debug-output errors, GL 4.x calls under `--fake-gl-version` below 4.3); 
 The ctest entry `brimir_vkhost_opengl` (`tests/gl_checks.cmake`) runs the design's frontend situations on the BIOS
 menu against software: a plain run, `--compare opengl`, a refused context, another video driver, `--fake-gl-version`
 3.3 (`DrawOnly`) and 2.1 (`None`), driver reinits and context losses (also with hidden frames), hidden frames,
-run-ahead, rollback, state round trips and states across renderers. It needs the BIOS, so it runs locally (and at a
-stage's exit check) with `BRIMIR_REQUIRE_GL=1`; it skips without the BIOS, as in CI. CI's `gl-llvmpipe` job runs the
-same script and `tests/gl_smoke.sh` with a stand-in BIOS (`tests/stub_ipl.py`: one red screen), which checks the
-situations and the counters but not the VDP2 picture; `DrawOnly`/`None` are also pinned by the `[gl]` cases with fake
-version strings (`tests/unit/test_libretro_gl.cpp`).
+run-ahead, rollback, state round trips, a PAL and an NTSC disc's frame rate at load (no `SET_SYSTEM_AV_INFO`) and
+states across renderers. It needs the BIOS, so it runs locally (and at a stage's exit check) with
+`BRIMIR_REQUIRE_GL=1`; it skips without the BIOS, as in CI. CI's `gl-llvmpipe` job runs the same script and
+`tests/gl_smoke.sh` with a stand-in BIOS (`tests/stub_ipl.py`: one red screen), which checks the situations and the
+counters but not the VDP2 picture; `DrawOnly`/`None` are also pinned by the `[gl]` cases with fake version strings
+(`tests/unit/test_libretro_gl.cpp`).
 
 ## Compile time
 

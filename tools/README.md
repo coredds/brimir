@@ -420,7 +420,7 @@ frame the core outputs.
 | `--reset-at F` | with `--vulkan` or `--opengl`: a video driver reinit before frame F (counted from 0, warmup included): `context_destroy`, the old device destroyed, a new one through the negotiation (OpenGL: the context and the framebuffer destroyed, new ones made), `context_reset` |
 | `--reset-context-at F` | with `--opengl`: the context lost before frame F (counted as `--reset-at`): destroyed without `context_destroy`, a new one made (it may get the old one's handle value) and `context_reset` called. The core must forget the lost context's objects (no GL call on them: the debug output reports a call on a name the new context does not have) and attach again; the summary counts these resets apart (`without context_destroy`) |
 | `--fake-gl-version X.Y` | with `--opengl` (not `--compare`): the core's `glGetString(GL_VERSION)` answers `X.Y vkhost --fake-gl-version (the context's: <real>)` and `glGetIntegerv(GL_MAJOR_VERSION / GL_MINOR_VERSION)` X and Y, on any driver (`MESA_GL_VERSION_OVERRIDE` cannot do it: the host needs a 4.3 context itself). 3.3: the core's draw-only frame output (software frames through the blit); 2.1: no usable context (`OpenGL context unusable, no frames presented`; with no earlier frame to repeat nothing is recorded) |
-| `--reset-in-run F` | the same reinit from inside frame F's `retro_run`, at the core's first environment call, the way RetroArch reinits inside `SET_SYSTEM_AV_INFO` (PAL content). A `SET_SYSTEM_AV_INFO` that changes the frame rate or the maximum geometry while a context is live also triggers one |
+| `--reset-in-run F` | the same reinit from inside frame F's `retro_run`, at the core's first environment call, the way RetroArch reinits inside a `SET_SYSTEM_AV_INFO` from `retro_run`. A `SET_SYSTEM_AV_INFO` that changes the frame rate or the maximum geometry while a context is live also triggers one |
 | `--reset-in-present F` | the same reinit at frame F's `GET_AUDIO_VIDEO_ENABLE`, after the core emulated the frame (its VDP2 frame ended) and before it records and presents it: that frame is lost with the device (a dupe) |
 | `--hide-every N` | before every Nth frame (frames N-1, 2N-1, ... counted from 0, warmup included) one extra frame with video disabled, not recorded (fast-forward or run-ahead frames); compare against a software run with the same N |
 | `--state-roundtrip N` | `retro_serialize` + `retro_unserialize` after every Nth frame |
@@ -614,8 +614,10 @@ frame output; also with hidden frames and a context loss, where every hidden fra
 usable context: 0 frames presented, logged, no GL call in `retro_run`), `--reset-at 120`, `--reset-in-run 150`,
 `--reset-in-present 150` (one repeated frame, as with Vulkan), `--reset-context-at 120` (and 101 with
 `--hide-every 2`), each reinit or loss with two contexts and the frame output and renderer ready on both,
-`--hide-every 2`, `--runahead`, `--rollback`, `--state-roundtrip 1`, and states across renderers: software to OpenGL
-and back, and, where the build has Vulkan and a device, Vulkan to OpenGL and back (else only that part is skipped).
+`--hide-every 2`, `--runahead`, `--rollback`, `--state-roundtrip 1`, a generated PAL and NTSC data disc (30 frames
+each, no frame comparison: 50 and 59.94 fps from `retro_get_system_av_info` after the load, no `SET_SYSTEM_AV_INFO`), and states across
+renderers: software to OpenGL and back, and, where the build has Vulkan and a device, Vulkan to OpenGL and back (else
+only that part is skipped).
 Every run with a context needs the debug output on, and every run with the renderer on the compute output 0 hidden
 frames without GL work. The draw-only and no-context runs use `--fake-gl-version` rather than
 `MESA_GL_VERSION_OVERRIDE`, which would take the host's own 4.3 context away. It prints `GL_CHECKS_SKIPPED` (ctest:
@@ -710,7 +712,11 @@ changes (`--set-option-at`) and fallbacks. The N given to `--hash-sample` / `--s
 logs a scale (the software renderer without a Vulkan output logs none). Each SET_GEOMETRY and SET_SYSTEM_AV_INFO is
 printed (`vkhost: geometry: ...`) and the summary counts them (`vkhost: av: SET_SYSTEM_AV_INFO calls A, SET_GEOMETRY
 calls G`): a change of the internal resolution must be a SET_GEOMETRY of M x the native size, never a
-SET_SYSTEM_AV_INFO.
+SET_SYSTEM_AV_INFO. The AV info the host reads after `retro_load_game` (where RetroArch takes the frame rate) is
+printed as `vkhost: av: retro_get_system_av_info after retro_load_game: WxH (max MWxMH) F fps, R Hz` (50 fps for a PAL
+disc, 59.94 otherwise), and a SET_SYSTEM_AV_INFO outside `retro_run` is the problem `SET_SYSTEM_AV_INFO outside
+retro_run` (libretro.h allows it only there; RetroArch 1.22.2, given one inside `retro_load_game`, built its drivers
+twice and its Vulkan driver failed).
 
 The sample point of native output pixel (x, y) of a frame at scale M (native output size W/M x H/M) is the N x pixel
 that shows N x source pixel (M px, M py), where (px, py) is the pre-rotation native pixel the presenter reads for (x,

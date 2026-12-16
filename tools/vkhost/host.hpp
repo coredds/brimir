@@ -493,6 +493,7 @@ private:
     uint32_t m_frameScale = 0;                      // "Internal resolution: frames at Nx"
     uint64_t m_reusedStateLoads = 0;                // "Save states: N loads reused the state just saved"
     uint64_t m_systemAvInfoCalls = 0;
+    bool m_inRun = false; // inside retro_run (libretro.h allows SET_SYSTEM_AV_INFO only there)
     uint64_t m_geometryCalls = 0;
     uint64_t m_messages = 0; // RETRO_ENVIRONMENT_SET_MESSAGE calls ("vkhost: messages: N" at unload)
     std::set<unsigned> m_unsupportedLogged;

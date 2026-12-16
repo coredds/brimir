@@ -113,7 +113,7 @@ void PrintUsage(std::FILE* out) {
         "  --fake-gl-version X.Y  with --opengl: the core's glGetString(GL_VERSION) answers X.Y (3.3: the draw-only\n"
         "                frame output; 2.1: no usable context)\n"
         "  --reset-in-run F  the same reinit from inside frame F's retro_run (at the core's first environment\n"
-        "                call), as RetroArch does inside SET_SYSTEM_AV_INFO (PAL content); a SET_SYSTEM_AV_INFO\n"
+        "                call), as RetroArch does inside a SET_SYSTEM_AV_INFO from retro_run; a SET_SYSTEM_AV_INFO\n"
         "                that changes the frame rate or maximum geometry also triggers one\n"
         "  --reset-in-present F  the same reinit at frame F's GET_AUDIO_VIDEO_ENABLE: after the core emulated the\n"
         "                frame and before it records and presents it\n"

@@ -252,6 +252,35 @@ if(NOT compare_no_validation_code EQUAL 1 OR compare_no_validation_hashes)
 endif()
 require_log(compare_no_validation "--no-validation cannot be combined with --compare opengl \\(it needs the debug output\\)")
 
+# av_info_region (vkhost_checks.cmake's, on OpenGL): the frame rate of the disc's region comes from
+# retro_get_system_av_info after retro_load_game, with no SET_SYSTEM_AV_INFO (a frontend on an OpenGL driver would build
+# its drivers twice too). The content is a generated data disc holding only a Saturn header (area symbols E: Europe PAL,
+# U: North America), which the core's region autodetection reads at the load.
+set(disc_dir "${state_dir}/disc")
+file(MAKE_DIRECTORY "${disc_dir}")
+foreach(area IN ITEMS E U)
+    set(header "SEGA SEGASATURN SEGA TP T-000   T-00000   V1.00020261215CD-1/1  ${area}")
+    string(LENGTH "${header}" header_length)
+    math(EXPR padding "16 * 2048 - ${header_length}")
+    string(REPEAT " " ${padding} rest)
+    file(WRITE "${disc_dir}/region ${area}.iso" "${header}${rest}")
+endforeach()
+foreach(case IN ITEMS "pal;E;50\\.00" "ntsc;U;59\\.94")
+    list(GET case 0 standard)
+    list(GET case 1 area)
+    list(GET case 2 fps)
+    set(name av_info_${standard})
+    run_vkhost(${name} --opengl --warmup 0 --frames 30 --game "${disc_dir}/region ${area}.iso")
+    if(NOT ${name}_code EQUAL 0)
+        fail(${name} "exit ${${name}_code}")
+    endif()
+    check_gl_counters(${name})
+    check_gl_renderer(${name})
+    require_log(${name} "vkhost: av: retro_get_system_av_info after retro_load_game: 320x224 \\(max [0-9]+x[0-9]+\\) ${fps} fps, 44100 Hz")
+    require_log(${name} "vkhost: av: SET_SYSTEM_AV_INFO calls 0,")
+endforeach()
+message(STATUS "av_info_region: on OpenGL, PAL disc 50 fps, NTSC disc 59.94 fps from retro_get_system_av_info; no SET_SYSTEM_AV_INFO")
+
 # A frontend on another video driver refuses SET_HW_RENDER: software, with the fallback logged.
 run_vkhost(refused --opengl --refuse-hw)
 check_run(refused 0)
@@ -310,7 +339,7 @@ require_log(reset "vkhost: opengl: driver reinit \\(context_destroy, new context
 check_reattached(reset 0)
 check_device_report(reset "Device report: renderer opengl;")
 
-# ... from inside retro_run (RetroArch reinits inside SET_SYSTEM_AV_INFO, which PAL content sends).
+# ... from inside retro_run (as RetroArch reinits inside a SET_SYSTEM_AV_INFO from retro_run).
 run_vkhost(reset_in_run --opengl --reset-in-run 150)
 check_run(reset_in_run 300)
 check_gl_counters(reset_in_run)
