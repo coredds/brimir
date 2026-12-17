@@ -22,6 +22,9 @@ set_target_properties(brimir-gpu-common PROPERTIES
     VISIBILITY_INLINES_HIDDEN ON
 )
 
+# MSVC: its code in .text$b0, right after the core's (src/core/CMakeLists.txt, BRIMIR_CORE_CODE_SECTION).
+brimir_code_section(brimir-gpu-common gpu_front.h)
+
 if(MSVC)
     set_target_properties(brimir-gpu-common PROPERTIES FOLDER "Brimir")
 endif()
