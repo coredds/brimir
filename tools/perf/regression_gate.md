@@ -1011,6 +1011,14 @@ the p50) and is left to the maintainer's ruling: whether it needs a placement ch
 - `sfz3` `thr` is at 1.95 % in the p50 (one round 6.63 %), close to the 2 % line. A later gate run of this branch
   may fail on placement alone; the investigation is then owed.
 
+The software slowdown was kept open as a must-do before the release merge (ruling R14). **Resolved, 2026-12-17:**
+
+- The 2026-12-16 investigation found the cause: the placement of the core's code in `.text`.
+- The core code section on `master` fixes that placement.
+- In the gate run of the branch after the merge with `master`, both software checks are `noise` or `faster`. This
+  is the entry "2026-12-17, `feature/opengl-renderer` after the core code section (`7c47fea`) against `master`
+  (`57c14d6`)" below.
+
 #### Tests
 
 On `9eb930d`, 2026-12-15, before the gate:
@@ -1241,6 +1249,297 @@ docs), 2026-12-16, before the gate:
 - `Invoke-Pester tools/perf/tests` (Pester 3.4.0): `Passed: 144 Failed: 0`.
 
 The result of CI on the pushed branch is not part of this entry.
+
+### 2026-12-17, `feature/opengl-renderer` after the core code section (`7c47fea`) against `master` (`57c14d6`)
+
+`7c47fea` merges `master` `57c14d6` into the branch. That brings in the core code section and the `sw-dll-speed`
+check, from the entry above. `57c14d6` is that `master`. The branch's diff against it is the OpenGL renderer (stage
+2, with stage 2a's changes to the shared GPU layer), with no change under `src/core`.
+
+Result: all five checks passed, but **in two runs of the same tree, not one**.
+
+- Run 1 passed four checks. Its `vk-speed` failed in one case, `rally` 1x `total` +2.58 %.
+- A second run of `vk-speed` alone passed.
+- So no single `gate.md` says `GATE: PASS`. Run 1 ends `GATE: FAIL`. The `vk-speed` run ends `GATE: INCOMPLETE`,
+  because it skipped the other four checks.
+
+Findings:
+
+- The output is identical on both renderers.
+- **The branch's software slowdown is gone** (ruling R14, below). The bench (`sw-speed`) is `noise` or `faster` in
+  all 6 p50 cells. The DLL's software renderer (`sw-dll-speed`) is `noise` in all 3 games.
+- **Residual: on Vulkan, `cpu` is `SLOWER` in `rally` in both runs**, at 1x and 4x, by 0.63 to 1.29 %. That is
+  below the limit, so it is listed and explained, not investigated (plan 2a's ruling R9). See "What the result is"
+  below.
+
+Both runs compared the same two builds (the runs' `gate.md` and `provenance.json`; SHA-256 in full):
+
+- base, commit `57c14d6da42f949bc1f853229fd3f19a1017d6d4`, `git status --porcelain` at build: clean (reused in both
+  runs):
+  `brimir_bench.exe` `9F330397C96AFFEF1D0A7DE44F43312D1899E163B2697B98E7319B062EC2D5CA`,
+  `brimir_libretro.dll` `6CDD1F6D9B23281AF6195159DA557130FF9D50626A745DABE59A094BE52AD74C`,
+  `brimir_vkhost.exe` `888AFF0C29DF605E18632A90A148F2CB8AE6AB1B537F82C69B81D8A337A21C19`
+- tree, commit `7c47fea2de7527e985b5a1bb7b34f01e88217c0a`, `git status --porcelain` at build: DIRTY:
+  `?? ocr_result.json` (the untracked file of the stage 2c entry, which no build file names):
+  `brimir_bench.exe` `B08A93CA04A39D75C5EE1B26EE46009B0D0A9ADC814B86115A9BA418A277FFD5`,
+  `brimir_libretro.dll` `4E88F18D4ACA9E3AEF62CAC1B76A5FC6CB47BA40C5866C40A8EE05B17476B323`,
+  `brimir_vkhost.exe` `62907705C5E22B46EC2BB6AA20D9E45003B3580FB20078770823D825F3BDF344`
+
+Sizes, base against tree:
+
+| binary | base | tree |
+|---|---|---|
+| `brimir_bench.exe` | 4472832 | 4475392 |
+| `brimir_libretro.dll` | 6041600 | 6726656 |
+| `brimir_vkhost.exe` | 745984 | 815616 |
+
+Machine, from the runs' `provenance.json`: Ryzen 7 5700G (8 cores, 16 logical), Radeon RX 9060 XT (driver
+32.0.32029.2010), Balanced power plan; every timed run pinned to CPUs 2,4,6,8,10,12,14 (`0x5554`) at High priority.
+No timed run of either run started above the 5 % load limit, and no run was rejected or re-run.
+
+- The highest load sampled before a run was 4.7 %.
+- The longest wait for a quiet machine was 3 s.
+
+#### Run 1: `GATE: FAIL`, `rally` 1x `total`
+
+`tools\perf\regression_gate.ps1 -Base master`, 2026-12-16 22:48 to 2026-12-17 00:29 local time (101 min), exit 1,
+results in `%TEMP%\opencode\gate\branch-after-section`.
+
+| step | time |
+|---|---|
+| base build | reused |
+| tree build (`build-lto`) | 2 min |
+| `sw-output` | 1.8 min |
+| `vk-output` | 19.6 min |
+| `sw-speed` | 16.3 min |
+| `sw-dll-speed` | 7 min |
+| `vk-speed` | 54 min |
+
+From its `gate.md`:
+
+- sw-output: pass (18 window x mode pairs identical)
+- vk-output: pass (51 cases identical)
+- sw-speed: pass (6 cases, none SLOWER by 2 % or more in p50)
+- sw-dll-speed: pass (3 cases, none SLOWER by 2 % or more in total or cpu)
+- vk-speed: FAIL (rally 1 total 2.58 %; gpu_measure.ps1 exit 1: FAILED: SLOWER by 2 % or more: rally 1x
+  (logs\vk-speed.log))
+
+**Output.** `sw-output` is `prove.ps1 -States` on the 9 windows x 2 modes. `vk-output` is `gpu_hash_runs.ps1 -Games`
+on each build, the 51 cases of the audit above. On these cases the branch changed no output.
+
+**Software renderer, the bench** (`sw-speed`):
+
+- What ran: `measure.ps1 -SelfCheck -SelfCheckWindows gh` on `gh`, `vf2` and `sfz3`, threaded and unthreaded, 6
+  rounds, 1200 frames after the window's warmup. 72 runs, none rejected or re-run.
+- Self-check (the base against itself on `gh`, 4 rounds, limit 3 %), spread of the paired p50 ratios: `gh` `thr`
+  0.64 % [-0.27..0.37], `gh` `unthr` 0.28 % [-0.10..0.18].
+- The A and B columns are the median p50 ms/frame of `brimir_bench`.
+
+| window | mode | A p50 | B p50 | p50 change % [min..max] | p50 verdict | SH-2 change % [min..max] | other change % [min..max] |
+|---|---|---|---|---|---|---|---|
+| gh | thr | 5.120 | 5.112 | -0.27 [-0.72..0.12] | noise (4/6) | -0.31 [-0.62..0.00] faster (5/6) | 0.12 [-1.42..0.58] noise (4/6) |
+| gh | unthr | 6.786 | 6.768 | -0.27 [-1.34..0.24] | noise (3/6) | -0.87 [-1.52..0.10] faster (5/6) | 0.06 [-1.64..1.44] noise (3/6) |
+| vf2 | thr | 6.841 | 6.830 | -0.17 [-0.79..0.89] | faster (5/6) | -0.46 [-0.76..0.66] faster (5/6) | 0.07 [-1.95..2.19] noise (3/6) |
+| vf2 | unthr | 16.037 | 15.923 | -0.56 [-1.41..-0.24] | faster (6/6) | -0.73 [-0.94..-0.05] faster (6/6) | -0.36 [-0.98..-0.13] faster (6/6) |
+| sfz3 | thr | 4.861 | 4.875 | 0.27 [-0.16..0.97] | noise (4/6) | 0.29 [-0.35..0.85] noise (4/6) | 0.16 [-1.01..1.21] noise (4/6) |
+| sfz3 | unthr | 7.379 | 7.387 | 0.26 [-0.12..1.76] | noise (4/6) | 0.06 [-0.58..1.28] noise (4/6) | 0.33 [-0.10..1.96] SLOWER (5/6) |
+
+No p50 cell is `SLOWER`: 4 are `noise` and 2 `faster`, with medians from -0.56 to +0.27 %. The SH-2 stage is `faster`
+in 4 cells and `noise` in 2. In stage 2c it was `SLOWER` in all 6, at 1.34 to 2.45 %.
+
+**Software renderer through the DLL** (`sw-dll-speed`):
+
+- What ran: `gpu_measure.ps1 -Api software -SelfCheck` on `gh`, `vf2` and `sfz3` at 1x, 6 rounds, 1200 frames after
+  the window's warmup. 44 runs, none rejected or re-run, 6 valid pairs in every case.
+- Self-check (`gh` 1x, 4 rounds, limit 3 %): spread 0.95 % [0.08..1.03].
+- `total` and `cpu` are the same figure on the software renderer; the A and B columns are the median ms/frame.
+
+| case | A | B | change % [min..max] | verdict |
+|---|---|---|---|---|
+| gh 1x | 4.930 | 4.923 | -0.20 [-1.32..1.52] | noise (4/6) |
+| vf2 1x | 7.142 | 7.158 | 0.16 [-0.36..1.35] | noise (3/6) |
+| sfz3 1x | 4.946 | 4.947 | -0.44 [-1.53..0.77] | noise (4/6) |
+
+**Vulkan renderer** (`vk-speed`):
+
+- What ran: `gpu_measure.ps1 -SelfCheck` on `rally`, `vf2`, `pdz`, `burning`, `gh` and `sfz3` at 1x and 4x, 6
+  rounds, 1200 frames after the window's warmup. 144 runs used, none rejected or re-run, 6 valid pairs in every case.
+- Self-check (`gh`, 4 rounds, limit 3 %), spreads:
+
+| case | `total` | `cpu` |
+|---|---|---|
+| `gh` 1x | 0.53 % [-0.51..0.03] | 0.46 % [-0.32..0.14] |
+| `gh` 4x | 0.63 % [-0.57..0.06] | 1.77 % [-1.01..0.76] |
+
+The A and B columns of the table are the median `total`.
+
+| case | A total | B total | total change % [min..max] | total verdict | cpu change % [min..max] | cpu verdict |
+|---|---|---|---|---|---|---|
+| rally 1x | 7.653 | 7.988 | 2.58 [-6.97..9.77] | SLOWER (5/6), FAIL | 1.10 [0.58..1.24] | SLOWER (6/6) |
+| rally 4x | 12.883 | 12.954 | 0.59 [0.39..0.84] | SLOWER (6/6) | 1.29 [0.46..1.75] | SLOWER (6/6) |
+| vf2 1x | 9.718 | 9.632 | 0.33 [-2.19..1.95] | noise (4/6) | 0.36 [-0.46..1.60] | SLOWER (5/6) |
+| vf2 4x | 23.593 | 23.590 | 0.01 [-1.86..0.29] | noise (3/6) | 0.15 [-5.29..0.38] | noise (4/6) |
+| pdz 1x | 8.363 | 8.420 | -0.78 [-1.26..3.07] | noise (4/6) | -1.26 [-1.63..-0.83] | faster (6/6) |
+| pdz 4x | 11.523 | 11.475 | -0.57 [-0.91..-0.16] | faster (6/6) | -0.99 [-1.40..-0.27] | faster (6/6) |
+| burning 1x | 9.763 | 9.672 | -0.35 [-3.18..2.98] | noise (4/6) | -0.22 [-0.57..0.05] | faster (5/6) |
+| burning 4x | 14.382 | 14.346 | -0.27 [-0.47..0.33] | faster (5/6) | -0.22 [-0.67..0.24] | noise (4/6) |
+| gh 1x | 7.597 | 7.344 | -2.44 [-3.88..0.18] | faster (5/6) | -0.22 [-0.60..2.04] | noise (4/6) |
+| gh 4x | 10.359 | 10.369 | 0.19 [-0.24..1.17] | noise (4/6) | 0.07 [-0.62..1.24] | noise (3/6) |
+| sfz3 1x | 7.616 | 7.724 | -0.37 [-0.61..3.05] | faster (5/6) | -0.31 [-0.43..0.37] | noise (4/6) |
+| sfz3 4x | 11.206 | 11.220 | 0.14 [-0.02..1.39] | SLOWER (5/6) | 0.80 [0.18..3.66] | SLOWER (6/6) |
+
+**The failing case, `rally` 1x `total`.** Its range is -6.97 to +9.77 %, because the runs' `total` fell into two
+groups, about 7.6 and about 8.1 ms:
+
+| round | A `total` | B `total` | A `cpu` | B `cpu` |
+|---|---|---|---|---|
+| 1 | 8.094 | 8.173 | 5.282 | 5.333 |
+| 2 | 7.631 | 7.689 | 5.290 | 5.343 |
+| 3 | 7.655 | 8.004 | 5.295 | 5.358 |
+| 4 | 7.651 | 7.971 | 5.340 | 5.371 |
+| 5 | 7.524 | 8.259 | 5.311 | 5.377 |
+| 6 | 8.120 | 7.554 | 5.294 | 5.359 |
+
+- B was in the high group in 4 of 6 rounds (1, 3, 4, 5), and A in 2 (1, 6). Three rounds paired a high B with a
+  low A.
+- The six paired changes are -6.97, +0.76, +0.98, +4.18, +4.56 and +9.77 %. Their median, +2.58 %, is the mean of
+  +0.98 and +4.18.
+- `cpu` has no such groups: 5.28 to 5.38 ms, B above A in every round by 31 to 66 µs (+1.10 %).
+- The extra `total` is the host's wait for the GPU and its readback, which is not the core's code. It is the same
+  two-group pattern as the core code section's unmeasured self-checks in the entry above.
+- The self-check of this run was tight (spreads 0.46 to 1.77 %), so the machine was not noisy in general.
+- `vk-speed` was run again.
+
+#### `vk-speed` again: pass
+
+`tools\perf\regression_gate.ps1 -Base master -Skip 'sw-output,vk-output,sw-speed,sw-dll-speed'`, 2026-12-17 00:30 to
+01:24 (55 min), exit 3 (`GATE: INCOMPLETE (skipped: sw-output, vk-output, sw-speed, sw-dll-speed)`), results in
+`%TEMP%\opencode\gate\branch-after-section-vk`.
+
+- The builds were the same: the base was reused, and the tree's build was up to date (0 min) with the same SHA-256.
+- `vk-speed`: pass (12 cases, none SLOWER by 2 % or more in total or cpu).
+- 144 runs used, none rejected or re-run.
+
+Self-check spreads:
+
+| case | `total` | `cpu` |
+|---|---|---|
+| `gh` 1x | 0.84 % [-0.57..0.27] | 0.82 % [-0.32..0.50] |
+| `gh` 4x | 0.51 % [-0.44..0.07] | 1.22 % [-1.09..0.13] |
+
+| case | A total | B total | total change % [min..max] | total verdict | cpu change % [min..max] | cpu verdict |
+|---|---|---|---|---|---|---|
+| rally 1x | 7.814 | 7.844 | 0.46 [-0.09..0.95] | SLOWER (5/6) | 0.87 [0.51..1.22] | SLOWER (6/6) |
+| rally 4x | 12.906 | 12.948 | 0.33 [-0.02..0.43] | SLOWER (5/6) | 0.63 [0.25..1.61] | SLOWER (6/6) |
+| vf2 1x | 9.414 | 9.456 | 0.55 [-0.27..0.89] | SLOWER (5/6) | 0.33 [-0.46..1.05] | noise (4/6) |
+| vf2 4x | 23.816 | 23.828 | -0.03 [-0.80..3.35] | noise (3/6) | -0.07 [-0.74..7.48] | noise (3/6) |
+| pdz 1x | 8.541 | 8.481 | -0.78 [-1.09..-0.51] | faster (6/6) | -1.11 [-1.49..-1.00] | faster (6/6) |
+| pdz 4x | 11.939 | 11.897 | -0.65 [-1.06..-0.10] | faster (6/6) | -0.99 [-2.13..0.47] | faster (5/6) |
+| burning 1x | 9.831 | 9.884 | 0.11 [-0.49..1.09] | noise (4/6) | 0.33 [-0.41..1.18] | noise (4/6) |
+| burning 4x | 14.476 | 14.536 | 0.08 [-0.22..1.62] | noise (3/6) | 0.13 [-0.37..0.91] | noise (3/6) |
+| gh 1x | 7.538 | 7.519 | -0.44 [-0.87..0.69] | noise (4/6) | -0.26 [-0.48..-0.06] | faster (6/6) |
+| gh 4x | 10.904 | 10.873 | -0.04 [-0.84..0.77] | noise (3/6) | 0.08 [-0.96..0.90] | noise (3/6) |
+| sfz3 1x | 7.662 | 7.676 | -0.05 [-0.29..0.64] | noise (3/6) | -0.20 [-0.37..-0.04] | faster (6/6) |
+| sfz3 4x | 11.719 | 11.731 | 0.11 [-0.45..0.77] | noise (3/6) | -0.06 [-1.09..0.88] | noise (4/6) |
+
+- `rally` 1x `total` is +0.46 % here, with every run in the low group.
+- `cpu` is `SLOWER` in `rally` only: 1x +0.87 % and 4x +0.63 %, 6/6 each.
+- `cpu` is `faster` in 4 cases (`pdz` 1x and 4x, `gh` 1x, `sfz3` 1x) and `noise` in 6.
+- `total` is `SLOWER` in `rally` 1x and 4x and in `vf2` 1x (0.33 to 0.55 %), `faster` in `pdz` 1x and 4x, and
+  `noise` in 7.
+
+#### What the result is
+
+**Why the result combines two runs.**
+
+- Run 1's checks passed except `vk-speed`, and that failed in one case, `rally` 1x `total`.
+- That case is the median of a two-group `total`. In the same case `cpu` was +1.10 %, below the limit.
+- The `vk-speed` run that followed, on the same builds, passed every case.
+- The tree is therefore taken as passing all five checks, but as two runs, not one `GATE: PASS`.
+
+**R14: the branch's software slowdown is gone.**
+
+- **Stage 2c's exit** (the entry "2026-12-15, `feature/opengl-renderer` stage 2c" above), the branch against
+  `master` `549cfd8`:
+  - the bench was `SLOWER` in all 6 p50 cells, by 0.28 to 1.95 %, and in all 6 SH-2 cells, by 1.34 to 2.45 %;
+  - the 2026-12-16 investigation (`.superpowers/sdd/2026-12-16-sw-slowdown/`, not in git) measured the DLL's
+    software renderer `SLOWER` by 1.09 to 2.61 %.
+- **The investigation's cause:** where the linker placed the unchanged core. The OpenGL code linked into
+  `brimir_bridge` moved the core's code behind it.
+- **Now**, after `master`'s core code section:
+  - the bench is `noise` or `faster` in every p50 cell (-0.56 to +0.27 %), and in every SH-2 cell;
+  - the DLL's software renderer is `noise` in all 3 games (-0.44 to +0.16 %).
+- **The hot code sits where `master` has it.** From the `/MAP` files of the gate's two builds:
+  - all 2833 `brimir-core` functions of `.text$a0` are at identical offsets in the base and the tree, in both the
+    bench and the DLL;
+  - `.text$a0` is `0x21F300` bytes in all four binaries.
+- The R14 open item of stage 2c is closed. A note was added there.
+
+**Residual: a consistent Vulkan `cpu` slowdown in `rally`, below the limit.**
+
+| run | `rally` 1x `cpu` | `rally` 4x `cpu` | paired difference, median |
+|---|---|---|---|
+| 1 | +1.10 % [0.58..1.24], 6/6 | +1.29 % [0.46..1.75], 6/6 | 58 and 78 µs per frame |
+| 2 | +0.87 % [0.51..1.22], 6/6 | +0.63 % [0.25..1.61], 6/6 | 46 and 38 µs per frame |
+
+Other `SLOWER` cells appeared in one run and not in the other: `vf2` 1x `cpu` in run 1 and `total` in run 2, and
+`sfz3` 4x in run 1 only.
+
+Decision: listed and explained, not investigated. Plan 2a's ruling R9: a consistent slowdown below 2 % is listed and
+explained.
+
+**The explanation, which is not proven:** the Vulkan renderer's own code moved, the emulator's did not.
+
+- The emulator's hot code is at `master`'s offsets (above).
+- The Vulkan renderer's code is not, by the gate's `brimir_libretro.map` files:
+
+| code | functions in both builds | at the same offset | commonest shifts |
+|---|---|---|---|
+| `brimir-gpu` | 289 | 0 | `+0x6A00` (106), `+0x69F0` (44), `+0x12710` (34) |
+| `brimir-gpu-common` | 239 | 0 | `+0x11D00` (32), `+0x11C30` (27), `+0x12970` (18) |
+| `brimir-vdp1-front` | 115 | 0 | `+0x6A00` (63), `+0x220` (13), `+0x12710` (12) |
+| `brimir-vdp2-front` | 59 | 0 | `+0x6A90` (47), `+0x200` (6), `+0x220` (4) |
+
+- Every one of these functions moved.
+  - The shifts run from 0x200 bytes to about 94 KB, and one `brimir-gpu` function moved down by `0x60280`.
+  - Most shifts are 27 to 74 KB, and many are not a multiple of 64 bytes.
+- The new code in `.text$mn` is `brimir-gl` and the libretro OpenGL output, which the linker interleaves with the
+  renderer's code. The DLL is 685056 bytes larger.
+- The renderer's code runs in every Vulkan frame. The branch also changed some of it against `master` (stage 2a's
+  shared layer: `git diff --stat 57c14d6 7c47fea -- src/gpu/vdp src/gpu/common src/gpu/frame_presenter.cpp` lists 9
+  files). By the stage 2a and 2c entries, what that adds per frame is at most one `vkGetFenceStatus` per outstanding
+  context and some tens of instructions. That is nanoseconds, against 38 to 78 µs here.
+- What was not done:
+  - no build with `brimir-gpu` at `master`'s offsets was measured;
+  - why `rally` is affected and the other five games are not was not looked into.
+- The effect could also come from the C runtime or the data, which moved as well.
+
+**Option for stage 3:** give `brimir-gpu` (and the VDP fronts) a fixed section, as the core has. For example a
+`.text$a2` after the core, so that `brimir-gl` and later code cannot move it. Not done here.
+
+**Not covered:**
+
+- The OpenGL renderer: no gate check times it ("Stage 2 OpenGL speed" below).
+- The Linux, Android and macOS builds: nothing was timed on them.
+- One CPU (Ryzen 7 5700G), one GPU and driver.
+
+#### Tests
+
+On `7c47fea`, 2026-12-16, before the gate, on the non-LTO builds:
+
+- `ctest --test-dir build -E vkhost --output-on-failure` with `BRIMIR_REQUIRE_VULKAN=1`: `100% tests passed out of
+  8`. They include `brimir_tests_gl_vdp2_scenes` and `code_layout`.
+- `ctest --test-dir build-novk -E vkhost --output-on-failure` (OpenGL only) with `BRIMIR_REQUIRE_GL=1`: `100% tests
+  passed out of 6`.
+- `ctest -R vkhost_vulkan` with `BRIMIR_REQUIRE_VULKAN=1`: passed (366 s).
+- `ctest -R vkhost_opengl` with `BRIMIR_REQUIRE_GL=1`: passed in `build` (58 s) and in `build-novk` (52 s).
+- `brimir_tests "[gpu][vdp2][scene]"`:
+  - with `BRIMIR_REQUIRE_VULKAN=1`: `test cases: 139 | 133 passed | 6 failed as expected`;
+  - with `BRIMIR_SCENE_API=gl`: `139 | 108 passed | 25 skipped | 6 failed as expected`.
+- `Invoke-Pester tools/perf/tests`: `Passed: 161 Failed: 0`.
+- WSL GCC 14, OpenGL only: `ctest -R vkhost_opengl` with `LIBGL_ALWAYS_SOFTWARE=1`: passed.
+
+CI run 49943104734 on `7c47fea` was green. The result of CI on the commit of this entry is not part of it.
 
 ## Stage 2 OpenGL speed
 
