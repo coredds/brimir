@@ -388,13 +388,20 @@ if(TARGET brimir_vkhost AND BRIMIR_OPENGL)
     set_tests_properties(brimir_vkhost_opengl PROPERTIES SKIP_REGULAR_EXPRESSION "GL_CHECKS_SKIPPED")
 endif()
 
-# MSVC: the emulator's code at the start of .text in the core and the bench (src/core/CMakeLists.txt,
-# BRIMIR_CORE_CODE_SECTION), read from their link maps (tests/code_layout_check.cmake). Fails when the option is OFF.
+# MSVC: the emulator's code (the core's, then the GPU libraries') at the start of .text in the core and the bench
+# (src/core/CMakeLists.txt, BRIMIR_CORE_CODE_SECTION), read from their link maps (tests/code_layout_check.cmake). Fails
+# when the option is OFF.
 if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    if(BRIMIR_VULKAN)
+        set(code_layout_vulkan ON)
+    else()
+        set(code_layout_vulkan OFF)
+    endif()
     add_test(NAME code_layout
         COMMAND ${CMAKE_COMMAND}
             -DCORE=$<TARGET_FILE:brimir_libretro>
             -DBENCH=$<TARGET_FILE:brimir_bench>
+            -DVULKAN=${code_layout_vulkan}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/code_layout_check.cmake
     )
 endif()

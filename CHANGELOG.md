@@ -43,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Measured on one PC against the build before this change: with the Vulkan renderer the core needs a little less CPU time per frame
   (up to about 1.4 %, faster in 9 of 12 cases, slower in none); with the software renderer it is the same or a little
   faster (one game of three 1.2 % faster). No change in output. Linux, Android and macOS cores are built as before.
+  The Vulkan renderer's code too has a fixed place now, right after the emulator's.
   Internal: the regression gate also times the software renderer through the core, as RetroArch runs it
   (`sw-dll-speed`).
 - **Vulkan, after a lost device** - when the core then leaves GPU VDP1 mode, the VDP1 framebuffers stay as of the last

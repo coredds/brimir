@@ -171,18 +171,26 @@ if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "aa
     target_compile_options(brimir-core PRIVATE -Wno-error=attributes)
 endif()
 
-## MSVC: the core's code at the start of .text (tools/perf/README.md, "Code layout")
-# The linker sorts the .text$<x> sections by <x>: .text$a0 and .text$a1 come ahead of .text$di (static initializers)
-# and .text$mn (all other code). So the emulator starts at the beginning of .text whatever the frontend, the renderers
-# and the C++ runtime add ahead of it; before, the same machine code ran 1-2.7 % faster or slower with that code's size.
-# The hot sources go first (.text$a0), the rest of the core next (.text$a1). MSVC only: clang-cl, GCC and Clang keep
-# their layout. tests/code_layout_check.cmake checks the result in the link maps.
-option(BRIMIR_CORE_CODE_SECTION "MSVC: put the core's code first in .text (tools/perf/README.md)" ON)
+## MSVC: the core's and the GPU libraries' code at the start of .text (tools/perf/README.md, "Code layout")
+# The linker sorts the .text$<x> sections by <x>: .text$a0, .text$a1, .text$b0 and .text$b1 come ahead of .text$di
+# (static initializers) and .text$mn (all other code). So the emulator starts at the beginning of .text whatever the
+# frontend, other renderers and the C++ runtime add ahead of it; before, the same machine code ran 1-2.7 % faster or
+# slower with that code's size. The core's hot sources go first (.text$a0), the rest of the core next (.text$a1), then
+# the GPU code a Vulkan frame runs: the VDP front ends and brimir-gpu-common (.text$b0), brimir-gpu (.text$b1). MSVC
+# only: clang-cl, GCC and Clang keep their layout. tests/code_layout_check.cmake checks the result in the link maps.
+option(BRIMIR_CORE_CODE_SECTION "MSVC: put the core's and the GPU libraries' code first in .text (tools/perf/README.md)"
+       ON)
+# Every unit of <target> in the section of code_seg/<header>, a #pragma code_seg forced into each one (PRIVATE)
+function (brimir_code_section target header)
+    if (BRIMIR_CORE_CODE_SECTION AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+        target_compile_options(${target} PRIVATE "/FI${CMAKE_CURRENT_FUNCTION_LIST_DIR}/code_seg/${header}")
+    endif ()
+endfunction ()
 if (BRIMIR_CORE_CODE_SECTION AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
     # Every unit, the precompiled header's included: .text$a1. The pragma is part of the PCH (cmake_pch.cxx gets this
     # /FI too), and with /Yu the compiler skips what comes before the PCH, so a per-source /FI would be dropped without
     # a warning. PRIVATE: the targets that build their own PCH from brimir-core's header list do not get it.
-    target_compile_options(brimir-core PRIVATE "/FI${CMAKE_CURRENT_SOURCE_DIR}/code_seg/rest.h")
+    brimir_code_section(brimir-core rest.h)
     # The per-frame code: SH-2 interpreter, scheduler (Saturn::Run), bus handlers, SCU, VDP1/VDP2 and the software
     # renderer, SCSP, 68000 interpreter (the linker orders them within .text$a0). Each is compiled through a generated
     # unit that switches to .text$a0 behind the PCH and includes the source (which stays in the target for IDEs, not

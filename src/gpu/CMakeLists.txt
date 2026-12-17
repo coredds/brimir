@@ -47,6 +47,10 @@ if(UNIX)
     target_link_libraries(brimir-gpu PRIVATE ${CMAKE_DL_LIBS})
 endif()
 
+# MSVC: its code in .text$b1, after the VDP front ends' and brimir-gpu-common's (src/core/CMakeLists.txt,
+# BRIMIR_CORE_CODE_SECTION).
+brimir_code_section(brimir-gpu gpu_vulkan.h)
+
 if(MSVC)
     set_target_properties(brimir-gpu PROPERTIES FOLDER "Brimir")
 endif()
