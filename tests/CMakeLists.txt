@@ -397,11 +397,17 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
     else()
         set(code_layout_vulkan OFF)
     endif()
+    if(BRIMIR_OPENGL)
+        set(code_layout_opengl ON)
+    else()
+        set(code_layout_opengl OFF)
+    endif()
     add_test(NAME code_layout
         COMMAND ${CMAKE_COMMAND}
             -DCORE=$<TARGET_FILE:brimir_libretro>
             -DBENCH=$<TARGET_FILE:brimir_bench>
             -DVULKAN=${code_layout_vulkan}
+            -DOPENGL=${code_layout_opengl}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/code_layout_check.cmake
     )
 endif()

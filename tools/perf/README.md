@@ -336,17 +336,19 @@ image as it is: a relink without it gave the same `.text`, 0 bytes different). T
 (`tests/code_layout_check.cmake`, MSVC builds only, run by CI's Windows job) reads both maps and fails unless:
 
 - `.text` starts with `.text$a0` at offset 0, then `.text$a1`, then `.text$b0` and `.text$b1` (the DLL in a Vulkan
-  build has both; no build without Vulkan has `.text$b1`). Only the libretro API installs a GPU renderer: the bench,
-  and the DLL without Vulkan, have the `b` sections of the GPU code they link, if any (the bench: the few
-  `brimir-gpu-common` functions the bridge calls). `tests/CMakeLists.txt` passes `-DVULKAN=` from `BRIMIR_VULKAN`;
+  build has both, in an OpenGL-only build `.text$b0`, since `brimir-gl` links the front ends and `brimir-gpu-common`;
+  no build without Vulkan has `.text$b1`). Only the libretro API installs a GPU renderer: the bench, and the DLL with
+  neither API, have the `b` sections of the GPU code they link, if any (the bench: the few `brimir-gpu-common`
+  functions the bridge calls). `tests/CMakeLists.txt` passes `-DVULKAN=` and `-DOPENGL=` from `BRIMIR_VULKAN` and
+  `BRIMIR_OPENGL`;
 - every function below the end of `.text$a1` comes from `brimir-core`, and every function from there to the end of
   the last `b` section from `brimir-vdp2-front`, `brimir-vdp1-front`, `brimir-gpu-common` or `brimir-gpu` (or is
-  folded by `/OPT:ICF` into one of those functions, at the same address);
+  folded by `/OPT:ICF` into one of those functions, at the same address), so `brimir-gl` stays in `.text$mn`;
 - the SH-2 interpreter (`SH2::Advance`), the scheduler (`Saturn::Run`), `SCU::RunDMA`, `VDP::VDP1ProcessCommand`,
   `SoftwareVDPRenderer::VDP2DrawLine`, `SCSP::SCSPThreadLoop` and `MC68EC000::Execute` are in `.text$a0`;
-- in the DLL with Vulkan, `Vdp2FrontEnd::RenderLine`, `Vdp1FrontEnd::ExecuteCommand` and
-  `GpuVdpRendererCore::RecordVdp1Work` are in `.text$b0`, `Vdp2VulkanBackend::Record` and `Vdp1VulkanBackend::Record`
-  in `.text$b1`;
+- in the DLL with Vulkan or OpenGL, `Vdp2FrontEnd::RenderLine`, `Vdp1FrontEnd::ExecuteCommand` and
+  `GpuVdpRendererCore::RecordVdp1Work` are in `.text$b0`; with Vulkan, `Vdp2VulkanBackend::Record` and
+  `Vdp1VulkanBackend::Record` in `.text$b1`;
 - `CoreWrapper::RunFrame` (and `retro_run` in the DLL) come after the last of these sections;
 - the map's timestamp is the binary's (a stale map fails).
 

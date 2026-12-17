@@ -1,19 +1,23 @@
 # MSVC: the emulator's code is at the start of .text (ctest entry code_layout, tests/CMakeLists.txt).
 #
-#   cmake -DCORE=<brimir_libretro.dll> -DBENCH=<brimir_bench.exe> -DVULKAN=ON|OFF -P tests/code_layout_check.cmake
+#   cmake -DCORE=<brimir_libretro.dll> -DBENCH=<brimir_bench.exe> -DVULKAN=ON|OFF -DOPENGL=ON|OFF
+#         -P tests/code_layout_check.cmake
 #
 # Reads each binary's link map (<name>.map next to it, CMakeLists.txt /MAP) and requires the layout that
 # BRIMIR_CORE_CODE_SECTION gives (src/core/CMakeLists.txt):
 #   - .text starts with .text$a0 (the hot core sources) and .text$a1 (the rest of the core), then .text$b0 (the
 #     VDP front ends and brimir-gpu-common) and .text$b1 (brimir-gpu), ahead of .text$di, .text$mn and every other
-#     contribution. The core with VULKAN=ON has both b sections; without Vulkan there is no .text$b1. Only the libretro
-#     API installs a GPU renderer: the bench and a core without Vulkan have the b sections of the GPU code they link,
-#     if any (the bench: brimir-gpu-common's few functions the bridge calls);
+#     contribution. The core with VULKAN=ON has both b sections, with OPENGL=ON (brimir-gl links the front ends and
+#     brimir-gpu-common) at least .text$b0; without Vulkan there is no .text$b1. Only the libretro API installs a GPU
+#     renderer: the bench and a core with neither API have the b sections of the GPU code they link, if any (the
+#     bench: brimir-gpu-common's few functions the bridge calls);
 #   - every function below the end of .text$a1 comes from brimir-core, every function from there to the end of the
-#     last b section from brimir-vdp2-front, brimir-vdp1-front, brimir-gpu-common or brimir-gpu;
+#     last b section from brimir-vdp2-front, brimir-vdp1-front, brimir-gpu-common or brimir-gpu (so none from
+#     brimir-gl, which stays in .text$mn);
 #   - the SH-2 and 68000 interpreters, the scheduler, SCU DMA, VDP1 command processing, the VDP2 software renderer
-#     and the SCSP are in .text$a0; in the core with VULKAN=ON, the VDP2 and VDP1 front ends' per-line and per-command
-#     work and the renderer's VDP1 recording are in .text$b0, the Vulkan VDP2 and VDP1 recording in .text$b1;
+#     and the SCSP are in .text$a0; in the core with VULKAN=ON or OPENGL=ON, the VDP2 and VDP1 front ends' per-line
+#     and per-command work and the renderer's VDP1 recording are in .text$b0; with VULKAN=ON the Vulkan VDP2 and VDP1
+#     recording in .text$b1;
 #   - the frontend (CoreWrapper::RunFrame; retro_run in the core) comes after the last of these sections.
 # A map whose timestamp is not the binary's (a stale map, the binary linked without /MAP) fails too. Prints the
 # sections' sizes, the hot functions' .text offsets and their offset mod 64.
@@ -22,6 +26,9 @@ cmake_minimum_required(VERSION 3.25)
 
 if(NOT VULKAN MATCHES "^(ON|OFF)$")
     message(FATAL_ERROR "code_layout_check.cmake: pass -DVULKAN=ON or -DVULKAN=OFF (BRIMIR_VULKAN)")
+endif()
+if(NOT OPENGL MATCHES "^(ON|OFF)$")
+    message(FATAL_ERROR "code_layout_check.cmake: pass -DOPENGL=ON or -DOPENGL=OFF (BRIMIR_OPENGL)")
 endif()
 
 # Hot functions (MSVC decorated names): all their instances must be in .text$a0
@@ -34,7 +41,8 @@ set(hot_regex
     "^\\?\\?\\$VDP2DrawLine@.*@SoftwareVDPRenderer@vdp@ymir@@"
     "^\\?SCSPThreadLoop@SCSP@scsp@ymir@@"
     "^\\?Execute@MC68EC000@m68k@ymir@@")
-# The GPU libraries' hot functions, one per library, and their section (the core with VULKAN=ON only)
+# The GPU libraries' hot functions, one per library, and their section (in the core only: the b0 ones with VULKAN=ON
+# or OPENGL=ON, the b1 ones with VULKAN=ON)
 set(gpu_hot_names "VDP2 front end lines" "VDP1 front end commands" "GPU renderer VDP1 recording"
                   "Vulkan VDP2 recording" "Vulkan VDP1 recording")
 set(gpu_hot_regex
@@ -123,7 +131,7 @@ function(find_offsets funcs regexes out)
     set(${out} "${offsets}" PARENT_SCOPE)
 endfunction()
 
-# b_required: the b sections the binary must have (b0, b1); gpu_hot: whether it must have the GPU hot functions
+# b_required: the b sections the binary must have (b0, b1); gpu_hot: the b sections whose GPU hot functions it must have
 function(check_binary binary b_required gpu_hot frontend_names frontend_regex)
     get_filename_component(name "${binary}" NAME_WE)
     get_filename_component(dir "${binary}" DIRECTORY)
@@ -239,7 +247,21 @@ function(check_binary binary b_required gpu_hot frontend_names frontend_regex)
         set(${range}_foreign_count ${foreign_count})
     endforeach()
     find_offsets("${funcs}" "${hot_regex}" hot_offsets)
-    find_offsets("${funcs}" "${gpu_hot_regex}" gpu_hot_offsets)
+    set(gpu_names "")
+    set(gpu_regex "")
+    set(gpu_sections "")
+    set(i 0)
+    foreach(tag IN LISTS gpu_hot_sections)
+        if(tag IN_LIST gpu_hot)
+            list(GET gpu_hot_names ${i} what)
+            list(GET gpu_hot_regex ${i} re)
+            list(APPEND gpu_names "${what}")
+            list(APPEND gpu_regex "${re}")
+            list(APPEND gpu_sections ${tag})
+        endif()
+        math(EXPR i "${i} + 1")
+    endforeach()
+    find_offsets("${funcs}" "${gpu_regex}" gpu_hot_offsets)
     find_offsets("${funcs}" "${frontend_regex}" frontend_offsets)
     math(EXPR a0_kb "${a0_end} / 1024")
     math(EXPR a1_kb "(${a1_end} - ${a0_end}) / 1024")
@@ -269,14 +291,14 @@ function(check_binary binary b_required gpu_hot frontend_names frontend_regex)
         list(APPEND ends ${a0_end})
     endforeach()
     check_hot("${name}" "${hot_names}" "${hot_offsets}" "${hot_sections}" "${starts}" "${ends}")
-    if(gpu_hot)
+    if(gpu_names)
         set(starts "")
         set(ends "")
-        foreach(tag IN LISTS gpu_hot_sections)
+        foreach(tag IN LISTS gpu_sections)
             list(APPEND starts ${${tag}_start})
             list(APPEND ends ${${tag}_end})
         endforeach()
-        check_hot("${name}" "${gpu_hot_names}" "${gpu_hot_offsets}" "${gpu_hot_sections}" "${starts}" "${ends}")
+        check_hot("${name}" "${gpu_names}" "${gpu_hot_offsets}" "${gpu_sections}" "${starts}" "${ends}")
     endif()
 
     # Each frontend function: found, behind the core's and the GPU libraries' sections
@@ -300,11 +322,15 @@ function(check_binary binary b_required gpu_hot frontend_names frontend_regex)
 endfunction()
 
 if(VULKAN)
-    check_binary("${CORE}" "b0;b1" ON "CoreWrapper::RunFrame;retro_run" "^\\?RunFrame@CoreWrapper@brimir@@;^retro_run$")
+    set(core_b "b0;b1")
+elseif(OPENGL)
+    set(core_b "b0")
 else()
-    check_binary("${CORE}" "" OFF "CoreWrapper::RunFrame;retro_run" "^\\?RunFrame@CoreWrapper@brimir@@;^retro_run$")
+    set(core_b "")
 endif()
-check_binary("${BENCH}" "" OFF "CoreWrapper::RunFrame" "^\\?RunFrame@CoreWrapper@brimir@@")
+check_binary("${CORE}" "${core_b}" "${core_b}" "CoreWrapper::RunFrame;retro_run"
+             "^\\?RunFrame@CoreWrapper@brimir@@;^retro_run$")
+check_binary("${BENCH}" "" "" "CoreWrapper::RunFrame" "^\\?RunFrame@CoreWrapper@brimir@@")
 
 if(failures)
     message(FATAL_ERROR "The emulator's code is not at the start of .text (src/core/CMakeLists.txt, "
