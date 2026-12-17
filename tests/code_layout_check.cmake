@@ -73,9 +73,9 @@ function(hex8 value out)
     set(${out} "${hex}" PARENT_SCOPE)
 endfunction()
 
-# Prints the hot functions' offsets of one list (<index>:<offset>:<symbol> entries) and checks that each is found and
-# every instance is in [start, end) of its section
-function(check_hot names offsets sections starts ends)
+# Prints the hot functions' offsets of one list (<index>:<offset>:<symbol> entries) in binary <name> and checks that
+# each is found and every instance is in [start, end) of its section
+function(check_hot name names offsets sections starts ends)
     set(i 0)
     foreach(what IN LISTS names)
         list(GET sections ${i} section)
@@ -268,7 +268,7 @@ function(check_binary binary b_required gpu_hot frontend_names frontend_regex)
         list(APPEND starts 0)
         list(APPEND ends ${a0_end})
     endforeach()
-    check_hot("${hot_names}" "${hot_offsets}" "${hot_sections}" "${starts}" "${ends}")
+    check_hot("${name}" "${hot_names}" "${hot_offsets}" "${hot_sections}" "${starts}" "${ends}")
     if(gpu_hot)
         set(starts "")
         set(ends "")
@@ -276,7 +276,7 @@ function(check_binary binary b_required gpu_hot frontend_names frontend_regex)
             list(APPEND starts ${${tag}_start})
             list(APPEND ends ${${tag}_end})
         endforeach()
-        check_hot("${gpu_hot_names}" "${gpu_hot_offsets}" "${gpu_hot_sections}" "${starts}" "${ends}")
+        check_hot("${name}" "${gpu_hot_names}" "${gpu_hot_offsets}" "${gpu_hot_sections}" "${starts}" "${ends}")
     endif()
 
     # Each frontend function: found, behind the core's and the GPU libraries' sections
