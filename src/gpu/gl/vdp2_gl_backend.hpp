@@ -16,7 +16,8 @@
 // images are immutable integer textures (glTexStorage2D/3D, one level, GL_TEXTURE_MAX_LEVEL 0) with NEAREST min and
 // mag filters set at creation, so they are complete when a pass reads them with texelFetch; they are bound as images
 // where a pass writes them and as textures where one reads them. A new back half clears its composite (to black) and
-// zeroes its sprite framebuffer with its first Record.
+// zeroes its sprite framebuffer with its first Record, unless the sprite framebuffer is external by then (the GPU
+// FBRAM of the VDP1 back half, which initializes it: SetSpriteFBExternal).
 //
 // Record replays a frame as Vdp2VulkanBackend::Record does (the same passes, order, dispatch sizes, push blocks, copies
 // and clears; research §1.3 of docs/superpowers/research/2026-12-13-opengl-stage2-research.md), translated where GL
@@ -80,6 +81,15 @@ public:
     // The native frame size the composite holds (the last batch of the last successful Record; 0 before any).
     uint32_t CompositeWidth() const { return m_compositeWidth; }
     uint32_t CompositeHeight() const { return m_compositeHeight; }
+
+    // The sprite framebuffer (kSpriteFBBufferSize bytes in Ymir's slice layout), which the sprite pass reads at the
+    // display framebuffer. In GPU VDP1 mode it is the GPU FBRAM: the VDP1 back half writes it (Vdp1GlBackend) and the
+    // frames carry no sprite slices.
+    GLuint SpriteFBBuffer() const { return m_buffers[kSpriteFB]; }
+    // External: someone else (the VDP1 back half) initializes and writes the sprite framebuffer, so this back half
+    // never zeroes it (call before the first Record; a pending zero fill is dropped). Not external again: the sprite
+    // framebuffer is this back half's once more, zeroed with the next Record as a new back half's.
+    void SetSpriteFBExternal(bool external) { m_pending.zeroSpriteFB = !external; }
 
     // Where failures are logged; stderr when unset.
     void SetLog(std::function<void(const std::string &)> log) { m_log = std::move(log); }
@@ -161,7 +171,7 @@ private:
     std::array<GLuint, kTextureCount> m_textures{};
 
     // One-time work for the next Record: a new back half clears its composite to black and zeroes the sprite
-    // framebuffer.
+    // framebuffer (not an external one: SetSpriteFBExternal).
     struct PendingWork {
         bool clearComposite = false;
         uint32_t clearColor = 0xFF000000u;

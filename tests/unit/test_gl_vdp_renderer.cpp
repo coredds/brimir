@@ -7,6 +7,7 @@
 // with a composite clear inside a frame and back to back.
 #include "catch_amalgamated.hpp"
 
+#include "gl_counting_table.hpp"
 #include "gl_test_context.hpp"
 #include "vdp2_scene.hpp"
 
@@ -20,7 +21,6 @@
 #include <ymir/hw/vdp/vdp_state.hpp>
 
 #include <algorithm>
-#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <iomanip>
@@ -37,106 +37,16 @@ using brimir::gpu::gl::GlFunctions;
 using brimir::gpu::gl::GlVDPRenderer;
 using brimir::gpu::gl::HeadlessGlContext;
 using brimir::test::CloseAndCheckGlErrors;
+using brimir::test::CountingTable;
+using brimir::test::FaultingTable;
+using brimir::test::g_faults;
+using brimir::test::g_glCalls;
 using brimir::test::OpenGlContext;
 using brimir::test::ReadGlComposite;
 using brimir::test::Vdp2Scene;
 using brimir::test::Vdp2SceneWriter;
 
 namespace {
-
-// GL calls made through a counting table (CountingTable) since the last reset.
-std::atomic<uint64_t> g_glCalls{0};
-
-// A wrapper of one GL function that counts its calls and forwards them to `real` (one per function: Tag).
-template <typename Pfn, typename Tag>
-struct Counted;
-
-template <typename R, typename... Args, typename Tag>
-struct Counted<R(BRIMIR_GL_APIENTRY *)(Args...), Tag> {
-    static inline R(BRIMIR_GL_APIENTRY *real)(Args...) = nullptr;
-    static R BRIMIR_GL_APIENTRY Call(Args... args) {
-        ++g_glCalls;
-        return real(args...);
-    }
-};
-
-#define BRIMIR_COUNTED_TAG(type, name, tier) struct name##Tag {};
-BRIMIR_GL_FUNCTIONS(BRIMIR_COUNTED_TAG)
-#undef BRIMIR_COUNTED_TAG
-
-// `real` with every function counted. The wrappers are global: one counting table at a time.
-GlFunctions CountingTable(const GlFunctions &real) {
-    GlFunctions counting;
-#define BRIMIR_COUNTED_ENTRY(type, name, tier)                                                                        \
-    Counted<type, name##Tag>::real = real.name;                                                                       \
-    counting.name = &Counted<type, name##Tag>::Call;
-    BRIMIR_GL_FUNCTIONS(BRIMIR_COUNTED_ENTRY)
-#undef BRIMIR_COUNTED_ENTRY
-    return counting;
-}
-
-// What a faulting table (FaultingTable) injects, as a driver would raise it, and the names it saw created. The calls
-// themselves go to the context.
-struct Faults {
-    // An error flag glGetError answers before the context's (one a caller left set, or a fault below)
-    GLenum error = GL_NO_ERROR;
-    // GL_OUT_OF_MEMORY after every glTexStorage2D (the colour calculation window's allocation)
-    bool texStorage2DOutOfMemory = false;
-    // GL_OUT_OF_MEMORY after every glBufferData with GL_STREAM_DRAW (the arena's)
-    bool arenaOutOfMemory = false;
-    std::vector<GLuint> buffers, textures, programs;
-};
-Faults g_faults;
-
-GLenum BRIMIR_GL_APIENTRY FaultingGetError() {
-    ++g_glCalls;
-    const GLenum fault = std::exchange(g_faults.error, GLenum{GL_NO_ERROR});
-    return fault != GL_NO_ERROR ? fault : Counted<PFNGLGETERRORPROC, glGetErrorTag>::real();
-}
-
-void BRIMIR_GL_APIENTRY FaultingTexStorage2D(GLenum target, GLsizei levels, GLenum format, GLsizei width,
-                                             GLsizei height) {
-    Counted<PFNGLTEXSTORAGE2DPROC, glTexStorage2DTag>::Call(target, levels, format, width, height);
-    if (g_faults.texStorage2DOutOfMemory) {
-        g_faults.error = GL_OUT_OF_MEMORY;
-    }
-}
-
-void BRIMIR_GL_APIENTRY FaultingBufferData(GLenum target, GLsizeiptr size, const void *data, GLenum usage) {
-    Counted<PFNGLBUFFERDATAPROC, glBufferDataTag>::Call(target, size, data, usage);
-    if (g_faults.arenaOutOfMemory && usage == GL_STREAM_DRAW) {
-        g_faults.error = GL_OUT_OF_MEMORY;
-    }
-}
-
-void BRIMIR_GL_APIENTRY FaultingGenBuffers(GLsizei n, GLuint *buffers) {
-    Counted<PFNGLGENBUFFERSPROC, glGenBuffersTag>::Call(n, buffers);
-    g_faults.buffers.insert(g_faults.buffers.end(), buffers, buffers + n);
-}
-
-void BRIMIR_GL_APIENTRY FaultingGenTextures(GLsizei n, GLuint *textures) {
-    Counted<PFNGLGENTEXTURESPROC, glGenTexturesTag>::Call(n, textures);
-    g_faults.textures.insert(g_faults.textures.end(), textures, textures + n);
-}
-
-GLuint BRIMIR_GL_APIENTRY FaultingCreateProgram() {
-    const GLuint program = Counted<PFNGLCREATEPROGRAMPROC, glCreateProgramTag>::Call();
-    g_faults.programs.push_back(program);
-    return program;
-}
-
-// CountingTable(real) with g_faults' faults (none yet: reset here).
-GlFunctions FaultingTable(const GlFunctions &real) {
-    g_faults = {};
-    GlFunctions faulting = CountingTable(real);
-    faulting.glGetError = FaultingGetError;
-    faulting.glTexStorage2D = FaultingTexStorage2D;
-    faulting.glBufferData = FaultingBufferData;
-    faulting.glGenBuffers = FaultingGenBuffers;
-    faulting.glGenTextures = FaultingGenTextures;
-    faulting.glCreateProgram = FaultingCreateProgram;
-    return faulting;
-}
 
 // A renderer over its own VDP state, logging into `log`.
 struct Renderer {

@@ -34,8 +34,9 @@ inline constexpr GLint64 kRequiredGlWorkgroupInvocations = 64;
 // Not in the tables: the NBG fetch pass's shared arrays (vdp2::kNBGFetchSharedMemorySize; the VDP1 resolve passes need
 // 11,536 bytes).
 inline constexpr GLint64 kRequiredGlSharedMemorySize = 14208;
-// The largest range stage 2 binds: the VDP2 NBG character table (vdp2::kNBGCharBufferSize, 5.5 MiB). Stages 3 and 4
-// raise it.
+// The largest range VDP2 binds: the NBG character table (vdp2::kNBGCharBufferSize, 5.5 MiB). Not raised for VDP1, whose
+// fragment buffer needs 32 MiB (above GL 4.3's guaranteed 16 MiB): VDP1 on the GPU checks its own
+// (Vdp1GlBackend::CheckLimits) and stays in software below it, with VDP2 still on the GPU.
 inline constexpr GLint64 kRequiredGlStorageBlockSize = 5767168;
 
 // The design's four (storage blocks, combined output resources, shared memory, image units) first, then the binding

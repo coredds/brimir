@@ -227,6 +227,9 @@ if(BRIMIR_OPENGL)
         unit/test_gl_present.cpp
         # The native VDP1 raster and resolve passes on GL against the CPU reference (the Vulkan pass suite's inputs)
         unit/test_gl_vdp1_passes.cpp
+        # The VDP1 back half's resources: programs, zeroed buffers, the block size check, out of memory, no GL call
+        # without its context or after an abandon; the VDP2 sprite framebuffer as an external buffer
+        unit/test_gl_vdp1_backend.cpp
         # The VDP2 scene harness on a headless GL context (scene_gpu.hpp GlSceneGpu)
         unit/scene_gpu_gl.cpp
         # CoreWrapper with the OpenGL VDP renderer: install, revert, VDP1 threading, device frames (no context needed)

@@ -1,0 +1,123 @@
+// GL function tables for [gl] tests that count or fault: a counting table (CountingTable) forwards every call to the
+// context's function and counts it, so a test can check that a back half made no GL call; a faulting table
+// (FaultingTable) is a counting table that injects what Faults sets, as a driver would raise it, and records the names
+// it saw created. The wrappers are global: one table at a time.
+#pragma once
+
+#include <gpu/gl/gl_functions.hpp>
+
+#include <atomic>
+#include <cstdint>
+#include <utility>
+#include <vector>
+
+namespace brimir::test {
+
+// GL calls made through a counting table (CountingTable) since the last reset.
+inline std::atomic<uint64_t> g_glCalls{0};
+
+// A wrapper of one GL function that counts its calls and forwards them to `real` (one per function: Tag).
+template <typename Pfn, typename Tag>
+struct Counted;
+
+template <typename R, typename... Args, typename Tag>
+struct Counted<R(BRIMIR_GL_APIENTRY *)(Args...), Tag> {
+    static inline R(BRIMIR_GL_APIENTRY *real)(Args...) = nullptr;
+    static R BRIMIR_GL_APIENTRY Call(Args... args) {
+        ++g_glCalls;
+        return real(args...);
+    }
+};
+
+#define BRIMIR_COUNTED_TAG(type, name, tier) struct name##Tag {};
+BRIMIR_GL_FUNCTIONS(BRIMIR_COUNTED_TAG)
+#undef BRIMIR_COUNTED_TAG
+
+// `real` with every function counted. The wrappers are global: one counting table at a time.
+inline gpu::gl::GlFunctions CountingTable(const gpu::gl::GlFunctions &real) {
+    gpu::gl::GlFunctions counting;
+#define BRIMIR_COUNTED_ENTRY(type, name, tier)                                                                        \
+    Counted<type, name##Tag>::real = real.name;                                                                       \
+    counting.name = &Counted<type, name##Tag>::Call;
+    BRIMIR_GL_FUNCTIONS(BRIMIR_COUNTED_ENTRY)
+#undef BRIMIR_COUNTED_ENTRY
+    return counting;
+}
+
+// What a faulting table (FaultingTable) injects, as a driver would raise it, and the names it saw created. The calls
+// themselves go to the context.
+struct Faults {
+    // An error flag glGetError answers before the context's (one a caller left set, or a fault below)
+    GLenum error = GL_NO_ERROR;
+    // GL_OUT_OF_MEMORY after every glTexStorage2D (the colour calculation window's allocation)
+    bool texStorage2DOutOfMemory = false;
+    // GL_OUT_OF_MEMORY after every glBufferData with GL_STREAM_DRAW (the arena's)
+    bool arenaOutOfMemory = false;
+    // GL_OUT_OF_MEMORY after every glBufferData with GL_DYNAMIC_COPY (the back halves' buffers)
+    bool dynamicCopyOutOfMemory = false;
+    // When not 0, what glGetInteger64v answers for GL_MAX_SHADER_STORAGE_BLOCK_SIZE
+    GLint64 storageBlockSize = 0;
+    std::vector<GLuint> buffers, textures, programs;
+};
+inline Faults g_faults;
+
+inline GLenum BRIMIR_GL_APIENTRY FaultingGetError() {
+    ++g_glCalls;
+    const GLenum fault = std::exchange(g_faults.error, GLenum{GL_NO_ERROR});
+    return fault != GL_NO_ERROR ? fault : Counted<PFNGLGETERRORPROC, glGetErrorTag>::real();
+}
+
+inline void BRIMIR_GL_APIENTRY FaultingTexStorage2D(GLenum target, GLsizei levels, GLenum format, GLsizei width,
+                                                    GLsizei height) {
+    Counted<PFNGLTEXSTORAGE2DPROC, glTexStorage2DTag>::Call(target, levels, format, width, height);
+    if (g_faults.texStorage2DOutOfMemory) {
+        g_faults.error = GL_OUT_OF_MEMORY;
+    }
+}
+
+inline void BRIMIR_GL_APIENTRY FaultingBufferData(GLenum target, GLsizeiptr size, const void *data, GLenum usage) {
+    Counted<PFNGLBUFFERDATAPROC, glBufferDataTag>::Call(target, size, data, usage);
+    if ((g_faults.arenaOutOfMemory && usage == GL_STREAM_DRAW) ||
+        (g_faults.dynamicCopyOutOfMemory && usage == GL_DYNAMIC_COPY)) {
+        g_faults.error = GL_OUT_OF_MEMORY;
+    }
+}
+
+inline void BRIMIR_GL_APIENTRY FaultingGetInteger64v(GLenum pname, GLint64 *data) {
+    Counted<PFNGLGETINTEGER64VPROC, glGetInteger64vTag>::Call(pname, data);
+    if (g_faults.storageBlockSize != 0 && pname == GL_MAX_SHADER_STORAGE_BLOCK_SIZE) {
+        *data = g_faults.storageBlockSize;
+    }
+}
+
+inline void BRIMIR_GL_APIENTRY FaultingGenBuffers(GLsizei n, GLuint *buffers) {
+    Counted<PFNGLGENBUFFERSPROC, glGenBuffersTag>::Call(n, buffers);
+    g_faults.buffers.insert(g_faults.buffers.end(), buffers, buffers + n);
+}
+
+inline void BRIMIR_GL_APIENTRY FaultingGenTextures(GLsizei n, GLuint *textures) {
+    Counted<PFNGLGENTEXTURESPROC, glGenTexturesTag>::Call(n, textures);
+    g_faults.textures.insert(g_faults.textures.end(), textures, textures + n);
+}
+
+inline GLuint BRIMIR_GL_APIENTRY FaultingCreateProgram() {
+    const GLuint program = Counted<PFNGLCREATEPROGRAMPROC, glCreateProgramTag>::Call();
+    g_faults.programs.push_back(program);
+    return program;
+}
+
+// CountingTable(real) with g_faults' faults (none yet: reset here).
+inline gpu::gl::GlFunctions FaultingTable(const gpu::gl::GlFunctions &real) {
+    g_faults = {};
+    gpu::gl::GlFunctions faulting = CountingTable(real);
+    faulting.glGetError = FaultingGetError;
+    faulting.glTexStorage2D = FaultingTexStorage2D;
+    faulting.glBufferData = FaultingBufferData;
+    faulting.glGetInteger64v = FaultingGetInteger64v;
+    faulting.glGenBuffers = FaultingGenBuffers;
+    faulting.glGenTextures = FaultingGenTextures;
+    faulting.glCreateProgram = FaultingCreateProgram;
+    return faulting;
+}
+
+} // namespace brimir::test

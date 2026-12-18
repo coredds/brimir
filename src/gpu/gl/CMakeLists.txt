@@ -7,6 +7,7 @@ add_library(brimir-gl STATIC
     gl_version.cpp
     gl_program.cpp
     vdp2_gl_backend.cpp
+    vdp1_gl_backend.cpp
     gl_vdp_renderer.cpp
     gl_frame_output.cpp
     gl_blit.cpp
