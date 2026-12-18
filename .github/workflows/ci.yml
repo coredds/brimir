@@ -213,8 +213,13 @@ jobs:
   # VDP2 scene run has a fresh, empty cache of its own (each program compiled once under 4.3; the cache is checked to be
   # enabled: it holds files afterwards). Both runs also take every VDP2 scene on OpenGL (BRIMIR_SCENE_API=gl:
   # GlVDPRenderer, 1x, VDP1 in software) against the software renderer, and check the summary for exactly 7 skipped
-  # cases: the scale > 1 ones (the job sets none of the variables behind the other skips). Catch2 leaves zero columns
-  # out of the summary, so "skipped" may end the line.
+  # cases: the scale > 1 ones (the job sets none of the variables behind the other skips). Then every VDP2 and VDP1
+  # scene again with VDP1 on the GPU (BRIMIR_VDP1_MODE=gpu: the GL VDP1 back half, stage 3a) against software's FBRAM
+  # and frames, the random tables on 10 seeds (llvmpipe counts as a CPU device), with exactly 9 skipped cases: those 7
+  # and two VDP1 state cases whose N 2 section SKIPs (N x: stage 4). Catch2 leaves zero columns out of the summary, so
+  # "skipped" may end the line.
+  # The host checks below use the stand-in BIOS, which draws no VDP1 (and the core still sets VDP1 to software on
+  # OpenGL); the VDP1 pictures through the core are checked locally.
   # A context older than 4.3 (draw-only frame output for 3.3, no usable context below) is pinned by the [gl] cases
   # "GlOutput: GL 3.3, or no GL 4.x functions, is DrawOnly" and "GlOutput: GL 2.1 is None"
   # (tests/unit/test_libretro_gl.cpp, fake GL_VERSION strings), and through the host by brimir_vkhost --fake-gl-version
@@ -280,6 +285,14 @@ jobs:
           if ! [[ $summary =~ $skips ]]; then
             echo "the VDP2 scenes: expected exactly 7 skipped cases (scale > 1): ${summary:-no summary line}"; exit 1
           fi
+          BRIMIR_SCENE_API=gl BRIMIR_VDP1_MODE=gpu \
+            ./build/bin/brimir_tests "[gpu][vdp2][scene],[gpu][vdp1][scene]" 2>&1 | tee scenes-gl-vdp1.log
+          summary=$(grep -m 1 '^test cases:' scenes-gl-vdp1.log || true)
+          echo "summary: $summary"
+          skips='[|] +9 skipped( [|]|$)'
+          if ! [[ $summary =~ $skips ]]; then
+            echo "the scenes with VDP1 on the GPU: expected exactly 9 skipped cases: ${summary:-no summary line}"; exit 1
+          fi
 
       - name: Test plain OpenGL 4.3 (no GL_ARB_buffer_storage)
         env:
@@ -292,7 +305,8 @@ jobs:
         # has no shader cache (the step's env). The scenes get a fresh, empty cache of their own: each program compiled
         # once under 4.3, nothing from the first step's cache; it must hold files afterwards (the cache was enabled;
         # whether a program was read back from it is not checked). The VDP2 back half logs its upload path (stderr):
-        # the scenes' output must name the plain one.
+        # the scenes' output must name the plain one. The scenes with VDP1 on the GPU use the same cache (the VDP1
+        # programs compiled once under 4.3).
         run: |
           version=$(eglinfo -B | grep -m 1 'OpenGL core profile version' || true)
           echo "$version"
@@ -320,6 +334,14 @@ jobs:
           echo "shader cache files in $cache: $files"
           if [ "${files:-0}" -eq 0 ]; then
             echo "the VDP2 scenes left no file in their shader cache ($cache): the cache was not enabled"; exit 1
+          fi
+          MESA_SHADER_CACHE_DISABLE=false MESA_SHADER_CACHE_DIR="$cache" BRIMIR_SCENE_API=gl BRIMIR_VDP1_MODE=gpu \
+            ./build/bin/brimir_tests "[gpu][vdp2][scene],[gpu][vdp1][scene]" 2>&1 | tee scenes-gl43-vdp1.log
+          summary=$(grep -m 1 '^test cases:' scenes-gl43-vdp1.log || true)
+          echo "summary: $summary"
+          skips='[|] +9 skipped( [|]|$)'
+          if ! [[ $summary =~ $skips ]]; then
+            echo "the scenes with VDP1 on the GPU: expected exactly 9 skipped cases: ${summary:-no summary line}"; exit 1
           fi
 
       # The stand-in BIOS, written once for the two steps below (tests/stub_ipl.py refuses an existing file and any path

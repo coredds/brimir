@@ -1,17 +1,20 @@
 # src/gpu/gl - the OpenGL renderer's library (brimir-gl)
 
 The foundation of the OpenGL 4.3 renderer (design: `docs/superpowers/specs/2026-12-11-opengl-renderer-design.md`;
-stage 2's decisions: `2026-12-13-opengl-stage2-decisions.md` beside it). Built when `BRIMIR_OPENGL` is on: the default
-on Windows x64 and Linux x64/arm64, off elsewhere (Android, macOS, 32-bit). It links no GL library; consumers get
-`BRIMIR_OPENGL=1` through it, as `brimir-gpu` gives `BRIMIR_VULKAN=1`. The two options are independent.
+stage 2's and stage 3's decisions: `2026-12-13-opengl-stage2-decisions.md` and `2026-12-17-opengl-stage3-decisions.md`
+beside it). Built when `BRIMIR_OPENGL` is on: the default on Windows x64 and Linux x64/arm64, off elsewhere (Android,
+macOS, 32-bit). It links no GL library; consumers get `BRIMIR_OPENGL=1` through it, as `brimir-gpu` gives
+`BRIMIR_VULKAN=1`. The two options are independent.
 
-**Stage.** Stage 2c: the core on GL. `GlVDPRenderer` renders VDP2 on the GPU through the GL back half
-(`Vdp2GlBackend`), VDP1 in software, at internal resolution 1x only, and the core runs it in a libretro frontend:
-`brimir_renderer = opengl` asks for a GL 4.3 core context when the frontend's preferred context is `OPENGL_CORE` or
-`OPENGL` (RetroArch's `glcore` driver, the one to use, or its `gl` driver; never a driver switch),
-`CoreWrapper::InstallGlRenderer` installs the renderer (the same install path as Vulkan's), and `GlOutput`
-(`src/libretro/libretro_gl.*`) presents through the frontend's framebuffer. The core links `brimir-gl` but no GL
-library (CI checks the core's imports: `dumpbin /dependents` on Windows, `readelf -d` on Linux).
+**Stage.** Stage 3a: VDP1 on the GPU at the renderer level. `GlVDPRenderer` renders VDP2 on the GPU through the GL
+back half (`Vdp2GlBackend`), and VDP1 in software or, in Gpu mode, on the GPU through the GL VDP1 back half
+(`Vdp1GlBackend`, below), at internal resolution 1x only. The core still sets VDP1 to software on OpenGL
+(`sync_gl_vdp_renderer` in `src/libretro/libretro.cpp`) until stage 3b turns it on. Since stage 2c the core runs the
+renderer in a libretro frontend: `brimir_renderer = opengl` asks for a GL 4.3 core context when the frontend's
+preferred context is `OPENGL_CORE` or `OPENGL` (RetroArch's `glcore` driver, the one to use, or its `gl` driver; never
+a driver switch), `CoreWrapper::InstallGlRenderer` installs the renderer (the same install path as Vulkan's), and
+`GlOutput` (`src/libretro/libretro_gl.*`) presents through the frontend's framebuffer. The core links `brimir-gl` but
+no GL library (CI checks the core's imports: `dumpbin /dependents` on Windows, `readelf -d` on Linux).
 
 | File | Holds |
 |---|---|
@@ -21,8 +24,9 @@ library (CI checks the core's imports: `dumpbin /dependents` on Windows, `readel
 | `gl_program.hpp/.cpp` | `GlProgram`: a compute program from a generated `GlProgramSource`, bound by Vulkan binding |
 | `gl_program_list.hpp` | every generated program the renderer runs (the set the limit minimums come from) |
 | `headless_gl_context.hpp/.cpp` | `brimir-gl-headless`: GL 4.3 core contexts with no window, for tests and tools |
-| `gl_vdp_renderer.hpp/.cpp` | `GlVDPRenderer`: `GpuVdpRendererCore`'s back-half hooks on GL; VDP1 in software, 1x |
+| `gl_vdp_renderer.hpp/.cpp` | `GlVDPRenderer`: `GpuVdpRendererCore`'s back-half hooks on GL; VDP1 software or GPU, 1x |
 | `vdp2_gl_backend.hpp/.cpp` | `Vdp2GlBackend`: the VDP2 back half (its GL resources; `Record` replays a frame) |
+| `vdp1_gl_backend.hpp/.cpp` | `Vdp1GlBackend`: the VDP1 back half (its GL resources; `Record` issues an op list) |
 | `gl_frame_output.hpp/.cpp` | `GlFrameOutput`: the presented frame, an `r32ui` texture; `DrawCrosshairs` |
 | `gl_blit.hpp/.cpp` | `GlBlit`: the hand-written GLSL 330 draw of that texture into the frontend's framebuffer, flipped |
 | `gl_state.hpp/.cpp` | `ResetToNeutral`, `ResetBindingsToNeutral`: the state the core leaves the frontend; `SetClientUnpack` |
@@ -99,7 +103,8 @@ blit F ms, VDP2 renderer V ms)`. Measured at stage 2 (`tools/perf/regression_gat
 frontend's) and per set of programs, so a frontend pays the cold time on its first content load with the core, and
 again after a core update that changes the programs (that case was not measured). Accepted for stage 2. Open item
 for stage 4: a program-binary cache (`glGetProgramBinary`, keyed on the driver and the programs) in the frontend's
-save or system directory.
+save or system directory. In Gpu VDP1 mode the attach also compiles VDP1's programs (`Vdp1GlBackend::CompileSeconds`);
+the log line does not count them (the core sets VDP1 to software on OpenGL until stage 3b).
 
 ## The loader rule
 
@@ -118,8 +123,9 @@ vendored `glcorearb.h`. On Windows the GL 1.1 functions, which `wglGetProcAddres
 
 `GlCurrentContextHandle()` (and `GlContextCurrent()`, whether it is non-null) loads nothing: on Windows it asks
 `opengl32.dll`'s `wglGetCurrentContext` only when the process has the DLL loaded already (`GetModuleHandle`), on Linux
-`eglGetCurrentContext` and then `glXGetCurrentContext` through `dlsym(RTLD_DEFAULT, ...)`. The GL back half records the
-handle at its creation and deletes its GL objects only while that context is current. The check cannot tell a new
+`eglGetCurrentContext` and then `glXGetCurrentContext` through `dlsym(RTLD_DEFAULT, ...)`. Each GL back half records
+the handle at its creation and deletes its GL objects only while that context is current (the renderer's VDP1 hooks
+check it too: "VDP1 on the GPU", below). The check cannot tell a new
 context that has a lost one's handle value: after a context loss (a `context_reset` without `context_destroy`) the
 objects are abandoned first (`GlVDPRenderer::AbandonContext`, `GlOutput::ContextReset`). Other platforms do not compile
 until their query is added.
@@ -135,8 +141,9 @@ Windows runner has only GDI Generic OpenGL 1.1); with `BRIMIR_REQUIRE_GL=1` they
 context without the debug flag. Any error the debug output or `glGetError` reports fails the test. `[gl-loader]`
 needs no GL. CI's `gl-llvmpipe` job runs both on Mesa llvmpipe (`LIBGL_ALWAYS_SOFTWARE=1`), once more with
 `MESA_GL_VERSION_OVERRIDE=4.3 MESA_EXTENSION_OVERRIDE=-GL_ARB_buffer_storage` for the plain 4.3 path, without Mesa's
-shader cache (`MESA_SHADER_CACHE_DISABLE=true`), so every program is compiled there again. The VDP2 scenes in that run
-(below) get a fresh, empty cache of their own instead (`MESA_SHADER_CACHE_DIR`): each program compiled once under 4.3.
+shader cache (`MESA_SHADER_CACHE_DISABLE=true`), so every program is compiled there again. The scenes in that run
+(below) get a fresh, empty cache of their own instead (`MESA_SHADER_CACHE_DIR`, shared by the VDP2 scenes and then the
+scenes with VDP1 on the GPU): each program compiled once under 4.3.
 
 ## The VDP2 scenes on GL
 
@@ -152,8 +159,9 @@ BRIMIR_SCENE_API=gl BRIMIR_REQUIRE_GL=1 ./build/bin/brimir_tests "[gpu][vdp2][sc
 
 Two differences from Vulkan: no poisoned layer images (`BRIMIR_VDP2_POISON=1` SKIPs the scenes on GL; the "with poisoned
 images" cases SKIP in a build with Vulkan and are not built without it: GL 4.3 has no `glClearTexImage`), and 1x only
-(a scene at a higher internal resolution SKIPs). The Vulkan-only scenes (VDP1 on the GPU, dropped frames, FBRAM
-checkpoints, timestamps) SKIP too, or are not built without Vulkan.
+(a scene at a higher internal resolution SKIPs). The Vulkan-only scenes (dropped frames, Vulkan frame hooks,
+timestamps, VDP1 upscaling) SKIP too, or are not built without Vulkan. The scenes also run on GL with VDP1 on the GPU
+("VDP1 on the GPU", below).
 
 The uploads: each `Record` re-specifies one arena buffer (`glBufferData(nullptr)`, buffer orphaning: the commands
 issued before keep its old storage), fills it with `glBufferSubData` and copies from it with `glCopyBufferSubData`.
@@ -162,6 +170,78 @@ core logs it at INFO; the failures' sink without one, stderr without either).
 `gl-llvmpipe` runs the scenes in both of its steps, each failing unless the summary shows exactly 7 skipped cases (the
 2x, 3x and 4x ones); the plain 4.3 one also fails if that line is missing from the output or its shader cache holds no
 file (the cache is checked to be enabled, not that a program was read back from it).
+
+## VDP1 on the GPU
+
+The renderer runs VDP1 in the mode the caller set before `AttachContext` (`SetVdp1Mode`; Software until set); the
+attach forces none. In Gpu mode the attach creates the VDP1 back half on its context, which compiles VDP1's programs
+then. The core keeps setting Software on OpenGL until stage 3b, so for now only the tests run it.
+
+The block size: VDP1's fragment buffer, bound whole, needs a `GL_MAX_SHADER_STORAGE_BLOCK_SIZE` of 32 MiB
+(`Vdp1GlBackend::kRequiredStorageBlockSize`), above GL 4.3's guaranteed 16 MiB; `kRequiredGlLimits` stays at VDP2's.
+`Vdp1GlBackend::CheckLimits` reads it before anything is built. Below it the attach logs, once per renderer, `VDP1 on
+the GPU needs GL_MAX_SHADER_STORAGE_BLOCK_SIZE of 33554432 bytes; this context has <N>: VDP1 stays in software`, the
+core logs `VDP1 on the GPU unavailable; VDP1 stays in software`, and VDP2 stays on the GPU. A back half that cannot be
+created (out of memory) leaves VDP1 in software the same way.
+
+The back half's resources: the ten native programs (raster, batch_range, bucket, bucket_sums, scatter, resolve,
+erase, fb_write_mark, fb_write, fb_write_clear) and eleven storage buffers of the sizes `Vdp1VulkanBackend` allocates
+(67.8 MiB in all, `GL_DYNAMIC_COPY`, zeroed at creation). FBRAM is not one of them: it is the VDP2 back half's sprite
+framebuffer (`SpriteFBBuffer`), made external at the attach (`SetSpriteFBExternal`) so that VDP2's zero fill does not
+wipe the first record's FBRAM upload; leaving Gpu mode re-arms the fill.
+
+Records: GL executes work in the order it is issued, so a record call issues it at once, in the order of Vulkan's
+native path, with Vulkan's barriers as `glMemoryBarrier` bits (`SHADER_STORAGE | COMMAND` after every pass; none
+before a copy over what earlier passes read: GL orders the copy after the reads). Each pass binds its program and every
+storage buffer it reads, so a frontend's leftovers do not matter; a record call leaves `GL_COPY_READ_BUFFER`,
+`GL_COPY_WRITE_BUFFER` and `GL_DISPATCH_INDIRECT_BUFFER` unbound.
+
+Uploads: one arena of VDP1's own (not VDP2's), re-specified per `Record` and `RecordFbramUpload` call with
+`glBufferData(nullptr, GL_STREAM_DRAW)` at the largest size so far (orphaning), filled with `glBufferSubData` and
+copied out with `glCopyBufferSubData`. All or nothing: when the arena cannot grow, nothing is issued (`OpenGL VDP1: the
+upload arena of N KiB could not be allocated (GL_OUT_OF_MEMORY)...`, logged once until a call succeeds).
+
+Readbacks: per context a 2 MiB `GL_STREAM_READ` buffer, created at the context's first readback, mapped by the first
+`Vdp1ReadbackData` after a readback (the core asks once the context's fence has signaled), and unmapped by that
+context's next `Vdp1BeginContext`, before any copy into it and at destruction: no persistent map.
+
+Fences: one `GLsync` per context (the frame contexts and the sync context), made with `glFenceSync` + `glFlush` after
+a record call in which `Vdp1BeginContext` ran for that context, and passed to `Submitted` as its `GpuFence`; deleted at
+the context's next `Vdp1BeginContext` (the sync context's at the next sync submit), and every one at the detach and at
+destruction. A wait polls `glClientWaitSync` in 100 ms steps, 10 s at most, then fails.
+
+Sync submits (a CPU read of newer sprites, a save): refused (`NotIssued`, nothing recorded) unless the gate
+(`SetSyncSubmitGate`) allows GPU work and our context is current; else issued and waited for: `Completed`, or
+`IssuedIncomplete` with its fence when the wait fails (the work is never replayed). Nothing outside the tests sets the
+gate yet, so every sync submit is refused until stage 3b's `GlOutput` sets it from its "GPU work allowed" flag.
+
+The context rule: "our context" is the one current at the attach that created the VDP1 back half. The hooks the core
+can call outside `retro_run` and the context callbacks (`FenceSignaled`, `WaitFence`, `Vdp1ReadbackData`,
+`SubmitSync`, `Vdp1DestroyBackend`: a save, a destructor) make no GL call unless it is current, and then answer false,
+false, null, `NotIssued`, and forget the objects. `AbandonContext` forgets the fences and both back halves' objects
+without a GL call. `gl_vdp_renderer.hpp` and `vdp1_gl_backend.hpp` have the details.
+
+The scenes: with `BRIMIR_VDP1_MODE=gpu`, every native VDP1 and VDP2 scene compares the GL renderer's FBRAM (read back
+from the sprite framebuffer) and frames with software's. The cases that stay Vulkan-only SKIP naming the reason, or are
+not built without Vulkan: N x (stage 4), a dropped command buffer (GL never drops one), Vulkan memory types. The random
+tables run 10 seeds on llvmpipe (a CPU device, as lavapipe), 40 elsewhere. ctest's `brimir_tests_gl_vdp1` runs them,
+counted as skipped without a 4.3 context as above. By hand:
+
+```sh
+BRIMIR_SCENE_API=gl BRIMIR_VDP1_MODE=gpu BRIMIR_REQUIRE_GL=1 \
+  ./build/bin/brimir_tests "[gpu][vdp2][scene],[gpu][vdp1][scene]"
+```
+
+The pipelined mode (`BRIMIR_SCENE_PIPELINED=1`; ctest's `brimir_tests_gl_vdp1_pipelined`) drops the `glFinish` after
+each submit: the waits left are the maps of the composite and FBRAM reads and the core's own fence polls and waits.
+The scenes read FBRAM after every frame, so little work overlaps in them; the case "GPU VDP1 scene: pipelined frames
+with VDP1 work in flight equal software at the end" compares only at the end and, on a GPU, requires records issued
+while another context's VDP1 work runs (about 510 of 640 on an AMD RX 9060 XT). llvmpipe executes work at issue, so
+there it only reports the count. That is the evidence for the barriers across frames.
+
+`gl-llvmpipe` runs the set in both of its steps, after the VDP2 scenes, each failing unless the summary shows exactly 9
+skipped cases (the 7 above and two cases whose N 2 section SKIPs). The host checks there use the stand-in BIOS, which
+draws no VDP1, so the VDP1 pictures through the core are checked locally.
 
 ## The GLSL
 
