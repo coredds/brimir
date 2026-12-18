@@ -4,8 +4,8 @@
 // scene on a GPU renderer (GpuVdpRendererCore plus that API's back halves), behind SceneGpu. OpenSceneGpu opens the API
 // BRIMIR_SCENE_API selects (vulkan or gl; default vulkan when the Vulkan renderer is built, else gl). The Vulkan
 // implementation (VulkanSceneGpu, scene_gpu_vulkan.cpp) also carries the Vulkan-only RenderBoth options (the hooks
-// with Vulkan types, dropped frames, FBRAM checkpoints, timestamps, poisoned images); the OpenGL one (GlSceneGpu,
-// scene_gpu_gl.cpp) runs the API-neutral scenes on a headless GL 4.3 context at 1x.
+// with Vulkan types, dropped frames, the N x part of FBRAM checkpoints, timestamps, poisoned images); the OpenGL one
+// (GlSceneGpu, scene_gpu_gl.cpp) runs the API-neutral scenes on a headless GL 4.3 context at 1x.
 
 #include <ymir/hw/vdp/vdp_configs.hpp>
 #include <ymir/hw/vdp/vdp_state.hpp>
@@ -49,13 +49,17 @@ inline const char *SceneApiName(SceneApi api) {
 SceneApi SelectedSceneApi();
 
 /// @brief One graphics API under RenderBoth. RenderBoth calls, per scene: CreateRenderer, Attach (once), then per
-/// frame with pending work RecordAndSubmit, per compared frame BackHalfScale and ReadComposite, and Detach at its end
-/// (before the renderer is destroyed), every run on one SceneGpu in turn. CloseAndCheck ends the SceneGpu.
+/// frame with pending work RecordAndSubmit, per FBRAM checkpoint ReadFbram, per compared frame BackHalfScale and
+/// ReadComposite, and Detach at its end (before the renderer is destroyed), every run on one SceneGpu in turn.
+/// CloseAndCheck ends the SceneGpu.
 class SceneGpu {
 public:
     virtual ~SceneGpu() = default;
 
     virtual SceneApi Api() const = 0;
+    /// @brief The device renders on the CPU (Vulkan: a CPU device such as lavapipe; OpenGL: llvmpipe): the random
+    /// tables run fewer seeds there.
+    virtual bool IsCpuDevice() const = 0;
     /// @brief The highest internal resolution the API's renderer renders at: RenderBoth SKIPs a scene asking for more
     /// (up to kMaxRenderScale; a scene asking for more than that fails).
     virtual uint32_t MaxScale() const = 0;
@@ -64,7 +68,8 @@ public:
         ymir::vdp::VDPState &state, ymir::vdp::config::VDP2DebugRender &debug,
         const ymir::vdp::config::VDP2AccessPatternsConfig &access) = 0;
     /// @brief Attaches the renderer (after its VDP1 mode is set, before its internal resolution) with the options'
-    /// frame contexts and upload block size, and prepares the run's submits. False with `error` set when it failed.
+    /// frame contexts and upload block size, installs its sync submits (counted into the options' syncCounter when
+    /// set) and prepares the run's submits. False with `error` set when it failed.
     virtual bool Attach(gpu::GpuVdpRendererCore &renderer, const RenderBothOptions &options, std::string &error) = 0;
     /// @brief Records the pending frame with the VDP1 work around it (or the pending VDP1 work alone when no frame is
     /// pending) for `context`, submits it and waits for it. False with `error` set ("frame N...") when it failed.
@@ -74,6 +79,9 @@ public:
     virtual uint32_t BackHalfScale(gpu::GpuVdpRendererCore &renderer) = 0;
     /// @brief The first `words` words of the attached back half's composite (empty when the readback failed).
     virtual std::vector<uint32_t> ReadComposite(gpu::GpuVdpRendererCore &renderer, uint32_t words) = 0;
+    /// @brief The attached VDP1 back half's FBRAM after all work submitted so far: the eight slices (main fb0/fb1, alt
+    /// fb0/fb1, mesh[alt][fb]), kFbramBufferSize bytes in slice order (empty when the readback failed).
+    virtual std::vector<uint8_t> ReadFbram(gpu::GpuVdpRendererCore &renderer) = 0;
     /// @brief The end of a RenderBoth run, before the renderer is destroyed: frees what Attach prepared.
     virtual void Detach(gpu::GpuVdpRendererCore &renderer) = 0;
     /// @brief Closes the API (device or context) and checks that its validation or debug output reported no error.
@@ -101,6 +109,7 @@ public:
     SceneApi Api() const override {
         return SceneApi::Vulkan;
     }
+    bool IsCpuDevice() const override;
     uint32_t MaxScale() const override;
     std::unique_ptr<gpu::GpuVdpRendererCore> CreateRenderer(
         ymir::vdp::VDPState &state, ymir::vdp::config::VDP2DebugRender &debug,
@@ -110,6 +119,7 @@ public:
                          std::string &error) override;
     uint32_t BackHalfScale(gpu::GpuVdpRendererCore &renderer) override;
     std::vector<uint32_t> ReadComposite(gpu::GpuVdpRendererCore &renderer, uint32_t words) override;
+    std::vector<uint8_t> ReadFbram(gpu::GpuVdpRendererCore &renderer) override;
     void Detach(gpu::GpuVdpRendererCore &renderer) override;
     void CloseAndCheck() override;
 
@@ -152,6 +162,7 @@ public:
     SceneApi Api() const override {
         return SceneApi::Gl;
     }
+    bool IsCpuDevice() const override;
     uint32_t MaxScale() const override {
         return 1;
     }
@@ -163,6 +174,7 @@ public:
                          std::string &error) override;
     uint32_t BackHalfScale(gpu::GpuVdpRendererCore &renderer) override;
     std::vector<uint32_t> ReadComposite(gpu::GpuVdpRendererCore &renderer, uint32_t words) override;
+    std::vector<uint8_t> ReadFbram(gpu::GpuVdpRendererCore &renderer) override;
     void Detach(gpu::GpuVdpRendererCore &renderer) override;
     void CloseAndCheck() override;
 

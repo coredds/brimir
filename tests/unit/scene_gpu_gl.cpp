@@ -8,6 +8,7 @@
 #include <gpu/gl/gl_vdp_renderer.hpp>
 #include <gpu/gl/headless_gl_context.hpp>
 
+#include <cstring>
 #include <memory>
 #include <string>
 
@@ -18,6 +19,11 @@ GlSceneGpu::GlSceneGpu(std::unique_ptr<gpu::gl::HeadlessGlContext> context)
 
 // A scene that SKIPs or throws ends here without CloseAndCheck: the context goes without the debug output check.
 GlSceneGpu::~GlSceneGpu() = default;
+
+bool GlSceneGpu::IsCpuDevice() const {
+    const auto *renderer = reinterpret_cast<const char *>(m_context->Gl().glGetString(GL_RENDERER));
+    return renderer != nullptr && std::strstr(renderer, "llvmpipe") != nullptr;
+}
 
 std::unique_ptr<gpu::GpuVdpRendererCore> GlSceneGpu::CreateRenderer(
     ymir::vdp::VDPState &state, ymir::vdp::config::VDP2DebugRender &debug,
@@ -31,7 +37,8 @@ gpu::gl::GlVDPRenderer &GlSceneGpu::Renderer(gpu::GpuVdpRendererCore &renderer) 
 
 bool GlSceneGpu::Attach(gpu::GpuVdpRendererCore &renderer, const RenderBothOptions &options, std::string &error) {
     // One arena, grown to the largest frame so far, serves every frame context: no upload block size to set
-    // (options.uploadBlockSize), and any context number will do.
+    // (options.uploadBlockSize), and any context number will do. VDP1 stays in software: no sync submit to install
+    // (options.syncCounter).
     std::string reason;
     if (!Renderer(renderer).AttachContext(m_context->Gl(), options.frameContexts, reason)) {
         error = "AttachContext failed: " + reason;
@@ -59,6 +66,12 @@ uint32_t GlSceneGpu::BackHalfScale(gpu::GpuVdpRendererCore &renderer) {
 
 std::vector<uint32_t> GlSceneGpu::ReadComposite(gpu::GpuVdpRendererCore &renderer, uint32_t words) {
     return ReadGlComposite(m_context->Gl(), Renderer(renderer).CompositeBuffer(), words);
+}
+
+std::vector<uint8_t> GlSceneGpu::ReadFbram(gpu::GpuVdpRendererCore &renderer) {
+    // VDP1 stays in software (AttachContext): no GPU FBRAM to read.
+    (void)renderer;
+    return {};
 }
 
 void GlSceneGpu::Detach(gpu::GpuVdpRendererCore &renderer) {

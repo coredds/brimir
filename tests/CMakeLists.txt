@@ -201,10 +201,6 @@ if(BRIMIR_VULKAN)
         # N x VDP1 passes (raster_nx, bucket chain, resolve_nx, erase_nx, fb_write_nx, rebuild_nx) against the N x
         # reference at N = 2, 3, 4
         unit/test_gpu_vdp1_nx_passes.cpp
-        # VulkanVDPRenderer with VDP1 on the GPU against the software renderer: FBRAM and frames, scene by scene
-        unit/test_gpu_vdp1_scenes.cpp
-        # The VDP1 parity fuzzer: seeded random programs, FBRAM after every op, GPU against software
-        unit/test_gpu_vdp1_fuzz.cpp
         # CoreWrapper with the Vulkan VDP renderer: install, revert, VDP1 threading, device frames (no device needed)
         unit/test_core_wrapper_vulkan.cpp
     )
@@ -255,6 +251,10 @@ if(BRIMIR_VULKAN OR BRIMIR_OPENGL)
     target_sources(brimir_tests PRIVATE
         unit/scene_gpu.cpp
         unit/test_gpu_vdp2_scenes.cpp
+        # The GPU renderer with VDP1 on the GPU against the software renderer: FBRAM and frames, scene by scene
+        unit/test_gpu_vdp1_scenes.cpp
+        # The VDP1 parity fuzzer: seeded random programs, FBRAM after every op, GPU against software
+        unit/test_gpu_vdp1_fuzz.cpp
     )
 endif()
 

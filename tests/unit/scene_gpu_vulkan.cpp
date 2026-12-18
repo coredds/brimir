@@ -7,6 +7,7 @@
 #include "vdp2_scene.hpp"
 
 #include <gpu/vdp/vulkan_vdp_renderer.hpp>
+#include <gpu/vdp1/vdp1_hw_params.hpp>
 #include <gpu/vdp2/vdp2_bindings.hpp>
 #include <gpu/vk_util.hpp>
 
@@ -203,13 +204,23 @@ bool RecordWithoutSubmit(gpu::VulkanDevice &device, const std::function<void(VkC
 
 } // namespace
 
-// What Attach prepares for one RenderBoth run: the frames' and checkpoints' submitter, the timestamps and poison.
+// What Attach prepares for one RenderBoth run: the frames' and checkpoints' submitter, the FBRAM readback buffer, the
+// timestamps and poison.
 struct VulkanSceneGpu::Run {
     explicit Run(gpu::VulkanDevice &device)
-        : submitter(device) {}
+        : device(device)
+        , submitter(device) {}
+    ~Run() {
+        gpu::vk_util::DestroyBuffer(device, fbramHost);
+    }
+    Run(const Run &) = delete;
+    Run &operator=(const Run &) = delete;
 
+    gpu::VulkanDevice &device;
     const RenderBothOptions *options = nullptr;
     PolledSubmitter submitter; // the frames' and checkpoints' submits
+    // One host buffer for every ReadFbram of the run (checkpoints can come after every op of a scene)
+    gpu::vk_util::Buffer fbramHost;
     // Optional GPU timing: two timestamps per submitted frame.
     struct QueryPool {
         const VolkDeviceTable *table = nullptr;
@@ -233,6 +244,10 @@ VulkanSceneGpu::VulkanSceneGpu(std::unique_ptr<gpu::VulkanDevice> device)
     , m_device(m_ownedDevice.get()) {}
 
 VulkanSceneGpu::~VulkanSceneGpu() = default;
+
+bool VulkanSceneGpu::IsCpuDevice() const {
+    return m_device->Properties().deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
+}
 
 uint32_t VulkanSceneGpu::MaxScale() const {
     return gpu::vdp2::kMaxRenderScale;
@@ -361,6 +376,40 @@ uint32_t VulkanSceneGpu::BackHalfScale(gpu::GpuVdpRendererCore &renderer) {
 
 std::vector<uint32_t> VulkanSceneGpu::ReadComposite(gpu::GpuVdpRendererCore &renderer, uint32_t words) {
     return ReadbackBuffer(*m_device, Renderer(renderer).CompositeBuffer(), words);
+}
+
+std::vector<uint8_t> VulkanSceneGpu::ReadFbram(gpu::GpuVdpRendererCore &renderer) {
+    namespace vu = gpu::vk_util;
+    gpu::VulkanVDPRenderer &vulkan = Renderer(renderer);
+    gpu::VulkanDevice &device = *m_device;
+    std::vector<uint8_t> out;
+    if (!m_run || vulkan.Backend() == nullptr) {
+        return out;
+    }
+    Run &run = *m_run;
+    constexpr VkDeviceSize kBytes = gpu::vdp1::kFbramBufferSize;
+    // Host-cached memory where there is some (the CPU reads all of it at every checkpoint)
+    const auto create = [&](VkMemoryPropertyFlags extra) {
+        return vu::CreateBuffer(device, kBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | extra,
+                                run.fbramHost) == VK_SUCCESS;
+    };
+    if (run.fbramHost.buffer == VK_NULL_HANDLE && !create(VK_MEMORY_PROPERTY_HOST_CACHED_BIT) && !create(0)) {
+        return out;
+    }
+    const VkResult result = run.submitter.Submit([&](VkCommandBuffer cmd) {
+        vu::GlobalBarrier(device, cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
+                          VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+        const VkBufferCopy region{0, 0, kBytes};
+        device.Table().vkCmdCopyBuffer(cmd, vulkan.Backend()->SpriteFBBuffer(), run.fbramHost.buffer, 1, &region);
+        vu::GlobalBarrier(device, cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                          VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+    });
+    if (result == VK_SUCCESS && run.fbramHost.mapped != nullptr) {
+        const auto *bytes = static_cast<const uint8_t *>(run.fbramHost.mapped);
+        out.assign(bytes, bytes + kBytes);
+    }
+    return out;
 }
 
 void VulkanSceneGpu::Detach(gpu::GpuVdpRendererCore &renderer) {

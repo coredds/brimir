@@ -286,29 +286,20 @@ bool CompareSamplePointPixels(const std::vector<uint32_t> &software, uint32_t wi
 enum class ScaleCompare { Nearest, SamplePoints };
 
 /// @brief The GPU renderer's VDP1 mode in RenderBoth: Default is BRIMIR_VDP1_MODE (gpu or software) when set, else
-/// Software (the stage 1 path). Gpu (VDP1 on the GPU) is Vulkan-only: under another API (BRIMIR_SCENE_API) a scene
-/// that asks for it, or BRIMIR_VDP1_MODE=gpu, SKIPs.
-enum class Vdp1Path {
-    Default,
-    Software,
-#if BRIMIR_VULKAN
-    Gpu,
-#endif
-};
+/// Software (the stage 1 path). Gpu is VDP1 on the GPU; under OpenGL (BRIMIR_SCENE_API=gl) a scene that asks for it,
+/// or BRIMIR_VDP1_MODE=gpu, SKIPs until the GL VDP1 back half exists.
+enum class Vdp1Path { Default, Software, Gpu };
 
-#if BRIMIR_VULKAN
 struct FbramResult;
-#endif
+struct SyncSubmitCounter;
 
 // The options marked Vulkan-only are compiled with BRIMIR_VULKAN only; a scene that sets one SKIPs, naming it, under
 // another API.
 struct RenderBothOptions {
     Vdp1Path vdp1 = Vdp1Path::Default;
-#if BRIMIR_VULKAN
-    // Vulkan-only. Set by RenderBothFBRAM: the GPU FBRAM is compared with software's after every submitted frame and at
-    // every Vdp2SceneWriter::Checkpoint (Gpu VDP1 mode only).
+    // Set by RenderBothFBRAM: the GPU FBRAM is compared with software's after every submitted frame and at every
+    // Vdp2SceneWriter::Checkpoint (Gpu VDP1 mode only).
     FbramResult *fbram = nullptr;
-#endif
     // Internal resolution of the GPU renderer (GpuVdpRendererCore::SetInternalScale before the first frame); 0 =
     // BRIMIR_VDP2_SCALE (1-4) when set, else 1. Above the API's SceneGpu::MaxScale the scene SKIPs, and above
     // kMaxRenderScale it fails. beforeFrame may change it; each frame is compared at the renderer's scale then.
@@ -335,18 +326,21 @@ struct RenderBothOptions {
     // Called after each frame whose GPU frame was recorded and submitted (0-based), before any comparison.
     std::function<void(uint32_t frame, gpu::VulkanVDPRenderer &, gpu::VulkanDevice &)> afterFrame;
 #endif
+    // The same with the GPU renderer of any API, called right after beforeFrame / afterFrame.
+    std::function<void(uint32_t frame, gpu::GpuVdpRendererCore &)> beforeFrameCore;
+    std::function<void(uint32_t frame, gpu::GpuVdpRendererCore &)> afterFrameCore;
     // The frame context each frame records into (default frame % frameContexts).
     std::function<uint32_t(uint32_t frame)> contextForFrame;
     // Compare every frame for which this returns true (a shown frame), not just the last one; the result describes the
     // first differing frame (SceneResult::frame).
     std::function<bool(uint32_t frame)> compareFrame;
+    // The GPU renderer's sync submits (SceneGpu::Attach installs them) are counted here when set.
+    SyncSubmitCounter *syncCounter = nullptr;
 #if BRIMIR_VULKAN
     // Vulkan-only from here to the end.
     // When set, each submitted frame's GPU time in milliseconds (timestamps around RecordPendingFrame's commands) is
     // appended; nothing is appended when the queue has no timestamps.
     std::vector<double> *gpuMilliseconds = nullptr;
-    // The Vulkan renderer's sync submits (InstallSyncSubmit) are counted here when set.
-    struct SyncSubmitCounter *syncCounter = nullptr;
     // VDP1 upscaling (GPU stage 3): VulkanVDPRenderer::SetVdp1Upscaling(true) before the attach. With `fbram` the N x
     // sprite surface is then read back at every FBRAM checkpoint where the renderer has one (every nxCompareEvery-th
     // checkpoint and every frame's end) and compared with the N x reference (vdp1_nx_reference.hpp ReferenceNx)
@@ -371,7 +365,7 @@ struct RenderBothOptions {
 /// from sceneGpu), replays each GPU frame in a submit that is waited for (SceneGpu::RecordAndSubmit) and reads back
 /// the last frame's composite. With VDP1 on the GPU each submit also carries the VDP1 ops (and a frame without pending
 /// VDP2 work but with VDP1 ops gets an ops-only submit). SKIPs (Catch2) when sceneGpu's API lacks an option the scene
-/// sets (the Vulkan-only ones and poisoned images, under another API) or its internal resolution.
+/// sets (SkipVulkanOnlyOptions) or its internal resolution.
 SceneResult RenderBoth(const Vdp2Scene &scene, SceneGpu &sceneGpu, const RenderBothOptions &options = {});
 
 /// @brief The scene at internal resolution n compared as a nearest upscale of software (CompareNearestPixels). Not
@@ -387,17 +381,15 @@ SceneResult CompareSamplePoints(const Vdp2Scene &scene, SceneGpu &sceneGpu, uint
 /// @brief BRIMIR_VDP2_SCALE (1-4), else 1.
 uint32_t EnvScale();
 
-} // namespace brimir::test
-
-#if BRIMIR_VULKAN
-
-namespace brimir::test {
-
-/// @brief RenderBoth on the caller's Vulkan device (a VulkanSceneGpu around it).
-SceneResult RenderBoth(const Vdp2Scene &scene, gpu::VulkanDevice &device, const RenderBothOptions &options = {});
+/// @brief What RenderBoth SKIPs first (Catch2) under an API other than Vulkan: a scene with a Vulkan-only option,
+/// naming it, or with poisoned images (options.poisonImages or BRIMIR_VDP2_POISON=1), or with VDP1 on the GPU
+/// (Vdp1Path::Gpu, fbram or BRIMIR_VDP1_MODE=gpu) until the GL VDP1 back half exists. For a test that drives the GPU
+/// renderer itself.
+void SkipVulkanOnlyOptions(const SceneGpu &sceneGpu, const RenderBothOptions &options);
 
 /// @brief The FBRAM comparison of RenderBothFBRAM: the eight slices (main fb0/fb1, alt fb0/fb1, mesh[alt][fb]) of the
-/// GPU FBRAM against the software renderer's (VDPState main, GetAltFBRAM, GetMeshFBRAM) at every checkpoint.
+/// GPU FBRAM (SceneGpu::ReadFbram) against the software renderer's (VDPState main, GetAltFBRAM, GetMeshFBRAM) at
+/// every checkpoint. The N x fields are Vulkan's (RenderBothOptions::vdp1Upscaling); zero under another API.
 struct FbramResult {
     SceneResult frame;     // the frame comparison (RenderBoth's)
     bool identical = false; // FBRAM equal at every checkpoint (and at least one compared)
@@ -424,6 +416,25 @@ struct FbramResult {
 };
 
 /// @brief RenderBoth in Gpu VDP1 mode with the FBRAM compared after every frame and at every checkpoint.
+FbramResult RenderBothFBRAM(const Vdp2Scene &scene, SceneGpu &sceneGpu, RenderBothOptions options = {});
+
+/// @brief Counts of the sync submits a test's renderer made (RenderBothOptions::syncCounter; InstallSyncSubmit).
+struct SyncSubmitCounter {
+    uint64_t submits = 0; // submitted and completed
+    uint64_t refused = 0; // refused (allowed == false) or failed
+    bool allowed = true;  // false: refuse every sync submit (as VulkanOutput outside retro_run)
+};
+
+} // namespace brimir::test
+
+#if BRIMIR_VULKAN
+
+namespace brimir::test {
+
+/// @brief RenderBoth on the caller's Vulkan device (a VulkanSceneGpu around it).
+SceneResult RenderBoth(const Vdp2Scene &scene, gpu::VulkanDevice &device, const RenderBothOptions &options = {});
+
+/// @brief RenderBothFBRAM on the caller's Vulkan device (a VulkanSceneGpu around it).
 FbramResult RenderBothFBRAM(const Vdp2Scene &scene, gpu::VulkanDevice &device, RenderBothOptions options = {});
 
 /// @brief CompareNearest and CompareSamplePoints on the caller's Vulkan device.
@@ -434,13 +445,6 @@ SceneResult CompareSamplePoints(const Vdp2Scene &scene, gpu::VulkanDevice &devic
 
 /// @brief Reads the first `words` 32-bit words of a device buffer (one-shot submit, waits).
 std::vector<uint32_t> ReadbackBuffer(gpu::VulkanDevice &device, VkBuffer buffer, uint32_t words);
-
-/// @brief Counts of the sync submits a test's renderer made through InstallSyncSubmit.
-struct SyncSubmitCounter {
-    uint64_t submits = 0; // submitted and completed
-    uint64_t refused = 0; // refused (allowed == false) or failed
-    bool allowed = true;  // false: refuse every sync submit (as VulkanOutput outside retro_run)
-};
 
 /// @brief Gives the renderer a sync submit (VulkanVDPRenderer::SetSyncSubmit) on its own command pool and fence: the
 /// command buffer is submitted only when the renderer recorded something, then waited for. Counts into `counter` when
