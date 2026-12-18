@@ -76,7 +76,7 @@ taken then (and logged once per context), so its own out-of-memory checks see on
 Context loss (decision 6): a `context_reset` with no `context_destroy` before it means the old context is gone and the
 new one may have its handle value, so nothing is deleted: the renderer's `AbandonContext()` first, then the output's
 objects (`GlFrameOutput::Abandon`, `GlBlit::Abandon`), before anything is made on the new context; then the renderer
-attaches again. `context_destroy` (`glFinish`, the renderer detached and its back half deleted, the output's objects
+attaches again. `context_destroy` (`glFinish`, the renderer detached and its back halves deleted, the output's objects
 deleted) keeps the renderer installed for the next `context_reset`.
 
 ## The host checks
@@ -103,8 +103,10 @@ blit F ms, VDP2 renderer V ms)`. Measured at stage 2 (`tools/perf/regression_gat
 frontend's) and per set of programs, so a frontend pays the cold time on its first content load with the core, and
 again after a core update that changes the programs (that case was not measured). Accepted for stage 2. Open item
 for stage 4: a program-binary cache (`glGetProgramBinary`, keyed on the driver and the programs) in the frontend's
-save or system directory. In Gpu VDP1 mode the attach also compiles VDP1's programs (`Vdp1GlBackend::CompileSeconds`);
-the log line does not count them (the core sets VDP1 to software on OpenGL until stage 3b).
+save or system directory. The "VDP2 renderer" figure is the wall time of the whole attach
+(`GlOutput::AttachRenderer` times `GlVDPRenderer::AttachContext`): in Gpu VDP1 mode the VDP1 back half is created, and
+its programs compiled, inside that call, so the figure would include VDP1's compile time. The core sets VDP1 to
+software on OpenGL until stage 3b, so today it does not.
 
 ## The loader rule
 
@@ -125,10 +127,9 @@ vendored `glcorearb.h`. On Windows the GL 1.1 functions, which `wglGetProcAddres
 `opengl32.dll`'s `wglGetCurrentContext` only when the process has the DLL loaded already (`GetModuleHandle`), on Linux
 `eglGetCurrentContext` and then `glXGetCurrentContext` through `dlsym(RTLD_DEFAULT, ...)`. Each GL back half records
 the handle at its creation and deletes its GL objects only while that context is current (the renderer's VDP1 hooks
-check it too: "VDP1 on the GPU", below). The check cannot tell a new
-context that has a lost one's handle value: after a context loss (a `context_reset` without `context_destroy`) the
-objects are abandoned first (`GlVDPRenderer::AbandonContext`, `GlOutput::ContextReset`). Other platforms do not compile
-until their query is added.
+check it too: "VDP1 on the GPU", below). The check cannot tell a new context that has a lost one's handle value: after
+a context loss (a `context_reset` without `context_destroy`) the objects are abandoned first
+(`GlVDPRenderer::AbandonContext`, `GlOutput::ContextReset`). Other platforms do not compile until their query is added.
 
 ## Headless contexts (tests and tools only)
 
@@ -159,9 +160,10 @@ BRIMIR_SCENE_API=gl BRIMIR_REQUIRE_GL=1 ./build/bin/brimir_tests "[gpu][vdp2][sc
 
 Two differences from Vulkan: no poisoned layer images (`BRIMIR_VDP2_POISON=1` SKIPs the scenes on GL; the "with poisoned
 images" cases SKIP in a build with Vulkan and are not built without it: GL 4.3 has no `glClearTexImage`), and 1x only
-(a scene at a higher internal resolution SKIPs). The Vulkan-only scenes (dropped frames, Vulkan frame hooks,
-timestamps, VDP1 upscaling) SKIP too, or are not built without Vulkan. The scenes also run on GL with VDP1 on the GPU
-("VDP1 on the GPU", below).
+(a scene at a higher internal resolution SKIPs). The scenes with a Vulkan-only option (`SkipVulkanOnlyOptions`:
+`dropFrame`, the Vulkan frame hooks `beforeFrame`/`afterFrame`, `gpuMilliseconds`, `vdp1Upscaling`,
+`nativeSpriteLayers`, `nxInspect`) SKIP too, or are not built without Vulkan. The scenes also run on GL with VDP1 on
+the GPU ("VDP1 on the GPU", below).
 
 The uploads: each `Record` re-specifies one arena buffer (`glBufferData(nullptr)`, buffer orphaning: the commands
 issued before keep its old storage), fills it with `glBufferSubData` and copies from it with `glCopyBufferSubData`.
@@ -206,9 +208,11 @@ Readbacks: per context a 2 MiB `GL_STREAM_READ` buffer, created at the context's
 context's next `Vdp1BeginContext`, before any copy into it and at destruction: no persistent map.
 
 Fences: one `GLsync` per context (the frame contexts and the sync context), made with `glFenceSync` + `glFlush` after
-a record call in which `Vdp1BeginContext` ran for that context, and passed to `Submitted` as its `GpuFence`; deleted at
-the context's next `Vdp1BeginContext` (the sync context's at the next sync submit), and every one at the detach and at
-destruction. A wait polls `glClientWaitSync` in 100 ms steps, 10 s at most, then fails.
+a record call in which the back half's `BeginContext` succeeded for that context (`Vdp1BeginContext` answered true),
+and passed to `Submitted` as its `GpuFence`; deleted at the context's next `Vdp1BeginContext` (the sync context's at
+the next sync submit), and every one at the detach and at destruction. A wait polls `glClientWaitSync` in 100 ms steps,
+10 s at most, then fails. When `glFenceSync` returns no fence (a lost context), the renderer calls `glFinish` and
+reports `GpuFence::None` (the work has completed); a sync submit then calls `glFinish` and answers `Completed`.
 
 Sync submits (a CPU read of newer sprites, a save): refused (`NotIssued`, nothing recorded) unless the gate
 (`SetSyncSubmitGate`) allows GPU work and our context is current; else issued and waited for: `Completed`, or
@@ -217,9 +221,9 @@ gate yet, so every sync submit is refused until stage 3b's `GlOutput` sets it fr
 
 The context rule: "our context" is the one current at the attach that created the VDP1 back half. The hooks the core
 can call outside `retro_run` and the context callbacks (`FenceSignaled`, `WaitFence`, `Vdp1ReadbackData`,
-`SubmitSync`, `Vdp1DestroyBackend`: a save, a destructor) make no GL call unless it is current, and then answer false,
-false, null, `NotIssued`, and forget the objects. `AbandonContext` forgets the fences and both back halves' objects
-without a GL call. `gl_vdp_renderer.hpp` and `vdp1_gl_backend.hpp` have the details.
+`SubmitSync`, `Vdp1DestroyBackend`: a save, a destructor) make no GL call unless it is current; otherwise they answer
+false, false, null, `NotIssued`, and forget the objects. `AbandonContext` forgets the fences and both back halves'
+objects without a GL call. `gl_vdp_renderer.hpp` and `vdp1_gl_backend.hpp` have the details.
 
 The scenes: with `BRIMIR_VDP1_MODE=gpu`, every native VDP1 and VDP2 scene compares the GL renderer's FBRAM (read back
 from the sprite framebuffer) and frames with software's. The cases that stay Vulkan-only SKIP naming the reason, or are
@@ -236,7 +240,7 @@ The pipelined mode (`BRIMIR_SCENE_PIPELINED=1`; ctest's `brimir_tests_gl_vdp1_pi
 each submit: the waits left are the maps of the composite and FBRAM reads and the core's own fence polls and waits.
 The scenes read FBRAM after every frame, so little work overlaps in them; the case "GPU VDP1 scene: pipelined frames
 with VDP1 work in flight equal software at the end" compares only at the end and, on a GPU, requires records issued
-while another context's VDP1 work runs (about 510 of 640 on an AMD RX 9060 XT). llvmpipe executes work at issue, so
+while another context's VDP1 work runs (about 515 of 640 on an AMD RX 9060 XT). llvmpipe executes work at issue, so
 there it only reports the count. That is the evidence for the barriers across frames.
 
 `gl-llvmpipe` runs the set in both of its steps, after the VDP2 scenes, each failing unless the summary shows exactly 9
