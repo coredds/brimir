@@ -80,6 +80,18 @@ std::unique_ptr<ref::Fbram> HandSpanListsInitialFbram();
 gpu::Vdp1OpList ApexList(uint32 rasterFlags, uint32 spans);
 std::unique_ptr<ref::Fbram> ApexInitialFbram();
 
+// The CPU write case's lists: `count` records on few words (colliding inside and across 64-record chunks; both
+// framebuffers, mirrored to the alternate field or not, byte and word masks) in two runs (a prefix of count / 3, then
+// the rest at a non-zero offset), and an FBRAM with random main and alternate framebuffers. Drawn from `rng` in this
+// order: the records, then the FBRAM.
+struct FbWriteRunCase {
+    gpu::Vdp1OpList ops;
+    std::unique_ptr<ref::Fbram> initial;
+};
+inline constexpr uint32 kOverlappingFbWriteCounts[] = {1u, 63u, 64u, 65u, 1000u, 20000u, 131072u};
+inline constexpr uint64 kOverlappingFbWriteSeed = 31337;
+FbWriteRunCase OverlappingFbWriteRuns(TestRng &rng, uint32 count);
+
 // -----------------------------------------------------------------------------
 // Synthetic fragment sets (the bucket, scatter and resolve passes without the raster pass)
 

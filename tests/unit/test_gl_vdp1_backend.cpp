@@ -132,6 +132,22 @@ GlFunctions ClearRecordingTable(const GlFunctions &real) {
     return recording;
 }
 
+// glUnmapBuffer calls through a table from UnmapCountingTable since the last reset.
+uint32_t g_unmaps = 0;
+
+GLboolean BRIMIR_GL_APIENTRY CountingUnmapBuffer(GLenum target) {
+    ++g_unmaps;
+    return brimir::test::Counted<PFNGLUNMAPBUFFERPROC, brimir::test::glUnmapBufferTag>::Call(target);
+}
+
+// CountingTable(real) with its glUnmapBuffer calls also counted in g_unmaps (reset here).
+GlFunctions UnmapCountingTable(const GlFunctions &real) {
+    g_unmaps = 0;
+    GlFunctions counting = CountingTable(real);
+    counting.glUnmapBuffer = CountingUnmapBuffer;
+    return counting;
+}
+
 namespace vs = brimir::test::vdp1scene;
 namespace v1 = brimir::gpu::vdp1;
 
@@ -582,6 +598,18 @@ TEST_CASE("GL VDP1 back half: the hand-made and random op lists equal the refere
             CHECK(run.erases > 0);
             CHECK(run.fbWriteRuns > 0);
             CHECK(vdp1.MalformedTotal() == 0);
+
+            // The record calls that have nothing to do leave the bindings unbound too
+            LeaveFrontendState(gl, junk);
+            CHECK(vdp1.Record(v1::Vdp1OpList{}, 0));
+            CHECK(BoundLeft(gl) == "");
+            LeaveFrontendState(gl, junk);
+            const std::vector<uint8_t> slices(v1::kFbramBufferSize, 0);
+            CHECK(vdp1.RecordFbramUpload(slices, 0, 0));
+            CHECK(BoundLeft(gl) == "");
+            LeaveFrontendState(gl, junk);
+            CHECK(vdp1.RecordReadback(0, 0));
+            CHECK(BoundLeft(gl) == "");
         }
         gl.glDeleteBuffers(1, &junk);
         gl.glDeleteBuffers(1, &fbram);
@@ -751,10 +779,14 @@ TEST_CASE("GL VDP1 back half: an arena that cannot grow records nothing", "[gl]"
             CHECK(vdp1.StatsForTest().fbWriteRuns == 1);
             CHECK(log.LinesWith("upload arena") == 1);
 
-            // ... so a later failure to grow is logged again
+            // ... so a later failure to grow is logged again (and leaves a frontend's bindings unbound)
+            const GLuint junk = CreateZeroedBuffer(gl, 256);
+            LeaveFrontendState(gl, junk);
             g_faults.arenaOutOfMemory = true;
             CHECK_FALSE(vdp1.Record(draws, 0));
             g_faults.arenaOutOfMemory = false;
+            CHECK(BoundLeft(gl) == "");
+            gl.glDeleteBuffers(1, &junk);
             CHECK(vdp1.StatsForTest().batches == 0);
             CHECK(log.LinesWith("upload arena") == 2);
 
@@ -767,6 +799,170 @@ TEST_CASE("GL VDP1 back half: an arena that cannot grow records nothing", "[gl]"
         }
         gl.glDeleteBuffers(1, &fbram);
         log.Show();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// The pass suite's CPU write case (vdp1_pass_checks.hpp, OverlappingFbWriteRuns: the same records and FBRAM) through
+// the back half: each list in one Record over its initial FBRAM, read back and equal to the reference. Records collide
+// inside a run, across 64-record chunks and across the two runs, so the winners fb_write_mark sets must be cleared by
+// fb_write_clear before the next run.
+TEST_CASE("GL VDP1 back half: CPU framebuffer write runs of overlapping records equal the reference", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    INFO("GL_RENDERER " << reinterpret_cast<const char *>(gl.glGetString(GL_RENDERER)));
+    {
+        Log log;
+        const GLuint fbram = CreateZeroedBuffer(gl, v1::kFbramBufferSize);
+        {
+            Vdp1GlBackend vdp1(gl, 1, fbram, log.Sink());
+            INFO(vdp1.Error());
+            REQUIRE(vdp1.Ok());
+            vs::TestRng rng{vs::kOverlappingFbWriteSeed};
+            for (const uint32_t count : vs::kOverlappingFbWriteCounts) {
+                CAPTURE(count);
+                const vs::FbWriteRunCase c = vs::OverlappingFbWriteRuns(rng, count);
+                std::vector<uint8_t> bytes(v1::kFbramBufferSize);
+                vs::FbramToBytes(*c.initial, bytes);
+                REQUIRE(vdp1.BeginContext(0));
+                REQUIRE(vdp1.RecordFbramUpload(bytes, 0xFF, 0));
+                REQUIRE(vdp1.Record(c.ops, 0));
+                CHECK(vdp1.StatsForTest().fbWriteRuns == c.ops.fbWriteRuns.size());
+                CHECK(vdp1.StatsForTest().malformed == 0);
+                REQUIRE(vdp1.RecordReadback(0, 0xFF));
+                gl.glFinish();
+
+                auto expected = std::make_unique<vs::ref::Fbram>(*c.initial);
+                vs::ref::ReferenceVDP1 reference{*expected};
+                for (size_t i = 0; i < c.ops.ops.size(); ++i) {
+                    reference.Replay(vs::SingleOp(c.ops, i));
+                }
+                const std::vector<uint8_t> got = ReadbackBytes(vdp1, 0);
+                REQUIRE(got.size() == v1::kFbramBufferSize);
+                auto gotFb = std::make_unique<vs::ref::Fbram>();
+                vs::FbramFromBytes(got, *gotFb);
+                CHECK(vs::CompareFbram(*expected, *gotFb, "reference", "GL") == "");
+            }
+        }
+        gl.glDeleteBuffers(1, &fbram);
+        log.Show();
+        CHECK(log.lines.empty());
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// BeginContext's own unmap (decision 3), apart from RecordReadback's: after ReadbackData mapped the context's buffer,
+// BeginContext unmaps it (one glUnmapBuffer); with nothing mapped it makes no GL call; the next ReadbackData maps the
+// same data again; the destructor unmaps a mapped buffer before deleting it.
+TEST_CASE("GL VDP1 back half: BeginContext unmaps the context's readback buffer", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        Log log;
+        const GLuint fbram = CreateZeroedBuffer(gl, v1::kFbramBufferSize);
+        {
+            const GlFunctions counting = UnmapCountingTable(gl);
+            auto vdp1 = std::make_unique<Vdp1GlBackend>(counting, 2, fbram, log.Sink());
+            INFO(vdp1->Error());
+            REQUIRE(vdp1->Ok());
+            std::vector<uint8_t> bytes(v1::kFbramBufferSize);
+            for (size_t i = 0; i < bytes.size(); ++i) {
+                bytes[i] = static_cast<uint8_t>(i * 7 + (i >> 18));
+            }
+            REQUIRE(vdp1->BeginContext(1));
+            REQUIRE(vdp1->RecordFbramUpload(bytes, 0xFF, 1));
+            REQUIRE(vdp1->RecordReadback(1, 0xFF));
+            gl.glFinish();
+            CHECK(ReadbackBytes(*vdp1, 1) == bytes); // mapped
+            CHECK(g_unmaps == 0);
+
+            REQUIRE(vdp1->BeginContext(1));
+            CHECK(g_unmaps == 1);
+            // Another context's, and the same context with nothing mapped: no GL call
+            g_glCalls = 0;
+            REQUIRE(vdp1->BeginContext(0));
+            REQUIRE(vdp1->BeginContext(1));
+            CHECK(g_glCalls == 0);
+            CHECK(g_unmaps == 1);
+
+            // The buffer keeps the readback: mapped again
+            CHECK(ReadbackBytes(*vdp1, 1) == bytes);
+            REQUIRE(vdp1->BeginContext(1));
+            CHECK(g_unmaps == 2);
+
+            // Destroyed while mapped: unmapped first
+            CHECK(ReadbackBytes(*vdp1, 1) == bytes);
+            vdp1.reset();
+            CHECK(g_unmaps == 3);
+            CHECK(BoundLeft(gl) == "");
+        }
+        gl.glDeleteBuffers(1, &fbram);
+        log.Show();
+        CHECK(log.lines.empty());
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// With every object the record side adds (the upload arena, a readback buffer mapped by ReadbackData): abandoned, or
+// destroyed with no context or another context current, the back half makes no GL call (a lost context's mapping is
+// never unmapped); abandoned, its record calls answer false and ReadbackData null, also without a GL call.
+TEST_CASE("GL VDP1 back half: with a mapped readback and an arena, abandon and a foreign destruction make no GL call",
+          "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    const GlFunctions counting = CountingTable(gl);
+    {
+        Log log;
+        const GLuint fbram = CreateZeroedBuffer(gl, v1::kFbramBufferSize);
+        auto vdp1 = std::make_unique<Vdp1GlBackend>(counting, 2, fbram, log.Sink());
+        INFO(vdp1->Error());
+        REQUIRE(vdp1->Ok());
+        const std::vector<uint8_t> bytes(v1::kFbramBufferSize, 0x3C);
+        REQUIRE(vdp1->BeginContext(0));
+        REQUIRE(vdp1->RecordFbramUpload(bytes, 0xFF, 0)); // creates the arena
+        REQUIRE(vdp1->RecordReadback(0, 0xFF));
+        gl.glFinish();
+        REQUIRE(vdp1->ReadbackData(0, 0) != nullptr); // mapped
+        CHECK(vdp1->ReadbackData(0, 0)[0] == 0x3C);
+
+        SECTION("abandoned") {
+            g_glCalls = 0;
+            vdp1->Abandon();
+            CHECK_FALSE(vdp1->Ok());
+            CHECK_FALSE(vdp1->BeginContext(0));
+            CHECK_FALSE(vdp1->Record(vs::HandSpanLists(), 0));
+            CHECK_FALSE(vdp1->RecordFbramUpload(bytes, 0xFF, 0));
+            CHECK_FALSE(vdp1->RecordReadback(0, 0xFF));
+            CHECK(vdp1->ReadbackData(0, 0) == nullptr);
+            vdp1.reset();
+            CHECK(g_glCalls == 0);
+            CHECK(log.LinesWith("destroyed") == 0);
+        }
+        SECTION("no context") {
+            context->ReleaseCurrent();
+            REQUIRE_FALSE(GlContextCurrent());
+            g_glCalls = 0;
+            vdp1.reset();
+            CHECK(g_glCalls == 0);
+            CHECK(log.LinesWith("OpenGL VDP1 back half destroyed without a current GL context") == 1);
+            REQUIRE(context->MakeCurrent());
+        }
+        SECTION("another context") {
+            std::string reason;
+            auto other = HeadlessGlContext::Create(reason); // current from its creation on
+            INFO(reason);
+            REQUIRE(other != nullptr);
+            g_glCalls = 0;
+            vdp1.reset();
+            CHECK(g_glCalls == 0);
+            CHECK(log.LinesWith("OpenGL VDP1 back half destroyed while another GL context is current") == 1);
+            other.reset();
+            REQUIRE(context->MakeCurrent());
+        }
+        CHECK(log.LinesWith("destroyed") <= 1);
+        log.Show();
+        // The forgotten objects (the readback buffer still mapped) are freed with the context.
+        gl.glDeleteBuffers(1, &fbram);
     }
     CloseAndCheckGlErrors(context);
 }

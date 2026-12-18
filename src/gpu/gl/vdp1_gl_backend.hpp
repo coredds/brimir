@@ -29,8 +29,9 @@
 // into it (a copy into a mapped buffer is GL_INVALID_OPERATION) and at destruction.
 //
 // GL state: each pass binds its program and every storage buffer it reads, so a frontend's leftovers do not matter;
-// a record call leaves GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER and GL_DISPATCH_INDIRECT_BUFFER unbound (the program
-// and the storage buffer units stay as the last pass set them).
+// a record call leaves GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER and GL_DISPATCH_INDIRECT_BUFFER unbound, also when it
+// has nothing to do or cannot get its buffers (the program and the storage buffer units stay as the last pass set
+// them). Calls on a back half that is not Ok() make no GL call at all.
 //
 // The end: the destructor deletes the objects only while the context they were created on is current (its handle,
 // GlCurrentContextHandle, recorded at creation); with no context or another one current it forgets them and logs it
@@ -176,8 +177,8 @@ private:
     void Log(const std::string &text) const;
 
     // Specifies the upload arena for `size` bytes (created at the first call) and leaves it bound on
-    // GL_COPY_READ_BUFFER for the caller's glBufferSubData and copies. False, unbound, when it cannot grow
-    // (GL_OUT_OF_MEMORY; logged once until a call succeeds).
+    // GL_COPY_READ_BUFFER for the caller's glBufferSubData and copies. False, with the copy and indirect bindings
+    // unbound, when it cannot grow (GL_OUT_OF_MEMORY; logged once until a call succeeds).
     bool SpecifyArena(GLsizeiptr size);
     // [offset, + size) of the arena (bound on GL_COPY_READ_BUFFER) into `target` at `destination`.
     void CopyFromArena(GLuint target, GLintptr source, GLintptr destination, GLsizeiptr size) const;

@@ -258,6 +258,7 @@ bool Vdp1GlBackend::SpecifyArena(GLsizeiptr size) {
     if (m_arena == 0) {
         m_gl.glGenBuffers(1, &m_arena);
         if (m_arena == 0) {
+            UnbindCopyAndIndirect();
             return false;
         }
     }
@@ -272,7 +273,7 @@ bool Vdp1GlBackend::SpecifyArena(GLsizeiptr size) {
     if (grows) {
         if (TakeErrors()) {
             m_arenaSize = 0; // no storage: specified again by the next call
-            m_gl.glBindBuffer(GL_COPY_READ_BUFFER, 0);
+            UnbindCopyAndIndirect();
             if (!m_arenaFailureLogged) {
                 Log("OpenGL VDP1: the upload arena of " + std::to_string(needed >> 10) +
                     " KiB could not be allocated (GL_OUT_OF_MEMORY); VDP1 work is not recorded until it can be");
@@ -392,6 +393,7 @@ bool Vdp1GlBackend::Record(const Vdp1OpList &ops, uint32_t context) {
         return false;
     }
     if (ops.ops.empty()) {
+        UnbindCopyAndIndirect();
         return true;
     }
     // Ops whose data is out of range are skipped (Vdp1VulkanBackend's checks)
@@ -549,6 +551,7 @@ bool Vdp1GlBackend::RecordFbramUpload(std::span<const uint8_t> slices, uint32_t 
     }
     mask &= (1u << kFbramSliceCount) - 1;
     if (mask == 0) {
+        UnbindCopyAndIndirect();
         return true;
     }
     const uint32_t count = static_cast<uint32_t>(std::popcount(mask));
@@ -586,6 +589,7 @@ bool Vdp1GlBackend::RecordReadback(uint32_t context, uint32_t mask) {
         return false;
     }
     if (mask == 0) {
+        UnbindCopyAndIndirect();
         return true;
     }
     Readback &readback = m_readbacks[context];
@@ -596,12 +600,13 @@ bool Vdp1GlBackend::RecordReadback(uint32_t context, uint32_t mask) {
         GLuint buffer = 0;
         m_gl.glGenBuffers(1, &buffer);
         if (buffer == 0) {
+            UnbindCopyAndIndirect();
             return false;
         }
         m_gl.glBindBuffer(GL_COPY_WRITE_BUFFER, buffer);
         m_gl.glBufferData(GL_COPY_WRITE_BUFFER, kFbramBufferSize, nullptr, GL_STREAM_READ);
-        m_gl.glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
         if (TakeErrors()) {
+            UnbindCopyAndIndirect();
             m_gl.glDeleteBuffers(1, &buffer);
             return false;
         }

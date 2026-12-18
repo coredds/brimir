@@ -339,6 +339,35 @@ std::unique_ptr<ref::Fbram> ApexInitialFbram() {
     return initial;
 }
 
+FbWriteRunCase OverlappingFbWriteRuns(TestRng &rng, uint32 count) {
+    FbWriteRunCase c;
+    gpu::Vdp1OpList &ops = c.ops;
+    for (uint32 k = 0; k < count; ++k) {
+        // few words (so records collide inside and across chunks), both framebuffers, mirrored or not
+        const uint32 word = rng.Chance(70) ? static_cast<uint32>(rng.Range(0, 40)) : static_cast<uint32>(rng.Next() & 0x1FFFF);
+        static constexpr uint32 kMasks[] = {0xFF00, 0x00FF, 0xFFFF};
+        ops.fbWrites.push_back({gpu::Vdp1MakeFbWriteAddress(word, static_cast<uint32>(rng.Range(0, 1)), rng.Chance(40)),
+                                static_cast<uint32>(rng.Next() & 0xFFFF), rng.Pick(kMasks), 0});
+    }
+    // two runs: a prefix and the rest (non-zero offset)
+    const uint32 split = count / 3;
+    if (split != 0) {
+        ops.fbWriteRuns.push_back({0, split});
+        ops.ops.push_back({gpu::Vdp1OpKind::FbWrites, 0});
+    }
+    ops.fbWriteRuns.push_back({split, count - split});
+    ops.ops.push_back({gpu::Vdp1OpKind::FbWrites, static_cast<uint32>(ops.fbWriteRuns.size() - 1)});
+    CloseList(ops);
+    c.initial = std::make_unique<ref::Fbram>();
+    for (uint32 s = 0; s < 2; ++s) {
+        for (size_t i = 0; i < c.initial->main[s].size(); ++i) {
+            c.initial->main[s][i] = static_cast<uint8>(rng.Next());
+            c.initial->alt[s][i] = static_cast<uint8>(rng.Next());
+        }
+    }
+    return c;
+}
+
 // -----------------------------------------------------------------------------
 // Synthetic fragment sets
 
