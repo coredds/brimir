@@ -18,11 +18,11 @@
 //   context would never be found current; logged once per renderer, until plan 3b's fallback) or when the back half
 //   cannot be created.
 // - Fences (Gpu mode): one GLsync per context (the frame contexts and the sync context), created with glFenceSync and
-//   glFlush right after a record call in which Vdp1BeginContext(context) ran and passed to Submitted (never
-//   GpuFence::None, unless the GL cannot create a fence: then after glFinish); deleted in that context's next
-//   Vdp1BeginContext (the core has forgotten it by then), the sync context's also at the next sync submit (the core
-//   has waited for it first), and every one at the detach and at destruction. A fence wait polls glClientWaitSync in
-//   100 ms steps, 10 s at most, then fails.
+//   glFlush right after a record call in which the back half's BeginContext(context) succeeded, and passed to
+//   Submitted (never GpuFence::None, unless the GL cannot create a fence: then after glFinish); deleted in that
+//   context's next Vdp1BeginContext (the core has forgotten it by then), the sync context's also at the next sync
+//   submit (the core has waited for it first), and every one at the detach and at destruction. A fence wait polls
+//   glClientWaitSync in 100 ms steps, 10 s at most, then fails.
 // - Sync submits (Gpu mode, SubmitSync): refused (NotIssued, the work not recorded) unless the gate (SetSyncSubmitGate)
 //   allows GPU work and our context is current; else the work is recorded and issued, and waited for: Completed, or
 //   IssuedIncomplete with its fence when the wait fails (the work cannot be taken back: it is never replayed). That
@@ -190,7 +190,7 @@ private:
     GlFunctions m_gl{};             // AttachContext's table, copied by Vdp1CreateBackend: the fences' calls
     void *m_ourContext = nullptr;   // m_contextHandle() at Vdp1CreateBackend (null without a VDP1 back half)
     std::vector<GLsync> m_fences;   // per context (the sync context last): the last one created, until deleted
-    bool m_begun = false;           // Vdp1BeginContext ran in the current record call
+    bool m_begun = false;           // the back half's BeginContext succeeded in the current record call
     bool m_blockSizeLogged = false; // the storage block size refusal is logged once per renderer
     bool m_contextUnknownLogged = false; // so is the refusal for a current context without a handle
     void *(*m_contextHandle)() = &GlCurrentContextHandle; // the current context's handle (SetContextHandleForTest)
