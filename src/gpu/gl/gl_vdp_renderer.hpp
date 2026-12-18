@@ -14,7 +14,9 @@
 //   creates the VDP1 back half (its programs are compiled then) on the VDP2 back half's sprite framebuffer, which
 //   becomes external (the GPU FBRAM, which the first record call uploads and VDP2 then never zeroes); it stays in
 //   software (logged; VDP2 stays on the GPU) when the context's storage block size is below the 32 MiB VDP1 needs
-//   (logged once per renderer) or the back half cannot be created.
+//   (logged once per renderer), when the current context cannot be identified (GlCurrentContextHandle null: our
+//   context would never be found current; logged once per renderer, until plan 3b's fallback) or when the back half
+//   cannot be created.
 // - Fences (Gpu mode): one GLsync per context (the frame contexts and the sync context), created with glFenceSync and
 //   glFlush right after a record call in which Vdp1BeginContext(context) ran and passed to Submitted (never
 //   GpuFence::None, unless the GL cannot create a fence: then after glFinish); deleted in that context's next
@@ -39,6 +41,7 @@
 // SetInternalScale (1x only).
 // rules and duties: gpu/common/gpu_vdp_renderer_core.hpp
 
+#include "gl_context_probe.hpp"
 #include "gl_functions.hpp"
 #include "vdp1_gl_backend.hpp"
 #include "vdp2_gl_backend.hpp"
@@ -124,6 +127,9 @@ public:
     const uint8_t *Vdp1ReadbackDataForTest(uint32_t context, uint32_t slice) const {
         return Vdp1ReadbackData(context, slice);
     }
+    // For tests: what identifies the current context for the renderer's checks (GlCurrentContextHandle until set),
+    // e.g. a probe that answers null as on a frontend whose libEGL/libGL is not in global scope.
+    void SetContextHandleForTest(void *(*handle)()) { m_contextHandle = handle; }
 
 private:
     // GpuVdpRendererCore hooks
@@ -182,10 +188,12 @@ private:
     // Gpu VDP1 mode
     std::unique_ptr<Vdp1GlBackend> m_vdp1Backend;
     GlFunctions m_gl{};             // AttachContext's table, copied by Vdp1CreateBackend: the fences' calls
-    void *m_ourContext = nullptr;   // GlCurrentContextHandle at Vdp1CreateBackend (null without a VDP1 back half)
+    void *m_ourContext = nullptr;   // m_contextHandle() at Vdp1CreateBackend (null without a VDP1 back half)
     std::vector<GLsync> m_fences;   // per context (the sync context last): the last one created, until deleted
     bool m_begun = false;           // Vdp1BeginContext ran in the current record call
     bool m_blockSizeLogged = false; // the storage block size refusal is logged once per renderer
+    bool m_contextUnknownLogged = false; // so is the refusal for a current context without a handle
+    void *(*m_contextHandle)() = &GlCurrentContextHandle; // the current context's handle (SetContextHandleForTest)
     std::function<bool()> m_syncSubmitGate;
     std::chrono::milliseconds m_fenceTimeout{10000};
     std::function<void(const SyncSubmitOutcome &)> m_syncSubmitObserver;

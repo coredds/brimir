@@ -225,6 +225,12 @@ can call outside `retro_run` and the context callbacks (`FenceSignaled`, `WaitFe
 false, false, null, `NotIssued`, and forget the objects. `AbandonContext` forgets the fences and both back halves'
 objects without a GL call. `gl_vdp_renderer.hpp` and `vdp1_gl_backend.hpp` have the details.
 
+A context the probe cannot identify (`GlCurrentContextHandle()` null at the attach: a Linux frontend whose libEGL or
+libGL is not in global scope) could never be found current, so every fence check would answer false and every frame
+would stall. Until stage 3b's fallback, the attach then keeps VDP1 in software before creating any of its objects: it
+logs, once per renderer, `VDP1 on the GPU needs the current GL context's handle, and it could not be identified: VDP1
+stays in software`, the core logs `VDP1 on the GPU unavailable; VDP1 stays in software`, and VDP2 stays on the GPU.
+
 The scenes: with `BRIMIR_VDP1_MODE=gpu`, every native VDP1 and VDP2 scene compares the GL renderer's FBRAM (read back
 from the sprite framebuffer) and frames with software's. The cases that stay Vulkan-only SKIP naming the reason, or are
 not built without Vulkan: N x (stage 4), a dropped command buffer (GL never drops one), Vulkan memory types. The random

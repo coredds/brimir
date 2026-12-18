@@ -118,7 +118,7 @@ uint32_t GlVDPRenderer::LiveFencesForTest() const {
 }
 
 bool GlVDPRenderer::OurContextCurrent() const {
-    return m_ourContext != nullptr && GlCurrentContextHandle() == m_ourContext;
+    return m_ourContext != nullptr && m_contextHandle() == m_ourContext;
 }
 
 GLsync GlVDPRenderer::CreateFence() {
@@ -230,6 +230,16 @@ bool GlVDPRenderer::Vdp2ShowsNxSprites() const {
 
 GpuVdpRendererCore::BackendCreateResult GlVDPRenderer::Vdp1CreateBackend(uint32_t contexts) {
     assert(m_attachGl != nullptr && m_backend != nullptr);
+    // Without a handle our context is never found current: every fence check would answer false and every frame stall
+    // (a frontend whose libEGL/libGL is not in global scope; plan 3b's fallback is not there yet)
+    if (m_contextHandle() == nullptr) {
+        if (!m_contextUnknownLogged) {
+            m_contextUnknownLogged = true;
+            Log("VDP1 on the GPU needs the current GL context's handle, and it could not be identified: VDP1 stays in "
+                "software");
+        }
+        return BackendCreateResult::Failed;
+    }
     // The fragment buffer needs a storage block size above GL 4.3's guarantee (decision 8 of plan 3a)
     const std::string limits = Vdp1GlBackend::CheckLimits(*m_attachGl);
     if (!limits.empty()) {
@@ -247,7 +257,7 @@ GpuVdpRendererCore::BackendCreateResult GlVDPRenderer::Vdp1CreateBackend(uint32_
     }
     m_vdp1Backend = std::move(backend);
     m_gl = *m_attachGl;
-    m_ourContext = GlCurrentContextHandle();
+    m_ourContext = m_contextHandle();
     m_fences.assign(contexts, nullptr);
     // Before any record: the first one uploads FBRAM (BeginGpuVdp1), which a pending zero fill of a new VDP2 back half
     // would wipe in the same stream (research §2.5)

@@ -8,8 +8,8 @@
 // FBRAM uploaded at the attach survives the first records, every record call that begins a context reports a fence of
 // its own, the hooks a save or a destructor can call make no GL call without our context, abandoning the context in
 // Gpu mode makes none and forgets it, sync submits answer Completed, NotIssued and IssuedIncomplete (a fence wait that
-// fails, through the faulting table) without replaying any op, a context below VDP1's storage block size keeps VDP1 in
-// software, and Software VDP1 mode is unchanged.
+// fails, through the faulting table) without replaying any op, a context below VDP1's storage block size or one that
+// cannot be identified keeps VDP1 in software, and Software VDP1 mode is unchanged.
 #include "catch_amalgamated.hpp"
 
 #include "gl_counting_table.hpp"
@@ -1399,6 +1399,52 @@ TEST_CASE("GL renderer: a context below VDP1's storage block size keeps VDP1 in 
             r.renderer->DetachContext(false);
         }
         CHECK(r.LinesWith("GL_MAX_SHADER_STORAGE_BLOCK_SIZE of 33554432 bytes; this context has 16777216") == 1);
+        CHECK(r.LinesWith("VDP1 on the GPU unavailable") == 2);
+        for (const std::string &line : r.log) {
+            UNSCOPED_INFO(line);
+        }
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// Inherited risk 9 of plan 3a's final review: a frontend whose libEGL/libGL is not in global scope gives no handle for
+// the current context (gl_context_probe.cpp), so our context could never be found current: every fence check would
+// answer false and every frame stall. Until plan 3b's fallback, VDP1 stays in software (logged once per renderer)
+// before any VDP1 object is created, and VDP2 stays on the GPU.
+TEST_CASE("GL renderer: a current context that cannot be identified keeps VDP1 in software", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions faulting = FaultingTable(context->Gl());
+    {
+        Renderer r;
+        Vdp2SceneWriter writer;
+        writer.Attach(*r.state, *r.renderer);
+        BitmapNBGScene().setup(writer);
+        // The objects an attach with VDP1 in software creates (the VDP2 back half's)
+        std::string error;
+        REQUIRE(r.renderer->AttachContext(faulting, 1, error));
+        const size_t vdp2Buffers = g_faults.buffers.size(), vdp2Textures = g_faults.textures.size(),
+                     vdp2Programs = g_faults.programs.size();
+        r.renderer->DetachContext(false);
+
+        r.renderer->SetContextHandleForTest([]() -> void * { return nullptr; });
+        r.renderer->SetVdp1Mode(Vdp1Mode::Gpu);
+        for (int attach = 0; attach < 2; ++attach) {
+            CAPTURE(attach);
+            const size_t buffers = g_faults.buffers.size(), textures = g_faults.textures.size(),
+                         programs = g_faults.programs.size();
+            REQUIRE(r.renderer->AttachContext(faulting, 1, error));
+            CHECK(r.renderer->Attached());
+            CHECK_FALSE(r.renderer->GpuVdp1());
+            CHECK(r.renderer->Vdp1Backend() == nullptr);
+            CHECK(r.renderer->RequestedVdp1Mode() == Vdp1Mode::Gpu); // kept for the next attach
+            CHECK(g_faults.buffers.size() - buffers == vdp2Buffers);
+            CHECK(g_faults.textures.size() - textures == vdp2Textures);
+            CHECK(g_faults.programs.size() - programs == vdp2Programs);
+            CHECK(RecordFrame(r, writer));
+            CHECK(DistinctColors(CompositeFrame(context->Gl(), *r.renderer), 0, 224) >= 16);
+            r.renderer->DetachContext(false);
+        }
+        CHECK(r.LinesWith("VDP1 on the GPU needs the current GL context's handle") == 1);
         CHECK(r.LinesWith("VDP1 on the GPU unavailable") == 2);
         for (const std::string &line : r.log) {
             UNSCOPED_INFO(line);
