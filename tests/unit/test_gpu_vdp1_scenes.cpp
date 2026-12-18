@@ -13,9 +13,9 @@
 // the renderer (vdp1_scenario.hpp) with FBRAM compared after every take.
 // [gpu][vdp1][scene]; the GPU renderer is the one of the API BRIMIR_SCENE_API selects (scene_gpu.hpp OpenSceneGpu),
 // SKIP without its device. VDP1 on the GPU SKIPs under OpenGL until the GL VDP1 back half exists. The cases that need
-// Vulkan (N x, dropped command buffers, Vulkan memory types, the Vulkan back half, the hand-built rigs) are compiled
-// with BRIMIR_VULKAN only and SKIP, naming the reason, when another API is selected. The random tables run 40 seeds
-// (10 on a CPU device such as lavapipe or llvmpipe; BRIMIR_VDP1_GPU_SEEDS=N for N).
+// Vulkan (N x, dropped command buffers, Vulkan memory types, the Vulkan back half) are compiled with BRIMIR_VULKAN only
+// and SKIP, naming the reason, when another API is selected. The random tables run 40 seeds (10 on a CPU device such as
+// lavapipe or llvmpipe; BRIMIR_VDP1_GPU_SEEDS=N for N).
 // VDP1 upscaling (GPU stage 3, [nx]): the scene list again at N = 2, 3, 4 with the N x sprite surface compared with the
 // N x reference at every checkpoint, and the consistency paths (CPU writes, a budgeted erase, resets, a state load, a
 // detach and attach, internal resolution changes, dropped command buffers, an allocation failure, a full 4x batch)
@@ -56,13 +56,13 @@
 #if BRIMIR_VULKAN
 using brimir::test::CloseAndCheckValidation;
 using brimir::test::OpenDevice;
-using brimir::test::ReadbackBuffer;
 #endif
 using brimir::test::FbramResult;
 using brimir::test::OpenSceneGpu;
 using brimir::test::RenderBothFBRAM;
 using brimir::test::RenderBothOptions;
 using brimir::test::SceneApi;
+using brimir::test::SceneDetach;
 using brimir::test::SceneGpu;
 using brimir::test::Vdp1Cmd;
 using brimir::test::Vdp1Size;
@@ -656,7 +656,6 @@ SceneCase SceneRoundTrips() {
                       {.deinterlace = true, .transparentMeshes = true}, 17)};
 }
 
-#if BRIMIR_VULKAN
 SceneCase SceneChangedLoads() {
     // A slice that stays a candidate for keeping (Valid before the load) but whose loaded bytes differ is uploaded.
     // Frame 1: a CPU write into the draw framebuffer after the save (main stays Valid: CPU writes are no GPU op), then
@@ -697,7 +696,6 @@ SceneCase SceneChangedLoads() {
             Vdp1Scene([](Vdp2SceneWriter &w, std::mt19937 &rng) { Display(w, rng); }, c, 3,
                       {.transparentMeshes = true}, 18)};
 }
-#endif
 
 FbramResult RunCase(const SceneCase &s, uint32_t nx = 0) {
     RenderBothOptions options = s.options;
@@ -821,15 +819,13 @@ TEST_CASE("GPU VDP1 scene: state round trips upload nothing and keep the N x sur
     }
 }
 
-#if BRIMIR_VULKAN
 TEST_CASE("GPU VDP1 scene: a state load with changed bytes uploads the slice", "[gpu][vdp1][scene]") {
-    SkipUnlessVulkan("the changed-loads rig (over SceneGpu in Task 2 of plan 3a)");
     for (const uint32_t nx : {0u, 2u}) {
         DYNAMIC_SECTION("N " << nx) {
             SceneCase s = SceneChangedLoads();
-            auto perFrame = std::make_shared<std::vector<gpu::VulkanVDPRenderer::Vdp1SyncStats>>();
-            s.options.afterFrame = [perFrame](uint32_t, gpu::VulkanVDPRenderer &vk, gpu::VulkanDevice &) {
-                perFrame->push_back(vk.Vdp1Sync());
+            auto perFrame = std::make_shared<std::vector<gpu::GpuVdpRendererCore::Vdp1SyncStats>>();
+            s.options.afterFrameCore = [perFrame](uint32_t, gpu::GpuVdpRendererCore &renderer) {
+                perFrame->push_back(renderer.Vdp1Sync());
             };
             RunCase(s, nx);
             REQUIRE(perFrame->size() == 3);
@@ -845,7 +841,6 @@ TEST_CASE("GPU VDP1 scene: a state load with changed bytes uploads the slice", "
         }
     }
 }
-#endif
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Seeded random command tables (vdp1_scenario.hpp) driven through the renderer
@@ -881,7 +876,7 @@ std::string RunScenarioThroughRenderer(SceneGpu &sceneGpu, const vs::Scenario &s
         SceneGpu &sceneGpu;
         gpu::GpuVdpRendererCore &renderer;
         ~DetachAtExit() {
-            sceneGpu.Detach(renderer);
+            sceneGpu.Detach(renderer, SceneDetach::EndOfRun);
         }
     } detachAtExit{sceneGpu, *renderer};
     if (!renderer->GpuVdp1()) {
@@ -1018,7 +1013,8 @@ TEST_CASE("GPU VDP1: random command tables through the renderer, FBRAM after eve
 // ---------------------------------------------------------------------------------------------------------------------
 // CPU framebuffer access, save states and the device lifecycle (GPU stage 2, Task 6): the CPU shadow of
 // vulkan_vdp_renderer.hpp (rules 1-8 at its top). RenderBoth installs a sync submit (SceneGpu::Attach) and waits for
-// every submit; AsyncRig below submits without waiting, as VulkanOutput does, so readbacks stay Pending on a fence.
+// every submit; AsyncRig below submits without waiting (SceneGpu::SubmitUnwaited), as a frontend such as VulkanOutput
+// does, so readbacks stay Pending on a fence.
 
 namespace {
 
@@ -1447,121 +1443,92 @@ TEST_CASE("GPU VDP1 scene: soft and hard VDP resets mid-frame", "[gpu][vdp1][sce
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Unwaited submits (as VulkanOutput's), detach, attach and abandon (Vulkan-only: hand-built rigs on the device), and
-// VDP1 upscaling below (Vulkan-only: N x)
-
-#if BRIMIR_VULKAN
+// Unwaited submits (as a frontend's), detach, attach and abandon (hand-built rigs over SceneGpu), and VDP1 upscaling
+// below (Vulkan-only: N x)
 
 namespace {
 
-constexpr const char *kRigs = "the hand-built rigs (over SceneGpu in Task 2 of plan 3a)";
+// The rigs run VDP1 on the GPU: the selected API's SceneGpu, SKIPped as RenderBoth SKIPs VDP1 on the GPU under an API
+// without it.
+std::unique_ptr<SceneGpu> OpenRigSceneGpu() {
+    auto sceneGpu = OpenSceneGpu();
+    RenderBothOptions gpuVdp1;
+    gpuVdp1.vdp1 = brimir::test::Vdp1Path::Gpu;
+    brimir::test::SkipVulkanOnlyOptions(*sceneGpu, gpuVdp1);
+    return sceneGpu;
+}
 
-// A software and a Vulkan renderer (VDP1 on the GPU) on separate states with the same writes; frames are recorded into
-// two frame contexts round-robin and submitted without a wait (FrameSubmitted with the fence), each context's fence
-// waited for only before the context is reused, as VulkanOutput does.
+// A software and a GPU renderer (VDP1 on the GPU) on separate states with the same writes; frames are recorded into
+// two frame contexts round-robin and submitted without a wait (SceneGpu::SubmitUnwaited: reported with the fence),
+// each context's fence waited for only before the context is reused, as a frontend (VulkanOutput) does.
 struct AsyncRig {
-    struct Ctx {
-        VkCommandPool pool = VK_NULL_HANDLE;
-        VkCommandBuffer cmd = VK_NULL_HANDLE;
-        VkFence fence = VK_NULL_HANDLE;
-        bool pending = false;
-    };
+    static constexpr uint32_t kContexts = 2;
 
-    AsyncRig(gpu::VulkanDevice &dev, const ymir::vdp::config::Enhancements &enhancements, bool threaded)
-        : device(dev), writer(enhancements) {
+    AsyncRig(SceneGpu &scene, const ymir::vdp::config::Enhancements &enhancements, bool threaded)
+        : sceneGpu(scene), writer(enhancements) {
         swState = std::make_unique<VDPState>();
-        vkState = std::make_unique<VDPState>();
+        gpuState = std::make_unique<VDPState>();
         sw = std::make_unique<ymir::vdp::SoftwareVDPRenderer>(*swState, swDebug, access);
-        vk = std::make_unique<gpu::VulkanVDPRenderer>(*vkState, vkDebug, access);
-        vk->SetVdp1Mode(gpu::Vdp1Mode::Gpu);
-        brimir::test::InstallSyncSubmit(*vk, device, &sync);
-        vk->AttachDevice(device, 2);
-        vk->EnableThreadedVDP1(threaded);
+        renderer = sceneGpu.CreateRenderer(*gpuState, gpuDebug, access);
+        renderer->SetVdp1Mode(gpu::Vdp1Mode::Gpu);
+        options.frameContexts = kContexts;
+        options.syncCounter = &sync;
+        Attach();
+        renderer->EnableThreadedVDP1(threaded);
         writer.Attach(*swState, *sw);
-        writer.Attach(*vkState, *vk);
-        const auto &t = device.Table();
-        for (Ctx &c : ctx) {
-            VkCommandPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
-            poolInfo.queueFamilyIndex = device.QueueFamily();
-            t.vkCreateCommandPool(device.Device(), &poolInfo, nullptr, &c.pool);
-            VkCommandBufferAllocateInfo allocInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-            allocInfo.commandPool = c.pool;
-            allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-            allocInfo.commandBufferCount = 1;
-            t.vkAllocateCommandBuffers(device.Device(), &allocInfo, &c.cmd);
-            const VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-            t.vkCreateFence(device.Device(), &fenceInfo, nullptr, &c.fence);
-        }
+        writer.Attach(*gpuState, *renderer);
     }
     ~AsyncRig() {
         WaitAll();
-        vk.reset();
-        const auto &t = device.Table();
-        for (Ctx &c : ctx) {
-            t.vkDestroyFence(device.Device(), c.fence, nullptr);
-            t.vkDestroyCommandPool(device.Device(), c.pool, nullptr);
-        }
+        sceneGpu.Detach(*renderer, SceneDetach::EndOfRun);
+        renderer.reset();
     }
     AsyncRig(const AsyncRig &) = delete;
     AsyncRig &operator=(const AsyncRig &) = delete;
 
     bool Ready() const {
-        return vk->Attached() && vk->GpuVdp1();
+        return renderer->Attached() && renderer->GpuVdp1();
+    }
+
+    // Attaches the renderer (again), its sync submits counted in `sync`; a failure is reported with the next assertion.
+    void Attach() {
+        std::string error;
+        if (!sceneGpu.Attach(*renderer, options, error)) {
+            UNSCOPED_INFO(error);
+        }
+    }
+
+    // Detaches the renderer (Sync or Discard): the device idle first, as a frontend waits for its own submits.
+    void Detach(SceneDetach how) {
+        WaitAll();
+        sceneGpu.Detach(*renderer, how);
     }
 
     // Records the pending frame (or VDP1 work) into the next context and submits it without waiting.
     bool Submit() {
-        if (!vk->Attached() || (!vk->HasPendingFrame() && !vk->HasPendingVdp1Work())) {
+        if (!renderer->Attached() || (!renderer->HasPendingFrame() && !renderer->HasPendingVdp1Work())) {
             return true;
         }
-        const auto &t = device.Table();
-        const bool frame = vk->HasPendingFrame();
-        Ctx &c = ctx[next];
-        if (c.pending) {
-            t.vkWaitForFences(device.Device(), 1, &c.fence, VK_TRUE, UINT64_MAX);
-            c.pending = false;
-        }
-        t.vkResetCommandPool(device.Device(), c.pool, 0);
-        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        t.vkBeginCommandBuffer(c.cmd, &begin);
-        const bool recorded = frame ? vk->RecordPendingFrame(next, c.cmd) : vk->RecordPendingVdp1Work(next, c.cmd);
-        t.vkEndCommandBuffer(c.cmd);
-        if (!recorded && !vk->RecordedVdp1Work()) {
+        std::string error;
+        if (!sceneGpu.SubmitUnwaited(*renderer, submits, next, error)) {
+            UNSCOPED_INFO(error);
             return false;
         }
-        t.vkResetFences(device.Device(), 1, &c.fence);
-        VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-        submit.commandBufferCount = 1;
-        submit.pCommandBuffers = &c.cmd;
-        if (device.Submit(submit, c.fence) != VK_SUCCESS) {
-            vk->RecordedFrameDropped();
-            return false;
-        }
-        vk->FrameSubmitted(next, c.fence);
-        c.pending = true;
+        ++submits;
         last = next;
-        next = (next + 1) % static_cast<uint32_t>(ctx.size());
+        next = (next + 1) % kContexts;
         return true;
     }
 
     // The last submit has completed (a GPU that finished the previous retro_run's work before the next one starts).
     void WaitLast() {
-        Ctx &c = ctx[last];
-        if (c.pending) {
-            device.Table().vkWaitForFences(device.Device(), 1, &c.fence, VK_TRUE, UINT64_MAX);
-        }
+        sceneGpu.WaitUnwaited(last);
     }
 
     void WaitAll() {
-        for (Ctx &c : ctx) {
-            if (c.pending) {
-                device.Table().vkWaitForFences(device.Device(), 1, &c.fence, VK_TRUE, UINT64_MAX);
-                c.pending = false;
-            }
-        }
-        if (vk) {
-            vk->OwnWorkCompleted();
+        sceneGpu.WaitUnwaited(std::nullopt);
+        if (renderer) {
+            renderer->OwnWorkCompleted();
         }
     }
 
@@ -1569,22 +1536,22 @@ struct AsyncRig {
     // the inner software renderer's (VDPState main, its alt and mesh) while VDP1 is not on the GPU.
     std::string CompareFbram(const std::string &where) {
         constexpr uint32_t kSlice = ymir::vdp::kVDP1FBRAMSize;
-        std::vector<uint8_t> got(8 * size_t{kSlice});
+        std::vector<uint8_t> got;
         if (Ready()) {
             if (!Submit()) {
                 return where + ": submit failed";
             }
             WaitAll();
-            const std::vector<uint32_t> words = ReadbackBuffer(device, vk->Backend()->SpriteFBBuffer(), 8 * kSlice / 4);
-            if (words.size() * 4 != got.size()) {
+            got = sceneGpu.ReadFbram(*renderer);
+            if (got.size() != 8 * size_t{kSlice}) {
                 return where + ": readback failed";
             }
-            std::memcpy(got.data(), words.data(), got.size());
         } else {
-            vk->PreSaveStateSync(); // a threaded inner VDP1 drained
-            const ymir::vdp::SoftwareVDPRenderer &inner = vk->InnerVdp1ForTest();
+            got.resize(8 * size_t{kSlice});
+            renderer->PreSaveStateSync(); // a threaded inner VDP1 drained
+            const ymir::vdp::SoftwareVDPRenderer &inner = renderer->InnerVdp1ForTest();
             const std::array<const ymir::vdp::SpriteFB *, 8> slices{
-                &vkState->mem1.FBRAM[0],       &vkState->mem1.FBRAM[1],       &inner.GetAltFBRAM(0),
+                &gpuState->mem1.FBRAM[0],      &gpuState->mem1.FBRAM[1],      &inner.GetAltFBRAM(0),
                 &inner.GetAltFBRAM(1),         &inner.GetMeshFBRAM(false, 0), &inner.GetMeshFBRAM(false, 1),
                 &inner.GetMeshFBRAM(true, 0),  &inner.GetMeshFBRAM(true, 1)};
             for (uint32_t i = 0; i < 8; ++i) {
@@ -1608,41 +1575,31 @@ struct AsyncRig {
         return differ == 0 ? std::string{} : where + ": " + std::to_string(differ) + " bytes differ, first " + first;
     }
 
-    gpu::VulkanDevice &device;
-    std::unique_ptr<VDPState> swState, vkState;
-    ymir::vdp::config::VDP2DebugRender swDebug{}, vkDebug{};
+    SceneGpu &sceneGpu;
+    std::unique_ptr<VDPState> swState, gpuState;
+    ymir::vdp::config::VDP2DebugRender swDebug{}, gpuDebug{};
     ymir::vdp::config::VDP2AccessPatternsConfig access{};
     std::unique_ptr<ymir::vdp::SoftwareVDPRenderer> sw;
-    std::unique_ptr<gpu::VulkanVDPRenderer> vk;
+    std::unique_ptr<gpu::GpuVdpRendererCore> renderer;
     Vdp2SceneWriter writer;
     SyncSubmitCounter sync;
-    std::array<Ctx, 2> ctx{};
+    RenderBothOptions options; // Attach's (frame contexts, sync counter); the SceneGpu keeps a pointer to it
+    uint32_t submits = 0;
     uint32_t next = 0;
     uint32_t last = 0;
 };
 
-uint64_t Count(const std::array<uint64_t, gpu::VulkanVDPRenderer::kVdp1SyncKinds> &a, SyncKind kind) {
+uint64_t Count(const std::array<uint64_t, gpu::GpuVdpRendererCore::kVdp1SyncKinds> &a, SyncKind kind) {
     return a[static_cast<uint32_t>(kind)];
-}
-
-// The validation errors so far (before the device is destroyed: an abandoned renderer leaks its objects on purpose).
-void CloseAfterLeak(std::unique_ptr<gpu::VulkanDevice> &device) {
-    const bool validation = device->ValidationEnabled();
-    const uint32_t errors = device->ValidationErrors()->load();
-    device.reset();
-    if (validation) {
-        CHECK(errors == 0);
-    }
 }
 
 } // namespace
 
 TEST_CASE("GPU VDP1: reads and saves after an unwaited submit wait for its readback (no sync submit)",
           "[gpu][vdp1][scene]") {
-    SkipUnlessVulkan(kRigs);
-    auto device = OpenDevice();
+    auto sceneGpu = OpenRigSceneGpu();
     {
-        AsyncRig rig(*device, {.transparentMeshes = true}, false);
+        AsyncRig rig(*sceneGpu, {.transparentMeshes = true}, false);
         REQUIRE(rig.Ready());
         const Vdp2Scene scene = Vdp1Scene([](Vdp2SceneWriter &w, std::mt19937 &rng) { Display(w, rng); }, AutoSwap(40),
                                           6, {.transparentMeshes = true}, 30);
@@ -1652,7 +1609,7 @@ TEST_CASE("GPU VDP1: reads and saves after an unwaited submit wait for its readb
             rig.writer.RunFrame(scene.onLine, 0, UINT32_MAX, scene.blanking);
             REQUIRE(rig.Submit()); // the frame's readbacks are Pending on its fence (rule 2)
             const uint64_t syncs = rig.sync.submits;
-            const auto waits = [&](SyncKind kind) { return Count(rig.vk->Vdp1Sync().fenceWaits, kind); };
+            const auto waits = [&](SyncKind kind) { return Count(rig.renderer->Vdp1Sync().fenceWaits, kind); };
             const uint64_t readWaits = waits(SyncKind::Read);
             const uint64_t saveWaits = waits(SyncKind::Save);
             // retro_serialize: fence waits only (rule 5). The frame's readbacks are all in one context: the first wait
@@ -1681,20 +1638,19 @@ TEST_CASE("GPU VDP1: reads and saves after an unwaited submit wait for its readb
             CHECK(rig.sync.submits == syncs);
             const std::string diff = rig.CompareFbram("frame " + std::to_string(f));
             CHECK(diff.empty());
-            rig.vk->PollVdp1Readbacks();
+            rig.renderer->PollVdp1Readbacks();
         }
-        CHECK(rig.vk->Vdp1SyncSubmits() == 0);
+        CHECK(rig.renderer->Vdp1SyncSubmits() == 0);
     }
-    CloseAndCheckValidation(device);
+    sceneGpu->CloseAndCheck();
 }
 
 TEST_CASE("GPU VDP1: detach mid-game syncs, VDP1 continues in software, attach uploads", "[gpu][vdp1][scene]") {
-    SkipUnlessVulkan(kRigs);
-    auto device = OpenDevice();
+    auto sceneGpu = OpenRigSceneGpu();
     for (const bool threaded : {false, true}) {
         DYNAMIC_SECTION("threaded VDP1 " << threaded) {
             const ymir::vdp::config::Enhancements enhancements{.deinterlace = true, .transparentMeshes = true};
-            AsyncRig rig(*device, enhancements, threaded);
+            AsyncRig rig(*sceneGpu, enhancements, threaded);
             REQUIRE(rig.Ready());
             FrameControl c = AutoSwap(40);
             c.line = [](Vdp2SceneWriter &w, std::mt19937 &rng, uint32_t, uint32_t y) {
@@ -1713,7 +1669,7 @@ TEST_CASE("GPU VDP1: detach mid-game syncs, VDP1 continues in software, attach u
                 INFO("frame " << f);
                 if (f == 7) {
                     // Attach: VDP1 back on the GPU from the inner renderer's framebuffers (uploaded first)
-                    rig.vk->AttachDevice(rig.device, 2);
+                    rig.Attach();
                     REQUIRE(rig.Ready());
                 }
                 const auto onLine = [&](Vdp2SceneWriter &w, uint32_t y) {
@@ -1721,9 +1677,8 @@ TEST_CASE("GPU VDP1: detach mid-game syncs, VDP1 continues in software, attach u
                     if ((f == 3 || f == 9) && y == 100) {
                         // Detach mid-frame, the frame's draw and CPU writes pending: the device idle first, then the
                         // sync of everything (alt too) into VDPState and the inner renderer
-                        rig.WaitAll();
-                        rig.vk->DetachDevice();
-                        CHECK(!rig.vk->GpuVdp1());
+                        rig.Detach(SceneDetach::Sync);
+                        CHECK(!rig.renderer->GpuVdp1());
                     }
                 };
                 rig.writer.RunFrame(onLine, 0, UINT32_MAX, scene.blanking);
@@ -1731,19 +1686,19 @@ TEST_CASE("GPU VDP1: detach mid-game syncs, VDP1 continues in software, attach u
                 const std::string diff = rig.CompareFbram("frame " + std::to_string(f));
                 CHECK(diff.empty());
                 if (rig.Ready()) {
-                    rig.vk->PollVdp1Readbacks();
+                    rig.renderer->PollVdp1Readbacks();
                 }
             }
-            CHECK(Count(rig.vk->Vdp1Sync().syncSubmits, SyncKind::Detach) == 2);
+            CHECK(Count(rig.renderer->Vdp1Sync().syncSubmits, SyncKind::Detach) == 2);
         }
     }
-    CloseAndCheckValidation(device);
+    sceneGpu->CloseAndCheck();
 }
 
 namespace {
 
-// Abandon mid-frame (frame 4, line 100: the device is gone, no Vulkan call): VDP1 continues in software from the
-// shadow as of the last merge (rule 8). With `poll` = AfterWait the GPU finished the previous frame before frame 4
+// Abandon mid-frame (frame 4, line 100: the device or context is gone, no API call): VDP1 continues in software from
+// the shadow as of the last merge (rule 8). With `poll` = AfterWait the GPU finished the previous frame before frame 4
 // started (PollVdp1Readbacks merged it), so exactly frame 4's VDP1 work so far is lost: the framebuffers then equal
 // software's at the start of frame 4. With NoWait or Never the GPU may still run the earlier frames when they are
 // polled: the loss is bounded by the frame contexts (two here; a context is waited for before it is reused, and
@@ -1756,10 +1711,10 @@ enum class Poll { AfterWait, NoWait, Never };
 
 void RunAbandonScene(bool strict, Poll poll, bool deinterlace) {
     const bool waitLast = poll == Poll::AfterWait;
-    auto device = OpenDevice();
+    auto sceneGpu = OpenRigSceneGpu();
     {
         const ymir::vdp::config::Enhancements enhancements{.deinterlace = deinterlace, .transparentMeshes = true};
-        AsyncRig rig(*device, enhancements, false);
+        AsyncRig rig(*sceneGpu, enhancements, false);
         REQUIRE(rig.Ready());
         const uint16_t tvmd = deinterlace ? kDisp | kDoubleDensity : kDisp;
         const Vdp2Scene scene = Vdp1Scene([tvmd](Vdp2SceneWriter &w, std::mt19937 &rng) { Display(w, rng, tvmd); },
@@ -1774,14 +1729,14 @@ void RunAbandonScene(bool strict, Poll poll, bool deinterlace) {
         for (uint32_t f = 0; f < scene.frames; ++f) {
             INFO("frame " << f);
             if (f == 7) {
-                rig.vk->AttachDevice(rig.device, 2);
+                rig.Attach();
                 REQUIRE(rig.Ready());
             }
             if (rig.Ready() && poll != Poll::Never) {
                 if (waitLast) {
                     rig.WaitLast();
                 }
-                rig.vk->PollVdp1Readbacks(); // VulkanOutput::BeginRun
+                rig.renderer->PollVdp1Readbacks(); // VulkanOutput::BeginRun
             }
             const auto onLine = [&](Vdp2SceneWriter &w, uint32_t y) {
                 if (f < atStart.size() && y == 0) {
@@ -1796,11 +1751,11 @@ void RunAbandonScene(bool strict, Poll poll, bool deinterlace) {
                 }
                 scene.onLine(w, y);
                 if (f == 4 && y == 100) {
-                    rig.vk->AbandonDevice();
-                    CHECK(!rig.vk->Attached());
-                    const ymir::vdp::SoftwareVDPRenderer &inner = rig.vk->InnerVdp1ForTest();
+                    rig.sceneGpu.Abandon(*rig.renderer);
+                    CHECK(!rig.renderer->Attached());
+                    const ymir::vdp::SoftwareVDPRenderer &inner = rig.renderer->InnerVdp1ForTest();
                     const auto matches = [&](const Snapshot &s) {
-                        bool same = rig.vkState->mem1.FBRAM == s.main;
+                        bool same = rig.gpuState->mem1.FBRAM == s.main;
                         for (uint8_t fb = 0; fb < 2; ++fb) {
                             same = same && inner.GetMeshFBRAM(false, fb) == s.mesh[0][fb] &&
                                    inner.GetMeshFBRAM(true, fb) == s.mesh[1][fb];
@@ -1830,9 +1785,9 @@ void RunAbandonScene(bool strict, Poll poll, bool deinterlace) {
                         // The confined loss checked: software takes over the state the renderer continues from (the
                         // VDP state, its renderer section, alt), so every later frame must be identical again.
                         auto saved = std::make_unique<ymir::savestate::VDPSaveState>();
-                        rig.vk->PreSaveStateSync();
-                        rig.vkState->SaveState(*saved);
-                        rig.vk->SaveState(saved->renderer);
+                        rig.renderer->PreSaveStateSync();
+                        rig.gpuState->SaveState(*saved);
+                        rig.renderer->SaveState(saved->renderer);
                         rig.swState->LoadState(*saved);
                         rig.sw->LoadState(saved->renderer);
                         for (uint8_t fb = 0; fb < 2; ++fb) {
@@ -1851,14 +1806,13 @@ void RunAbandonScene(bool strict, Poll poll, bool deinterlace) {
             }
         }
     }
-    CloseAfterLeak(device);
+    sceneGpu->CloseAndCheck(); // after the abandon: the leaked objects expected
 }
 
 } // namespace
 
 TEST_CASE("GPU VDP1: abandoning the device loses only the VDP1 work of the runs the GPU had not completed",
           "[gpu][vdp1][scene]") {
-    SkipUnlessVulkan(kRigs);
     for (const bool deinterlace : {false, true}) {
         for (const Poll poll : {Poll::AfterWait, Poll::NoWait, Poll::Never}) {
             DYNAMIC_SECTION((deinterlace ? "double density, deinterlace" : "progressive")
@@ -1876,15 +1830,14 @@ TEST_CASE("GPU VDP1: a detach that discards the state (unload) makes no sync sub
     // Mid-frame the GPU holds newer data and the sync submit is refused (outside retro_run, as at retro_unload_game
     // without context_destroy): a detach keeping the state tries the sync and logs that it failed; one discarding it
     // tries nothing and logs nothing about it.
-    SkipUnlessVulkan(kRigs);
     for (const bool discard : {false, true}) {
         DYNAMIC_SECTION((discard ? "discarding the state" : "keeping the state")) {
-            auto device = OpenDevice();
+            auto sceneGpu = OpenRigSceneGpu();
             {
-                AsyncRig rig(*device, {}, false);
+                AsyncRig rig(*sceneGpu, {}, false);
                 REQUIRE(rig.Ready());
                 std::vector<std::string> logs;
-                rig.vk->SetLog([&logs](const std::string &text) { logs.push_back(text); });
+                rig.renderer->SetLog([&logs](const std::string &text) { logs.push_back(text); });
                 const Vdp2Scene scene = Vdp1Scene([](Vdp2SceneWriter &w, std::mt19937 &rng) { Display(w, rng); },
                                                   AutoSwap(40), 3, {}, 33);
                 scene.setup(rig.writer);
@@ -1895,27 +1848,27 @@ TEST_CASE("GPU VDP1: a detach that discards the state (unload) makes no sync sub
                         REQUIRE(rig.Submit());
                     }
                 }
-                REQUIRE(rig.vk->HasPendingVdp1Work());
+                REQUIRE(rig.renderer->HasPendingVdp1Work());
                 rig.sync.allowed = false;
-                rig.WaitAll();
-                rig.vk->DetachDevice(discard);
-                CHECK_FALSE(rig.vk->Attached());
+                rig.Detach(discard ? SceneDetach::Discard : SceneDetach::Sync);
+                CHECK_FALSE(rig.renderer->Attached());
                 CHECK(rig.sync.refused == (discard ? 0u : 1u));
                 const auto failed = std::count_if(logs.begin(), logs.end(), [](const std::string &text) {
                     return text.find("reading the GPU framebuffers back failed") != std::string::npos;
                 });
                 CHECK(failed == (discard ? 0 : 1));
             }
-            CloseAndCheckValidation(device);
+            sceneGpu->CloseAndCheck();
         }
     }
 }
 
 TEST_CASE("GPU VDP1 exception: abandon loses the frame's VDP1 work (operational exception; frame 4 differs)",
           "[gpu][vdp1][scene][!shouldfail]") {
-    SkipUnlessVulkan(kRigs);
     RunAbandonScene(true, Poll::AfterWait, false);
 }
+
+#if BRIMIR_VULKAN
 
 // ---------------------------------------------------------------------------------------------------------------------
 // VDP1 upscaling (GPU stage 3, Task 5): the N x sprite surface of the VDP1 back half (RenderBothOptions::vdp1Upscaling:

@@ -59,6 +59,30 @@ bool GlSceneGpu::RecordAndSubmit(gpu::GpuVdpRendererCore &renderer, uint32_t fra
     return true;
 }
 
+bool GlSceneGpu::SubmitUnwaited(gpu::GpuVdpRendererCore &renderer, uint32_t frame, uint32_t context,
+                                std::string &error) {
+    gpu::gl::GlVDPRenderer &gl = Renderer(renderer);
+    // GL issues the frame as it records it, and RecordPendingFrame reports it (Submitted): nothing to wait for here.
+    // VDP1 stays in software (AttachContext) until the VDP1-only record comes (Task 7 of plan 3a): there is never VDP1
+    // work alone to submit.
+    if (!gl.HasPendingFrame() || !gl.RecordPendingFrame(context)) {
+        error = "frame " + std::to_string(frame) + ": recording failed";
+        return false;
+    }
+    return true;
+}
+
+void GlSceneGpu::WaitUnwaited(std::optional<uint32_t> context) {
+    // GL completes its work in order: everything issued so far
+    (void)context;
+    m_context->Gl().glFinish();
+}
+
+void GlSceneGpu::Abandon(gpu::GpuVdpRendererCore &renderer) {
+    // The back half's objects are left to the context (CloseAndCheck destroys it with them)
+    Renderer(renderer).AbandonContext();
+}
+
 uint32_t GlSceneGpu::BackHalfScale(gpu::GpuVdpRendererCore &renderer) {
     gpu::gl::GlVDPRenderer &gl = Renderer(renderer);
     return gl.Backend() != nullptr ? gl.Backend()->Scale() : 0;
@@ -74,11 +98,11 @@ std::vector<uint8_t> GlSceneGpu::ReadFbram(gpu::GpuVdpRendererCore &renderer) {
     return {};
 }
 
-void GlSceneGpu::Detach(gpu::GpuVdpRendererCore &renderer) {
-    // The back half's objects go now, on the current context (the renderer is destroyed next).
+void GlSceneGpu::Detach(gpu::GpuVdpRendererCore &renderer, SceneDetach how) {
+    // The back half's objects go now, on the current context (at the end of a run the renderer is destroyed next).
     gpu::gl::GlVDPRenderer &gl = Renderer(renderer);
     if (gl.Attached()) {
-        gl.DetachContext(false);
+        gl.DetachContext(how == SceneDetach::Discard);
     }
 }
 

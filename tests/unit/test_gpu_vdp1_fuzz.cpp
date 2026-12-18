@@ -1007,6 +1007,7 @@ FuzzResult RunProgram(SceneGpu &sceneGpu, const FuzzProgram &p, bool hazardTrack
     FuzzResult result;
     if (nx > 1) {
 #if BRIMIR_VULKAN
+        SkipUnlessVulkan("N x: stage 4");
         options.vdp1Upscaling = true;
         options.nativeSpriteLayers = true;
         options.scale = nx;

@@ -1006,7 +1006,7 @@ SceneResult RenderBoth(const Vdp2Scene &scene, SceneGpu &sceneGpu, const RenderB
         SceneGpu &sceneGpu;
         gpu::GpuVdpRendererCore &renderer;
         ~DetachAtExit() {
-            sceneGpu.Detach(renderer);
+            sceneGpu.Detach(renderer, SceneDetach::EndOfRun);
         }
     } detachAtExit{sceneGpu, *renderer};
     if (gpuVdp1 && !renderer->GpuVdp1()) {

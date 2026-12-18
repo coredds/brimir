@@ -236,6 +236,70 @@ struct VulkanSceneGpu::Run {
     bool poisonImages = false;
 };
 
+// SubmitUnwaited's command pool, command buffer and fence per context, as a frontend has them (VulkanOutput): each
+// context's fence is waited for only before the context is reused, in WaitUnwaited, and before they are destroyed.
+struct VulkanSceneGpu::Unwaited {
+    struct Context {
+        VkCommandPool pool = VK_NULL_HANDLE;
+        VkCommandBuffer cmd = VK_NULL_HANDLE;
+        VkFence fence = VK_NULL_HANDLE;
+        bool pending = false; // submitted, not waited for
+    };
+
+    explicit Unwaited(gpu::VulkanDevice &device)
+        : device(device) {}
+    ~Unwaited() {
+        Wait(std::nullopt);
+        const auto &t = device.Table();
+        for (Context &c : contexts) {
+            t.vkDestroyFence(device.Device(), c.fence, nullptr);
+            t.vkDestroyCommandPool(device.Device(), c.pool, nullptr); // frees c.cmd
+        }
+    }
+    Unwaited(const Unwaited &) = delete;
+    Unwaited &operator=(const Unwaited &) = delete;
+
+    // `context`'s objects, created at its first use (nullptr when that failed).
+    Context *Get(uint32_t context) {
+        const auto &t = device.Table();
+        while (contexts.size() <= context) {
+            Context &c = contexts.emplace_back();
+            VkCommandPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+            poolInfo.queueFamilyIndex = device.QueueFamily();
+            if (t.vkCreateCommandPool(device.Device(), &poolInfo, nullptr, &c.pool) != VK_SUCCESS) {
+                c.pool = VK_NULL_HANDLE;
+            }
+            VkCommandBufferAllocateInfo allocInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+            allocInfo.commandPool = c.pool;
+            allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+            allocInfo.commandBufferCount = 1;
+            if (c.pool != VK_NULL_HANDLE &&
+                t.vkAllocateCommandBuffers(device.Device(), &allocInfo, &c.cmd) != VK_SUCCESS) {
+                c.cmd = VK_NULL_HANDLE;
+            }
+            const VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+            if (t.vkCreateFence(device.Device(), &fenceInfo, nullptr, &c.fence) != VK_SUCCESS) {
+                c.fence = VK_NULL_HANDLE;
+            }
+        }
+        Context &c = contexts[context];
+        return c.cmd != VK_NULL_HANDLE && c.fence != VK_NULL_HANDLE ? &c : nullptr;
+    }
+
+    void Wait(std::optional<uint32_t> context) {
+        for (uint32_t i = 0; i < contexts.size(); ++i) {
+            Context &c = contexts[i];
+            if (c.pending && (!context || *context == i)) {
+                device.Table().vkWaitForFences(device.Device(), 1, &c.fence, VK_TRUE, UINT64_MAX);
+                c.pending = false;
+            }
+        }
+    }
+
+    gpu::VulkanDevice &device;
+    std::vector<Context> contexts;
+};
+
 VulkanSceneGpu::VulkanSceneGpu(gpu::VulkanDevice &device)
     : m_device(&device) {}
 
@@ -365,6 +429,56 @@ bool VulkanSceneGpu::RecordAndDrop(gpu::GpuVdpRendererCore &renderer, uint32_t f
     return true;
 }
 
+bool VulkanSceneGpu::SubmitUnwaited(gpu::GpuVdpRendererCore &renderer, uint32_t frame, uint32_t context,
+                                    std::string &error) {
+    gpu::VulkanVDPRenderer &vulkan = Renderer(renderer);
+    if (!m_unwaited) {
+        m_unwaited = std::make_unique<Unwaited>(*m_device);
+    }
+    Unwaited::Context *c = m_unwaited->Get(context);
+    if (c == nullptr) {
+        error = "frame " + std::to_string(frame) + ": no command buffer or fence for context " + std::to_string(context);
+        return false;
+    }
+    const auto &t = m_device->Table();
+    const bool hasFrame = vulkan.HasPendingFrame();
+    m_unwaited->Wait(context);
+    t.vkResetCommandPool(m_device->Device(), c->pool, 0);
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    t.vkBeginCommandBuffer(c->cmd, &begin);
+    const bool recorded =
+        hasFrame ? vulkan.RecordPendingFrame(context, c->cmd) : vulkan.RecordPendingVdp1Work(context, c->cmd);
+    t.vkEndCommandBuffer(c->cmd);
+    if (!recorded && !vulkan.RecordedVdp1Work()) {
+        error = "frame " + std::to_string(frame) + ": recording failed";
+        return false;
+    }
+    t.vkResetFences(m_device->Device(), 1, &c->fence);
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &c->cmd;
+    if (m_device->Submit(submit, c->fence) != VK_SUCCESS) {
+        vulkan.RecordedFrameDropped();
+        error = "frame " + std::to_string(frame) + ": submission failed";
+        return false;
+    }
+    vulkan.FrameSubmitted(context, c->fence);
+    c->pending = true;
+    return true;
+}
+
+void VulkanSceneGpu::WaitUnwaited(std::optional<uint32_t> context) {
+    if (m_unwaited) {
+        m_unwaited->Wait(context);
+    }
+}
+
+void VulkanSceneGpu::Abandon(gpu::GpuVdpRendererCore &renderer) {
+    Renderer(renderer).AbandonDevice();
+    m_abandoned = true;
+}
+
 VkResult VulkanSceneGpu::Submit(const std::function<void(VkCommandBuffer)> &record) {
     return m_run->submitter.Submit(record);
 }
@@ -412,17 +526,31 @@ std::vector<uint8_t> VulkanSceneGpu::ReadFbram(gpu::GpuVdpRendererCore &renderer
     return out;
 }
 
-void VulkanSceneGpu::Detach(gpu::GpuVdpRendererCore &renderer) {
-    // The renderer keeps its back halves until it is destroyed (VulkanVDPRenderer's destructor), as before the
-    // harness had SceneGpu: only the run's submitter and timestamps go here.
-    (void)renderer;
+void VulkanSceneGpu::Detach(gpu::GpuVdpRendererCore &renderer, SceneDetach how) {
+    // At the end of a run the renderer keeps its back halves until it is destroyed (VulkanVDPRenderer's destructor),
+    // as before the harness had SceneGpu: only the run's submitter and timestamps go then.
+    if (how != SceneDetach::EndOfRun) {
+        Renderer(renderer).DetachDevice(how == SceneDetach::Discard);
+    }
     m_run.reset();
 }
 
 void VulkanSceneGpu::CloseAndCheck() {
     m_run.reset();
+    m_unwaited.reset(); // waits for its submits
     if (m_ownedDevice) {
-        CloseAndCheckValidation(m_ownedDevice);
+        if (m_abandoned) {
+            // An abandoned renderer leaked its objects on purpose: the validation errors so far, before the device is
+            // destroyed (which reports the leak).
+            const bool validation = m_ownedDevice->ValidationEnabled();
+            const uint32_t errors = m_ownedDevice->ValidationErrors()->load();
+            m_ownedDevice.reset();
+            if (validation) {
+                CHECK(errors == 0);
+            }
+        } else {
+            CloseAndCheckValidation(m_ownedDevice);
+        }
         m_device = nullptr;
     }
 }

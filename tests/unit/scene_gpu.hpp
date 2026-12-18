@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -48,10 +49,22 @@ inline const char *SceneApiName(SceneApi api) {
 /// FAILs the test, naming it.
 SceneApi SelectedSceneApi();
 
+/// @brief How SceneGpu::Detach leaves the renderer.
+enum class SceneDetach {
+    /// The end of a run (RenderBoth's; the renderer is destroyed next): Vulkan leaves the back halves to the renderer's
+    /// destructor, as before the harness had SceneGpu; OpenGL detaches as Sync does.
+    EndOfRun,
+    /// A detach mid-game (Vulkan DetachDevice, OpenGL DetachContext): VDP1 is synced and continues in software.
+    Sync,
+    /// A detach that throws the emulation state away (an unload): no sync.
+    Discard,
+};
+
 /// @brief One graphics API under RenderBoth. RenderBoth calls, per scene: CreateRenderer, Attach (once), then per
 /// frame with pending work RecordAndSubmit, per FBRAM checkpoint ReadFbram, per compared frame BackHalfScale and
-/// ReadComposite, and Detach at its end (before the renderer is destroyed), every run on one SceneGpu in turn.
-/// CloseAndCheck ends the SceneGpu.
+/// ReadComposite, and Detach (EndOfRun) at its end (before the renderer is destroyed), every run on one SceneGpu in
+/// turn. The hand-built rigs (test_gpu_vdp1_scenes.cpp) submit as a frontend does instead (SubmitUnwaited,
+/// WaitUnwaited) and detach, attach again and abandon mid-game. CloseAndCheck ends the SceneGpu.
 class SceneGpu {
 public:
     virtual ~SceneGpu() = default;
@@ -75,6 +88,20 @@ public:
     /// pending) for `context`, submits it and waits for it. False with `error` set ("frame N...") when it failed.
     virtual bool RecordAndSubmit(gpu::GpuVdpRendererCore &renderer, uint32_t frame, uint32_t context,
                                  std::string &error) = 0;
+    /// @brief As a frontend submits (e.g. VulkanOutput): records the pending frame with the VDP1 work around it (or the
+    /// pending VDP1 work alone when no frame is pending) for `context` and issues it without waiting, reported to the
+    /// renderer with a real fence. The context's previous unwaited submit is waited for first; a command buffer whose
+    /// submission failed is reported dropped. False with `error` set ("frame N...") when nothing was recorded or the
+    /// submission failed.
+    virtual bool SubmitUnwaited(gpu::GpuVdpRendererCore &renderer, uint32_t frame, uint32_t context,
+                                std::string &error) = 0;
+    /// @brief Waits for the last SubmitUnwaited of `context`, or of every context (nullopt). The renderer is not told
+    /// (GpuVdpRendererCore::OwnWorkCompleted is the caller's).
+    virtual void WaitUnwaited(std::optional<uint32_t> context) = 0;
+    /// @brief The device or context is lost (Vulkan AbandonDevice, OpenGL AbandonContext): the renderer forgets its back
+    /// halves without an API call. CloseAndCheck then expects their objects leaked (Vulkan: it checks the validation
+    /// errors reported before the device is destroyed; OpenGL: the objects go with the context).
+    virtual void Abandon(gpu::GpuVdpRendererCore &renderer) = 0;
     /// @brief The internal resolution the attached back half renders at (the renderer's InternalScale must agree).
     virtual uint32_t BackHalfScale(gpu::GpuVdpRendererCore &renderer) = 0;
     /// @brief The first `words` words of the attached back half's composite (empty when the readback failed).
@@ -82,8 +109,9 @@ public:
     /// @brief The attached VDP1 back half's FBRAM after all work submitted so far: the eight slices (main fb0/fb1, alt
     /// fb0/fb1, mesh[alt][fb]), kFbramBufferSize bytes in slice order (empty when the readback failed).
     virtual std::vector<uint8_t> ReadFbram(gpu::GpuVdpRendererCore &renderer) = 0;
-    /// @brief The end of a RenderBoth run, before the renderer is destroyed: frees what Attach prepared.
-    virtual void Detach(gpu::GpuVdpRendererCore &renderer) = 0;
+    /// @brief Frees what Attach prepared and leaves the renderer as `how` says. Sync and Discard need the caller's
+    /// unwaited submits completed (WaitUnwaited), as a frontend waits for its own before a detach.
+    virtual void Detach(gpu::GpuVdpRendererCore &renderer, SceneDetach how) = 0;
     /// @brief Closes the API (device or context) and checks that its validation or debug output reported no error.
     virtual void CloseAndCheck() = 0;
 };
@@ -117,10 +145,14 @@ public:
     bool Attach(gpu::GpuVdpRendererCore &renderer, const RenderBothOptions &options, std::string &error) override;
     bool RecordAndSubmit(gpu::GpuVdpRendererCore &renderer, uint32_t frame, uint32_t context,
                          std::string &error) override;
+    bool SubmitUnwaited(gpu::GpuVdpRendererCore &renderer, uint32_t frame, uint32_t context,
+                        std::string &error) override;
+    void WaitUnwaited(std::optional<uint32_t> context) override;
+    void Abandon(gpu::GpuVdpRendererCore &renderer) override;
     uint32_t BackHalfScale(gpu::GpuVdpRendererCore &renderer) override;
     std::vector<uint32_t> ReadComposite(gpu::GpuVdpRendererCore &renderer, uint32_t words) override;
     std::vector<uint8_t> ReadFbram(gpu::GpuVdpRendererCore &renderer) override;
-    void Detach(gpu::GpuVdpRendererCore &renderer) override;
+    void Detach(gpu::GpuVdpRendererCore &renderer, SceneDetach how) override;
     void CloseAndCheck() override;
 
     // For the Vulkan-only RenderBoth options:
@@ -136,11 +168,14 @@ public:
     bool RecordAndDrop(gpu::GpuVdpRendererCore &renderer, uint32_t frame, uint32_t context, std::string &error);
 
 private:
-    struct Run; // what Attach prepares for one RenderBoth run
+    struct Run;      // what Attach prepares for one RenderBoth run
+    struct Unwaited; // SubmitUnwaited's command buffer and fence per context (they outlive runs: kept until closed)
 
     std::unique_ptr<gpu::VulkanDevice> m_ownedDevice;
     gpu::VulkanDevice *m_device = nullptr;
     std::unique_ptr<Run> m_run;
+    std::unique_ptr<Unwaited> m_unwaited;
+    bool m_abandoned = false; // a renderer abandoned the device (its objects leaked)
 };
 
 #endif // BRIMIR_VULKAN
@@ -149,7 +184,7 @@ private:
 
 /// @brief SceneGpu on a headless GL 4.3 core context (gl_test_context.hpp OpenGlContext: debug output on, its errors
 /// counted): the GlVDPRenderer at 1x with VDP1 in software, each frame recorded (RecordPendingFrame, which issues it)
-/// and finished (glFinish), the composite read by mapping it. Every call needs the context current on the calling
+/// and finished (glFinish; not by SubmitUnwaited), the composite read by mapping it. Every call needs the context current on the calling
 /// thread (the thread that opened it).
 class GlSceneGpu final : public SceneGpu {
 public:
@@ -172,10 +207,14 @@ public:
     bool Attach(gpu::GpuVdpRendererCore &renderer, const RenderBothOptions &options, std::string &error) override;
     bool RecordAndSubmit(gpu::GpuVdpRendererCore &renderer, uint32_t frame, uint32_t context,
                          std::string &error) override;
+    bool SubmitUnwaited(gpu::GpuVdpRendererCore &renderer, uint32_t frame, uint32_t context,
+                        std::string &error) override;
+    void WaitUnwaited(std::optional<uint32_t> context) override;
+    void Abandon(gpu::GpuVdpRendererCore &renderer) override;
     uint32_t BackHalfScale(gpu::GpuVdpRendererCore &renderer) override;
     std::vector<uint32_t> ReadComposite(gpu::GpuVdpRendererCore &renderer, uint32_t words) override;
     std::vector<uint8_t> ReadFbram(gpu::GpuVdpRendererCore &renderer) override;
-    void Detach(gpu::GpuVdpRendererCore &renderer) override;
+    void Detach(gpu::GpuVdpRendererCore &renderer, SceneDetach how) override;
     void CloseAndCheck() override;
 
     /// @brief The renderer CreateRenderer made.

@@ -339,7 +339,8 @@ struct RenderBothOptions {
 #if BRIMIR_VULKAN
     // Vulkan-only from here to the end.
     // When set, each submitted frame's GPU time in milliseconds (timestamps around RecordPendingFrame's commands) is
-    // appended; nothing is appended when the queue has no timestamps.
+    // appended (the submits of FBRAM checkpoints with VDP1 work pending append entries too); nothing is appended when
+    // the queue has no timestamps.
     std::vector<double> *gpuMilliseconds = nullptr;
     // VDP1 upscaling (GPU stage 3): VulkanVDPRenderer::SetVdp1Upscaling(true) before the attach. With `fbram` the N x
     // sprite surface is then read back at every FBRAM checkpoint where the renderer has one (every nxCompareEvery-th
