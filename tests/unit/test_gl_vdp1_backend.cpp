@@ -3,10 +3,14 @@
 // back half, the storage block size check (a context below 32 MiB through a faulting table), the out-of-memory path,
 // no GL call from a back half destroyed without a current context, with another context current or abandoned (counted
 // through gl_counting_table.hpp), and the VDP2 back half's sprite framebuffer as an external buffer (VDP1's FBRAM).
+// Then the record side: the front half's op lists of the hand-made scenes and random tables replayed one op per Record
+// against the CPU reference (FBRAM read back through the context's readback buffer after every op), the readback
+// buffer reused round after round, malformed ops, and an upload arena that cannot grow.
 #include "catch_amalgamated.hpp"
 
 #include "gl_counting_table.hpp"
 #include "gl_test_context.hpp"
+#include "vdp1_pass_checks.hpp"
 
 #include <gpu/gl/gl_context_probe.hpp>
 #include <gpu/gl/gl_functions.hpp>
@@ -16,11 +20,15 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <random>
+#include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 using brimir::gpu::gl::GlContextCurrent;
@@ -123,6 +131,143 @@ GlFunctions ClearRecordingTable(const GlFunctions &real) {
     recording.glClearBufferSubData = RecordingClearBufferSubData;
     return recording;
 }
+
+namespace vs = brimir::test::vdp1scene;
+namespace v1 = brimir::gpu::vdp1;
+
+// A zeroed buffer of `size` bytes (GL_DYNAMIC_COPY): an FBRAM of the VDP1 back half's own (the VDP2 back half's sprite
+// framebuffer in the renderer), or a frontend's leftover buffer.
+GLuint CreateZeroedBuffer(const GlFunctions &gl, GLsizeiptr size) {
+    GLuint buffer = 0;
+    gl.glGenBuffers(1, &buffer);
+    gl.glBindBuffer(GL_COPY_WRITE_BUFFER, buffer);
+    gl.glBufferData(GL_COPY_WRITE_BUFFER, size, nullptr, GL_DYNAMIC_COPY);
+    const GLuint zero = 0;
+    gl.glClearBufferSubData(GL_COPY_WRITE_BUFFER, GL_R32UI, 0, size, GL_RED_INTEGER, GL_UNSIGNED_INT, &zero);
+    gl.glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+    return buffer;
+}
+
+// The copy and indirect bindings a record call leaves unbound, named when one is not: empty when none is.
+std::string BoundLeft(const GlFunctions &gl) {
+    std::string left;
+    const std::array<std::pair<GLenum, const char *>, 3> bindings{{
+        {GL_COPY_READ_BUFFER_BINDING, "GL_COPY_READ_BUFFER"},
+        {GL_COPY_WRITE_BUFFER_BINDING, "GL_COPY_WRITE_BUFFER"},
+        {GL_DISPATCH_INDIRECT_BUFFER_BINDING, "GL_DISPATCH_INDIRECT_BUFFER"},
+    }};
+    for (const auto &[pname, name] : bindings) {
+        GLint bound = -1;
+        gl.glGetIntegerv(pname, &bound);
+        if (bound != 0) {
+            left += (left.empty() ? "" : ", ") + std::string(name);
+        }
+    }
+    return left;
+}
+
+// What a frontend may leave behind (Review Focus 2): `junk` on the storage buffer units the passes use, on the indirect
+// and copy bindings, and no program.
+void LeaveFrontendState(const GlFunctions &gl, GLuint junk) {
+    for (GLuint unit = 0; unit < 8; ++unit) {
+        gl.glBindBufferBase(GL_SHADER_STORAGE_BUFFER, unit, junk);
+    }
+    gl.glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, junk);
+    gl.glBindBuffer(GL_COPY_READ_BUFFER, junk);
+    gl.glBindBuffer(GL_COPY_WRITE_BUFFER, junk);
+    gl.glUseProgram(0);
+}
+
+// The eight slices of `context`'s readback buffer in slice order; empty when ReadbackData answers null.
+std::vector<uint8_t> ReadbackBytes(const Vdp1GlBackend &vdp1, uint32_t context) {
+    std::vector<uint8_t> bytes(v1::kFbramBufferSize);
+    for (uint32_t slice = 0; slice < v1::kFbramSliceCount; ++slice) {
+        const uint8_t *data = vdp1.ReadbackData(context, slice);
+        if (data == nullptr) {
+            return {};
+        }
+        std::memcpy(bytes.data() + size_t{slice} * v1::kFbramSliceSize, data, v1::kFbramSliceSize);
+    }
+    return bytes;
+}
+
+// Replays a scenario's op lists one op per Record, each in a record call of its own (round robin over the back half's
+// contexts: BeginContext, a frontend's leftover state, Record, RecordReadback of all eight slices), and on the
+// reference; after each op (glFinish) the readback equals the reference's FBRAM.
+struct OpByOp {
+    const GlFunctions &gl;
+    Vdp1GlBackend &vdp1;
+    GLuint junk;
+    uint32_t context = 0;
+    uint64_t ops = 0, batches = 0, erases = 0, fbWriteRuns = 0;
+
+    // The first difference; empty when every op's FBRAM equals the reference's.
+    std::string Run(const vs::Scenario &s) {
+        // The reference's VRAM starts zeroed (only the front half's uploads fill it): so does the back half's
+        const Vdp1GlBackend::TestBuffer vram = vdp1.BufferForTest(2);
+        REQUIRE(std::string(vram.name) == "VDP1 VRAM");
+        const GLuint zero = 0;
+        gl.glBindBuffer(GL_COPY_WRITE_BUFFER, vram.buffer);
+        gl.glClearBufferSubData(GL_COPY_WRITE_BUFFER, GL_R32UI, 0, vram.size, GL_RED_INTEGER, GL_UNSIGNED_INT, &zero);
+        gl.glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+
+        const auto initial = vs::InitialFbram(s);
+        std::vector<uint8_t> expected(v1::kFbramBufferSize);
+        vs::FbramToBytes(*initial, expected);
+        if (!vdp1.BeginContext(context) || !vdp1.RecordFbramUpload(expected, 0xFF, context)) {
+            return "the initial FBRAM upload failed";
+        }
+        auto fb = std::make_unique<vs::ref::Fbram>(*initial);
+        vs::ref::ReferenceVDP1 reference{*fb};
+        const std::vector<v1::Vdp1OpList> lists = vs::CaptureOpLists(s);
+        for (size_t l = 0; l < lists.size(); ++l) {
+            for (size_t i = 0; i < lists[l].ops.size(); ++i) {
+                static constexpr const char *kKinds[] = {"draw", "erase", "CPU writes"};
+                const std::string where = "list " + std::to_string(l) + " op " + std::to_string(i) + " (" +
+                                          kKinds[static_cast<uint32_t>(lists[l].ops[i].kind)] + ")";
+                const v1::Vdp1OpList op = vs::SingleOp(lists[l], i);
+                context = (context + 1) % vdp1.Contexts();
+                LeaveFrontendState(gl, junk);
+                if (!vdp1.BeginContext(context)) {
+                    return where + ": BeginContext failed";
+                }
+                if (!vdp1.Record(op, context)) {
+                    return where + ": Record failed";
+                }
+                const Vdp1GlBackend::RecordStats &stats = vdp1.StatsForTest();
+                if (stats.malformed != 0) {
+                    return where + ": " + std::to_string(stats.malformed) + " malformed";
+                }
+                batches += stats.batches;
+                erases += stats.erases;
+                fbWriteRuns += stats.fbWriteRuns;
+                if (const std::string left = BoundLeft(gl); !left.empty()) {
+                    return where + ": Record left " + left + " bound";
+                }
+                if (!vdp1.RecordReadback(context, 0xFF)) {
+                    return where + ": RecordReadback failed";
+                }
+                gl.glFinish();
+                reference.Replay(op);
+                ++ops;
+                vs::FbramToBytes(*fb, expected);
+                const std::vector<uint8_t> got = ReadbackBytes(vdp1, context);
+                if (got.empty()) {
+                    return where + ": no readback data";
+                }
+                if (const std::string left = BoundLeft(gl); !left.empty()) {
+                    return where + ": RecordReadback or ReadbackData left " + left + " bound";
+                }
+                if (got != expected) {
+                    auto gotFb = std::make_unique<vs::ref::Fbram>();
+                    vs::FbramFromBytes(got, *gotFb);
+                    return where + ": " + vs::CompareFbram(*fb, *gotFb, "reference", "GL");
+                }
+            }
+        }
+        return {};
+    }
+};
 
 } // namespace
 
@@ -392,6 +537,235 @@ TEST_CASE("GL VDP2 back half: an external sprite framebuffer is not zeroed by th
         } else {
             CHECK(zero == kWords);
         }
+        log.Show();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// The record side against the CPU reference: the front half's op lists of the pass suite's hand-made scenes (apex
+// stacks, erases, CPU writes) and of 10 random tables, one op per Record (so every op goes through the arena, the
+// copies, the passes and their barriers on its own), each after a frontend's leftover state (Review Focus 2), each read
+// back through its context's readback buffer and equal to the reference's FBRAM.
+TEST_CASE("GL VDP1 back half: the hand-made and random op lists equal the reference op by op", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    INFO("GL_RENDERER " << reinterpret_cast<const char *>(gl.glGetString(GL_RENDERER)));
+    {
+        Log log;
+        const GLuint fbram = CreateZeroedBuffer(gl, v1::kFbramBufferSize);
+        const GLuint junk = CreateZeroedBuffer(gl, 256);
+        {
+            Vdp1GlBackend vdp1(gl, 3, fbram, log.Sink());
+            INFO(vdp1.Error());
+            REQUIRE(vdp1.Ok());
+            OpByOp run{gl, vdp1, junk};
+            const auto start = std::chrono::steady_clock::now();
+            uint32_t scenes = 0;
+            for (const vs::HandSceneGroup group :
+                 {vs::HandSceneGroup::ApexStacks, vs::HandSceneGroup::Erases, vs::HandSceneGroup::CpuWrites}) {
+                for (const vs::HandScene &h : vs::HandScenes(group)) {
+                    CAPTURE(h.name);
+                    CHECK(run.Run(h.scenario) == "");
+                    ++scenes;
+                }
+            }
+            vs::Coverage coverage;
+            for (uint64_t seed = 1; seed <= 10; ++seed) {
+                CAPTURE(seed);
+                CHECK(run.Run(vs::RandomScenario(seed, coverage)) == "");
+                ++scenes;
+            }
+            const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+            UNSCOPED_INFO(scenes << " scenes, " << run.ops << " ops (" << run.batches << " batches, " << run.erases
+                                 << " erases, " << run.fbWriteRuns << " CPU write runs) in " << seconds << " s");
+            CHECK(run.batches > 0);
+            CHECK(run.erases > 0);
+            CHECK(run.fbWriteRuns > 0);
+            CHECK(vdp1.MalformedTotal() == 0);
+        }
+        gl.glDeleteBuffers(1, &junk);
+        gl.glDeleteBuffers(1, &fbram);
+        log.Show();
+        CHECK(log.lines.empty());
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// Decision 3: one readback buffer per context, mapped by ReadbackData and unmapped by BeginContext (and by
+// RecordReadback itself) before the next copy into it, which would be GL_INVALID_OPERATION on a mapped buffer (research
+// §3.4). Rounds of new FBRAM content on one context, the last two without BeginContext, one with a partial mask.
+TEST_CASE("GL VDP1 back half: a context's readback buffer is reused with new data", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        Log log;
+        const GLuint fbram = CreateZeroedBuffer(gl, v1::kFbramBufferSize);
+        {
+            Vdp1GlBackend vdp1(gl, 1, fbram, log.Sink());
+            INFO(vdp1.Error());
+            REQUIRE(vdp1.Ok());
+            CHECK(vdp1.ReadbackData(0, 0) == nullptr); // before the context's first readback
+
+            std::mt19937 rng{2026};
+            std::vector<uint8_t> current(v1::kFbramBufferSize, 0); // what FBRAM holds
+            for (uint32_t round = 0; round < 6; ++round) {
+                CAPTURE(round);
+                const bool beginContext = round < 4;
+                const uint32_t mask = round == 3 ? 0xA5u : 0xFFu;
+                CAPTURE(beginContext, mask);
+                std::vector<uint32_t> words(v1::kFbramBufferSize / 4);
+                for (uint32_t &word : words) {
+                    word = rng();
+                }
+                const std::span<const uint8_t> bytes(reinterpret_cast<const uint8_t *>(words.data()),
+                                                     v1::kFbramBufferSize);
+                if (beginContext) {
+                    REQUIRE(vdp1.BeginContext(0));
+                }
+                REQUIRE(vdp1.RecordFbramUpload(bytes, mask, 0));
+                CHECK(BoundLeft(gl) == "");
+                REQUIRE(vdp1.RecordReadback(0, mask));
+                CHECK(BoundLeft(gl) == "");
+                gl.glFinish();
+                for (uint32_t slice = 0; slice < v1::kFbramSliceCount; ++slice) {
+                    if ((mask >> slice) & 1u) {
+                        const size_t offset = size_t{slice} * v1::kFbramSliceSize;
+                        std::memcpy(current.data() + offset, bytes.data() + offset, v1::kFbramSliceSize);
+                    }
+                }
+                // The slices outside the mask hold the last round's readback: FBRAM's content there too
+                CHECK(ReadbackBytes(vdp1, 0) == current);
+                CHECK(BoundLeft(gl) == "");
+                // Mapped once per readback: the same pointer again
+                CHECK(vdp1.ReadbackData(0, 1) == vdp1.ReadbackData(0, 0) + v1::kFbramSliceSize);
+            }
+            CHECK(vdp1.StatsForTest().uploads == 3); // rounds 3-5, since the last BeginContext
+            CHECK(vdp1.ReadbackData(0, v1::kFbramSliceCount) == nullptr);
+            CHECK(vdp1.ReadbackData(1, 0) == nullptr);
+            CHECK_FALSE(vdp1.BeginContext(1));
+            CHECK_FALSE(vdp1.RecordReadback(1, 0xFF));
+            CHECK(vdp1.RecordReadback(0, 0)); // nothing to copy
+        }
+        gl.glDeleteBuffers(1, &fbram);
+        log.Show();
+        CHECK(log.lines.empty());
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// The Vulkan case's list (gpu/vdp1 test_gpu_vdp1_scenes.cpp): a batch whose commands are not in the list, a batch index
+// out of range, an erase and a CPU write run that do not exist; then a batch with a VRAM copy outside the arena (the
+// batch runs without it). Each skipped, counted in the stats and the total, the first logged.
+TEST_CASE("GL VDP1 back half: malformed ops are skipped, counted and logged once", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        Log log;
+        const GLuint fbram = CreateZeroedBuffer(gl, v1::kFbramBufferSize);
+        {
+            Vdp1GlBackend vdp1(gl, 1, fbram, log.Sink());
+            INFO(vdp1.Error());
+            REQUIRE(vdp1.Ok());
+            v1::Vdp1OpList ops;
+            ops.batches.resize(1);
+            ops.batches[0].cmdCount = 1; // no commands in the list
+            ops.ops = {{v1::Vdp1OpKind::Draw, 0},
+                       {v1::Vdp1OpKind::Draw, 7},
+                       {v1::Vdp1OpKind::Erase, 0},
+                       {v1::Vdp1OpKind::FbWrites, 0}};
+            for (int round = 0; round < 2; ++round) {
+                REQUIRE(vdp1.BeginContext(0));
+                CHECK(vdp1.Record(ops, 0));
+                CHECK(vdp1.StatsForTest().malformed == 4);
+                CHECK(vdp1.StatsForTest().batches == 0);
+            }
+            CHECK(vdp1.MalformedTotal() == 8);
+            REQUIRE(log.lines.size() == 1);
+            CHECK(log.lines[0] ==
+                  "VDP1: skipped a malformed op (draw batch 0: data out of range); later ones are only counted");
+
+            v1::Vdp1OpList copy;
+            copy.batches.resize(1);
+            copy.batches[0].copyCount = 1;
+            copy.vramCopies = {{0, 0, 256}}; // the arena is empty
+            copy.ops = {{v1::Vdp1OpKind::Draw, 0}};
+            REQUIRE(vdp1.BeginContext(0));
+            CHECK(vdp1.Record(copy, 0));
+            CHECK(vdp1.StatsForTest().malformed == 1);
+            CHECK(vdp1.StatsForTest().batches == 1);
+            CHECK(vdp1.MalformedTotal() == 9);
+            CHECK(log.lines.size() == 1);
+            CHECK(BoundLeft(gl) == "");
+        }
+        gl.glDeleteBuffers(1, &fbram);
+        log.Show();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// GL_OUT_OF_MEMORY after the upload arena's glBufferData (the faulting table): Record and RecordFbramUpload answer
+// false and issue nothing (FBRAM untouched), logged once until a later Record succeeds; the arena is specified again by
+// the next call, and a later failure to grow is logged again.
+TEST_CASE("GL VDP1 back half: an arena that cannot grow records nothing", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        Log log;
+        const GLuint fbram = CreateZeroedBuffer(gl, v1::kFbramBufferSize);
+        {
+            const GlFunctions faulting = FaultingTable(gl);
+            Vdp1GlBackend vdp1(faulting, 1, fbram, log.Sink());
+            INFO(vdp1.Error());
+            REQUIRE(vdp1.Ok());
+            const v1::Vdp1OpList draws = vs::HandSpanLists();
+            v1::Vdp1OpList small;
+            small.fbWrites.push_back({v1::Vdp1MakeFbWriteAddress(0, 0, false), 0x1234, 0xFFFF, 0});
+            small.fbWriteRuns.push_back({0, 1});
+            small.ops.push_back({v1::Vdp1OpKind::FbWrites, 0});
+            const std::vector<uint8_t> slices(v1::kFbramBufferSize, 0x5A);
+            const auto fbramZero = [&] {
+                gl.glFinish();
+                const std::vector<uint32_t> words = ReadGlComposite(gl, fbram, v1::kFbramBufferSize / 4);
+                return words.size() == v1::kFbramBufferSize / 4 &&
+                       std::all_of(words.begin(), words.end(), [](uint32_t word) { return word == 0; });
+            };
+
+            REQUIRE(vdp1.BeginContext(0));
+            g_faults.arenaOutOfMemory = true;
+            for (int attempt = 0; attempt < 2; ++attempt) {
+                CAPTURE(attempt);
+                CHECK_FALSE(vdp1.Record(draws, 0));
+                CHECK(vdp1.StatsForTest().batches == 0);
+                CHECK_FALSE(vdp1.RecordFbramUpload(slices, 0xFF, 0));
+                CHECK(vdp1.StatsForTest().uploads == 0);
+                CHECK(vdp1.StatsForTest().uploadBytes == 0);
+                CHECK(BoundLeft(gl) == "");
+            }
+            g_faults.arenaOutOfMemory = false;
+            CHECK(fbramZero());
+            CHECK(log.LinesWith("upload arena") == 1);
+            CHECK(log.LinesWith("GL_OUT_OF_MEMORY") == 1);
+
+            // A later Record succeeds: the arena is specified again
+            CHECK(vdp1.Record(small, 0));
+            CHECK(vdp1.StatsForTest().fbWriteRuns == 1);
+            CHECK(log.LinesWith("upload arena") == 1);
+
+            // ... so a later failure to grow is logged again
+            g_faults.arenaOutOfMemory = true;
+            CHECK_FALSE(vdp1.Record(draws, 0));
+            g_faults.arenaOutOfMemory = false;
+            CHECK(vdp1.StatsForTest().batches == 0);
+            CHECK(log.LinesWith("upload arena") == 2);
+
+            CHECK(vdp1.Record(draws, 0));
+            CHECK(vdp1.StatsForTest().batches == 2);
+            CHECK(vdp1.RecordFbramUpload(slices, 0xFF, 0));
+            CHECK(vdp1.StatsForTest().uploads == 1);
+            CHECK(log.LinesWith("upload arena") == 2);
+            CHECK(BoundLeft(gl) == "");
+        }
+        gl.glDeleteBuffers(1, &fbram);
         log.Show();
     }
     CloseAndCheckGlErrors(context);

@@ -17,6 +17,21 @@
 // The fragment buffer needs a storage block size of 32 MiB, above GL 4.3's guaranteed 16 MiB: CheckLimits says
 // whether the context has it, and the caller keeps VDP1 in software when it does not.
 //
+// Records: the GL executes work in the order it is issued, so a record call issues it at once (Vdp1VulkanBackend
+// records a command buffer the owner submits). Record issues an op list, RecordFbramUpload copies FBRAM slices in and
+// RecordReadback copies them out, each in the order of Vdp1VulkanBackend's native path (research §2.2) with its global
+// barriers as glMemoryBarrier bits (research §2.3; named at each in the .cpp). Uploads go through one upload arena of
+// this back half's own (decision 2): re-specified per call with glBufferData(nullptr, GL_STREAM_DRAW) at the largest
+// size so far (orphaning: the work issued before keeps the old storage), filled with glBufferSubData and copied out
+// with glCopyBufferSubData where Vulkan copies from its upload block. Contexts play no part in uploads; they key the
+// readback buffers (decision 3): per context a kFbramBufferSize GL_STREAM_READ buffer, created at its first readback,
+// mapped by the first ReadbackData after a readback and unmapped by that context's BeginContext, before the next copy
+// into it (a copy into a mapped buffer is GL_INVALID_OPERATION) and at destruction.
+//
+// GL state: each pass binds its program and every storage buffer it reads, so a frontend's leftovers do not matter;
+// a record call leaves GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER and GL_DISPATCH_INDIRECT_BUFFER unbound (the program
+// and the storage buffer units stay as the last pass set them).
+//
 // The end: the destructor deletes the objects only while the context they were created on is current (its handle,
 // GlCurrentContextHandle, recorded at creation); with no context or another one current it forgets them and logs it
 // (their context's destruction frees them; on another context the names would be that context's objects). Abandon
@@ -25,11 +40,15 @@
 #include "gl_functions.hpp"
 #include "gl_program.hpp"
 
+#include "gpu/vdp1/vdp1_front.hpp"
+
 #include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
+#include <vector>
 
 namespace brimir::gpu::gl {
 
@@ -72,6 +91,40 @@ public:
     // Forgets every object without a GL call (its context is lost): the back half is no longer Ok() and its destructor
     // makes no GL call.
     void Abandon();
+
+    // A record call of `context` begins (its previous one has completed, or there was none): the context's readback
+    // buffer is unmapped (the pointers ReadbackData returned for it are no longer valid) and the stats start again.
+    // False for a context out of range.
+    bool BeginContext(uint32_t context);
+    // Issues every op of `ops`, in order (after BeginContext(context) for this record call). All or nothing: false, and
+    // nothing issued, when the upload arena cannot grow (GL_OUT_OF_MEMORY; logged once until a Record or
+    // RecordFbramUpload succeeds). An op whose data is out of range, and a VRAM copy out of range, is skipped and counted
+    // (the first logged), as in Vdp1VulkanBackend.
+    bool Record(const vdp1::Vdp1OpList &ops, uint32_t context);
+    // Copies the slices in `mask` (bit i: slice i of vdp1_hw_params.hpp) from `slices` (kFbramBufferSize bytes, slice
+    // i at i * kFbramSliceSize) into the GPU FBRAM, ordered with the work around it. All or nothing, as Record.
+    bool RecordFbramUpload(std::span<const uint8_t> slices, uint32_t mask, uint32_t context);
+    // Copies the slices in `mask` of the GPU FBRAM into `context`'s readback buffer (same offsets; ReadbackData once
+    // the work is complete), after the work issued before it. False when the buffer cannot be created (nothing issued).
+    bool RecordReadback(uint32_t context, uint32_t mask);
+    // Slice `slice` (kFbramSliceSize bytes) of `context`'s readback buffer: the first call after a readback maps the
+    // buffer (waiting for the copy if it has not completed), later ones return the same mapping. Null before the
+    // context's first RecordReadback, or when the map fails.
+    const uint8_t *ReadbackData(uint32_t context, uint32_t slice) const;
+
+    // What the record calls since the last BeginContext issued.
+    struct RecordStats {
+        uint32_t batches = 0;
+        uint32_t erases = 0;
+        uint32_t fbWriteRuns = 0;
+        uint32_t uploads = 0; // RecordFbramUpload calls
+        GLsizeiptr uploadBytes = 0;
+        uint32_t malformed = 0; // ops and VRAM copies skipped as malformed (data out of range)
+    };
+    const RecordStats &StatsForTest() const { return m_stats; }
+    // Ops and VRAM copies Record skipped as malformed since creation (the front half never produces one; the first is
+    // logged).
+    uint64_t MalformedTotal() const { return m_malformedTotal; }
 
     // The owned buffers, for tests: what buffer `index` (below kBufferCount) holds, its name and the size it was
     // specified with.
@@ -122,6 +175,32 @@ private:
     bool HoldsObjects() const;
     void Log(const std::string &text) const;
 
+    // Specifies the upload arena for `size` bytes (created at the first call) and leaves it bound on
+    // GL_COPY_READ_BUFFER for the caller's glBufferSubData and copies. False, unbound, when it cannot grow
+    // (GL_OUT_OF_MEMORY; logged once until a call succeeds).
+    bool SpecifyArena(GLsizeiptr size);
+    // [offset, + size) of the arena (bound on GL_COPY_READ_BUFFER) into `target` at `destination`.
+    void CopyFromArena(GLuint target, GLintptr source, GLintptr destination, GLsizeiptr size) const;
+    // The end of a record call: GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER and GL_DISPATCH_INDIRECT_BUFFER unbound.
+    void UnbindCopyAndIndirect() const;
+    // The barrier before and after a record call's work (Vdp1VulkanBackend's Prologue and Epilogue).
+    void WorkBarrier() const;
+    // The program and every storage buffer it uses, bound by Vulkan binding.
+    void BindPass(Program program) const;
+    // A pass with its push block (none when pushBytes is 0), followed by its barrier.
+    void Dispatch(Program program, const void *push, size_t pushBytes, uint32_t x, uint32_t y = 1) const;
+    // ... with the group counts at word `argsWord` of the batch state.
+    void DispatchIndirect(Program program, const void *push, size_t pushBytes, uint32_t argsWord) const;
+    void Malformed(const char *what, uint32_t index);
+    // Unmaps `context`'s readback buffer when it is mapped (a context is current).
+    void Unmap(uint32_t context) const;
+
+    struct Readback {
+        GLuint buffer = 0;
+        bool copied = false;                     // a RecordReadback copied into it
+        mutable const uint8_t *mapped = nullptr; // ReadbackData's mapping, until the next unmap
+    };
+
     GlFunctions m_gl; // before the programs, which refer to it
     std::function<void(const std::string &)> m_log;
     std::string m_error;
@@ -134,6 +213,18 @@ private:
 
     std::array<std::unique_ptr<GlProgram>, kProgramCount> m_programs;
     std::array<GLuint, kBufferCount> m_buffers{};
+    // Per context, created at its first RecordReadback
+    std::vector<Readback> m_readbacks;
+
+    // The upload arena (0 until the first upload) and the size it was last specified with (0: not yet, or it failed)
+    GLuint m_arena = 0;
+    GLsizeiptr m_arenaSize = 0;
+    bool m_arenaFailureLogged = false;
+    // A Record's uploads in arena order, filled before the arena is specified
+    std::vector<uint8_t> m_staging;
+
+    RecordStats m_stats;
+    uint64_t m_malformedTotal = 0;
 };
 
 } // namespace brimir::gpu::gl
