@@ -33,11 +33,13 @@
 // has nothing to do or cannot get its buffers (the program and the storage buffer units stay as the last pass set
 // them). Calls on a back half that is not Ok() make no GL call at all.
 //
-// The end: the destructor deletes the objects only while the context they were created on is current (its handle,
-// GlCurrentContextHandle, recorded at creation); with no context or another one current it forgets them and logs it
-// (their context's destruction frees them; on another context the names would be that context's objects). Abandon
-// forgets them without a GL call (a lost context).
+// The end: the destructor deletes the objects only while the context they were created on is current (its identity,
+// CurrentGlContextId at creation: the handle, or without one the creating thread; IsCurrentGlContext,
+// gl_context_probe.hpp); with no context or another one current it forgets them and logs it (their context's
+// destruction frees them; on another context the names would be that context's objects). Abandon forgets them without
+// a GL call (a lost context).
 
+#include "gl_context_probe.hpp"
 #include "gl_functions.hpp"
 #include "gl_program.hpp"
 
@@ -209,8 +211,8 @@ private:
     uint32_t m_contexts = 0;
     // The GPU FBRAM: not owned
     GLuint m_fbram = 0;
-    // The context the objects were created on (GlCurrentContextHandle at creation): the only one they are deleted on
-    void *m_context = nullptr;
+    // The context the objects were created on (CurrentGlContextId at creation): the only one they are deleted on
+    GlContextId m_context{};
 
     std::array<std::unique_ptr<GlProgram>, kProgramCount> m_programs;
     std::array<GLuint, kBufferCount> m_buffers{};

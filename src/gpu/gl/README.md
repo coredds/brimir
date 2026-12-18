@@ -19,7 +19,7 @@ no GL library (CI checks the core's imports: `dumpbin /dependents` on Windows, `
 | File | Holds |
 |---|---|
 | `gl_functions.hpp/.cpp` | `GlFunctions`: every GL function the renderer uses (`BRIMIR_GL_FUNCTIONS`), loaded per context |
-| `gl_context_probe.hpp/.cpp` | `GlCurrentContextHandle()`: which GL context is current on this thread, if any |
+| `gl_context_probe.hpp/.cpp` | `GlCurrentContextHandle()`, `GlContextId`: the current context, and whether it is ours |
 | `gl_version.hpp/.cpp` | the baseline: OpenGL 4.3 core and `kRequiredGlLimits`; `UnmetGlRequirement` names the first miss |
 | `gl_program.hpp/.cpp` | `GlProgram`: a compute program from a generated `GlProgramSource`, bound by Vulkan binding |
 | `gl_program_list.hpp` | every generated program the renderer runs (the set the limit minimums come from) |
@@ -125,11 +125,30 @@ vendored `glcorearb.h`. On Windows the GL 1.1 functions, which `wglGetProcAddres
 
 `GlCurrentContextHandle()` (and `GlContextCurrent()`, whether it is non-null) loads nothing: on Windows it asks
 `opengl32.dll`'s `wglGetCurrentContext` only when the process has the DLL loaded already (`GetModuleHandle`), on Linux
-`eglGetCurrentContext` and then `glXGetCurrentContext` through `dlsym(RTLD_DEFAULT, ...)`. Each GL back half records
-the handle at its creation and deletes its GL objects only while that context is current (the renderer's VDP1 hooks
-check it too: "VDP1 on the GPU", below). The check cannot tell a new context that has a lost one's handle value: after
-a context loss (a `context_reset` without `context_destroy`) the objects are abandoned first
-(`GlVDPRenderer::AbandonContext`, `GlOutput::ContextReset`). Other platforms do not compile until their query is added.
+`eglGetCurrentContext` and then `glXGetCurrentContext` through `dlsym(RTLD_DEFAULT, ...)`. When those answer no context
+(a frontend that loads its GL library privately, so its symbols are not in global scope), it asks the same query taken
+from the frontend's `get_proc_address` (`SetGlContextProbeProcAddress`, looked up once when it is set: the first of
+`eglGetCurrentContext`, `glXGetCurrentContext` and, on Windows, `wglGetCurrentContext` it answers, and only that one,
+since Mesa's `eglGetProcAddress` answers a GL dispatch stub for `glXGetCurrentContext`; decision 22 of the stage 3
+addendum). Other platforms do not compile until their query is added.
+
+The identity (`GlContextId`): the three classes that call GL outside `retro_run` only on their own context
+(`GlVDPRenderer`, `Vdp1GlBackend`, `Vdp2GlBackend`) take `CurrentGlContextId()` at their creation, the current handle
+and the creating thread, and test it with `IsCurrentGlContext`, step by step:
+
+1. With a handle: the context is ours when the current handle equals it.
+2. Without one (the probe found none at the creation, the frontend's `get_proc_address` included): it is ours when the
+   call runs on the creating thread, the one that ran `context_reset`, whatever is current there. That is what a
+   frontend that runs the core on one thread gives (RetroArch does, decision 25); the renderer logs it once,
+   `OpenGL: the current GL context could not be identified (no context function found); GL work outside retro_run is
+   limited to the thread that ran context_reset`.
+3. A default identity (none taken, or forgotten) is never current.
+
+Each GL back half deletes its GL objects only while its context is current (the renderer's VDP1 hooks check it too:
+"VDP1 on the GPU", below). `GlFrameOutput` and `GlBlit` compare the handle alone. The check cannot tell a new context
+that has a lost one's handle value: after a context loss (a `context_reset` without `context_destroy`) the objects are
+abandoned first (`GlVDPRenderer::AbandonContext`, `GlOutput::ContextReset`). The fallbacks are unverified on a Linux
+frontend (the headless tests hide the platform symbols and stand in for the frontend's `get_proc_address`).
 
 ## Headless contexts (tests and tools only)
 
@@ -177,7 +196,8 @@ file (the cache is checked to be enabled, not that a program was read back from 
 
 The renderer runs VDP1 in the mode the caller set before `AttachContext` (`SetVdp1Mode`; Software until set); the
 attach forces none. In Gpu mode the attach creates the VDP1 back half on its context, which compiles VDP1's programs
-then. The core keeps setting Software on OpenGL until stage 3b, so for now only the tests run it.
+then, and takes our context's identity (`CurrentGlContextId()`: its handle, or the attaching thread when none is
+found; "The probe", above). The core keeps setting Software on OpenGL until stage 3b, so for now only the tests run it.
 
 The block size: VDP1's fragment buffer, bound whole, needs a `GL_MAX_SHADER_STORAGE_BLOCK_SIZE` of 32 MiB
 (`Vdp1GlBackend::kRequiredStorageBlockSize`), above GL 4.3's guaranteed 16 MiB; `kRequiredGlLimits` stays at VDP2's.
@@ -219,17 +239,14 @@ Sync submits (a CPU read of newer sprites, a save): refused (`NotIssued`, nothin
 `IssuedIncomplete` with its fence when the wait fails (the work is never replayed). Nothing outside the tests sets the
 gate yet, so every sync submit is refused until stage 3b's `GlOutput` sets it from its "GPU work allowed" flag.
 
-The context rule: "our context" is the one current at the attach that created the VDP1 back half. The hooks the core
-can call outside `retro_run` and the context callbacks (`FenceSignaled`, `WaitFence`, `Vdp1ReadbackData`,
-`SubmitSync`, `Vdp1DestroyBackend`: a save, a destructor) make no GL call unless it is current; otherwise they answer
-false, false, null, `NotIssued`, and forget the objects. `AbandonContext` forgets the fences and both back halves'
-objects without a GL call. `gl_vdp_renderer.hpp` and `vdp1_gl_backend.hpp` have the details.
-
-A context the probe cannot identify (`GlCurrentContextHandle()` null at the attach: a Linux frontend whose libEGL or
-libGL is not in global scope) could never be found current, so every fence check would answer false and every frame
-would stall. Until stage 3b's fallback, the attach then keeps VDP1 in software before creating any of its objects: it
-logs, once per renderer, `VDP1 on the GPU needs the current GL context's handle, and it could not be identified: VDP1
-stays in software`, the core logs `VDP1 on the GPU unavailable; VDP1 stays in software`, and VDP2 stays on the GPU.
+The context rule: "our context" is the one current at the attach that created the VDP1 back half, by its identity
+(`GlContextId`, "The probe", above): its handle or, when the probe found none, the thread that ran the attach. The
+hooks the core can call outside `retro_run` and the context callbacks (`FenceSignaled`, `WaitFence`,
+`Vdp1ReadbackData`, `SubmitSync`, `Vdp1DestroyBackend`: a save, a destructor) make no GL call unless it is current
+(`IsCurrentGlContext`); otherwise they answer false, false, null, `NotIssued`, and forget the objects. With a
+thread-only identity they work on that thread and refuse on any other. `AbandonContext` forgets the fences, both back
+halves' objects and our context's identity without a GL call. `gl_vdp_renderer.hpp` and `vdp1_gl_backend.hpp` have the
+details.
 
 The scenes: with `BRIMIR_VDP1_MODE=gpu`, every native VDP1 and VDP2 scene compares the GL renderer's FBRAM (read back
 from the sprite framebuffer) and frames with software's. The cases that stay Vulkan-only SKIP naming the reason, or are

@@ -8,8 +8,9 @@
 // FBRAM uploaded at the attach survives the first records, every record call that begins a context reports a fence of
 // its own, the hooks a save or a destructor can call make no GL call without our context, abandoning the context in
 // Gpu mode makes none and forgets it, sync submits answer Completed, NotIssued and IssuedIncomplete (a fence wait that
-// fails, through the faulting table) without replaying any op, a context below VDP1's storage block size or one that
-// cannot be identified keeps VDP1 in software, and Software VDP1 mode is unchanged.
+// fails, through the faulting table) without replaying any op, a context below VDP1's storage block size keeps VDP1 in
+// software, a context identified by its thread only (no handle) works on that thread and makes no GL call on another,
+// and Software VDP1 mode is unchanged.
 #include "catch_amalgamated.hpp"
 
 #include "gl_counting_table.hpp"
@@ -37,6 +38,7 @@
 #include <random>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -53,6 +55,7 @@ using brimir::test::CountingTable;
 using brimir::test::FaultingTable;
 using brimir::test::g_faults;
 using brimir::test::g_glCalls;
+using brimir::test::NullGlContextHandle;
 using brimir::test::OpenGlContext;
 using brimir::test::ReadGlComposite;
 using brimir::test::Vdp2Scene;
@@ -1407,45 +1410,89 @@ TEST_CASE("GL renderer: a context below VDP1's storage block size keeps VDP1 in 
     CloseAndCheckGlErrors(context);
 }
 
-// Inherited risk 9 of plan 3a's final review: a frontend whose libEGL/libGL is not in global scope gives no handle for
-// the current context (gl_context_probe.cpp), so our context could never be found current: every fence check would
-// answer false and every frame stall. Until plan 3b's fallback, VDP1 stays in software (logged once per renderer)
-// before any VDP1 object is created, and VDP2 stays on the GPU.
-TEST_CASE("GL renderer: a current context that cannot be identified keeps VDP1 in software", "[gl]") {
+// Decision 22 of stage 3 (replaces plan 3a's refusal of Gpu VDP1 mode for a context without a handle): a frontend
+// whose context the probe cannot identify (neither the platform's symbols nor its get_proc_address answer one; the
+// handle seam plays it) gets an identity by thread, the one that ran the attach (context_reset's). VDP1 runs on the
+// GPU, the identity logged once per renderer; on that thread the hooks work (a CPU read's sync submit completes, a
+// fence wait succeeds); on another thread they answer false, false, null and NotIssued (`record` not called) with no
+// GL call at all.
+TEST_CASE("GL renderer: a context identified by its thread only works on that thread and makes no GL call on another",
+          "[gl]") {
     auto context = OpenGlContext();
     const GlFunctions faulting = FaultingTable(context->Gl());
     {
+        const NullGlContextHandle nullHandle;
         Renderer r;
         Vdp2SceneWriter writer;
         writer.Attach(*r.state, *r.renderer);
         BitmapNBGScene().setup(writer);
-        // The objects an attach with VDP1 in software creates (the VDP2 back half's)
-        std::string error;
-        REQUIRE(r.renderer->AttachContext(faulting, 1, error));
-        const size_t vdp2Buffers = g_faults.buffers.size(), vdp2Textures = g_faults.textures.size(),
-                     vdp2Programs = g_faults.programs.size();
-        r.renderer->DetachContext(false);
-
-        r.renderer->SetContextHandleForTest([]() -> void * { return nullptr; });
         r.renderer->SetVdp1Mode(Vdp1Mode::Gpu);
         for (int attach = 0; attach < 2; ++attach) {
             CAPTURE(attach);
-            const size_t buffers = g_faults.buffers.size(), textures = g_faults.textures.size(),
-                         programs = g_faults.programs.size();
-            REQUIRE(r.renderer->AttachContext(faulting, 1, error));
-            CHECK(r.renderer->Attached());
-            CHECK_FALSE(r.renderer->GpuVdp1());
-            CHECK(r.renderer->Vdp1Backend() == nullptr);
-            CHECK(r.renderer->RequestedVdp1Mode() == Vdp1Mode::Gpu); // kept for the next attach
-            CHECK(g_faults.buffers.size() - buffers == vdp2Buffers);
-            CHECK(g_faults.textures.size() - textures == vdp2Textures);
-            CHECK(g_faults.programs.size() - programs == vdp2Programs);
-            CHECK(RecordFrame(r, writer));
-            CHECK(DistinctColors(CompositeFrame(context->Gl(), *r.renderer), 0, 224) >= 16);
-            r.renderer->DetachContext(false);
+            std::string error;
+            const bool attached = r.renderer->AttachContext(faulting, 2, error);
+            INFO(error);
+            REQUIRE(attached);
+            REQUIRE(r.renderer->GpuVdp1());
+            REQUIRE(r.renderer->Vdp1Backend() != nullptr);
+            if (attach == 0) {
+                r.renderer->DetachContext(false);
+            }
         }
-        CHECK(r.LinesWith("VDP1 on the GPU needs the current GL context's handle") == 1);
-        CHECK(r.LinesWith("VDP1 on the GPU unavailable") == 2);
+        CHECK(r.LinesWith("OpenGL: the current GL context could not be identified (no context function found); GL work "
+                          "outside retro_run is limited to the thread that ran context_reset") == 1);
+        CHECK(r.LinesWith("VDP1 on the GPU unavailable") == 0);
+
+        GlVDPRenderer &renderer = *r.renderer;
+        renderer.SetSyncSubmitGate([] { return true; });
+        std::vector<SyncSubmitOutcome> outcomes;
+        renderer.SetSyncSubmitObserverForTest([&](const SyncSubmitOutcome &outcome) { outcomes.push_back(outcome); });
+
+        // This thread: a frame on context 0, then sprites a CPU read gets through a sync submit that completes; then an
+        // ops-only record on context 1, not waited for, and more sprites, pending
+        std::mt19937 rng{53};
+        DrawSprites(writer, rng, 8);
+        writer.RunFrame();
+        REQUIRE(renderer.RecordPendingFrame(0));
+        DrawSprites(writer, rng, 8);
+        (void)writer.ReadFB16(0);
+        REQUIRE(outcomes.size() == 1);
+        CHECK(outcomes[0].result == SyncSubmitResult::Completed);
+        DrawSprites(writer, rng, 8);
+        REQUIRE(renderer.RecordPendingVdp1Work(1));
+        DrawSprites(writer, rng, 8);
+        REQUIRE(renderer.FenceForTest(1) != nullptr);
+        const GpuFence fence1 = ToFence(renderer.FenceForTest(1));
+        const uint32_t sync = renderer.Vdp1Backend()->Contexts() - 1;
+        const uint32_t drawSlice = brimir::gpu::vdp1::Vdp1MainSlice(writer.DrawFramebuffer());
+
+        // Another thread (the probe finds no context on either)
+        bool signaled = true, waited = true, called = false;
+        const uint8_t *data = reinterpret_cast<const uint8_t *>(&signaled);
+        SyncSubmitResult result = SyncSubmitResult::Completed;
+        g_glCalls = 0;
+        std::thread([&] {
+            signaled = renderer.FenceSignaledForTest(fence1);
+            waited = renderer.WaitFenceForTest(fence1);
+            data = renderer.Vdp1ReadbackDataForTest(sync, drawSlice);
+            result = renderer
+                         .SubmitSyncForTest([&] {
+                             called = true;
+                             return true;
+                         })
+                         .result;
+        }).join();
+        CHECK_FALSE(signaled);
+        CHECK_FALSE(waited);
+        CHECK(data == nullptr);
+        CHECK(result == SyncSubmitResult::NotIssued);
+        CHECK_FALSE(called);
+        CHECK(g_glCalls == 0);
+
+        // Back on this thread the same fence is ours to wait for
+        CHECK(renderer.WaitFenceForTest(fence1));
+        CHECK(g_glCalls > 0);
+        renderer.DetachContext(false);
         for (const std::string &line : r.log) {
             UNSCOPED_INFO(line);
         }

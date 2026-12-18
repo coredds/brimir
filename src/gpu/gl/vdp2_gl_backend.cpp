@@ -56,7 +56,7 @@ constexpr GLintptr AlignUp(GLintptr value, GLintptr alignment) {
 } // namespace
 
 Vdp2GlBackend::Vdp2GlBackend(const GlFunctions &gl, std::function<void(const std::string &)> log)
-    : m_gl(gl), m_log(std::move(log)), m_context(GlCurrentContextHandle()) {
+    : m_gl(gl), m_log(std::move(log)), m_context(CurrentGlContextId()) {
     m_error = Init();
     if (!m_error.empty()) {
         Log("OpenGL VDP2 back half: " + m_error);
@@ -68,8 +68,7 @@ Vdp2GlBackend::~Vdp2GlBackend() {
     if (!HoldsObjects()) {
         return;
     }
-    const void *current = GlCurrentContextHandle();
-    if (current != nullptr && current == m_context) {
+    if (IsCurrentGlContext(m_context)) {
         Destroy();
         return;
     }
@@ -77,10 +76,12 @@ Vdp2GlBackend::~Vdp2GlBackend() {
     // a new context without abandoning the old one first, where the names are the new context's objects): left to its
     // destruction, which frees them. The handle check cannot tell a new context that has the lost one's handle value:
     // after a context loss, abandoning first (GlVDPRenderer::AbandonContext) is required.
-    Log(current == nullptr ? "OpenGL VDP2 back half destroyed without a current GL context; its objects are left to "
-                             "the context's destruction"
-                           : "OpenGL VDP2 back half destroyed while another GL context is current; its objects are "
-                             "left to their own context's destruction");
+    // With a thread-only identity on another thread the probe finds no context there either: "without".
+    const bool none = CurrentGlContextId().handle == nullptr;
+    Log(none ? "OpenGL VDP2 back half destroyed without a current GL context; its objects are left to the context's "
+               "destruction"
+             : "OpenGL VDP2 back half destroyed while another GL context is current; its objects are left to their own "
+               "context's destruction");
     Abandon();
 }
 

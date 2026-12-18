@@ -1,5 +1,6 @@
-// brimir-gl headless contexts: a real GL 4.3 core context ([gl]: SKIP without one, FAIL with BRIMIR_REQUIRE_GL=1),
-// and the version and limit check against fake queries ([gl-loader], no GL needed).
+// brimir-gl headless contexts: a real GL 4.3 core context ([gl]: SKIP without one, FAIL with BRIMIR_REQUIRE_GL=1), the
+// context probe on it (also through a get_proc_address with the platform's symbols hidden), and the version and limit
+// check against fake queries ([gl-loader], no GL needed).
 #include "catch_amalgamated.hpp"
 
 #include "gl_test_context.hpp"
@@ -10,13 +11,20 @@
 #include <gpu/gl/headless_gl_context.hpp>
 
 #include <cstdint>
+#include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
+using brimir::gpu::gl::CurrentGlContextId;
 using brimir::gpu::gl::GlContextCurrent;
+using brimir::gpu::gl::GlContextId;
 using brimir::gpu::gl::GlCurrentContextHandle;
 using brimir::gpu::gl::GlFunctions;
 using brimir::gpu::gl::HeadlessGlContext;
+using brimir::gpu::gl::HidePlatformGlProbeForTest;
+using brimir::gpu::gl::IsCurrentGlContext;
+using brimir::gpu::gl::SetGlContextProbeProcAddress;
 using brimir::gpu::gl::kRequiredGlLimits;
 using brimir::gpu::gl::UnmetGlRequirement;
 using brimir::test::CloseAndCheckGlErrors;
@@ -109,6 +117,93 @@ TEST_CASE("GL context: the current context's handle tells two contexts apart", "
     }
     REQUIRE(context->MakeCurrent());
     CHECK(GlCurrentContextHandle() == first);
+    CloseAndCheckGlErrors(context);
+}
+
+namespace {
+
+// While alive, the platform's symbols are left out of the probe (a frontend that loads its GL library privately); at
+// the end they are back and no get_proc_address is set.
+struct HiddenPlatformProbe {
+    HiddenPlatformProbe() {
+        HidePlatformGlProbeForTest(true);
+    }
+    ~HiddenPlatformProbe() {
+        SetGlContextProbeProcAddress(nullptr);
+        HidePlatformGlProbeForTest(false);
+    }
+    HiddenPlatformProbe(const HiddenPlatformProbe &) = delete;
+    HiddenPlatformProbe &operator=(const HiddenPlatformProbe &) = delete;
+};
+
+// A frontend's get_proc_address answering the context queries with fakes: an EGL one that finds no context, and a GLX
+// one (counted) that answers a handle, as a dispatch stub of another API might answer anything.
+int g_fakeGlxQueries = 0;
+
+void *BRIMIR_GL_APIENTRY FakeEglGetCurrentContext() {
+    return nullptr;
+}
+
+void *BRIMIR_GL_APIENTRY FakeGlxGetCurrentContext() {
+    ++g_fakeGlxQueries;
+    return &g_fakeGlxQueries;
+}
+
+void *FakeEglAndGlxQueries(const char *name) {
+    if (std::strcmp(name, "eglGetCurrentContext") == 0) {
+        return reinterpret_cast<void *>(&FakeEglGetCurrentContext);
+    }
+    if (std::strcmp(name, "glXGetCurrentContext") == 0) {
+        return reinterpret_cast<void *>(&FakeGlxGetCurrentContext);
+    }
+    return nullptr;
+}
+
+void *FakeGlxQuery(const char *name) {
+    return std::strcmp(name, "glXGetCurrentContext") == 0 ? reinterpret_cast<void *>(&FakeGlxGetCurrentContext)
+                                                           : nullptr;
+}
+
+} // namespace
+
+// Decision 22 of stage 3: a frontend that loads its GL library privately leaves the platform's symbols out of the
+// process's global scope; its get_proc_address then gives the same functions. They answer the context current at each
+// call, not the one current when they were set; only the first one the getter answers is asked (fakes).
+TEST_CASE("GL context probe: the frontend's get_proc_address identifies the context when the platform symbol is hidden",
+          "[gl]") {
+    auto context = OpenGlContext();
+    const GlContextId unhidden = CurrentGlContextId();
+    REQUIRE(unhidden.handle != nullptr);
+    CHECK(unhidden.thread == std::this_thread::get_id());
+    {
+        HiddenPlatformProbe hidden;
+        CHECK(CurrentGlContextId().handle == nullptr);
+        CHECK(GlCurrentContextHandle() == nullptr);
+        CHECK_FALSE(IsCurrentGlContext(unhidden));
+
+        SetGlContextProbeProcAddress(context->ProcAddress());
+        CHECK(CurrentGlContextId().handle == unhidden.handle);
+        CHECK(IsCurrentGlContext(unhidden));
+        context->ReleaseCurrent();
+        CHECK(CurrentGlContextId().handle == nullptr);
+        CHECK_FALSE(IsCurrentGlContext(unhidden));
+        REQUIRE(context->MakeCurrent());
+        CHECK(CurrentGlContextId().handle == unhidden.handle);
+
+        SetGlContextProbeProcAddress(nullptr);
+        CHECK(CurrentGlContextId().handle == nullptr);
+
+        // Only the first query the getter answers is ever asked, in the order EGL, GLX (WGL on Windows)
+        g_fakeGlxQueries = 0;
+        SetGlContextProbeProcAddress(FakeEglAndGlxQueries);
+        CHECK(CurrentGlContextId().handle == nullptr);
+        CHECK(g_fakeGlxQueries == 0);
+        SetGlContextProbeProcAddress(FakeGlxQuery);
+        CHECK(CurrentGlContextId().handle == &g_fakeGlxQueries);
+        CHECK(g_fakeGlxQueries == 1);
+    }
+    CHECK(CurrentGlContextId().handle == unhidden.handle);
+    CHECK_FALSE(IsCurrentGlContext(GlContextId{}));
     CloseAndCheckGlErrors(context);
 }
 

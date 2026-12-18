@@ -29,11 +29,13 @@
 // arena serves every frame context: the GL executes the frames' work in order. Every pass first sets the GL state it
 // reads (program, storage buffer ranges, image units, texture units with no sampler object), whatever a frontend left.
 //
-// The end: the destructor deletes the objects only while the context they were created on is current (its handle,
-// GlCurrentContextHandle, recorded at creation); with no context or another one current it forgets them and logs it
-// (their context's destruction frees them; on another context the names would be that context's objects). Abandon
-// forgets them without a GL call (a lost context).
+// The end: the destructor deletes the objects only while the context they were created on is current (its identity,
+// CurrentGlContextId at creation: the handle, or without one the creating thread; IsCurrentGlContext,
+// gl_context_probe.hpp); with no context or another one current it forgets them and logs it (their context's
+// destruction frees them; on another context the names would be that context's objects). Abandon forgets them without
+// a GL call (a lost context).
 
+#include "gl_context_probe.hpp"
 #include "gl_functions.hpp"
 #include "gl_program.hpp"
 
@@ -161,8 +163,8 @@ private:
     std::function<void(const std::string &)> m_log;
     std::function<void(const std::string &)> m_infoLog;
     std::string m_error;
-    // The context the objects were created on (GlCurrentContextHandle at creation): the only one they are deleted on
-    void *m_context = nullptr;
+    // The context the objects were created on (CurrentGlContextId at creation): the only one they are deleted on
+    GlContextId m_context{};
     // The arena's placement alignment: kParamSnapshotAlignment, or GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT if larger
     uint32_t m_paramAlignment = vdp2::kParamSnapshotAlignment;
 

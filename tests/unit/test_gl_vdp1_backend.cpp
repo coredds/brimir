@@ -2,7 +2,8 @@
 // FAIL with BRIMIR_REQUIRE_GL=1; any GL error fails): the programs and the zeroed buffers at the sizes of the Vulkan
 // back half, the storage block size check (a context below 32 MiB through a faulting table), the out-of-memory path,
 // no GL call from a back half destroyed without a current context, with another context current or abandoned (counted
-// through gl_counting_table.hpp), and the VDP2 back half's sprite framebuffer as an external buffer (VDP1's FBRAM).
+// through gl_counting_table.hpp), nor from either back half with a thread-only context identity destroyed on another
+// thread, and the VDP2 back half's sprite framebuffer as an external buffer (VDP1's FBRAM).
 // Then the record side: the front half's op lists of the hand-made scenes and random tables replayed one op per Record
 // against the CPU reference (FBRAM read back through the context's readback buffer after every op), the readback
 // buffer reused round after round, malformed ops, and an upload arena that cannot grow.
@@ -28,6 +29,7 @@
 #include <random>
 #include <span>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -41,6 +43,7 @@ using brimir::test::CountingTable;
 using brimir::test::FaultingTable;
 using brimir::test::g_faults;
 using brimir::test::g_glCalls;
+using brimir::test::NullGlContextHandle;
 using brimir::test::OpenGlContext;
 using brimir::test::ReadGlComposite;
 
@@ -499,6 +502,46 @@ TEST_CASE("GL VDP1 back half: abandoned, it makes no GL call", "[gl]") {
         CHECK(log.LinesWith("destroyed") == 0); // nothing was left to forget
         log.Show();
     }
+    CloseAndCheckGlErrors(context);
+}
+
+// Decision 22 of stage 3: created where the probe finds no handle (the handle seam), both back halves identify their
+// context by the creating thread. Destroyed on another thread they make no GL call and forget their objects (logged
+// once each); destroyed on the creating thread they delete them.
+TEST_CASE("GL back halves: with a thread-only identity, destroyed on another thread, they make no GL call", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions counting = CountingTable(context->Gl());
+    {
+        Log log;
+        const NullGlContextHandle nullHandle;
+        auto vdp2 = std::make_unique<Vdp2GlBackend>(counting, log.Sink());
+        INFO(vdp2->Error());
+        REQUIRE(vdp2->Ok());
+        auto vdp1 = std::make_unique<Vdp1GlBackend>(counting, 3, vdp2->SpriteFBBuffer(), log.Sink());
+        INFO(vdp1->Error());
+        REQUIRE(vdp1->Ok());
+
+        SECTION("on another thread") {
+            g_glCalls = 0;
+            std::thread([&] {
+                vdp1.reset();
+                vdp2.reset();
+            }).join();
+            CHECK(g_glCalls == 0);
+            CHECK(log.LinesWith("OpenGL VDP1 back half destroyed without a current GL context") == 1);
+            CHECK(log.LinesWith("OpenGL VDP2 back half destroyed without a current GL context") == 1);
+            CHECK(log.LinesWith("destroyed") == 2);
+        }
+        SECTION("on the creating thread") {
+            g_glCalls = 0;
+            vdp1.reset();
+            vdp2.reset();
+            CHECK(g_glCalls > 0);
+            CHECK(log.LinesWith("destroyed") == 0);
+        }
+        log.Show();
+    }
+    // The objects left on the other thread are freed with the context.
     CloseAndCheckGlErrors(context);
 }
 

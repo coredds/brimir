@@ -4,6 +4,7 @@
 
 #include "catch_amalgamated.hpp"
 
+#include <gpu/gl/gl_context_probe.hpp>
 #include <gpu/gl/headless_gl_context.hpp>
 
 #include <cstdint>
@@ -79,6 +80,19 @@ inline std::unique_ptr<gpu::gl::HeadlessGlContext> OpenGlContext() {
     gl.glDebugMessageCallback(RecordGlDebugMessage, &DebugLog());
     return context;
 }
+
+// While alive, CurrentGlContextId finds no handle for any context (SetGlContextHandleForTest), as on a frontend whose
+// context cannot be identified: the GL classes then identify theirs by the thread that created them (decision 22).
+struct NullGlContextHandle {
+    NullGlContextHandle() {
+        gpu::gl::SetGlContextHandleForTest([]() -> void * { return nullptr; });
+    }
+    ~NullGlContextHandle() {
+        gpu::gl::SetGlContextHandleForTest(nullptr);
+    }
+    NullGlContextHandle(const NullGlContextHandle &) = delete;
+    NullGlContextHandle &operator=(const NullGlContextHandle &) = delete;
+};
 
 // The first `words` words of a composite buffer (a VDP2 back half's), once the GL finished its work: mapped for
 // reading. Empty for buffer 0, no words, or a failed map. Needs the buffer's context current.
