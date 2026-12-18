@@ -6,9 +6,10 @@
 // renderer's (the scene writer of vdp2_scene.hpp driving both renderers), also with GL state left behind by a frontend,
 // with a composite clear inside a frame and back to back. Then VDP1 on the GPU at the renderer level (stage 3a): the
 // FBRAM uploaded at the attach survives the first records, every record call that begins a context reports a fence of
-// its own, the hooks a save or a destructor can call make no GL call without our context, sync submits answer
-// Completed, NotIssued and IssuedIncomplete (a fence wait that fails, through the faulting table) without replaying
-// any op, a context below VDP1's storage block size keeps VDP1 in software, and Software VDP1 mode is unchanged.
+// its own, the hooks a save or a destructor can call make no GL call without our context, abandoning the context in
+// Gpu mode makes none and forgets it, sync submits answer Completed, NotIssued and IssuedIncomplete (a fence wait that
+// fails, through the faulting table) without replaying any op, a context below VDP1's storage block size keeps VDP1 in
+// software, and Software VDP1 mode is unchanged.
 #include "catch_amalgamated.hpp"
 
 #include "gl_counting_table.hpp"
@@ -1087,6 +1088,103 @@ TEST_CASE("GL renderer: late hooks make no GL call without our context", "[gl]")
     other.reset();
     // The objects and fences were left to the first context, which frees them now.
     REQUIRE(context->MakeCurrent());
+    CloseAndCheckGlErrors(context);
+}
+
+// Minor 1 of plan 3a's final review: abandoning the context in Gpu VDP1 mode, with fences outstanding on two contexts
+// and the sync context's readback mapped, makes no GL call and forgets our context, the fences and both back halves.
+// The context stays current (a new context with the lost one's handle value): the hooks then answer without GL, the
+// destruction deletes nothing, and a new attach in Gpu mode starts from the state's FBRAM.
+TEST_CASE("GL renderer: abandoning the context in Gpu VDP1 mode makes no GL call and forgets everything", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    const GlFunctions faulting = FaultingTable(gl);
+    {
+        auto rig = std::make_unique<GpuRig>(faulting, 2);
+        GlVDPRenderer &renderer = rig->renderer();
+        renderer.SetSyncSubmitGate([] { return true; });
+        std::vector<SyncSubmitOutcome> outcomes;
+        renderer.SetSyncSubmitObserverForTest([&](const SyncSubmitOutcome &outcome) { outcomes.push_back(outcome); });
+
+        // A frame on context 0 and an ops-only record on context 1, not waited for; then more sprites, which a CPU read
+        // gets through a sync submit that completes (the merge maps the sync context's readback)
+        std::mt19937 rng{47};
+        DrawSprites(rig->writer, rng, 8);
+        rig->writer.RunFrame();
+        REQUIRE(renderer.RecordPendingFrame(0));
+        DrawSprites(rig->writer, rng, 8);
+        REQUIRE(renderer.RecordPendingVdp1Work(1));
+        DrawSprites(rig->writer, rng, 8);
+        (void)rig->writer.ReadFB16(0);
+        REQUIRE(outcomes.size() == 1);
+        REQUIRE(outcomes[0].result == SyncSubmitResult::Completed);
+        REQUIRE(renderer.LiveFencesForTest() == 2);
+        REQUIRE(g_faults.syncs.size() == 3);
+        const GpuFence fence0 = ToFence(g_faults.syncs[0]);
+        const uint32_t sync = renderer.Vdp1Backend()->Contexts() - 1;
+        const uint32_t drawSlice = brimir::gpu::vdp1::Vdp1MainSlice(rig->writer.DrawFramebuffer());
+        g_glCalls = 0;
+        REQUIRE(renderer.Vdp1ReadbackDataForTest(sync, drawSlice) != nullptr);
+        REQUIRE(g_glCalls == 0); // mapped already: no glMapBufferRange
+        const size_t deleted = g_faults.deletedSyncs.size();
+
+        renderer.AbandonContext();
+        CHECK(g_glCalls == 0);
+        CHECK_FALSE(renderer.Attached());
+        CHECK_FALSE(renderer.GpuVdp1());
+        CHECK(renderer.LiveFencesForTest() == 0);
+        CHECK(renderer.Vdp1Backend() == nullptr);
+        CHECK(renderer.Backend() == nullptr);
+        // No context of ours: the hooks answer without GL (the fence would still signal on this context)
+        CHECK_FALSE(renderer.FenceSignaledForTest(fence0));
+        CHECK_FALSE(renderer.WaitFenceForTest(fence0));
+        CHECK(renderer.Vdp1ReadbackDataForTest(sync, drawSlice) == nullptr);
+        bool called = false;
+        CHECK(renderer
+                  .SubmitSyncForTest([&] {
+                      called = true;
+                      return true;
+                  })
+                  .result == SyncSubmitResult::NotIssued);
+        CHECK_FALSE(called);
+        CHECK(g_glCalls == 0);
+
+        SECTION("destroyed") {
+            rig->r.renderer.reset();
+            CHECK(g_glCalls == 0);
+            CHECK(g_faults.deletedSyncs.size() == deleted);
+            CHECK(rig->r.LinesWith("without a current GL context") == 0); // nothing was left to forget
+            CHECK(rig->r.LinesWith("while another GL context is current") == 0);
+        }
+        // A context lost and replaced (the context here stands for the new one, with the same handle): the attach in
+        // Gpu mode uploads the state's FBRAM, and the GPU FBRAM equals the state's after a frame and a save's sync.
+        SECTION("attached again") {
+            std::string error;
+            const bool attached = renderer.AttachContext(faulting, 2, error);
+            INFO(error);
+            REQUIRE(attached);
+            CHECK(renderer.GpuVdp1());
+            REQUIRE(renderer.Vdp1Backend() != nullptr);
+            DrawSprites(rig->writer, rng, 8);
+            rig->writer.RunFrame();
+            CHECK(renderer.RecordPendingFrame(0));
+            renderer.PreSaveStateSync();
+            CHECK_FALSE(renderer.SaveSyncFailed());
+            gl.glFinish();
+            const std::vector<uint32_t> words = ReadGlComposite(gl, renderer.Backend()->SpriteFBBuffer(), kFbram / 4);
+            REQUIRE(words.size() == kFbram / 4);
+            for (uint32_t fb = 0; fb < 2; ++fb) {
+                CAPTURE(fb);
+                CHECK(std::memcmp(reinterpret_cast<const uint8_t *>(words.data()) +
+                                      size_t{brimir::gpu::vdp1::Vdp1MainSlice(fb)} * kSlice,
+                                  rig->r.state->mem1.FBRAM[fb].data(), kSlice) == 0);
+            }
+            renderer.DetachContext(false);
+        }
+        rig->ShowLog();
+        rig.reset();
+    }
+    // The abandoned objects and fences were left to the context, which frees them now.
     CloseAndCheckGlErrors(context);
 }
 
