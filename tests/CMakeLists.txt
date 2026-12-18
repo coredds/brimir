@@ -225,6 +225,8 @@ if(BRIMIR_OPENGL)
         unit/test_gl_vdp_renderer.cpp
         # Presentation: the frame output into a texture, the blit into a framebuffer, crosshairs, the neutral GL state
         unit/test_gl_present.cpp
+        # The native VDP1 raster and resolve passes on GL against the CPU reference (the Vulkan pass suite's inputs)
+        unit/test_gl_vdp1_passes.cpp
         # The VDP2 scene harness on a headless GL context (scene_gpu.hpp GlSceneGpu)
         unit/scene_gpu_gl.cpp
         # CoreWrapper with the OpenGL VDP renderer: install, revert, VDP1 threading, device frames (no context needed)
@@ -255,6 +257,8 @@ if(BRIMIR_VULKAN OR BRIMIR_OPENGL)
         unit/test_gpu_vdp1_scenes.cpp
         # The VDP1 parity fuzzer: seeded random programs, FBRAM after every op, GPU against software
         unit/test_gpu_vdp1_fuzz.cpp
+        # The VDP1 pass suites' expectations, comparisons and inputs (test_gpu_vdp1_passes.cpp, test_gl_vdp1_passes.cpp)
+        unit/vdp1_pass_checks.cpp
     )
 endif()
 

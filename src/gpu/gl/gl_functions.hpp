@@ -92,6 +92,7 @@ using GlGetProcAddress = void *(*)(const char *name);
     X(PFNGLCOPYIMAGESUBDATAPROC, glCopyImageSubData, 43)                                                             \
     /* Compute and sync: dispatches, barriers, fences */                                                             \
     X(PFNGLDISPATCHCOMPUTEPROC, glDispatchCompute, 43)                                                               \
+    X(PFNGLDISPATCHCOMPUTEINDIRECTPROC, glDispatchComputeIndirect, 43)                                               \
     X(PFNGLMEMORYBARRIERPROC, glMemoryBarrier, 43)                                                                   \
     X(PFNGLFENCESYNCPROC, glFenceSync, 33)                                                                           \
     X(PFNGLCLIENTWAITSYNCPROC, glClientWaitSync, 33)                                                                 \
