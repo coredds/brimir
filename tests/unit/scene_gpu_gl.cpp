@@ -10,6 +10,7 @@
 #include <gpu/vdp1/vdp1_hw_params.hpp>
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -59,7 +60,10 @@ std::vector<uint8_t> ReadGlBytes(const gpu::gl::GlFunctions &gl, GLuint buffer, 
 } // namespace
 
 GlSceneGpu::GlSceneGpu(std::unique_ptr<gpu::gl::HeadlessGlContext> context)
-    : m_context(std::move(context)) {}
+    : m_context(std::move(context)) {
+    const char *pipelined = std::getenv("BRIMIR_SCENE_PIPELINED");
+    m_pipelined = pipelined != nullptr && std::strcmp(pipelined, "1") == 0;
+}
 
 // A scene that SKIPs or throws ends here without CloseAndCheck: the context goes without the debug output check.
 GlSceneGpu::~GlSceneGpu() = default;
@@ -124,7 +128,9 @@ bool GlSceneGpu::RecordAndSubmit(gpu::GpuVdpRendererCore &renderer, uint32_t fra
         error = "frame " + std::to_string(frame) + ": recording or submission failed";
         return false;
     }
-    m_context->Gl().glFinish(); // as the Vulkan harness waits for each submit
+    if (!m_pipelined) {
+        m_context->Gl().glFinish(); // as the Vulkan harness waits for each submit
+    }
     return true;
 }
 
@@ -156,8 +162,9 @@ void GlSceneGpu::WaitUnwaited(std::optional<uint32_t> context) {
         if (!m_unwaitedPending[i] || (context && *context != i)) {
             continue;
         }
-        // The renderer's fence of the context's last record call that issued VDP1 work (none: the context issued
-        // none since the renderer's earlier fences were deleted, so no readback of it is outstanding)
+        // The context's last VDP1 fence: the renderer's, made by its last record call that began VDP1 work in the
+        // context (none: no such call since the renderer deleted its fences, so no readback of it is outstanding). A
+        // submit that recorded only a VDP2 frame made no fence and is not covered by this wait.
         if (const GLsync fence = m_unwaitedRenderer->FenceForTest(i); fence != nullptr) {
             WaitGlFence(m_context->Gl(), fence);
         }

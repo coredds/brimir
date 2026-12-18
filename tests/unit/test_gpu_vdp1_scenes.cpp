@@ -12,10 +12,10 @@
 // commands, a dropped command buffer, a save and load between commands, and seeded random command tables driven through
 // the renderer (vdp1_scenario.hpp) with FBRAM compared after every take.
 // [gpu][vdp1][scene]; the GPU renderer is the one of the API BRIMIR_SCENE_API selects (scene_gpu.hpp OpenSceneGpu),
-// SKIP without its device (OpenGL at 1x). The cases that need Vulkan (N x, dropped command buffers, Vulkan memory types,
-// the Vulkan back half) are compiled with BRIMIR_VULKAN only and SKIP, naming the reason, when another API is selected;
-// the one that needs OpenGL (a frontend's GL state left behind) SKIPs under Vulkan. The random tables run 40 seeds (10
-// on a CPU device such as lavapipe or llvmpipe; BRIMIR_VDP1_GPU_SEEDS=N for N).
+// SKIP without its device (OpenGL at 1x). The cases that need Vulkan (N x, dropped command buffers, Vulkan memory
+// types, the Vulkan back half) are compiled with BRIMIR_VULKAN only and SKIP, naming the reason, when another API is
+// selected; the one that needs OpenGL (a frontend's GL state left behind) SKIPs under Vulkan. The random tables run 40
+// seeds (10 on a CPU device such as lavapipe or llvmpipe; BRIMIR_VDP1_GPU_SEEDS=N for N).
 // VDP1 upscaling (GPU stage 3, [nx]): the scene list again at N = 2, 3, 4 with the N x sprite surface compared with the
 // N x reference at every checkpoint, and the consistency paths (CPU writes, a budgeted erase, resets, a state load, a
 // detach and attach, internal resolution changes, dropped command buffers, an allocation failure, a full 4x batch)

@@ -53,10 +53,10 @@ SceneApi SelectedSceneApi();
 /// @brief How SceneGpu::Detach leaves the renderer.
 enum class SceneDetach {
     /// The end of a run (RenderBoth's; the renderer is destroyed next): Vulkan leaves the back halves to the renderer's
-    /// destructor, as before the harness had SceneGpu; OpenGL detaches as Sync does, so with VDP1 on the GPU it may make
-    /// one more sync submit (counted in the options' syncCounter) after the run's last checkpoint. No case's counts
-    /// differ from Vulkan's by it: the cases that count sync submits leave nothing for that sync to read back (only the
-    /// random tables, which count none, end with one).
+    /// destructor, as before the harness had SceneGpu; OpenGL detaches as Sync does, so with VDP1 on the GPU it may
+    /// make one more sync submit (counted in the options' syncCounter) after the run's last checkpoint. No case's
+    /// counts differ from Vulkan's by it: the cases that count sync submits leave nothing for that sync to read back
+    /// (only the random tables, which count none, end with one).
     EndOfRun,
     /// A detach mid-game (Vulkan DetachDevice, OpenGL DetachContext): VDP1 is synced and continues in software.
     Sync,
@@ -89,7 +89,8 @@ public:
     /// set) and prepares the run's submits. False with `error` set when it failed.
     virtual bool Attach(gpu::GpuVdpRendererCore &renderer, const RenderBothOptions &options, std::string &error) = 0;
     /// @brief Records the pending frame with the VDP1 work around it (or the pending VDP1 work alone when no frame is
-    /// pending) for `context`, submits it and waits for it. False with `error` set ("frame N...") when it failed.
+    /// pending) for `context`, submits it and waits for it (not OpenGL with BRIMIR_SCENE_PIPELINED=1). False with
+    /// `error` set ("frame N...") when it failed.
     virtual bool RecordAndSubmit(gpu::GpuVdpRendererCore &renderer, uint32_t frame, uint32_t context,
                                  std::string &error) = 0;
     /// @brief As a frontend submits (e.g. VulkanOutput): records the pending frame with the VDP1 work around it (or the
@@ -100,8 +101,9 @@ public:
     virtual bool SubmitUnwaited(gpu::GpuVdpRendererCore &renderer, uint32_t frame, uint32_t context,
                                 std::string &error) = 0;
     /// @brief Waits for the last SubmitUnwaited of `context`, or of every context (nullopt). The renderer is not told
-    /// (GpuVdpRendererCore::OwnWorkCompleted is the caller's). OpenGL waits for the renderer's fence of the context
-    /// (its last record call that issued VDP1 work; the GL completes the work before it too).
+    /// (GpuVdpRendererCore::OwnWorkCompleted is the caller's). OpenGL waits for the context's last VDP1 fence (the
+    /// renderer's, made by its last record call that began VDP1 work in the context): a submit that recorded only a
+    /// VDP2 frame is not covered.
     virtual void WaitUnwaited(std::optional<uint32_t> context) = 0;
     /// @brief The device or context is lost (Vulkan AbandonDevice, OpenGL AbandonContext): the renderer forgets its back
     /// halves without an API call. CloseAndCheck then expects their objects leaked (Vulkan: it checks the validation
@@ -192,8 +194,10 @@ private:
 /// syncCounter (SetSyncSubmitGate) and counted through its observer. Each frame, or the VDP1 work alone, is recorded
 /// (RecordPendingFrame or RecordPendingVdp1Work, which issue it and report it with the renderer's fence) and finished
 /// (glFinish; not by SubmitUnwaited, which waits for the renderer's fence of the context it reuses instead); the
-/// composite and the FBRAM are read by mapping them. Every call needs the context current on the calling thread (the
-/// thread that opened it).
+/// composite and the FBRAM are read by mapping them. BRIMIR_SCENE_PIPELINED=1 (the pipelined mode, evidence for the
+/// back halves' barriers) drops that glFinish: a frame's work may still run when the next one is issued, and the only
+/// waits left are ReadComposite's and ReadFbram's and the core's own fence polls and waits. Every call needs the
+/// context current on the calling thread (the thread that opened it).
 class GlSceneGpu final : public SceneGpu {
 public:
     /// @brief Owns the context (current): CloseAndCheck destroys it and checks that its debug output reported no error.
@@ -232,6 +236,7 @@ public:
 
 private:
     std::unique_ptr<gpu::gl::HeadlessGlContext> m_context;
+    bool m_pipelined = false; // BRIMIR_SCENE_PIPELINED=1: RecordAndSubmit does not glFinish
     // SubmitUnwaited's renderer and its contexts submitted but not waited for (WaitUnwaited), until Detach or Abandon
     gpu::gl::GlVDPRenderer *m_unwaitedRenderer = nullptr;
     std::vector<bool> m_unwaitedPending;

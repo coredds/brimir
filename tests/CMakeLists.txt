@@ -345,6 +345,15 @@ if(BRIMIR_OPENGL)
     set_tests_properties(brimir_tests_gl_vdp1 PROPERTIES
         ENVIRONMENT "BRIMIR_SCENE_API=gl;BRIMIR_VDP1_MODE=gpu"
         SKIP_REGULAR_EXPRESSION "test cases: +[0-9]+ [|] +0 passed [|] +[0-9]+ skipped")
+    # ... the same pipelined (no glFinish after each frame: a frame's work may still run when the next one is issued),
+    # as evidence for the back halves' barriers across frames.
+    add_test(NAME brimir_tests_gl_vdp1_pipelined
+        COMMAND brimir_tests "[gpu][vdp2][scene],[gpu][vdp1][scene]"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+    )
+    set_tests_properties(brimir_tests_gl_vdp1_pipelined PROPERTIES
+        ENVIRONMENT "BRIMIR_SCENE_API=gl;BRIMIR_VDP1_MODE=gpu;BRIMIR_SCENE_PIPELINED=1"
+        SKIP_REGULAR_EXPRESSION "test cases: +[0-9]+ [|] +0 passed [|] +[0-9]+ skipped")
 endif()
 
 # The generated ST-V game table is the generator's output for the vendored stv.cpp and the hand table (tools/stv_db_gen):
