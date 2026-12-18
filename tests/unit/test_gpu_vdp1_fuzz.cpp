@@ -25,9 +25,9 @@
 // VDP1 upscaling (GPU stage 3): BRIMIR_VDP1_FUZZ_NX=N (2-4) runs both at internal resolution N with the N x sprite
 // surface compared with the N x reference (vdp1_nx_reference.hpp) at every BRIMIR_VDP1_FUZZ_NX_EVERY-th checkpoint
 // (default 1) and every frame's end; [gpu][vdp1][fuzz][nx] runs a few seeds at 2x and 4x.
-// The GPU renderer is the one of the API BRIMIR_SCENE_API selects (scene_gpu.hpp OpenSceneGpu); VDP1 on the GPU SKIPs
-// under OpenGL until the GL VDP1 back half exists. The N x cases and the long run (its device and log header) are
-// compiled with BRIMIR_VULKAN only and SKIP, naming the reason, when another API is selected.
+// The GPU renderer is the one of the API BRIMIR_SCENE_API selects (scene_gpu.hpp OpenSceneGpu; OpenGL at 1x). The N x
+// cases and the long run (its device and log header) are compiled with BRIMIR_VULKAN only and SKIP, naming the reason,
+// when another API is selected.
 #include "catch_amalgamated.hpp"
 
 #include "scene_gpu.hpp"

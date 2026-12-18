@@ -286,8 +286,7 @@ bool CompareSamplePointPixels(const std::vector<uint32_t> &software, uint32_t wi
 enum class ScaleCompare { Nearest, SamplePoints };
 
 /// @brief The GPU renderer's VDP1 mode in RenderBoth: Default is BRIMIR_VDP1_MODE (gpu or software) when set, else
-/// Software (the stage 1 path). Gpu is VDP1 on the GPU; under OpenGL (BRIMIR_SCENE_API=gl) a scene that asks for it,
-/// or BRIMIR_VDP1_MODE=gpu, SKIPs until the GL VDP1 back half exists.
+/// Software (the stage 1 path). Gpu is VDP1 on the GPU, under either API (OpenGL: at 1x).
 enum class Vdp1Path { Default, Software, Gpu };
 
 struct FbramResult;
@@ -383,8 +382,7 @@ SceneResult CompareSamplePoints(const Vdp2Scene &scene, SceneGpu &sceneGpu, uint
 uint32_t EnvScale();
 
 /// @brief What RenderBoth SKIPs first (Catch2) under an API other than Vulkan: a scene with a Vulkan-only option,
-/// naming it, or with poisoned images (options.poisonImages or BRIMIR_VDP2_POISON=1), or with VDP1 on the GPU
-/// (Vdp1Path::Gpu, fbram or BRIMIR_VDP1_MODE=gpu) until the GL VDP1 back half exists. For a test that drives the GPU
+/// naming it, or with poisoned images (options.poisonImages or BRIMIR_VDP2_POISON=1). For a test that drives the GPU
 /// renderer itself.
 void SkipVulkanOnlyOptions(const SceneGpu &sceneGpu, const RenderBothOptions &options);
 
@@ -419,7 +417,8 @@ struct FbramResult {
 /// @brief RenderBoth in Gpu VDP1 mode with the FBRAM compared after every frame and at every checkpoint.
 FbramResult RenderBothFBRAM(const Vdp2Scene &scene, SceneGpu &sceneGpu, RenderBothOptions options = {});
 
-/// @brief Counts of the sync submits a test's renderer made (RenderBothOptions::syncCounter; InstallSyncSubmit).
+/// @brief Counts of the sync submits a test's renderer made (RenderBothOptions::syncCounter; Vulkan InstallSyncSubmit,
+/// OpenGL GlSceneGpu::Attach).
 struct SyncSubmitCounter {
     uint64_t submits = 0; // submitted and completed
     uint64_t refused = 0; // refused (allowed == false) or failed

@@ -863,9 +863,6 @@ void SkipVulkanOnlyOptions(const SceneGpu &sceneGpu, const RenderBothOptions &op
         SKIP("the scene uses " << option << ", which is Vulkan-only (scene API " << SceneApiName(sceneGpu.Api())
                                << ")");
     }
-    if (GpuVdp1Requested(options)) {
-        SKIP("VDP1 on the GPU: the GL back half comes in Task 7 of plan 3a");
-    }
 }
 
 namespace {

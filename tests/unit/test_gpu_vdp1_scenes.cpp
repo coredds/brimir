@@ -12,10 +12,10 @@
 // commands, a dropped command buffer, a save and load between commands, and seeded random command tables driven through
 // the renderer (vdp1_scenario.hpp) with FBRAM compared after every take.
 // [gpu][vdp1][scene]; the GPU renderer is the one of the API BRIMIR_SCENE_API selects (scene_gpu.hpp OpenSceneGpu),
-// SKIP without its device. VDP1 on the GPU SKIPs under OpenGL until the GL VDP1 back half exists. The cases that need
-// Vulkan (N x, dropped command buffers, Vulkan memory types, the Vulkan back half) are compiled with BRIMIR_VULKAN only
-// and SKIP, naming the reason, when another API is selected. The random tables run 40 seeds (10 on a CPU device such as
-// lavapipe or llvmpipe; BRIMIR_VDP1_GPU_SEEDS=N for N).
+// SKIP without its device (OpenGL at 1x). The cases that need Vulkan (N x, dropped command buffers, Vulkan memory types,
+// the Vulkan back half) are compiled with BRIMIR_VULKAN only and SKIP, naming the reason, when another API is selected;
+// the one that needs OpenGL (a frontend's GL state left behind) SKIPs under Vulkan. The random tables run 40 seeds (10
+// on a CPU device such as lavapipe or llvmpipe; BRIMIR_VDP1_GPU_SEEDS=N for N).
 // VDP1 upscaling (GPU stage 3, [nx]): the scene list again at N = 2, 3, 4 with the N x sprite surface compared with the
 // N x reference at every checkpoint, and the consistency paths (CPU writes, a budgeted erase, resets, a state load, a
 // detach and attach, internal resolution changes, dropped command buffers, an allocation failure, a full 4x batch)
@@ -37,6 +37,9 @@
     #include <gpu/vdp/vulkan_vdp_renderer.hpp>
     #include <gpu/vk_util.hpp>
 #endif
+#if BRIMIR_OPENGL
+    #include <gpu/gl/gl_functions.hpp>
+#endif
 
 #include <ymir/util/data_ops.hpp>
 
@@ -51,6 +54,7 @@
 #include <random>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #if BRIMIR_VULKAN
@@ -366,11 +370,11 @@ void RandomErase(Vdp2SceneWriter &w, std::mt19937 &rng) {
 // Checks a scene: FBRAM after every frame and checkpoint, every frame's composite (skipFrame: one not compared). With
 // options.vdp1Upscaling also the N x sprite surface against the N x reference at the internal resolution options.scale
 // (compared at least once, at that scale, with sub-texel detail when `nxDetail`).
-FbramResult RunFbramScene(const Vdp2Scene &scene, RenderBothOptions options = {}, bool requireColors = true,
-                          uint32_t skipFrame = UINT32_MAX, bool nxDetail = true) {
-    auto sceneGpu = OpenSceneGpu();
+// CheckFbramScene on the caller's SceneGpu; RunFbramScene on one of its own (OpenSceneGpu), closed and checked after.
+FbramResult CheckFbramScene(SceneGpu &sceneGpu, const Vdp2Scene &scene, RenderBothOptions options = {},
+                            bool requireColors = true, uint32_t skipFrame = UINT32_MAX, bool nxDetail = true) {
     options.compareFrame = [skipFrame](uint32_t f) { return f != skipFrame; };
-    const FbramResult r = RenderBothFBRAM(scene, *sceneGpu, options);
+    const FbramResult r = RenderBothFBRAM(scene, sceneGpu, options);
     INFO(r.Describe());
     CHECK(r.error.empty());
     CHECK(r.frame.error.empty());
@@ -394,6 +398,13 @@ FbramResult RunFbramScene(const Vdp2Scene &scene, RenderBothOptions options = {}
 #else
     (void)nxDetail;
 #endif
+    return r;
+}
+
+FbramResult RunFbramScene(const Vdp2Scene &scene, RenderBothOptions options = {}, bool requireColors = true,
+                          uint32_t skipFrame = UINT32_MAX, bool nxDetail = true) {
+    auto sceneGpu = OpenSceneGpu();
+    const FbramResult r = CheckFbramScene(*sceneGpu, scene, std::move(options), requireColors, skipFrame, nxDetail);
     sceneGpu->CloseAndCheck();
     return r;
 }
@@ -742,6 +753,68 @@ TEST_CASE("GPU VDP1 scene: every command type, colour mode and draw mode", "[gpu
     RunCase(SceneEveryCommand());
 }
 
+#if BRIMIR_OPENGL
+// Review Focus 2 of plan 3a: GL state a frontend leaves behind on the shared context. Before every frame a stray
+// program is in use, a stray buffer (a byte pattern) is bound to storage buffer bindings 0-7, to GL_COPY_READ_BUFFER
+// and to GL_COPY_WRITE_BUFFER, and a zeroed one to GL_DISPATCH_INDIRECT_BUFFER (an indirect dispatch reading it would
+// run no group): VDP1's passes bind everything they read, so FBRAM and frames still equal software's.
+TEST_CASE("GPU VDP1 scene: GL state left behind by a frontend before every frame", "[gpu][vdp1][scene]") {
+    auto sceneGpu = OpenSceneGpu();
+    if (sceneGpu->Api() != SceneApi::Gl) {
+        SKIP("GL state: OpenGL only (BRIMIR_SCENE_API selects " << brimir::test::SceneApiName(sceneGpu->Api()) << ")");
+    }
+    const gpu::gl::GlFunctions &gl = static_cast<brimir::test::GlSceneGpu &>(*sceneGpu).Gl();
+    const GLuint shader = gl.glCreateShader(GL_COMPUTE_SHADER);
+    const char *source = "#version 430 core\nlayout(local_size_x = 1) in;\nvoid main() {}\n";
+    gl.glShaderSource(shader, 1, &source, nullptr);
+    gl.glCompileShader(shader);
+    const GLuint program = gl.glCreateProgram();
+    gl.glAttachShader(program, shader);
+    gl.glLinkProgram(program);
+    gl.glDeleteShader(shader);
+    GLint linked = GL_FALSE;
+    gl.glGetProgramiv(program, GL_LINK_STATUS, &linked);
+    REQUIRE(linked == GL_TRUE);
+    GLuint stray = 0, indirect = 0;
+    gl.glGenBuffers(1, &stray);
+    gl.glGenBuffers(1, &indirect);
+    const std::vector<uint8_t> pattern(65536, 0xA5);
+    const std::vector<uint8_t> zeros(256, 0);
+    gl.glBindBuffer(GL_COPY_WRITE_BUFFER, stray);
+    gl.glBufferData(GL_COPY_WRITE_BUFFER, static_cast<GLsizeiptr>(pattern.size()), pattern.data(), GL_STATIC_DRAW);
+    gl.glBindBuffer(GL_COPY_WRITE_BUFFER, indirect);
+    gl.glBufferData(GL_COPY_WRITE_BUFFER, static_cast<GLsizeiptr>(zeros.size()), zeros.data(), GL_STATIC_DRAW);
+    gl.glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+
+    SceneCase s = SceneEveryCommand();
+    uint32_t frames = 0;
+    s.options.beforeFrameCore = [&](uint32_t, gpu::GpuVdpRendererCore &) {
+        gl.glUseProgram(program);
+        for (GLuint unit = 0; unit < 8; ++unit) {
+            gl.glBindBufferBase(GL_SHADER_STORAGE_BUFFER, unit, stray);
+        }
+        gl.glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, indirect);
+        gl.glBindBuffer(GL_COPY_READ_BUFFER, stray);
+        gl.glBindBuffer(GL_COPY_WRITE_BUFFER, stray);
+        ++frames;
+    };
+    CheckFbramScene(*sceneGpu, s.scene, s.options, s.requireColors, s.skipFrame);
+    CHECK(frames == s.scene.frames);
+
+    gl.glUseProgram(0);
+    for (GLuint unit = 0; unit < 8; ++unit) {
+        gl.glBindBufferBase(GL_SHADER_STORAGE_BUFFER, unit, 0);
+    }
+    gl.glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, 0);
+    gl.glBindBuffer(GL_COPY_READ_BUFFER, 0);
+    gl.glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+    gl.glDeleteProgram(program);
+    gl.glDeleteBuffers(1, &stray);
+    gl.glDeleteBuffers(1, &indirect);
+    sceneGpu->CloseAndCheck();
+}
+#endif
+
 TEST_CASE("GPU VDP1 scene: transparent meshes", "[gpu][vdp1][scene]") {
     RunCase(SceneTransparentMeshes());
 }
@@ -982,7 +1055,7 @@ uint32_t ScenarioSeeds(const SceneGpu &sceneGpu) {
 
 TEST_CASE("GPU VDP1: random command tables through the renderer, FBRAM after every take", "[gpu][vdp1][scene]") {
     auto sceneGpu = OpenSceneGpu();
-    // VDP1 on the GPU, as RenderBoth SKIPs it under an API without it
+    // VDP1 on the GPU: SKIPped as RenderBoth SKIPs such a scene (BRIMIR_VDP2_POISON=1 under OpenGL)
     RenderBothOptions gpuVdp1;
     gpuVdp1.vdp1 = brimir::test::Vdp1Path::Gpu;
     brimir::test::SkipVulkanOnlyOptions(*sceneGpu, gpuVdp1);
@@ -1448,8 +1521,8 @@ TEST_CASE("GPU VDP1 scene: soft and hard VDP resets mid-frame", "[gpu][vdp1][sce
 
 namespace {
 
-// The rigs run VDP1 on the GPU: the selected API's SceneGpu, SKIPped as RenderBoth SKIPs VDP1 on the GPU under an API
-// without it.
+// The rigs run VDP1 on the GPU: the selected API's SceneGpu, SKIPped as RenderBoth SKIPs such a scene
+// (BRIMIR_VDP2_POISON=1 under OpenGL).
 std::unique_ptr<SceneGpu> OpenRigSceneGpu() {
     auto sceneGpu = OpenSceneGpu();
     RenderBothOptions gpuVdp1;

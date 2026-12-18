@@ -7,12 +7,56 @@
 
 #include <gpu/gl/gl_vdp_renderer.hpp>
 #include <gpu/gl/headless_gl_context.hpp>
+#include <gpu/vdp1/vdp1_hw_params.hpp>
 
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <string>
+#include <utility>
 
 namespace brimir::test {
+
+namespace {
+
+// Waits for `fence` without a bound the GL sets (as the Vulkan harness waits for its fences), but fails rather than
+// hang the test run: 600 s, then an error line (the scene's comparison then fails).
+void WaitGlFence(const gpu::gl::GlFunctions &gl, GLsync fence) {
+    constexpr GLuint64 kStep = 1'000'000'000; // 1 s
+    for (uint32_t seconds = 0; seconds < 600; ++seconds) {
+        const GLenum result = gl.glClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, kStep);
+        if (result == GL_ALREADY_SIGNALED || result == GL_CONDITION_SATISFIED) {
+            return;
+        }
+        if (result != GL_TIMEOUT_EXPIRED) {
+            break;
+        }
+    }
+    std::fprintf(stderr, "scene_gpu_gl: a fence did not signal within 600 s (or the wait failed)\n");
+}
+
+// The first `bytes` bytes of `buffer` once the work issued before has written it: mapped for reading (the map waits).
+// Empty for buffer 0 or a failed map.
+std::vector<uint8_t> ReadGlBytes(const gpu::gl::GlFunctions &gl, GLuint buffer, size_t bytes) {
+    std::vector<uint8_t> out;
+    if (buffer == 0) {
+        return out;
+    }
+    // Storage writes of the passes; the map reads them
+    gl.glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+    gl.glBindBuffer(GL_COPY_READ_BUFFER, buffer);
+    const void *mapped =
+        gl.glMapBufferRange(GL_COPY_READ_BUFFER, 0, static_cast<GLsizeiptr>(bytes), GL_MAP_READ_BIT);
+    if (mapped != nullptr) {
+        out.resize(bytes);
+        std::memcpy(out.data(), mapped, bytes);
+        gl.glUnmapBuffer(GL_COPY_READ_BUFFER);
+    }
+    gl.glBindBuffer(GL_COPY_READ_BUFFER, 0);
+    return out;
+}
+
+} // namespace
 
 GlSceneGpu::GlSceneGpu(std::unique_ptr<gpu::gl::HeadlessGlContext> context)
     : m_context(std::move(context)) {}
@@ -23,6 +67,10 @@ GlSceneGpu::~GlSceneGpu() = default;
 bool GlSceneGpu::IsCpuDevice() const {
     const auto *renderer = reinterpret_cast<const char *>(m_context->Gl().glGetString(GL_RENDERER));
     return renderer != nullptr && std::strstr(renderer, "llvmpipe") != nullptr;
+}
+
+const gpu::gl::GlFunctions &GlSceneGpu::Gl() const {
+    return m_context->Gl();
 }
 
 std::unique_ptr<gpu::GpuVdpRendererCore> GlSceneGpu::CreateRenderer(
@@ -36,11 +84,31 @@ gpu::gl::GlVDPRenderer &GlSceneGpu::Renderer(gpu::GpuVdpRendererCore &renderer) 
 }
 
 bool GlSceneGpu::Attach(gpu::GpuVdpRendererCore &renderer, const RenderBothOptions &options, std::string &error) {
+    gpu::gl::GlVDPRenderer &gl = Renderer(renderer);
+    // The sync submits, installed first (an attach over an attached renderer syncs the old back half): allowed unless
+    // the counter refuses them. Counted as InstallSyncSubmit counts Vulkan's: a Completed submit as a submit; a refusal
+    // (the gate) and an IssuedIncomplete one as refused; a NotIssued one whose `record` recorded nothing not at all.
+    SyncSubmitCounter *counter = options.syncCounter;
+    auto refusedByGate = std::make_shared<bool>(false);
+    gl.SetSyncSubmitGate([counter, refusedByGate] {
+        *refusedByGate = counter != nullptr && !counter->allowed;
+        return !*refusedByGate;
+    });
+    gl.SetSyncSubmitObserverForTest([counter, refusedByGate](const gpu::SyncSubmitOutcome &outcome) {
+        const bool refused = std::exchange(*refusedByGate, false);
+        if (counter == nullptr) {
+            return;
+        }
+        switch (outcome.result) {
+        case gpu::SyncSubmitResult::Completed: ++counter->submits; break;
+        case gpu::SyncSubmitResult::IssuedIncomplete: ++counter->refused; break;
+        case gpu::SyncSubmitResult::NotIssued: counter->refused += refused ? 1 : 0; break;
+        }
+    });
     // One arena, grown to the largest frame so far, serves every frame context: no upload block size to set
-    // (options.uploadBlockSize), and any context number will do. VDP1 stays in software (the scenes SKIP VDP1 on the
-    // GPU under GL until Task 7 of plan 3a): no sync submit to count (options.syncCounter).
+    // (options.uploadBlockSize), and any context number will do.
     std::string reason;
-    if (!Renderer(renderer).AttachContext(m_context->Gl(), options.frameContexts, reason)) {
+    if (!gl.AttachContext(m_context->Gl(), options.frameContexts, reason)) {
         error = "AttachContext failed: " + reason;
         return false;
     }
@@ -50,8 +118,9 @@ bool GlSceneGpu::Attach(gpu::GpuVdpRendererCore &renderer, const RenderBothOptio
 bool GlSceneGpu::RecordAndSubmit(gpu::GpuVdpRendererCore &renderer, uint32_t frame, uint32_t context,
                                  std::string &error) {
     gpu::gl::GlVDPRenderer &gl = Renderer(renderer);
-    // VDP1 stays in software (Attach): there is never VDP1 work alone to submit.
-    if (!gl.HasPendingFrame() || !gl.RecordPendingFrame(context)) {
+    // The frame (with the VDP1 work around it), or the VDP1 work alone (no VDP2 frame ended: the ops-only submit)
+    const bool recorded = gl.HasPendingFrame() ? gl.RecordPendingFrame(context) : gl.RecordPendingVdp1Work(context);
+    if (!recorded) {
         error = "frame " + std::to_string(frame) + ": recording or submission failed";
         return false;
     }
@@ -62,25 +131,45 @@ bool GlSceneGpu::RecordAndSubmit(gpu::GpuVdpRendererCore &renderer, uint32_t fra
 bool GlSceneGpu::SubmitUnwaited(gpu::GpuVdpRendererCore &renderer, uint32_t frame, uint32_t context,
                                 std::string &error) {
     gpu::gl::GlVDPRenderer &gl = Renderer(renderer);
-    // GL issues the frame as it records it, and RecordPendingFrame reports it (Submitted): nothing to wait for here.
-    // VDP1 stays in software (Attach) until the scenes run it on the GPU under GL (Task 7 of plan 3a): there is never
-    // VDP1 work alone to submit.
-    if (!gl.HasPendingFrame() || !gl.RecordPendingFrame(context)) {
+    if (m_unwaitedRenderer != &gl) {
+        m_unwaitedPending.clear();
+        m_unwaitedRenderer = &gl;
+    }
+    // The context's previous submit first, as a frontend waits before it reuses a context
+    WaitUnwaited(context);
+    // GL issues the work as it records it, and the record call reports it with the renderer's fence (Submitted):
+    // nothing to submit and nothing to wait for here. GL never drops it.
+    const bool recorded = gl.HasPendingFrame() ? gl.RecordPendingFrame(context) : gl.RecordPendingVdp1Work(context);
+    if (!recorded && !gl.RecordedVdp1Work()) {
         error = "frame " + std::to_string(frame) + ": recording failed";
         return false;
     }
+    if (m_unwaitedPending.size() <= context) {
+        m_unwaitedPending.resize(context + 1, false);
+    }
+    m_unwaitedPending[context] = true;
     return true;
 }
 
 void GlSceneGpu::WaitUnwaited(std::optional<uint32_t> context) {
-    // GL completes its work in order: everything issued so far
-    (void)context;
-    m_context->Gl().glFinish();
+    for (uint32_t i = 0; i < m_unwaitedPending.size(); ++i) {
+        if (!m_unwaitedPending[i] || (context && *context != i)) {
+            continue;
+        }
+        // The renderer's fence of the context's last record call that issued VDP1 work (none: the context issued
+        // none since the renderer's earlier fences were deleted, so no readback of it is outstanding)
+        if (const GLsync fence = m_unwaitedRenderer->FenceForTest(i); fence != nullptr) {
+            WaitGlFence(m_context->Gl(), fence);
+        }
+        m_unwaitedPending[i] = false;
+    }
 }
 
 void GlSceneGpu::Abandon(gpu::GpuVdpRendererCore &renderer) {
-    // The back half's objects are left to the context (CloseAndCheck destroys it with them)
+    // The back half's objects are left to the context (CloseAndCheck destroys it with them), and so is the work
+    // issued: the renderer forgot its fences, and the GL completes that work before anything issued later
     Renderer(renderer).AbandonContext();
+    m_unwaitedPending.clear();
 }
 
 uint32_t GlSceneGpu::BackHalfScale(gpu::GpuVdpRendererCore &renderer) {
@@ -93,9 +182,12 @@ std::vector<uint32_t> GlSceneGpu::ReadComposite(gpu::GpuVdpRendererCore &rendere
 }
 
 std::vector<uint8_t> GlSceneGpu::ReadFbram(gpu::GpuVdpRendererCore &renderer) {
-    // VDP1 stays in software (Attach): no GPU FBRAM to read.
-    (void)renderer;
-    return {};
+    // The GPU FBRAM is the VDP2 back half's sprite framebuffer (the VDP1 back half draws into it)
+    gpu::gl::GlVDPRenderer &gl = Renderer(renderer);
+    if (gl.Backend() == nullptr) {
+        return {};
+    }
+    return ReadGlBytes(m_context->Gl(), gl.Backend()->SpriteFBBuffer(), gpu::vdp1::kFbramBufferSize);
 }
 
 void GlSceneGpu::Detach(gpu::GpuVdpRendererCore &renderer, SceneDetach how) {
@@ -104,9 +196,13 @@ void GlSceneGpu::Detach(gpu::GpuVdpRendererCore &renderer, SceneDetach how) {
     if (gl.Attached()) {
         gl.DetachContext(how == SceneDetach::Discard);
     }
+    m_unwaitedPending.clear();
+    m_unwaitedRenderer = nullptr;
 }
 
 void GlSceneGpu::CloseAndCheck() {
+    m_unwaitedPending.clear();
+    m_unwaitedRenderer = nullptr;
     if (m_context) {
         CloseAndCheckGlErrors(m_context);
     }

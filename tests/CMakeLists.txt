@@ -336,6 +336,15 @@ if(BRIMIR_OPENGL)
     set_tests_properties(brimir_tests_gl_vdp2_scenes PROPERTIES
         ENVIRONMENT "BRIMIR_SCENE_API=gl"
         SKIP_REGULAR_EXPRESSION "test cases: +[0-9]+ [|] +0 passed [|] +[0-9]+ skipped")
+    # ... and every VDP2 and VDP1 scene with VDP1 on the GPU (the GL VDP1 back half, stage 3a), against software's FBRAM
+    # and frames; the N x and other Vulkan-only cases SKIP. Counted as skipped without a context, as above.
+    add_test(NAME brimir_tests_gl_vdp1
+        COMMAND brimir_tests "[gpu][vdp2][scene],[gpu][vdp1][scene]"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+    )
+    set_tests_properties(brimir_tests_gl_vdp1 PROPERTIES
+        ENVIRONMENT "BRIMIR_SCENE_API=gl;BRIMIR_VDP1_MODE=gpu"
+        SKIP_REGULAR_EXPRESSION "test cases: +[0-9]+ [|] +0 passed [|] +[0-9]+ skipped")
 endif()
 
 # The generated ST-V game table is the generator's output for the vendored stv.cpp and the hand table (tools/stv_db_gen):

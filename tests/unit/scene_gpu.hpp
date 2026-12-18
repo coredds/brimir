@@ -29,6 +29,7 @@ class VulkanVDPRenderer;
 #endif
 #if BRIMIR_OPENGL
 namespace gl {
+struct GlFunctions;
 class GlVDPRenderer;
 class HeadlessGlContext;
 } // namespace gl
@@ -52,7 +53,10 @@ SceneApi SelectedSceneApi();
 /// @brief How SceneGpu::Detach leaves the renderer.
 enum class SceneDetach {
     /// The end of a run (RenderBoth's; the renderer is destroyed next): Vulkan leaves the back halves to the renderer's
-    /// destructor, as before the harness had SceneGpu; OpenGL detaches as Sync does.
+    /// destructor, as before the harness had SceneGpu; OpenGL detaches as Sync does, so with VDP1 on the GPU it may make
+    /// one more sync submit (counted in the options' syncCounter) after the run's last checkpoint. No case's counts
+    /// differ from Vulkan's by it: the cases that count sync submits leave nothing for that sync to read back (only the
+    /// random tables, which count none, end with one).
     EndOfRun,
     /// A detach mid-game (Vulkan DetachDevice, OpenGL DetachContext): VDP1 is synced and continues in software.
     Sync,
@@ -96,7 +100,8 @@ public:
     virtual bool SubmitUnwaited(gpu::GpuVdpRendererCore &renderer, uint32_t frame, uint32_t context,
                                 std::string &error) = 0;
     /// @brief Waits for the last SubmitUnwaited of `context`, or of every context (nullopt). The renderer is not told
-    /// (GpuVdpRendererCore::OwnWorkCompleted is the caller's).
+    /// (GpuVdpRendererCore::OwnWorkCompleted is the caller's). OpenGL waits for the renderer's fence of the context
+    /// (its last record call that issued VDP1 work; the GL completes the work before it too).
     virtual void WaitUnwaited(std::optional<uint32_t> context) = 0;
     /// @brief The device or context is lost (Vulkan AbandonDevice, OpenGL AbandonContext): the renderer forgets its back
     /// halves without an API call. CloseAndCheck then expects their objects leaked (Vulkan: it checks the validation
@@ -183,9 +188,12 @@ private:
 #if BRIMIR_OPENGL
 
 /// @brief SceneGpu on a headless GL 4.3 core context (gl_test_context.hpp OpenGlContext: debug output on, its errors
-/// counted): the GlVDPRenderer at 1x with VDP1 in software, each frame recorded (RecordPendingFrame, which issues it)
-/// and finished (glFinish; not by SubmitUnwaited), the composite read by mapping it. Every call needs the context current on the calling
-/// thread (the thread that opened it).
+/// counted): the GlVDPRenderer at 1x in the VDP1 mode RenderBoth set, its sync submits gated by the options'
+/// syncCounter (SetSyncSubmitGate) and counted through its observer. Each frame, or the VDP1 work alone, is recorded
+/// (RecordPendingFrame or RecordPendingVdp1Work, which issue it and report it with the renderer's fence) and finished
+/// (glFinish; not by SubmitUnwaited, which waits for the renderer's fence of the context it reuses instead); the
+/// composite and the FBRAM are read by mapping them. Every call needs the context current on the calling thread (the
+/// thread that opened it).
 class GlSceneGpu final : public SceneGpu {
 public:
     /// @brief Owns the context (current): CloseAndCheck destroys it and checks that its debug output reported no error.
@@ -219,9 +227,14 @@ public:
 
     /// @brief The renderer CreateRenderer made.
     static gpu::gl::GlVDPRenderer &Renderer(gpu::GpuVdpRendererCore &renderer);
+    /// @brief The context's GL table (for the GL-only cases).
+    const gpu::gl::GlFunctions &Gl() const;
 
 private:
     std::unique_ptr<gpu::gl::HeadlessGlContext> m_context;
+    // SubmitUnwaited's renderer and its contexts submitted but not waited for (WaitUnwaited), until Detach or Abandon
+    gpu::gl::GlVDPRenderer *m_unwaitedRenderer = nullptr;
+    std::vector<bool> m_unwaitedPending;
 };
 
 #endif // BRIMIR_OPENGL

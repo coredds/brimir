@@ -110,6 +110,9 @@ public:
     // For tests: the fences the renderer holds (not deleted yet), the fence wait's time limit (10 s until set), and an
     // observer of every sync submit's outcome (refusals too).
     uint32_t LiveFencesForTest() const;
+    // For tests: the fence the renderer holds for `context` (null when it holds none), e.g. to wait for a frontend's
+    // last submit of that context.
+    GLsync FenceForTest(uint32_t context) const { return context < m_fences.size() ? m_fences[context] : nullptr; }
     void SetFenceTimeoutForTest(std::chrono::milliseconds timeout) { m_fenceTimeout = timeout; }
     void SetSyncSubmitObserverForTest(std::function<void(const SyncSubmitOutcome &)> observer) {
         m_syncSubmitObserver = std::move(observer);
