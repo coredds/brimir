@@ -18,7 +18,9 @@
 // - Fences (Gpu mode): one GLsync per context (the frame contexts and the sync context), created with glFenceSync and
 //   glFlush right after a record call in which Vdp1BeginContext(context) ran and passed to Submitted (never
 //   GpuFence::None, unless the GL cannot create a fence: then after glFinish); deleted in that context's next
-//   Vdp1BeginContext (the core has forgotten it by then), at the detach and at destruction. A fence wait polls glClientWaitSync in 100 ms steps, 10 s at most, then fails.
+//   Vdp1BeginContext (the core has forgotten it by then), the sync context's also at the next sync submit (the core
+//   has waited for it first), and every one at the detach and at destruction. A fence wait polls glClientWaitSync in
+//   100 ms steps, 10 s at most, then fails.
 // - Sync submits (Gpu mode, SubmitSync): refused (NotIssued, the work not recorded) unless the gate (SetSyncSubmitGate)
 //   allows GPU work and our context is current; else the work is recorded and issued, and waited for: Completed, or
 //   IssuedIncomplete with its fence when the wait fails (the work cannot be taken back: it is never replayed). That

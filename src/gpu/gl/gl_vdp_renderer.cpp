@@ -258,8 +258,9 @@ GpuVdpRendererCore::BackendCreateResult GlVDPRenderer::Vdp1CreateBackend(uint32_
 bool GlVDPRenderer::Vdp1BeginContext(uint32_t context) {
     // The core has forgotten the context's previous fence (it polled or waited for it): deleted now
     DeleteFence(context);
-    m_begun = true;
-    return m_vdp1Backend->BeginContext(context);
+    // Only a command buffer begun gets a fence (false: a context out of range, nothing issued)
+    m_begun = m_vdp1Backend->BeginContext(context);
+    return m_begun;
 }
 
 bool GlVDPRenderer::Vdp1RecordOps(const vdp1::Vdp1OpList &ops, uint32_t context) {

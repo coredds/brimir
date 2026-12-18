@@ -981,6 +981,33 @@ TEST_CASE("GL renderer: records in Gpu mode report a real fence", "[gl]") {
     CloseAndCheckGlErrors(context);
 }
 
+// Review of Task 6: a record call on a context the VDP1 back half does not have (out of range) begins nothing, so it
+// issues nothing and reports no fence: none created, none kept (a fence kept for it would be written past the end).
+TEST_CASE("GL renderer: a record call on a context out of range reports no fence", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions faulting = FaultingTable(context->Gl());
+    {
+        GpuRig rig(faulting); // one frame context and the sync context: contexts 0 and 1
+        GlVDPRenderer &renderer = rig.renderer();
+        std::mt19937 rng{43};
+        DrawSprites(rig.writer, rng, 4);
+        rig.writer.RunFrame();
+        const uint32_t outOfRange = renderer.Vdp1Backend()->Contexts();
+        CHECK_FALSE(renderer.RecordPendingFrame(outOfRange));
+        CHECK_FALSE(renderer.RecordPendingVdp1Work(outOfRange + 3));
+        CHECK(g_faults.syncs.empty());
+        CHECK(renderer.LiveFencesForTest() == 0);
+        CHECK(renderer.HasPendingVdp1Work()); // the work stays pending for a context that exists
+
+        CHECK(renderer.RecordPendingFrame(0));
+        CHECK(g_faults.syncs.size() == 1);
+        CHECK(renderer.LiveFencesForTest() == 1);
+        renderer.DetachContext(false);
+        rig.ShowLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
 // Review Focus 3 of plan 3a: a save outside retro_run or a destructor after the context went (no context current, or
 // another one) with fences outstanding and newer data on the GPU. The hooks answer as the core's contract says
 // (FenceSignaled and WaitFence false, Vdp1ReadbackData null, SubmitSync NotIssued without calling `record`), directly
