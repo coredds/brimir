@@ -297,7 +297,7 @@ struct SyncSubmitCounter;
 struct RenderBothOptions {
     Vdp1Path vdp1 = Vdp1Path::Default;
     // Set by RenderBothFBRAM: the GPU FBRAM is compared with software's after every submitted frame and at every
-    // Vdp2SceneWriter::Checkpoint (Gpu VDP1 mode only).
+    // Vdp2SceneWriter::Checkpoint (Gpu VDP1 mode only; see fbramAtEndOnly).
     FbramResult *fbram = nullptr;
     // Internal resolution of the GPU renderer (GpuVdpRendererCore::SetInternalScale before the first frame); 0 =
     // BRIMIR_VDP2_SCALE (1-4) when set, else 1. Above the API's SceneGpu::MaxScale the scene SKIPs, and above
@@ -333,6 +333,12 @@ struct RenderBothOptions {
     // Compare every frame for which this returns true (a shown frame), not just the last one; the result describes the
     // first differing frame (SceneResult::frame).
     std::function<bool(uint32_t frame)> compareFrame;
+    // With `fbram`: the GPU FBRAM is read back and compared only at the last frame's end. The checkpoints and earlier
+    // frames still submit their pending VDP1 work, and nothing waits for it there (for a pipelined GlSceneGpu).
+    bool fbramAtEndOnly = false;
+    // With `fbram`: the ops-only submits of checkpoints without a pending frame take the frame contexts in turn (else
+    // context 0), as a frontend cycles its contexts per submit.
+    bool rotateCheckpointContexts = false;
     // The GPU renderer's sync submits (SceneGpu::Attach installs them) are counted here when set.
     SyncSubmitCounter *syncCounter = nullptr;
 #if BRIMIR_VULKAN

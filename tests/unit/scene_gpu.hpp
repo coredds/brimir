@@ -194,10 +194,10 @@ private:
 /// syncCounter (SetSyncSubmitGate) and counted through its observer. Each frame, or the VDP1 work alone, is recorded
 /// (RecordPendingFrame or RecordPendingVdp1Work, which issue it and report it with the renderer's fence) and finished
 /// (glFinish; not by SubmitUnwaited, which waits for the renderer's fence of the context it reuses instead); the
-/// composite and the FBRAM are read by mapping them. BRIMIR_SCENE_PIPELINED=1 (the pipelined mode, evidence for the
-/// back halves' barriers) drops that glFinish: a frame's work may still run when the next one is issued, and the only
-/// waits left are ReadComposite's and ReadFbram's and the core's own fence polls and waits. Every call needs the
-/// context current on the calling thread (the thread that opened it).
+/// composite and the FBRAM are read by mapping them. BRIMIR_SCENE_PIPELINED=1 or SetPipelined (the pipelined mode,
+/// evidence for the back halves' barriers) drops that glFinish: a frame's work may still run when the next one is
+/// issued, and the only waits left are ReadComposite's and ReadFbram's and the core's own fence polls and waits.
+/// Every call needs the context current on the calling thread (the thread that opened it).
 class GlSceneGpu final : public SceneGpu {
 public:
     /// @brief Owns the context (current): CloseAndCheck destroys it and checks that its debug output reported no error.
@@ -233,10 +233,28 @@ public:
     static gpu::gl::GlVDPRenderer &Renderer(gpu::GpuVdpRendererCore &renderer);
     /// @brief The context's GL table (for the GL-only cases).
     const gpu::gl::GlFunctions &Gl() const;
+    /// @brief The pipelined mode on or off from now on, whatever BRIMIR_SCENE_PIPELINED says.
+    void SetPipelined(bool pipelined) {
+        m_pipelined = pipelined;
+    }
+    /// @brief In the pipelined mode: the RecordAndSubmit calls with VDP1 work pending made while the renderer's fence
+    /// of another context was not signaled yet (glClientWaitSync answering GL_TIMEOUT_EXPIRED to a poll), so their
+    /// copies were issued with earlier VDP1 work possibly still running (the record's own context's last work is
+    /// waited for first, by the core).
+    uint64_t Vdp1RecordsInFlight() const {
+        return m_vdp1RecordsInFlight;
+    }
+    /// @brief In the pipelined mode: every RecordAndSubmit call with VDP1 work pending.
+    uint64_t Vdp1Records() const {
+        return m_vdp1Records;
+    }
 
 private:
     std::unique_ptr<gpu::gl::HeadlessGlContext> m_context;
-    bool m_pipelined = false; // BRIMIR_SCENE_PIPELINED=1: RecordAndSubmit does not glFinish
+    bool m_pipelined = false; // BRIMIR_SCENE_PIPELINED=1 or SetPipelined: RecordAndSubmit does not glFinish
+    uint32_t m_frameContexts = 0; // Attach's; the renderer's sync context is the one after them
+    uint64_t m_vdp1RecordsInFlight = 0;
+    uint64_t m_vdp1Records = 0;
     // SubmitUnwaited's renderer and its contexts submitted but not waited for (WaitUnwaited), until Detach or Abandon
     gpu::gl::GlVDPRenderer *m_unwaitedRenderer = nullptr;
     std::vector<bool> m_unwaitedPending;

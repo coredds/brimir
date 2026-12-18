@@ -111,6 +111,7 @@ bool GlSceneGpu::Attach(gpu::GpuVdpRendererCore &renderer, const RenderBothOptio
     });
     // One arena, grown to the largest frame so far, serves every frame context: no upload block size to set
     // (options.uploadBlockSize), and any context number will do.
+    m_frameContexts = options.frameContexts;
     std::string reason;
     if (!gl.AttachContext(m_context->Gl(), options.frameContexts, reason)) {
         error = "AttachContext failed: " + reason;
@@ -122,6 +123,18 @@ bool GlSceneGpu::Attach(gpu::GpuVdpRendererCore &renderer, const RenderBothOptio
 bool GlSceneGpu::RecordAndSubmit(gpu::GpuVdpRendererCore &renderer, uint32_t frame, uint32_t context,
                                  std::string &error) {
     gpu::gl::GlVDPRenderer &gl = Renderer(renderer);
+    if (m_pipelined && gl.HasPendingVdp1Work()) {
+        ++m_vdp1Records;
+        // Earlier VDP1 work still running: a fence of another frame context or the sync context not signaled to a poll
+        // (the record waits for its own context's last work before it issues anything: CompleteContext)
+        for (uint32_t c = 0; c <= m_frameContexts; ++c) {
+            const GLsync fence = c != context ? gl.FenceForTest(c) : nullptr;
+            if (fence != nullptr && m_context->Gl().glClientWaitSync(fence, 0, 0) == GL_TIMEOUT_EXPIRED) {
+                ++m_vdp1RecordsInFlight;
+                break;
+            }
+        }
+    }
     // The frame (with the VDP1 work around it), or the VDP1 work alone (no VDP2 frame ended: the ops-only submit)
     const bool recorded = gl.HasPendingFrame() ? gl.RecordPendingFrame(context) : gl.RecordPendingVdp1Work(context);
     if (!recorded) {

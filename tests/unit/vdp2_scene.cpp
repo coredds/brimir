@@ -1045,6 +1045,7 @@ SceneResult RenderBoth(const Vdp2Scene &scene, SceneGpu &sceneGpu, const RenderB
     // surface too, read back in a submit of its own (VulkanSceneGpu::Submit).
     FbramResult *fbram = options.fbram;
     bool fbramFailed = false;
+    uint32_t opsOnlySubmits = 0; // rotateCheckpointContexts
     constexpr uint32_t kSlice = kVDP1FBRAMSize;
 #if BRIMIR_VULKAN
     // One host buffer for every N x readback (checkpoints can come after every op of a scene)
@@ -1092,12 +1093,18 @@ SceneResult RenderBoth(const Vdp2Scene &scene, SceneGpu &sceneGpu, const RenderB
         const bool withFrame = pending && renderer->HasPendingFrame();
         if (pending) {
             std::string submitError;
-            if (!sceneGpu.RecordAndSubmit(*renderer, currentFrame, withFrame ? frameContext() : 0, submitError)) {
+            const uint32_t opsContext =
+                options.rotateCheckpointContexts ? opsOnlySubmits++ % std::max(options.frameContexts, 1u) : 0;
+            if (!sceneGpu.RecordAndSubmit(*renderer, currentFrame, withFrame ? frameContext() : opsContext,
+                                          submitError)) {
                 fbram->error = label + ": the ops-only submit failed (" + submitError + ")";
                 fbramFailed = true;
                 return;
             }
             frameRecordedByCheckpoint |= withFrame;
+        }
+        if (options.fbramAtEndOnly && (currentFrame + 1 != scene.frames || label.rfind("frame ", 0) != 0)) {
+            return; // only the last frame's end is read back
         }
         const std::vector<uint8_t> gpuFbram = sceneGpu.ReadFbram(*renderer);
         if (gpuFbram.size() != size_t{8} * kSlice) {

@@ -924,9 +924,10 @@ namespace vs = brimir::test::vdp1scene;
 
 // Software and the GPU renderer (VDP1 on the GPU) in lockstep over a scenario's ops; at every take and at the end
 // the pending VDP1 ops are submitted (ops-only) and the GPU FBRAM is compared with software's. Returns the first
-// difference (empty if none); counts the compares and the non-zero software bytes.
+// difference (empty if none); counts the compares and the non-zero software bytes. `atEndOnly`: the takes only submit
+// (on three contexts in turn, nothing waited for) and the FBRAM is compared at the end alone.
 std::string RunScenarioThroughRenderer(SceneGpu &sceneGpu, const vs::Scenario &s, uint32_t &compares,
-                                       uint64_t &nonZero) {
+                                       uint64_t &nonZero, bool atEndOnly = false) {
     using namespace ymir;
     auto sw = std::make_unique<vs::SoftwareRun>();
     sw->renderer = std::make_unique<vdp::SoftwareVDPRenderer>(*sw->state, sw->debug, sw->access);
@@ -939,11 +940,12 @@ std::string RunScenarioThroughRenderer(SceneGpu &sceneGpu, const vs::Scenario &s
     // Attach after the setup: entering Gpu mode uploads the CPU's framebuffers (the scenario's fill)
     renderer->SetVdp1Mode(gpu::Vdp1Mode::Gpu);
     RenderBothOptions options;
-    options.frameContexts = 1;
+    options.frameContexts = atEndOnly ? 3 : 1;
     std::string error;
     if (!sceneGpu.Attach(*renderer, options, error)) {
         return error;
     }
+    uint32_t submits = 0;
     // The run ends (Detach) on every return below, before the renderer is destroyed.
     struct DetachAtExit {
         SceneGpu &sceneGpu;
@@ -966,16 +968,19 @@ std::string RunScenarioThroughRenderer(SceneGpu &sceneGpu, const vs::Scenario &s
     }
 
     std::string diff;
-    const auto compare = [&](const std::string &where) {
+    const auto compare = [&](const std::string &where, bool end) {
         if (!diff.empty()) {
             return;
         }
         if (renderer->HasPendingVdp1Work()) {
             std::string submitError;
-            if (!sceneGpu.RecordAndSubmit(*renderer, 0, 0, submitError)) {
+            if (!sceneGpu.RecordAndSubmit(*renderer, 0, submits++ % options.frameContexts, submitError)) {
                 diff = where + ": the ops-only submit failed (" + submitError + ")";
                 return;
             }
+        }
+        if (atEndOnly && !end) {
+            return;
         }
         const std::vector<uint8_t> gpuFbram = sceneGpu.ReadFbram(*renderer);
         if (gpuFbram.size() != 8 * vdp::kVDP1FBRAMSize) {
@@ -1037,10 +1042,10 @@ std::string RunScenarioThroughRenderer(SceneGpu &sceneGpu, const vs::Scenario &s
             }
         }
         if (op.kind == vs::Op::Kind::Take || op.kind == vs::Op::Kind::FrameBoundary) {
-            compare("op " + std::to_string(opIndex));
+            compare("op " + std::to_string(opIndex), false);
         }
     }
-    compare("the end");
+    compare("the end", true);
     return diff;
 }
 
@@ -1082,6 +1087,97 @@ TEST_CASE("GPU VDP1: random command tables through the renderer, FBRAM after eve
     CHECK(nonZero > 0);
     sceneGpu->CloseAndCheck();
 }
+
+#if BRIMIR_OPENGL
+// VDP1 work in flight across submits (Task 8 of plan 3a). The pipelined GlSceneGpu issues every submit without a wait,
+// on several contexts in turn (each record waits, in the core's CompleteContext, only for its own context's last
+// work), and nothing reads FBRAM or a frame before the end. So a submit's copies into the VDP1 input buffers are issued
+// while earlier submits' passes may still read them, with no barrier between (the GL orders a copy after a shader's
+// reads, research §2.3). Two runs: a 40-frame scene whose tables are drawn in parts (RenderBoth, fbramAtEndOnly), and
+// the random tables (RunScenarioThroughRenderer, atEndOnly); FBRAM (and the scene's last frame) must equal software's
+// at the end. On a GPU the case requires such records (not vacuous); llvmpipe executes at issue, so there it only
+// reports their count.
+TEST_CASE("GPU VDP1 scene: pipelined frames with VDP1 work in flight equal software at the end", "[gpu][vdp1][scene]") {
+    auto sceneGpu = OpenSceneGpu();
+    if (sceneGpu->Api() != SceneApi::Gl) {
+        SKIP("GL pipelining: OpenGL only (BRIMIR_SCENE_API selects " << brimir::test::SceneApiName(sceneGpu->Api())
+                                                                     << ")");
+    }
+    auto &glScene = static_cast<brimir::test::GlSceneGpu &>(*sceneGpu);
+    glScene.SetPipelined(true);
+    const char *device = sceneGpu->IsCpuDevice() ? "a CPU device: not required" : "required > 0";
+
+    // Each frame's table drawn in parts, with CPU framebuffer writes and a checkpoint (an ops-only submit, not read
+    // back) after each: submits back to back, each copying into the command, span, VRAM and CPU write buffers.
+    FrameControl c = AutoSwap(160);
+    c.draw = [](Vdp2SceneWriter &w, std::mt19937 &rng, uint32_t, bool) {
+        const Assets a = WriteAssets(w, rng);
+        WriteTable(w, rng, a, 160);
+        bool ended = false;
+        for (uint32_t part = 0; !ended && part < 32; ++part) {
+            ended = w.DrawVDP1Partial(part * 12, 12);
+            for (uint32_t i = 0; i < 16; ++i) {
+                w.FBRAM16(w.DrawFramebuffer(), (Rand(rng, 0x20000) * 2) & 0x3FFFE, static_cast<uint16_t>(rng()));
+            }
+            w.Checkpoint();
+        }
+    };
+    const Vdp2Scene scene = Vdp1Scene([](Vdp2SceneWriter &w, std::mt19937 &rng) { Display(w, rng); }, c, 40,
+                                      {.transparentMeshes = true}, 47);
+    RenderBothOptions options;
+    options.fbramAtEndOnly = true;
+    options.frameContexts = 3;
+    options.rotateCheckpointContexts = true;
+    const FbramResult r = RenderBothFBRAM(scene, *sceneGpu, options);
+    const uint64_t sceneInFlight = glScene.Vdp1RecordsInFlight();
+    const uint64_t sceneRecords = glScene.Vdp1Records();
+    {
+        INFO(r.Describe());
+        INFO("scene: " << sceneInFlight << " of " << sceneRecords
+                       << " records with VDP1 work issued while earlier VDP1 work was running (" << device << ")");
+        CHECK(r.error.empty());
+        CHECK(r.frame.error.empty());
+        CHECK(r.frame.distinctColors > 1);
+        CHECK(r.frame.identical);
+        CHECK(r.identical);
+        CHECK(r.maxNonZero > 0);
+        CHECK(r.checkpoints == 1);
+        CHECK(r.frame.comparedFrames == 1);
+    }
+
+    // The random tables (small batch limits, erases and CPU writes between commands), compared at the end of each
+    const uint32_t seeds = ScenarioSeeds(*sceneGpu);
+    uint32_t compares = 0;
+    uint64_t nonZero = 0;
+    for (uint32_t seed = 0; seed < seeds; ++seed) {
+        vs::Coverage cov;
+        const vs::Scenario s = vs::RandomScenario(1000 + seed, cov);
+        if (!s.hazardTracking) {
+            continue;
+        }
+        const std::string diff = RunScenarioThroughRenderer(*sceneGpu, s, compares, nonZero, true);
+        INFO("seed " << 1000 + seed);
+        CHECK(diff.empty());
+        if (!diff.empty()) {
+            UNSCOPED_INFO(diff);
+            FAIL_CHECK(diff);
+            break;
+        }
+    }
+    const uint64_t tablesInFlight = glScene.Vdp1RecordsInFlight() - sceneInFlight;
+    const uint64_t tablesRecords = glScene.Vdp1Records() - sceneRecords;
+    INFO("random tables: " << tablesInFlight << " of " << tablesRecords
+                           << " records with VDP1 work issued while earlier VDP1 work was running (" << device << "); "
+                           << compares << " FBRAM compares");
+    CHECK(compares > 0);
+    CHECK(nonZero > 0);
+    if (!sceneGpu->IsCpuDevice()) {
+        CHECK(sceneInFlight > 0);
+        CHECK(tablesInFlight > 0);
+    }
+    sceneGpu->CloseAndCheck();
+}
+#endif
 
 // ---------------------------------------------------------------------------------------------------------------------
 // CPU framebuffer access, save states and the device lifecycle (GPU stage 2, Task 6): the CPU shadow of
