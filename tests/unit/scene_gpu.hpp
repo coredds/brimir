@@ -237,10 +237,10 @@ public:
     void SetPipelined(bool pipelined) {
         m_pipelined = pipelined;
     }
-    /// @brief In the pipelined mode: the RecordAndSubmit calls with VDP1 work pending made while the renderer's fence
-    /// of another context was not signaled yet (glClientWaitSync answering GL_TIMEOUT_EXPIRED to a poll), so their
-    /// copies were issued with earlier VDP1 work possibly still running (the record's own context's last work is
-    /// waited for first, by the core).
+    /// @brief In the pipelined mode: the RecordAndSubmit calls with VDP1 work pending whose own context's fence was
+    /// null or signaled (so the core did not wait for it before issuing them) while the renderer's fence of another
+    /// context was not signaled yet (glClientWaitSync answering GL_TIMEOUT_EXPIRED to a poll): their copies were
+    /// issued with that earlier VDP1 work still running.
     uint64_t Vdp1RecordsInFlight() const {
         return m_vdp1RecordsInFlight;
     }

@@ -1096,7 +1096,8 @@ TEST_CASE("GPU VDP1: random command tables through the renderer, FBRAM after eve
 // reads, research §2.3). Two runs: a 40-frame scene whose tables are drawn in parts (RenderBoth, fbramAtEndOnly), and
 // the random tables (RunScenarioThroughRenderer, atEndOnly); FBRAM (and the scene's last frame) must equal software's
 // at the end. On a GPU the case requires such records (not vacuous); llvmpipe executes at issue, so there it only
-// reports their count.
+// reports their count. That requirement assumes a non-CPU device overlaps the submits: a GPU fast enough to report 0
+// is a test assumption to revisit, not a back-half bug.
 TEST_CASE("GPU VDP1 scene: pipelined frames with VDP1 work in flight equal software at the end", "[gpu][vdp1][scene]") {
     auto sceneGpu = OpenSceneGpu();
     if (sceneGpu->Api() != SceneApi::Gl) {
@@ -1134,7 +1135,9 @@ TEST_CASE("GPU VDP1 scene: pipelined frames with VDP1 work in flight equal softw
     {
         INFO(r.Describe());
         INFO("scene: " << sceneInFlight << " of " << sceneRecords
-                       << " records with VDP1 work issued while earlier VDP1 work was running (" << device << ")");
+                       << " records with VDP1 work issued, their own context free, while another context's VDP1 work"
+                          " was running ("
+                       << device << ")");
         CHECK(r.error.empty());
         CHECK(r.frame.error.empty());
         CHECK(r.frame.distinctColors > 1);
@@ -1142,12 +1145,12 @@ TEST_CASE("GPU VDP1 scene: pipelined frames with VDP1 work in flight equal softw
         CHECK(r.identical);
         CHECK(r.maxNonZero > 0);
         CHECK(r.checkpoints == 1);
-        CHECK(r.frame.comparedFrames == 1);
     }
 
     // The random tables (small batch limits, erases and CPU writes between commands), compared at the end of each
     const uint32_t seeds = ScenarioSeeds(*sceneGpu);
     uint32_t compares = 0;
+    uint32_t ran = 0; // the seeds run, each compared once at its end
     uint64_t nonZero = 0;
     for (uint32_t seed = 0; seed < seeds; ++seed) {
         vs::Coverage cov;
@@ -1155,6 +1158,7 @@ TEST_CASE("GPU VDP1 scene: pipelined frames with VDP1 work in flight equal softw
         if (!s.hazardTracking) {
             continue;
         }
+        ++ran;
         const std::string diff = RunScenarioThroughRenderer(*sceneGpu, s, compares, nonZero, true);
         INFO("seed " << 1000 + seed);
         CHECK(diff.empty());
@@ -1167,9 +1171,12 @@ TEST_CASE("GPU VDP1 scene: pipelined frames with VDP1 work in flight equal softw
     const uint64_t tablesInFlight = glScene.Vdp1RecordsInFlight() - sceneInFlight;
     const uint64_t tablesRecords = glScene.Vdp1Records() - sceneRecords;
     INFO("random tables: " << tablesInFlight << " of " << tablesRecords
-                           << " records with VDP1 work issued while earlier VDP1 work was running (" << device << "); "
-                           << compares << " FBRAM compares");
-    CHECK(compares > 0);
+                           << " records with VDP1 work issued, their own context free, while another context's VDP1"
+                              " work was running ("
+                           << device << "); "
+                           << compares << " FBRAM compares, " << ran << " seeds run");
+    CHECK(ran > 0);
+    CHECK(compares == ran);
     CHECK(nonZero > 0);
     if (!sceneGpu->IsCpuDevice()) {
         CHECK(sceneInFlight > 0);

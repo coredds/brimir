@@ -125,13 +125,19 @@ bool GlSceneGpu::RecordAndSubmit(gpu::GpuVdpRendererCore &renderer, uint32_t fra
     gpu::gl::GlVDPRenderer &gl = Renderer(renderer);
     if (m_pipelined && gl.HasPendingVdp1Work()) {
         ++m_vdp1Records;
-        // Earlier VDP1 work still running: a fence of another frame context or the sync context not signaled to a poll
-        // (the record waits for its own context's last work before it issues anything: CompleteContext)
-        for (uint32_t c = 0; c <= m_frameContexts; ++c) {
-            const GLsync fence = c != context ? gl.FenceForTest(c) : nullptr;
-            if (fence != nullptr && m_context->Gl().glClientWaitSync(fence, 0, 0) == GL_TIMEOUT_EXPIRED) {
-                ++m_vdp1RecordsInFlight;
-                break;
+        const auto running = [&](uint32_t c) {
+            const GLsync fence = gl.FenceForTest(c);
+            return fence != nullptr && m_context->Gl().glClientWaitSync(fence, 0, 0) == GL_TIMEOUT_EXPIRED;
+        };
+        // Counted only when the core will not wait (CompleteContext) for the context's own last work, still running,
+        // before it issues the record: then earlier VDP1 work still running (a fence of another frame context or the
+        // sync context not signaled to a poll) is still running when the copies are issued
+        if (!running(context)) {
+            for (uint32_t c = 0; c <= m_frameContexts; ++c) {
+                if (c != context && running(c)) {
+                    ++m_vdp1RecordsInFlight;
+                    break;
+                }
             }
         }
     }
