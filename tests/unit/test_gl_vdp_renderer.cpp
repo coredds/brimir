@@ -4,7 +4,11 @@
 // context current or abandoned (counted through a table of counting wrappers around the context's functions), the
 // out-of-memory paths (faults injected through that table), and frames recorded by the back half against the software
 // renderer's (the scene writer of vdp2_scene.hpp driving both renderers), also with GL state left behind by a frontend,
-// with a composite clear inside a frame and back to back.
+// with a composite clear inside a frame and back to back. Then VDP1 on the GPU at the renderer level (stage 3a): the
+// FBRAM uploaded at the attach survives the first records, every record call that begins a context reports a fence of
+// its own, the hooks a save or a destructor can call make no GL call without our context, sync submits answer
+// Completed, NotIssued and IssuedIncomplete (a fence wait that fails, through the faulting table) without replaying
+// any op, a context below VDP1's storage block size keeps VDP1 in software, and Software VDP1 mode is unchanged.
 #include "catch_amalgamated.hpp"
 
 #include "gl_counting_table.hpp"
@@ -15,13 +19,17 @@
 #include <gpu/gl/gl_functions.hpp>
 #include <gpu/gl/gl_vdp_renderer.hpp>
 #include <gpu/gl/vdp2_gl_backend.hpp>
+#include <gpu/vdp1/vdp1_hw_params.hpp>
 
 #include <ymir/hw/vdp/renderer/vdp_renderer_sw.hpp>
 #include <ymir/hw/vdp/vdp_configs.hpp>
 #include <ymir/hw/vdp/vdp_state.hpp>
 
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <iomanip>
 #include <memory>
@@ -31,6 +39,9 @@
 #include <utility>
 #include <vector>
 
+using brimir::gpu::GpuFence;
+using brimir::gpu::SyncSubmitOutcome;
+using brimir::gpu::SyncSubmitResult;
 using brimir::gpu::Vdp1Mode;
 using brimir::gpu::gl::GlContextCurrent;
 using brimir::gpu::gl::GlFunctions;
@@ -234,13 +245,76 @@ Frame CompositeFrame(const GlFunctions &gl, GlVDPRenderer &renderer) {
     return frame;
 }
 
+constexpr uint32_t kSlice = brimir::gpu::vdp1::kFbramSliceSize;
+constexpr uint32_t kFbram = brimir::gpu::vdp1::kFbramBufferSize;
+
+// The fence a GLsync is as the core holds it, and back.
+GpuFence ToFence(GLsync sync) {
+    return static_cast<GpuFence>(reinterpret_cast<std::uintptr_t>(sync));
+}
+GLsync ToSync(GpuFence fence) {
+    return reinterpret_cast<GLsync>(static_cast<std::uintptr_t>(fence));
+}
+
+bool Contains(const std::vector<GLsync> &syncs, GLsync sync, size_t from = 0) {
+    return std::find(syncs.begin() + static_cast<std::ptrdiff_t>(from), syncs.end(), sync) != syncs.end();
+}
+
+// VDP1 command table at VRAM 0 (system clipping, local coordinates 0,0, `count` random RGB polygons, end), drawn into
+// the draw framebuffer (no swap).
+void DrawSprites(Vdp2SceneWriter &w, std::mt19937 &rng, uint32_t count) {
+    uint32_t a = 0;
+    const auto cmd = [&](std::array<uint16_t, 16> words) {
+        for (uint32_t i = 0; i < 16; ++i) {
+            w.VDP1VRAM16(a + i * 2, words[i]);
+        }
+        a += 0x20;
+    };
+    cmd({0x0009, 0, 0, 0, 0, 0, 0, 0, 0, 0, 319, 223, 0, 0, 0, 0});
+    cmd({0x000A, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto x = static_cast<uint16_t>(rng() % 280), y = static_cast<uint16_t>(rng() % 190);
+        const auto x1 = static_cast<uint16_t>(x + 8 + rng() % 40), y1 = static_cast<uint16_t>(y + 8 + rng() % 30);
+        const auto color = static_cast<uint16_t>(0x8000 | (rng() & 0x7FFF));
+        cmd({0x0004, 0, 0, color, 0, 0, x, y, x1, y, x1, y1, x, y1, 0, 0});
+    }
+    cmd({0x8000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+    w.VDP1Reg(0x00, 0); // TVMR: 16 bpp
+    w.VDP1Reg(0x02, 0); // FBCR
+    w.DrawVDP1();
+}
+
+// A renderer attached in Gpu VDP1 mode on `gl` (its writer attached first, as VDP::InstallRenderer does before the
+// frontend's context arrives), with `frameContexts` frame contexts and the one-NBG scene's VDP2 state.
+struct GpuRig {
+    Renderer r;
+    Vdp2SceneWriter writer;
+
+    explicit GpuRig(const GlFunctions &gl, uint32_t frameContexts = 1) {
+        writer.Attach(*r.state, *r.renderer);
+        BitmapNBGScene().setup(writer);
+        r.renderer->SetVdp1Mode(Vdp1Mode::Gpu);
+        std::string error;
+        const bool attached = r.renderer->AttachContext(gl, frameContexts, error);
+        INFO(error);
+        REQUIRE(attached);
+        REQUIRE(r.renderer->GpuVdp1());
+        REQUIRE(r.renderer->Vdp1Backend() != nullptr);
+    }
+    GlVDPRenderer &renderer() { return *r.renderer; }
+    void ShowLog() const {
+        for (const std::string &line : r.log) {
+            UNSCOPED_INFO(line);
+        }
+    }
+};
+
 } // namespace
 
 TEST_CASE("GL renderer: attach creates the VDP2 back half at 1x with VDP1 in software", "[gl]") {
     auto context = OpenGlContext();
     {
-        Renderer r;
-        r.renderer->SetVdp1Mode(Vdp1Mode::Gpu); // the attach keeps VDP1 in software all the same
+        Renderer r; // VDP1 mode Software until set
         std::string error;
         const bool attached = r.renderer->AttachContext(context->Gl(), 1, error);
         INFO(error);
@@ -756,6 +830,474 @@ TEST_CASE("GL renderer: frames recorded back to back", "[gl]") {
         // Software's rows above the clear hold its colour alone; the rows below show the NBG
         CHECK(DistinctColors(frames.back(), 0, 100) == 1);
         CHECK(DistinctColors(frames.back(), 100, frames.back().height) >= 16);
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// -----------------------------------------------------------------------------
+// VDP1 on the GPU (stage 3a)
+
+// Review Focus 1 of plan 3a: the attach queues an upload of all eight FBRAM slices, replayed by the first record call
+// before its VDP2 frame. The VDP2 back half's pending zero fill of a new sprite framebuffer would wipe it in the same
+// stream: the sprite framebuffer is the GPU FBRAM, external before any record. Both main framebuffers of the state hold
+// random non-zero bytes; after the first frame record (or an ops-only record and then a frame record) the GPU FBRAM
+// equals the upload, slice by slice.
+TEST_CASE("GL renderer: attach in Gpu VDP1 mode keeps the uploaded FBRAM", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        Renderer r;
+        std::mt19937 rng{23};
+        for (auto &fb : r.state->mem1.FBRAM) {
+            for (auto &byte : fb) {
+                byte = static_cast<uint8_t>(rng() | 1u);
+            }
+        }
+        std::vector<uint8_t> uploaded;
+        uint32_t uploads = 0;
+        r.renderer->SetVdp1WorkObserverForTest([&](const GlVDPRenderer::Vdp1WorkEvent &event) {
+            if (event.kind == GlVDPRenderer::Vdp1WorkEvent::Kind::Upload) {
+                ++uploads;
+                CHECK(event.sliceMask == 0xFFu);
+                uploaded.assign(event.fbram.begin(), event.fbram.end());
+            }
+        });
+        Vdp2SceneWriter writer;
+        writer.Attach(*r.state, *r.renderer);
+        BitmapNBGScene().setup(writer);
+        r.renderer->SetVdp1Mode(Vdp1Mode::Gpu);
+        std::string error;
+        const bool attached = r.renderer->AttachContext(gl, 1, error);
+        INFO(error);
+        REQUIRE(attached);
+        REQUIRE(r.renderer->GpuVdp1());
+        REQUIRE(r.renderer->Vdp1Backend() != nullptr);
+        CHECK(r.renderer->Vdp1Backend()->Fbram() == r.renderer->Backend()->SpriteFBBuffer());
+
+        SECTION("a frame record") {
+            writer.RunFrame();
+            REQUIRE(r.renderer->HasPendingFrame());
+            CHECK(r.renderer->RecordPendingFrame(0));
+        }
+        SECTION("an ops-only record, then a frame record") {
+            CHECK(r.renderer->RecordPendingVdp1Work(0));
+            writer.RunFrame();
+            REQUIRE(r.renderer->HasPendingFrame());
+            CHECK(r.renderer->RecordPendingFrame(0));
+        }
+        gl.glFinish();
+        REQUIRE(uploads == 1);
+        REQUIRE(uploaded.size() == kFbram);
+        for (uint32_t fb = 0; fb < 2; ++fb) {
+            CAPTURE(fb);
+            CHECK(std::memcmp(uploaded.data() + size_t{brimir::gpu::vdp1::Vdp1MainSlice(fb)} * kSlice,
+                              r.state->mem1.FBRAM[fb].data(), kSlice) == 0);
+        }
+        const std::vector<uint32_t> words = ReadGlComposite(gl, r.renderer->Backend()->SpriteFBBuffer(), kFbram / 4);
+        REQUIRE(words.size() == kFbram / 4);
+        for (uint32_t slice = 0; slice < 8; ++slice) {
+            CAPTURE(slice);
+            CHECK(std::memcmp(reinterpret_cast<const uint8_t *>(words.data()) + size_t{slice} * kSlice,
+                              uploaded.data() + size_t{slice} * kSlice, kSlice) == 0);
+        }
+        r.renderer->DetachContext(false);
+        for (const std::string &line : r.log) {
+            UNSCOPED_INFO(line);
+        }
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// Decision 4 of plan 3a: after every record call in which Vdp1BeginContext(context) ran, one new fence (glFenceSync),
+// which the core holds (it polls exactly that fence before the context's next begin, so it was not GpuFence::None);
+// the context's previous fence is deleted at that begin, and no other. An ops-only record with nothing pending begins
+// no context: no fence. The detach deletes the fences left.
+TEST_CASE("GL renderer: records in Gpu mode report a real fence", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions faulting = FaultingTable(context->Gl());
+    {
+        GpuRig rig(faulting, 2);
+        GlVDPRenderer &renderer = rig.renderer();
+        renderer.SetSyncSubmitGate([] { return true; });
+        CHECK(renderer.LiveFencesForTest() == 0);
+        CHECK(g_faults.syncs.empty());
+
+        std::mt19937 rng{29};
+        std::array<GLsync, 2> fences{}; // each frame context's last
+        const auto record = [&](uint32_t c, bool frame) {
+            CAPTURE(c, frame);
+            const size_t created = g_faults.syncs.size(), deleted = g_faults.deletedSyncs.size(),
+                         waited = g_faults.waitedSyncs.size();
+            DrawSprites(rig.writer, rng, 4);
+            if (frame) {
+                rig.writer.RunFrame();
+                CHECK(renderer.RecordPendingFrame(c));
+            } else {
+                CHECK(renderer.RecordPendingVdp1Work(c));
+            }
+            REQUIRE(g_faults.syncs.size() == created + 1);
+            const GLsync fence = g_faults.syncs.back();
+            CHECK(fence != nullptr);
+            const std::vector<GLsync> deletedNow(g_faults.deletedSyncs.begin() + static_cast<std::ptrdiff_t>(deleted),
+                                                 g_faults.deletedSyncs.end());
+            if (fences[c] != nullptr) {
+                CHECK(Contains(g_faults.waitedSyncs, fences[c], waited)); // the core's poll at the context's reuse
+                CHECK(deletedNow == std::vector<GLsync>{fences[c]});
+            } else {
+                CHECK(deletedNow.empty());
+            }
+            fences[c] = fence;
+        };
+        record(0, true);
+        CHECK(renderer.LiveFencesForTest() == 1);
+        record(1, true);
+        CHECK(renderer.LiveFencesForTest() == 2);
+        record(0, false);
+        record(1, true);
+        record(0, true);
+        CHECK(renderer.LiveFencesForTest() == 2);
+
+        // Nothing pending: no context begun, no fence created or deleted
+        const size_t created = g_faults.syncs.size(), deleted = g_faults.deletedSyncs.size();
+        CHECK_FALSE(renderer.HasPendingVdp1Work());
+        CHECK_FALSE(renderer.RecordPendingVdp1Work(1));
+        CHECK(g_faults.syncs.size() == created);
+        CHECK(g_faults.deletedSyncs.size() == deleted);
+        CHECK(renderer.LiveFencesForTest() == 2);
+
+        // The poll at the start of a run asks about the fences the core holds
+        const size_t waited = g_faults.waitedSyncs.size();
+        renderer.PollVdp1Readbacks();
+        CHECK(Contains(g_faults.waitedSyncs, fences[0], waited));
+        CHECK(Contains(g_faults.waitedSyncs, fences[1], waited));
+
+        renderer.DetachContext(false);
+        CHECK(Contains(g_faults.deletedSyncs, fences[0], deleted));
+        CHECK(Contains(g_faults.deletedSyncs, fences[1], deleted));
+        CHECK(renderer.LiveFencesForTest() == 0);
+        CHECK(g_faults.deletedSyncs.size() == g_faults.syncs.size()); // every fence created is deleted
+        rig.ShowLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// Review Focus 3 of plan 3a: a save outside retro_run or a destructor after the context went (no context current, or
+// another one) with fences outstanding and newer data on the GPU. The hooks answer as the core's contract says
+// (FenceSignaled and WaitFence false, Vdp1ReadbackData null, SubmitSync NotIssued without calling `record`), directly
+// and through the core (the poll at the start of a run, a CPU read, a save, the merge after the owner's waits), and the
+// destruction forgets the fences and both back halves: no GL call at all (counted).
+TEST_CASE("GL renderer: late hooks make no GL call without our context", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions faulting = FaultingTable(context->Gl());
+    std::unique_ptr<HeadlessGlContext> other;
+    {
+        auto rig = std::make_unique<GpuRig>(faulting, 2);
+        GlVDPRenderer &renderer = rig->renderer();
+        renderer.SetSyncSubmitGate([] { return true; });
+        std::vector<SyncSubmitOutcome> outcomes;
+        renderer.SetSyncSubmitObserverForTest([&](const SyncSubmitOutcome &outcome) { outcomes.push_back(outcome); });
+
+        // A frame on context 0 and an ops-only record on context 1, not waited for; then more sprites, pending
+        std::mt19937 rng{31};
+        DrawSprites(rig->writer, rng, 8);
+        rig->writer.RunFrame();
+        REQUIRE(renderer.RecordPendingFrame(0));
+        DrawSprites(rig->writer, rng, 8);
+        REQUIRE(renderer.RecordPendingVdp1Work(1));
+        DrawSprites(rig->writer, rng, 8);
+        REQUIRE(renderer.HasPendingVdp1Work());
+        REQUIRE(renderer.LiveFencesForTest() == 2);
+        REQUIRE(g_faults.syncs.size() == 2);
+        const GpuFence fence0 = ToFence(g_faults.syncs[0]);
+        const uint32_t drawSlice = brimir::gpu::vdp1::Vdp1MainSlice(rig->writer.DrawFramebuffer());
+
+        SECTION("no context current") {
+            context->ReleaseCurrent();
+            REQUIRE_FALSE(GlContextCurrent());
+        }
+        SECTION("another context current") {
+            std::string reason;
+            other = HeadlessGlContext::Create(reason);
+            INFO(reason);
+            REQUIRE(other != nullptr);
+            REQUIRE(GlContextCurrent());
+        }
+
+        g_glCalls = 0;
+        CHECK_FALSE(renderer.FenceSignaledForTest(fence0));
+        CHECK_FALSE(renderer.WaitFenceForTest(fence0));
+        CHECK(renderer.Vdp1ReadbackDataForTest(0, drawSlice) == nullptr);
+        bool called = false;
+        const SyncSubmitOutcome direct = renderer.SubmitSyncForTest([&] {
+            called = true;
+            return true;
+        });
+        CHECK(direct.result == SyncSubmitResult::NotIssued);
+        CHECK_FALSE(called);
+        CHECK(g_glCalls == 0);
+
+        renderer.PollVdp1Readbacks();
+        (void)rig->writer.ReadFB16(0); // the GPU holds newer data: a sync submit, and the wait for a readback
+        renderer.PreSaveStateSync();
+        CHECK(renderer.SaveSyncFailed());
+        renderer.OwnWorkCompleted(); // the merge reads the readback buffers
+        CHECK(g_glCalls == 0);
+        REQUIRE(outcomes.size() == 3); // the direct one, the read's and the save's
+        for (const SyncSubmitOutcome &outcome : outcomes) {
+            CHECK(outcome.result == SyncSubmitResult::NotIssued);
+        }
+        CHECK(renderer.Vdp1Sync().refusedSyncs == 2);
+        CHECK(renderer.HasPendingVdp1Work()); // nothing recorded
+
+        rig->r.renderer.reset();
+        CHECK(g_glCalls == 0);
+        CHECK(g_faults.deletedSyncs.empty());
+        CHECK(rig->r.LinesWith("VDP1 back half destroyed") == 1);
+        CHECK(rig->r.LinesWith("VDP2 back half destroyed") == 1);
+        rig->ShowLog();
+        rig.reset();
+    }
+    other.reset();
+    // The objects and fences were left to the first context, which frees them now.
+    REQUIRE(context->MakeCurrent());
+    CloseAndCheckGlErrors(context);
+}
+
+// Review Focus 4 of plan 3a: the sync submit's answers. Directly: refused without calling `record` (no gate, the gate
+// says no), NotIssued when `record` issues nothing, Completed (the fence waited for and deleted), and IssuedIncomplete
+// when the wait fails (glClientWaitSync answers GL_TIMEOUT_EXPIRED: the 50 ms limit) with its fence, kept until the
+// next sync submit. Through the core: a CPU read of a GpuNewer slice makes that sync submit; with the fault off the
+// next read waits for its fence and gets the GPU's framebuffer (equal to software's), with no second submit; the draw
+// batches the back half issued over the whole test equal one replay of the ops the core reports submitted.
+TEST_CASE("GL renderer: sync submits answer Completed, NotIssued and IssuedIncomplete", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        const GlFunctions faulting = FaultingTable(gl);
+        GpuRig rig(faulting);
+        GlVDPRenderer &renderer = rig.renderer();
+        bool called = false;
+        bool issues = true;
+        const auto record = [&] {
+            called = true;
+            return issues;
+        };
+
+        SyncSubmitOutcome outcome = renderer.SubmitSyncForTest(record);
+        CHECK(outcome.result == SyncSubmitResult::NotIssued); // no gate
+        CHECK_FALSE(called);
+        renderer.SetSyncSubmitGate([] { return false; });
+        outcome = renderer.SubmitSyncForTest(record);
+        CHECK(outcome.result == SyncSubmitResult::NotIssued);
+        CHECK_FALSE(called);
+
+        renderer.SetSyncSubmitGate([] { return true; });
+        issues = false;
+        outcome = renderer.SubmitSyncForTest(record);
+        CHECK(outcome.result == SyncSubmitResult::NotIssued);
+        CHECK(called);
+        CHECK(g_faults.syncs.empty());
+
+        issues = true;
+        outcome = renderer.SubmitSyncForTest(record);
+        CHECK(outcome.result == SyncSubmitResult::Completed);
+        CHECK(outcome.fence == GpuFence::None);
+        REQUIRE(g_faults.syncs.size() == 1);
+        CHECK(g_faults.deletedSyncs == g_faults.syncs);
+        CHECK(renderer.LiveFencesForTest() == 0);
+
+        renderer.SetFenceTimeoutForTest(std::chrono::milliseconds(50));
+        g_faults.clientWaitTimeout = true;
+        const auto start = std::chrono::steady_clock::now();
+        outcome = renderer.SubmitSyncForTest(record);
+        const auto waited = std::chrono::steady_clock::now() - start;
+        g_faults.clientWaitTimeout = false;
+        CHECK(outcome.result == SyncSubmitResult::IssuedIncomplete);
+        REQUIRE(g_faults.syncs.size() == 2);
+        CHECK(outcome.fence == ToFence(g_faults.syncs[1]));
+        CHECK(waited >= std::chrono::milliseconds(50));
+        CHECK(waited < std::chrono::seconds(5));
+        CHECK(g_faults.deletedSyncs.size() == 1);
+        CHECK(renderer.LiveFencesForTest() == 1); // kept
+
+        // A fence that does not signal: the poll and the wait (at the time limit) answer false
+        g_faults.clientWaitTimeout = true;
+        CHECK_FALSE(renderer.FenceSignaledForTest(outcome.fence));
+        CHECK_FALSE(renderer.WaitFenceForTest(outcome.fence));
+        g_faults.clientWaitTimeout = false;
+        gl.glFinish();
+        CHECK(renderer.FenceSignaledForTest(outcome.fence));
+        CHECK(renderer.WaitFenceForTest(outcome.fence));
+        const GLsync kept = ToSync(outcome.fence);
+        outcome = renderer.SubmitSyncForTest(record);
+        CHECK(outcome.result == SyncSubmitResult::Completed);
+        CHECK(Contains(g_faults.deletedSyncs, kept)); // given up by the next sync submit
+        CHECK(renderer.LiveFencesForTest() == 0);
+        CHECK(g_faults.deletedSyncs.size() == g_faults.syncs.size());
+        renderer.DetachContext(false);
+        rig.ShowLog();
+    }
+    {
+        const GlFunctions faulting = FaultingTable(gl);
+        auto swState = std::make_unique<ymir::vdp::VDPState>();
+        ymir::vdp::config::VDP2DebugRender swDebug{};
+        ymir::vdp::config::VDP2AccessPatternsConfig access{};
+        auto software = std::make_unique<ymir::vdp::SoftwareVDPRenderer>(*swState, swDebug, access);
+
+        Renderer r;
+        Vdp2SceneWriter writer;
+        writer.Attach(*swState, *software);
+        writer.Attach(*r.state, *r.renderer);
+        r.renderer->SetVdp1Mode(Vdp1Mode::Gpu);
+        std::string error;
+        REQUIRE(r.renderer->AttachContext(faulting, 1, error));
+        REQUIRE(r.renderer->GpuVdp1());
+        GlVDPRenderer &renderer = *r.renderer;
+        renderer.SetSyncSubmitGate([] { return true; });
+        renderer.SetFenceTimeoutForTest(std::chrono::milliseconds(50));
+
+        // The batches the back half issued in each sync submit (every one here calls `record`: none is refused, checked
+        // at the end), and those of the ops the core reports submitted
+        std::vector<SyncSubmitOutcome> outcomes;
+        uint64_t issuedBatches = 0, submittedBatches = 0;
+        renderer.SetSyncSubmitObserverForTest([&](const SyncSubmitOutcome &o) {
+            outcomes.push_back(o);
+            issuedBatches += renderer.Vdp1Backend()->StatsForTest().batches;
+        });
+        renderer.SetVdp1WorkObserverForTest([&](const GlVDPRenderer::Vdp1WorkEvent &event) {
+            if (event.kind == GlVDPRenderer::Vdp1WorkEvent::Kind::Ops) {
+                for (const auto &op : event.ops->ops) {
+                    submittedBatches += op.kind == brimir::gpu::vdp1::Vdp1OpKind::Draw ? 1 : 0;
+                }
+            }
+        });
+
+        std::mt19937 rng{37};
+        DrawSprites(writer, rng, 8);
+        const uint32_t draw = writer.DrawFramebuffer();
+        g_faults.clientWaitTimeout = true;
+        (void)writer.ReadFB16(0); // the sync submit: issued, its wait fails
+        g_faults.clientWaitTimeout = false;
+        REQUIRE(outcomes.size() == 1);
+        CHECK(outcomes[0].result == SyncSubmitResult::IssuedIncomplete);
+        CHECK(outcomes[0].fence != GpuFence::None);
+        CHECK(renderer.Vdp1Sync().incompleteSyncs == 1);
+        CHECK(renderer.LiveFencesForTest() == 1);
+        CHECK(issuedBatches > 0);
+        CHECK(issuedBatches == submittedBatches);
+        CHECK(swState->mem1.FBRAM[draw] != r.state->mem1.FBRAM[draw]); // the read got the older copy
+
+        // The slice is Pending on the sync context: its fence is waited for, no second submit, nothing replayed
+        std::vector<uint16_t> values = writer.ReadFB16(0);
+        CHECK(outcomes.size() == 1);
+        CHECK(values[1] == values[0]);
+        CHECK(swState->mem1.FBRAM[draw] == r.state->mem1.FBRAM[draw]);
+        CHECK(issuedBatches == submittedBatches);
+        CHECK(renderer.Vdp1Sync().incompleteSyncs == 1);
+
+        // More sprites: a sync submit that completes, and gives up the incomplete one's fence
+        const GLsync kept = ToSync(outcomes[0].fence);
+        DrawSprites(writer, rng, 8);
+        values = writer.ReadFB16(0);
+        REQUIRE(outcomes.size() == 2);
+        CHECK(outcomes[1].result == SyncSubmitResult::Completed);
+        CHECK(Contains(g_faults.deletedSyncs, kept));
+        CHECK(renderer.LiveFencesForTest() == 0);
+        CHECK(values[1] == values[0]);
+        CHECK(swState->mem1.FBRAM[draw] == r.state->mem1.FBRAM[draw]);
+        CHECK(issuedBatches == submittedBatches);
+        CHECK(renderer.Vdp1Sync().incompleteSyncs == 1);
+        CHECK(renderer.Vdp1Sync().refusedSyncs == 0);
+        renderer.DetachContext(false);
+        for (const std::string &line : r.log) {
+            UNSCOPED_INFO(line);
+        }
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// Concern 3 of Task 5: the VDP1 back half answers false, without logging, when a readback buffer cannot be created
+// (GL_STREAM_READ out of memory). The renderer passes it on, as Vulkan's does: the core logs it, commits no readback
+// and keeps the slice GpuNewer, so the next record call reads it back; a CPU read then waits for that readback's fence
+// instead of making a sync submit.
+TEST_CASE("GL renderer: a readback buffer that cannot be created leaves the slice to the next record", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions faulting = FaultingTable(context->Gl());
+    {
+        GpuRig rig(faulting);
+        GlVDPRenderer &renderer = rig.renderer();
+        renderer.SetSyncSubmitGate([] { return true; });
+        const std::string failure = "the framebuffer readback buffer cannot be allocated";
+        std::mt19937 rng{41};
+        DrawSprites(rig.writer, rng, 8);
+        g_faults.streamReadOutOfMemory = true;
+        CHECK(renderer.RecordPendingVdp1Work(0)); // the ops are issued, their readback is not
+        g_faults.streamReadOutOfMemory = false;
+        CHECK(rig.r.LinesWith(failure) == 1);
+        CHECK(renderer.HasPendingVdp1Work()); // the slice still needs its readback (rule 2)
+
+        CHECK(renderer.RecordPendingVdp1Work(0)); // the readback alone
+        CHECK_FALSE(renderer.HasPendingVdp1Work());
+        CHECK(rig.r.LinesWith(failure) == 1);
+        (void)rig.writer.ReadFB16(0);
+        CHECK(renderer.Vdp1SyncSubmits() == 0);
+        CHECK(renderer.Vdp1Sync().refusedSyncs == 0);
+        CHECK(renderer.Vdp1Sync().fenceWaits[static_cast<uint32_t>(brimir::gpu::Vdp1SyncKind::Read)] == 1);
+        renderer.DetachContext(false);
+        rig.ShowLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// Decision 8 of plan 3a: below the 32 MiB storage block size VDP1's fragment buffer needs, VDP1 stays in software
+// (logged once per renderer, whatever the attaches), and VDP2 stays on the GPU.
+TEST_CASE("GL renderer: a context below VDP1's storage block size keeps VDP1 in software", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions faulting = FaultingTable(context->Gl());
+    {
+        Renderer r;
+        r.renderer->SetVdp1Mode(Vdp1Mode::Gpu);
+        Vdp2SceneWriter writer;
+        writer.Attach(*r.state, *r.renderer);
+        BitmapNBGScene().setup(writer);
+        g_faults.storageBlockSize = 16777216;
+        for (int attach = 0; attach < 2; ++attach) {
+            CAPTURE(attach);
+            std::string error;
+            REQUIRE(r.renderer->AttachContext(faulting, 1, error));
+            CHECK(r.renderer->Attached());
+            CHECK_FALSE(r.renderer->GpuVdp1());
+            CHECK(r.renderer->Vdp1Backend() == nullptr);
+            CHECK(r.renderer->RequestedVdp1Mode() == Vdp1Mode::Gpu); // kept for the next attach
+            CHECK(RecordFrame(r, writer));
+            CHECK(DistinctColors(CompositeFrame(context->Gl(), *r.renderer), 0, 224) >= 16);
+            r.renderer->DetachContext(false);
+        }
+        CHECK(r.LinesWith("GL_MAX_SHADER_STORAGE_BLOCK_SIZE of 33554432 bytes; this context has 16777216") == 1);
+        CHECK(r.LinesWith("VDP1 on the GPU unavailable") == 2);
+        for (const std::string &line : r.log) {
+            UNSCOPED_INFO(line);
+        }
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// Decision 7 of plan 3a: the attach no longer sets the VDP1 mode; by default it is Software, as in stage 2: no VDP1
+// back half, no fence, no ops-only record, and the frames equal software's.
+TEST_CASE("GL renderer: Software VDP1 mode is unchanged", "[gl]") {
+    auto context = OpenGlContext();
+    {
+        const std::vector<Frame> frames =
+            CompareWithSoftware(*context, BitmapNBGScene(), {}, [](uint32_t, GlVDPRenderer &renderer) {
+                CHECK(renderer.RequestedVdp1Mode() == Vdp1Mode::Software);
+                CHECK_FALSE(renderer.GpuVdp1());
+                CHECK(renderer.Vdp1Backend() == nullptr);
+                CHECK(renderer.LiveFencesForTest() == 0);
+                CHECK_FALSE(renderer.HasPendingVdp1Work());
+                CHECK_FALSE(renderer.RecordPendingVdp1Work(0));
+            });
+        REQUIRE(frames.size() == 2);
+        CHECK(DistinctColors(frames.back(), 0, frames.back().height) >= 16);
     }
     CloseAndCheckGlErrors(context);
 }

@@ -1,36 +1,55 @@
 #pragma once
 
-// The OpenGL VDP renderer (stage 2b): VDP2 on the GPU through the GL back half (Vdp2GlBackend), VDP1 in software,
-// internal resolution 1x. An External renderer (VDP::UseExternalRenderer) as VulkanVDPRenderer is: the libretro core
-// installs it (CoreWrapper::InstallGlRenderer) and attaches it to the frontend's context through GlOutput
-// (src/libretro/libretro_gl.hpp) while that context's compute frame output is live (stage 2c).
+// The OpenGL VDP renderer (stages 2b and 3a): VDP2 on the GPU through the GL back half (Vdp2GlBackend), VDP1 in
+// software or on the GPU (Vdp1GlBackend), internal resolution 1x. An External renderer (VDP::UseExternalRenderer) as
+// VulkanVDPRenderer is: the libretro core installs it (CoreWrapper::InstallGlRenderer) and attaches it to the
+// frontend's context through GlOutput (src/libretro/libretro_gl.hpp) while that context's compute frame output is live
+// (stage 2c).
 //
-// The API-neutral part (the front halves, the work queue, save states, scales, the order of the attach and of the
-// detach) is GpuVdpRendererCore; this class implements its back-half hooks for GL, an API that executes work when it is
-// issued (the core's duties for one): RecordPendingFrame is the submit and reports it at once (Submitted), and
-// RecordedFrameDropped is never called.
-// - VDP1 stays in software: AttachContext sets Vdp1Mode::Software before the attach, so the VDP1 hooks are reached only
-//   by Vdp1DestroyBackend (no VDP1 back half) and Vdp1NxScale (0); Vdp1CreateBackend answers Failed.
+// The API-neutral part (the front halves, the work queue, the CPU shadow, save states, scales, the order of the attach
+// and of the detach) is GpuVdpRendererCore; this class implements its back-half hooks for GL, an API that executes
+// work when it is issued (the core's duties for one): a record call (RecordPendingFrame, RecordPendingVdp1Work) is the
+// submit and reports it at once (Submitted), and RecordedFrameDropped is never called.
+// - VDP1 in the mode the caller set before AttachContext (SetVdp1Mode; Software until set). In Gpu mode the attach
+//   creates the VDP1 back half (its programs are compiled then) on the VDP2 back half's sprite framebuffer, which
+//   becomes external (the GPU FBRAM, which the first record call uploads and VDP2 then never zeroes); it stays in
+//   software (logged; VDP2 stays on the GPU) when the context's storage block size is below the 32 MiB VDP1 needs
+//   (logged once per renderer) or the back half cannot be created.
+// - Fences (Gpu mode): one GLsync per context (the frame contexts and the sync context), created with glFenceSync and
+//   glFlush right after a record call in which Vdp1BeginContext(context) ran and passed to Submitted (never
+//   GpuFence::None, unless the GL cannot create a fence: then after glFinish); deleted in that context's next
+//   Vdp1BeginContext (the core has forgotten it by then), at the detach and at destruction. A fence wait polls glClientWaitSync in 100 ms steps, 10 s at most, then fails.
+// - Sync submits (Gpu mode, SubmitSync): refused (NotIssued, the work not recorded) unless the gate (SetSyncSubmitGate)
+//   allows GPU work and our context is current; else the work is recorded and issued, and waited for: Completed, or
+//   IssuedIncomplete with its fence when the wait fails (the work cannot be taken back: it is never replayed). That
+//   fence is the sync context's until the next sync submit (the core waits for it first).
 // - 1x only: the attach caps the internal resolution at 1, and an internal resolution change to another one is
-//   refused (logged; the renderer stays at 1x, attached). There are no N x sprite images.
+//   refused (logged; the renderer stays at 1x, attached). There are no N x sprite images and no N x sprite surface.
 //
-// The GL table: the back half keeps its own copy of AttachContext's `gl` and makes every GL call through it, so the
-// caller's table need not outlive the call. GL is called by AttachContext, DetachContext and RecordPendingFrame while
-// attached, and by the destructor while attached: each needs that table's context current, except the destructor (and
-// the back half destroyed by a re-attach), which without that context current forgets the back half's objects
-// (logged once). AbandonContext makes no GL call; neither does SetInternalScale (1x only).
+// The GL table: the back halves keep their own copies of AttachContext's `gl`, and so does the renderer for its fences
+// (Gpu mode), so the caller's table need not outlive the call. GL is called by AttachContext, DetachContext and the
+// record calls while attached, and by the destructor while attached: each needs that table's context current, except
+// the destructor (and the back halves destroyed by a re-attach), which without that context current forgets the back
+// halves' objects and the fences (logged once per back half). "Our context" is the one current at the attach that
+// created the VDP1 back half: the hooks the core can call outside retro_run and the context callbacks (FenceSignaled,
+// WaitFence, Vdp1ReadbackData, SubmitSync, Vdp1DestroyBackend; a save, a destructor) make no GL call unless it is
+// current, and answer false, false, nullptr, NotIssued, and forget. AbandonContext makes no GL call; neither does
+// SetInternalScale (1x only).
 // rules and duties: gpu/common/gpu_vdp_renderer_core.hpp
 
 #include "gl_functions.hpp"
+#include "vdp1_gl_backend.hpp"
 #include "vdp2_gl_backend.hpp"
 
 #include "gpu/common/gpu_vdp_renderer_core.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <span>
 #include <string>
+#include <vector>
 
 namespace brimir::gpu::gl {
 
@@ -43,10 +62,12 @@ public:
     // -------------------------------------------------------------------------
     // Context
 
-    // The core's attach (GpuVdpRendererCore::AttachBackHalves) with the back half on the current context (`gl`'s):
-    // VDP1 mode Software, internal resolution 1x. `frameContexts` as the core takes it (one arena serves them all).
-    // The next frame uploads all of VRAM and CRAM and starts from a cleared composite. When already attached the old
-    // back half is destroyed first: its objects are deleted if its own context is current, else forgotten (logged).
+    // The core's attach (GpuVdpRendererCore::AttachBackHalves) with the back halves on the current context (`gl`'s):
+    // VDP1 in the requested mode (RequestedVdp1Mode; see the top of this file), internal resolution 1x.
+    // `frameContexts` as the core takes it (one arena serves them all; in Gpu VDP1 mode each has its readback buffer
+    // and its fence, and the sync context is added). The next frame uploads all of VRAM and CRAM and starts from a
+    // cleared composite. When already attached the old back halves are destroyed first (Gpu VDP1 mode left with a
+    // sync): their objects are deleted if their own context is current, else forgotten (logged).
     // On a new context (a context loss without context_destroy) AbandonContext() first is required, not a matter of
     // order: the new context may have the lost one's handle value, and the handle check would then delete the old
     // names on it, which are the new context's objects (GlOutput::ContextReset, src/libretro/libretro_gl.cpp, abandons
@@ -56,14 +77,22 @@ public:
     // The core's detach (GpuVdpRendererCore::DetachBackHalves): drops the pending frame and deletes the GL objects (the
     // context is current).
     void DetachContext(bool discardState = false);
-    // The context is lost: forgets the back half without any GL call (the core's AbandonGpuState, then the back half's
-    // Abandon). Attached() is false afterwards.
+    // The context is lost: forgets the back halves and the fences without any GL call (the core's AbandonGpuState,
+    // then the back halves' Abandon). Attached() is false afterwards.
     void AbandonContext();
 
-    // Replays the pending frame (see Vdp2GlBackend::Record) and consumes it, then reports the work as submitted
-    // (Submitted): GL has it, and it cannot be taken back. When recording fails, the next frame uploads everything
-    // again. Returns false when there was nothing to record or recording failed.
+    // Replays the pending frame (see Vdp2GlBackend::Record) and consumes it, in Gpu VDP1 mode with the pending VDP1
+    // work around it (GpuVdpRendererCore::RecordPending), then reports the work as submitted (Submitted; in Gpu VDP1
+    // mode with the context's new fence): GL has it, and it cannot be taken back. When recording fails, the next frame
+    // uploads everything again. Returns false when there was no frame to record or recording it failed.
     bool RecordPendingFrame(uint32_t context);
+    // Gpu VDP1 mode: the ops-only submit (GpuVdpRendererCore::RecordPendingVdp1), reported as RecordPendingFrame
+    // reports its work. False when nothing was recorded or recording failed (the ops stay pending).
+    bool RecordPendingVdp1Work(uint32_t context);
+
+    // Whether GPU work is allowed now (e.g. inside retro_run and the context callbacks), asked by every sync submit
+    // before any GL call: unset, or false, refuses it (the GPU API's output sets it).
+    void SetSyncSubmitGate(std::function<bool()> allowed);
 
     // The persistent composite (0 while detached): the frame size FrameReady reports, pitch HRes.
     GLuint CompositeBuffer() const;
@@ -74,6 +103,22 @@ public:
 
     // The back half, for tests (nullptr while detached).
     Vdp2GlBackend *Backend() { return m_backend.get(); }
+    // The VDP1 back half, for tests (nullptr outside Gpu VDP1 mode).
+    Vdp1GlBackend *Vdp1Backend() { return m_vdp1Backend.get(); }
+    // For tests: the fences the renderer holds (not deleted yet), the fence wait's time limit (10 s until set), and an
+    // observer of every sync submit's outcome (refusals too).
+    uint32_t LiveFencesForTest() const;
+    void SetFenceTimeoutForTest(std::chrono::milliseconds timeout) { m_fenceTimeout = timeout; }
+    void SetSyncSubmitObserverForTest(std::function<void(const SyncSubmitOutcome &)> observer) {
+        m_syncSubmitObserver = std::move(observer);
+    }
+    // For tests: the hooks the core can call outside retro_run, called as the core calls them.
+    SyncSubmitOutcome SubmitSyncForTest(const std::function<bool()> &record) { return SubmitSync(record); }
+    bool FenceSignaledForTest(GpuFence fence) { return FenceSignaled(fence); }
+    bool WaitFenceForTest(GpuFence fence) { return WaitFence(fence); }
+    const uint8_t *Vdp1ReadbackDataForTest(uint32_t context, uint32_t slice) const {
+        return Vdp1ReadbackData(context, slice);
+    }
 
 private:
     // GpuVdpRendererCore hooks
@@ -110,11 +155,35 @@ private:
     void BackendLogChanged() override;
     void ReportPassProfile() override;
 
+    // Our context (the VDP1 back half's) is current: the only one the fences and the VDP1 objects belong to.
+    bool OurContextCurrent() const;
+    // After a record call: reports it (Submitted), in Gpu VDP1 mode with a new fence when Vdp1BeginContext ran in it.
+    void ReportSubmitted(uint32_t context);
+    // A fence after the work issued so far, flushed (our context is current); null when the GL cannot create one.
+    GLsync CreateFence();
+    // Deletes `context`'s fence, if any (our context is current).
+    void DeleteFence(uint32_t context);
+    // Waits for `fence` (our context is current): glClientWaitSync in steps of at most 100 ms, m_fenceTimeout in all.
+    // False on GL_WAIT_FAILED or at the time limit.
+    bool WaitSync(GLsync fence);
+    SyncSubmitOutcome SubmitSyncWork(const std::function<bool()> &record);
+
     std::unique_ptr<Vdp2GlBackend> m_backend;
     std::function<void(const std::string &)> m_infoLog;
-    // AttachContext's, for the create hook: set for its duration
+    // AttachContext's, for the create hooks: set for its duration
     const GlFunctions *m_attachGl = nullptr;
     std::string m_attachError; // the create hook's failure, for AttachContext
+
+    // Gpu VDP1 mode
+    std::unique_ptr<Vdp1GlBackend> m_vdp1Backend;
+    GlFunctions m_gl{};             // AttachContext's table, copied by Vdp1CreateBackend: the fences' calls
+    void *m_ourContext = nullptr;   // GlCurrentContextHandle at Vdp1CreateBackend (null without a VDP1 back half)
+    std::vector<GLsync> m_fences;   // per context (the sync context last): the last one created, until deleted
+    bool m_begun = false;           // Vdp1BeginContext ran in the current record call
+    bool m_blockSizeLogged = false; // the storage block size refusal is logged once per renderer
+    std::function<bool()> m_syncSubmitGate;
+    std::chrono::milliseconds m_fenceTimeout{10000};
+    std::function<void(const SyncSubmitOutcome &)> m_syncSubmitObserver;
 };
 
 } // namespace brimir::gpu::gl

@@ -55,9 +55,15 @@ struct Faults {
     bool arenaOutOfMemory = false;
     // GL_OUT_OF_MEMORY after every glBufferData with GL_DYNAMIC_COPY (the back halves' buffers)
     bool dynamicCopyOutOfMemory = false;
+    // GL_OUT_OF_MEMORY after every glBufferData with GL_STREAM_READ (the VDP1 back half's readback buffers)
+    bool streamReadOutOfMemory = false;
     // When not 0, what glGetInteger64v answers for GL_MAX_SHADER_STORAGE_BLOCK_SIZE
     GLint64 storageBlockSize = 0;
+    // glClientWaitSync answers GL_TIMEOUT_EXPIRED at once (a fence that never signals: a hung GPU), without the call
+    bool clientWaitTimeout = false;
     std::vector<GLuint> buffers, textures, programs;
+    // The fences created (glFenceSync), deleted (glDeleteSync) and asked about (glClientWaitSync), in call order
+    std::vector<GLsync> syncs, deletedSyncs, waitedSyncs;
 };
 inline Faults g_faults;
 
@@ -78,7 +84,8 @@ inline void BRIMIR_GL_APIENTRY FaultingTexStorage2D(GLenum target, GLsizei level
 inline void BRIMIR_GL_APIENTRY FaultingBufferData(GLenum target, GLsizeiptr size, const void *data, GLenum usage) {
     Counted<PFNGLBUFFERDATAPROC, glBufferDataTag>::Call(target, size, data, usage);
     if ((g_faults.arenaOutOfMemory && usage == GL_STREAM_DRAW) ||
-        (g_faults.dynamicCopyOutOfMemory && usage == GL_DYNAMIC_COPY)) {
+        (g_faults.dynamicCopyOutOfMemory && usage == GL_DYNAMIC_COPY) ||
+        (g_faults.streamReadOutOfMemory && usage == GL_STREAM_READ)) {
         g_faults.error = GL_OUT_OF_MEMORY;
     }
 }
@@ -106,6 +113,26 @@ inline GLuint BRIMIR_GL_APIENTRY FaultingCreateProgram() {
     return program;
 }
 
+inline GLsync BRIMIR_GL_APIENTRY FaultingFenceSync(GLenum condition, GLbitfield flags) {
+    const GLsync sync = Counted<PFNGLFENCESYNCPROC, glFenceSyncTag>::Call(condition, flags);
+    g_faults.syncs.push_back(sync);
+    return sync;
+}
+
+inline void BRIMIR_GL_APIENTRY FaultingDeleteSync(GLsync sync) {
+    Counted<PFNGLDELETESYNCPROC, glDeleteSyncTag>::Call(sync);
+    g_faults.deletedSyncs.push_back(sync);
+}
+
+inline GLenum BRIMIR_GL_APIENTRY FaultingClientWaitSync(GLsync sync, GLbitfield flags, GLuint64 timeout) {
+    g_faults.waitedSyncs.push_back(sync);
+    if (g_faults.clientWaitTimeout) {
+        ++g_glCalls;
+        return GL_TIMEOUT_EXPIRED;
+    }
+    return Counted<PFNGLCLIENTWAITSYNCPROC, glClientWaitSyncTag>::Call(sync, flags, timeout);
+}
+
 // CountingTable(real) with g_faults' faults (none yet: reset here).
 inline gpu::gl::GlFunctions FaultingTable(const gpu::gl::GlFunctions &real) {
     g_faults = {};
@@ -117,6 +144,9 @@ inline gpu::gl::GlFunctions FaultingTable(const gpu::gl::GlFunctions &real) {
     faulting.glGenBuffers = FaultingGenBuffers;
     faulting.glGenTextures = FaultingGenTextures;
     faulting.glCreateProgram = FaultingCreateProgram;
+    faulting.glFenceSync = FaultingFenceSync;
+    faulting.glDeleteSync = FaultingDeleteSync;
+    faulting.glClientWaitSync = FaultingClientWaitSync;
     return faulting;
 }
 

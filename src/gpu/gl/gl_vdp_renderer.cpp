@@ -1,12 +1,32 @@
 #include "gl_vdp_renderer.hpp"
 
+#include "gl_context_probe.hpp"
+
+#include <algorithm>
 #include <cassert>
+#include <cstdint>
 #include <utility>
 
 namespace brimir::gpu::gl {
 
 using namespace ymir;
 using namespace ymir::vdp;
+
+namespace {
+
+// GpuFence holds a GLsync's pointer bits (GLsync is a pointer on every platform brimir-gl builds for).
+GpuFence ToGpuFence(GLsync fence) {
+    return static_cast<GpuFence>(reinterpret_cast<std::uintptr_t>(fence));
+}
+
+GLsync FromGpuFence(GpuFence fence) {
+    return reinterpret_cast<GLsync>(static_cast<std::uintptr_t>(fence));
+}
+
+// The longest single glClientWaitSync of a fence wait (decision 4 of plan 3a).
+constexpr std::chrono::milliseconds kFenceWaitStep{100};
+
+} // namespace
 
 GlVDPRenderer::GlVDPRenderer(VDPState &state, config::VDP2DebugRender &vdp2DebugRenderOptions,
                              const config::VDP2AccessPatternsConfig &vdp2AccessPatternsConfig)
@@ -21,8 +41,7 @@ GlVDPRenderer::~GlVDPRenderer() {
 // Context
 
 bool GlVDPRenderer::AttachContext(const GlFunctions &gl, uint32_t frameContexts, std::string &error) {
-    // VDP1 in software: the VDP1 create hook is never reached
-    SetVdp1Mode(Vdp1Mode::Software);
+    // VDP1 in the mode the caller set (the libretro core sets Software until plan 3b)
     m_attachGl = &gl;
     m_attachError.clear();
     const bool attached = AttachBackHalves(frameContexts, 1); // 1x only
@@ -39,6 +58,13 @@ void GlVDPRenderer::DetachContext(bool discardState) {
 
 void GlVDPRenderer::AbandonContext() {
     AbandonGpuState();
+    // No GL call: the fences and the objects are forgotten (their context is gone)
+    m_fences.clear();
+    m_ourContext = nullptr;
+    if (m_vdp1Backend) {
+        m_vdp1Backend->Abandon();
+        m_vdp1Backend.reset();
+    }
     if (m_backend) {
         m_backend->Abandon(); // no GL call, and none from its destructor
         m_backend.reset();
@@ -46,11 +72,84 @@ void GlVDPRenderer::AbandonContext() {
 }
 
 bool GlVDPRenderer::RecordPendingFrame(uint32_t context) {
+    m_begun = false;
     const bool recorded = RecordPending(context);
-    // The work this call issued is submitted already and cannot be taken back. In Software VDP1 mode Submitted keeps
-    // no fence and commits nothing.
-    Submitted(context, GpuFence::None);
+    ReportSubmitted(context);
     return recorded;
+}
+
+bool GlVDPRenderer::RecordPendingVdp1Work(uint32_t context) {
+    m_begun = false;
+    const bool recorded = RecordPendingVdp1(context);
+    ReportSubmitted(context);
+    return recorded;
+}
+
+void GlVDPRenderer::ReportSubmitted(uint32_t context) {
+    // The work this call issued is submitted already and cannot be taken back.
+    if (!GpuVdp1()) {
+        Submitted(context, GpuFence::None); // Software VDP1 mode: keeps no fence and commits nothing
+        return;
+    }
+    if (!m_begun) {
+        // Nothing was issued (no command buffer begun): the context's earlier fence stays its last
+        return;
+    }
+    // After the call, so the fence covers the readback copies; the context's earlier one was deleted at its begin
+    assert(context < m_fences.size() && m_fences[context] == nullptr);
+    const GLsync fence = CreateFence();
+    if (fence == nullptr) {
+        // A GL that cannot create a fence (a lost context): the work completes first, as GpuFence::None means
+        m_gl.glFinish();
+        Submitted(context, GpuFence::None);
+        return;
+    }
+    m_fences[context] = fence;
+    Submitted(context, ToGpuFence(fence));
+}
+
+void GlVDPRenderer::SetSyncSubmitGate(std::function<bool()> allowed) {
+    m_syncSubmitGate = std::move(allowed);
+}
+
+uint32_t GlVDPRenderer::LiveFencesForTest() const {
+    return static_cast<uint32_t>(
+        std::count_if(m_fences.begin(), m_fences.end(), [](GLsync fence) { return fence != nullptr; }));
+}
+
+bool GlVDPRenderer::OurContextCurrent() const {
+    return m_ourContext != nullptr && GlCurrentContextHandle() == m_ourContext;
+}
+
+GLsync GlVDPRenderer::CreateFence() {
+    const GLsync fence = m_gl.glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    // Without a flush a poll may never see it signal (the spec allows it; AMD takes 5-10 ms, research §3.4)
+    m_gl.glFlush();
+    return fence;
+}
+
+void GlVDPRenderer::DeleteFence(uint32_t context) {
+    if (context < m_fences.size() && m_fences[context] != nullptr) {
+        m_gl.glDeleteSync(m_fences[context]);
+        m_fences[context] = nullptr;
+    }
+}
+
+bool GlVDPRenderer::WaitSync(GLsync fence) {
+    // A hung GPU means a driver reset and a lost context on GL: the wait gives up rather than block for ever
+    const auto start = std::chrono::steady_clock::now();
+    for (;;) {
+        const auto left = m_fenceTimeout - (std::chrono::steady_clock::now() - start);
+        const auto step = std::clamp<std::chrono::nanoseconds>(left, std::chrono::nanoseconds(0), kFenceWaitStep);
+        const GLenum result =
+            m_gl.glClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, static_cast<GLuint64>(step.count()));
+        if (result == GL_ALREADY_SIGNALED || result == GL_CONDITION_SATISFIED) {
+            return true;
+        }
+        if (result != GL_TIMEOUT_EXPIRED || std::chrono::steady_clock::now() - start >= m_fenceTimeout) {
+            return false; // GL_WAIT_FAILED, or the time limit
+        }
+    }
 }
 
 GLuint GlVDPRenderer::CompositeBuffer() const {
@@ -118,7 +217,7 @@ bool GlVDPRenderer::Vdp2SetScale(uint32_t n) {
 void GlVDPRenderer::Vdp2ReleaseSpriteSurfaceNx() {}
 
 bool GlVDPRenderer::Vdp2ShowSpriteSurfaceNx(bool show) {
-    return !show; // only "none" (Software VDP1 mode asks for it), which changes nothing
+    return !show; // only "none" (no N x surface at 1x: both VDP1 modes ask for it), which changes nothing
 }
 
 bool GlVDPRenderer::Vdp2ShowsNxSprites() const {
@@ -126,46 +225,63 @@ bool GlVDPRenderer::Vdp2ShowsNxSprites() const {
 }
 
 // -----------------------------------------------------------------------------
-// GpuVdpRendererCore hooks: VDP1 (in software: only Vdp1CreateBackend, Vdp1DestroyBackend and Vdp1NxScale are reached,
-// the others only in Gpu VDP1 mode, which never starts)
+// GpuVdpRendererCore hooks: VDP1 (Vdp1CreateBackend in Gpu VDP1 mode's attach, Vdp1DestroyBackend and Vdp1NxScale in
+// both modes, the others only in Gpu VDP1 mode: the VDP1 back half exists)
 
 GpuVdpRendererCore::BackendCreateResult GlVDPRenderer::Vdp1CreateBackend(uint32_t contexts) {
-    (void)contexts;
-    return BackendCreateResult::Failed;
+    assert(m_attachGl != nullptr && m_backend != nullptr);
+    // The fragment buffer needs a storage block size above GL 4.3's guarantee (decision 8 of plan 3a)
+    const std::string limits = Vdp1GlBackend::CheckLimits(*m_attachGl);
+    if (!limits.empty()) {
+        if (!m_blockSizeLogged) {
+            m_blockSizeLogged = true;
+            Log(limits);
+        }
+        return BackendCreateResult::Failed;
+    }
+    // On the VDP2 back half's sprite framebuffer, the GPU FBRAM (its programs are compiled now)
+    auto backend = std::make_unique<Vdp1GlBackend>(*m_attachGl, contexts, m_backend->SpriteFBBuffer(), LogSink());
+    if (!backend->Ok()) {
+        // Logged by the back half; nothing of it is left
+        return backend->OutOfMemory() ? BackendCreateResult::OutOfMemory : BackendCreateResult::Failed;
+    }
+    m_vdp1Backend = std::move(backend);
+    m_gl = *m_attachGl;
+    m_ourContext = GlCurrentContextHandle();
+    m_fences.assign(contexts, nullptr);
+    // Before any record: the first one uploads FBRAM (BeginGpuVdp1), which a pending zero fill of a new VDP2 back half
+    // would wipe in the same stream (research §2.5)
+    m_backend->SetSpriteFBExternal(true);
+    return BackendCreateResult::Ok;
 }
 
 bool GlVDPRenderer::Vdp1BeginContext(uint32_t context) {
-    (void)context;
-    assert(false && "no Gpu VDP1 mode on OpenGL");
-    return false;
+    // The core has forgotten the context's previous fence (it polled or waited for it): deleted now
+    DeleteFence(context);
+    m_begun = true;
+    return m_vdp1Backend->BeginContext(context);
 }
 
 bool GlVDPRenderer::Vdp1RecordOps(const vdp1::Vdp1OpList &ops, uint32_t context) {
-    (void)ops;
-    (void)context;
-    assert(false && "no Gpu VDP1 mode on OpenGL");
-    return false;
+    return m_vdp1Backend->Record(ops, context);
 }
 
 bool GlVDPRenderer::Vdp1RecordFbramUpload(std::span<const uint8_t> fbram, uint32_t sliceMask, uint32_t context) {
-    (void)fbram;
-    (void)sliceMask;
-    (void)context;
-    assert(false && "no Gpu VDP1 mode on OpenGL");
-    return false;
+    return m_vdp1Backend->RecordFbramUpload(fbram, sliceMask, context);
 }
 
 bool GlVDPRenderer::Vdp1RecordReadback(uint32_t context, uint32_t sliceMask) {
-    (void)context;
-    (void)sliceMask;
-    assert(false && "no Gpu VDP1 mode on OpenGL");
-    return false;
+    // False when the readback buffer cannot be created (nothing issued; the back half does not log it): the core logs
+    // it, leaves the slices GpuNewer and reads them back with a later record call, as with Vulkan's back half.
+    return m_vdp1Backend->RecordReadback(context, sliceMask);
 }
 
 const uint8_t *GlVDPRenderer::Vdp1ReadbackData(uint32_t context, uint32_t slice) const {
-    (void)context;
-    (void)slice;
-    return nullptr;
+    // The first call after a completion maps the buffer: our context only (a save outside retro_run)
+    if (m_vdp1Backend == nullptr || !OurContextCurrent()) {
+        return nullptr;
+    }
+    return m_vdp1Backend->ReadbackData(context, slice);
 }
 
 bool GlVDPRenderer::Vdp1NxWorkPending() const {
@@ -174,7 +290,7 @@ bool GlVDPRenderer::Vdp1NxWorkPending() const {
 
 bool GlVDPRenderer::Vdp1RecordNxWork(uint32_t context) {
     (void)context;
-    assert(false && "no Gpu VDP1 mode on OpenGL");
+    assert(false && "no VDP1 upscaling on OpenGL"); // called only with an N x surface (Vdp1NxScale() != 0)
     return false;
 }
 
@@ -187,7 +303,7 @@ bool GlVDPRenderer::Vdp1SetNxScale(uint32_t scale) {
 }
 
 std::string GlVDPRenderer::Vdp1NxFailureName() const {
-    return "no VDP1 back half on OpenGL";
+    return "no VDP1 upscaling on OpenGL";
 }
 
 uint64_t GlVDPRenderer::Vdp1NxMemoryBytes() const {
@@ -202,7 +318,23 @@ double GlVDPRenderer::Vdp1TakeGpuSeconds() {
     return 0.0;
 }
 
-void GlVDPRenderer::Vdp1DestroyBackend() {}
+void GlVDPRenderer::Vdp1DestroyBackend() {
+    // Deleted on our context; with no context or another one current, forgotten: their context's destruction frees
+    // them (the VDP1 back half logs it, once)
+    if (OurContextCurrent()) {
+        for (uint32_t context = 0; context < m_fences.size(); ++context) {
+            DeleteFence(context);
+        }
+    }
+    m_fences.clear();
+    m_vdp1Backend.reset();
+    m_ourContext = nullptr;
+    if (m_backend) {
+        // The sprite framebuffer is the VDP2 back half's again: zeroed with its next Record, which copies in the
+        // display slices it reads (Software VDP1 mode captures them every frame)
+        m_backend->SetSpriteFBExternal(false);
+    }
+}
 
 // -----------------------------------------------------------------------------
 // GpuVdpRendererCore hooks: both halves
@@ -218,25 +350,63 @@ void GlVDPRenderer::BackendsFrameDropped(bool vdp2FrameRecorded) {
     assert(false && "RecordedFrameDropped is never called on OpenGL");
 }
 
-// Only Gpu VDP1 mode makes sync submits and keeps fences.
 SyncSubmitOutcome GlVDPRenderer::SubmitSync(const std::function<bool()> &record) {
-    (void)record;
-    return {SyncSubmitResult::NotIssued};
+    const SyncSubmitOutcome outcome = SubmitSyncWork(record);
+    if (m_syncSubmitObserver) {
+        m_syncSubmitObserver(outcome);
+    }
+    return outcome;
+}
+
+SyncSubmitOutcome GlVDPRenderer::SubmitSyncWork(const std::function<bool()> &record) {
+    // Refused, `record` not called, when GPU work is not allowed now or our context is not current (a save outside
+    // retro_run); only Gpu VDP1 mode makes sync submits.
+    if (m_vdp1Backend == nullptr || !m_syncSubmitGate || !m_syncSubmitGate() || !OurContextCurrent()) {
+        return {SyncSubmitResult::NotIssued};
+    }
+    // The sync context's fence of an earlier IssuedIncomplete: the core has waited for it before this call (or refused
+    // the sync without calling it), so it is given up now
+    const uint32_t sync = FrameContexts();
+    DeleteFence(sync);
+    if (!record()) {
+        return {SyncSubmitResult::NotIssued}; // nothing was issued
+    }
+    // Issued: it cannot be taken back, so after a true `record` the answer is Completed or IssuedIncomplete (a replay
+    // would run the ops twice; research §4.3)
+    const GLsync fence = CreateFence();
+    if (fence == nullptr) {
+        m_gl.glFinish(); // a GL that cannot create a fence: the work completes first
+        return {SyncSubmitResult::Completed};
+    }
+    if (WaitSync(fence)) {
+        m_gl.glDeleteSync(fence);
+        return {SyncSubmitResult::Completed};
+    }
+    // The wait failed (a hung GPU, a driver reset): the fence stays the sync context's until the next sync submit
+    // (or its next Vdp1BeginContext, the detach, destruction)
+    assert(sync < m_fences.size());
+    m_fences[sync] = fence;
+    return {SyncSubmitResult::IssuedIncomplete, ToGpuFence(fence)};
 }
 
 bool GlVDPRenderer::FenceSignaled(GpuFence fence) {
-    (void)fence;
-    return true;
+    if (!OurContextCurrent()) {
+        return false;
+    }
+    const GLenum result = m_gl.glClientWaitSync(FromGpuFence(fence), 0, 0);
+    return result == GL_ALREADY_SIGNALED || result == GL_CONDITION_SATISFIED;
 }
 
 bool GlVDPRenderer::WaitFence(GpuFence fence) {
-    (void)fence;
-    return true;
+    return OurContextCurrent() && WaitSync(FromGpuFence(fence));
 }
 
 void GlVDPRenderer::BackendLogChanged() {
     if (m_backend) {
         m_backend->SetLog(LogSink());
+    }
+    if (m_vdp1Backend) {
+        m_vdp1Backend->SetLog(LogSink());
     }
 }
 

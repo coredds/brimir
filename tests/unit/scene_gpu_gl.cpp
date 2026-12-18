@@ -37,8 +37,8 @@ gpu::gl::GlVDPRenderer &GlSceneGpu::Renderer(gpu::GpuVdpRendererCore &renderer) 
 
 bool GlSceneGpu::Attach(gpu::GpuVdpRendererCore &renderer, const RenderBothOptions &options, std::string &error) {
     // One arena, grown to the largest frame so far, serves every frame context: no upload block size to set
-    // (options.uploadBlockSize), and any context number will do. VDP1 stays in software: no sync submit to install
-    // (options.syncCounter).
+    // (options.uploadBlockSize), and any context number will do. VDP1 stays in software (the scenes SKIP VDP1 on the
+    // GPU under GL until Task 7 of plan 3a): no sync submit to count (options.syncCounter).
     std::string reason;
     if (!Renderer(renderer).AttachContext(m_context->Gl(), options.frameContexts, reason)) {
         error = "AttachContext failed: " + reason;
@@ -50,7 +50,7 @@ bool GlSceneGpu::Attach(gpu::GpuVdpRendererCore &renderer, const RenderBothOptio
 bool GlSceneGpu::RecordAndSubmit(gpu::GpuVdpRendererCore &renderer, uint32_t frame, uint32_t context,
                                  std::string &error) {
     gpu::gl::GlVDPRenderer &gl = Renderer(renderer);
-    // VDP1 stays in software (AttachContext): there is never VDP1 work alone to submit.
+    // VDP1 stays in software (Attach): there is never VDP1 work alone to submit.
     if (!gl.HasPendingFrame() || !gl.RecordPendingFrame(context)) {
         error = "frame " + std::to_string(frame) + ": recording or submission failed";
         return false;
@@ -63,8 +63,8 @@ bool GlSceneGpu::SubmitUnwaited(gpu::GpuVdpRendererCore &renderer, uint32_t fram
                                 std::string &error) {
     gpu::gl::GlVDPRenderer &gl = Renderer(renderer);
     // GL issues the frame as it records it, and RecordPendingFrame reports it (Submitted): nothing to wait for here.
-    // VDP1 stays in software (AttachContext) until the VDP1-only record comes (Task 7 of plan 3a): there is never VDP1
-    // work alone to submit.
+    // VDP1 stays in software (Attach) until the scenes run it on the GPU under GL (Task 7 of plan 3a): there is never
+    // VDP1 work alone to submit.
     if (!gl.HasPendingFrame() || !gl.RecordPendingFrame(context)) {
         error = "frame " + std::to_string(frame) + ": recording failed";
         return false;
@@ -93,7 +93,7 @@ std::vector<uint32_t> GlSceneGpu::ReadComposite(gpu::GpuVdpRendererCore &rendere
 }
 
 std::vector<uint8_t> GlSceneGpu::ReadFbram(gpu::GpuVdpRendererCore &renderer) {
-    // VDP1 stays in software (AttachContext): no GPU FBRAM to read.
+    // VDP1 stays in software (Attach): no GPU FBRAM to read.
     (void)renderer;
     return {};
 }
