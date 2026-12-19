@@ -239,20 +239,32 @@ function Get-PerfGpuFallback([string]$Log, [int]$Scale) {
     return ''
 }
 
-# Why the log (stderr) of a brimir_vkhost --opengl run does not show the whole run on the OpenGL VDP2 renderer with the
-# compute frame output at 1x (stage 2: VDP1 in software, 1x only); '' when it does. A run that fell back (software
-# frames through the frontend's framebuffer, the draw-only output, no context) still exits 0 with a timing line. The
-# core logs "OpenGL frame output ready" and "OpenGL VDP2 renderer active" once per context (two: a context reset), one
-# of the degraded lines below when it leaves the compute path, and "Internal resolution: frames at 1x (requested 1x)";
-# the host logs "recorded N frames (H hardware)".
-function Get-PerfGlFallback([string]$Log) {
+# Why the log (stderr) of a brimir_vkhost --opengl run does not show the whole run on the OpenGL VDP renderer with VDP1
+# on the GPU and the compute frame output at 1x (stage 3; 1x only); '' when it does. A run that fell back (software
+# frames through the frontend's framebuffer, the draw-only output, no context, VDP1 in software) still exits 0 with a
+# timing line. The core logs "OpenGL frame output ready", "OpenGL VDP2 renderer active" and "OpenGL VDP1 renderer
+# active (VDP1 on the GPU)" once per context (two: a context reset), its VDP1 statistics line "VDP1 on the GPU: ..."
+# when such a renderer detaches, one of the degraded lines below when it leaves the compute path or VDP1 on the GPU,
+# and "Internal resolution: frames at 1x (requested 1x)"; the host logs "recorded N frames (H hardware)".
+# -SoftwareVdp1: a --software-vdp1 case (VDP1 in software inside the OpenGL VDP renderer, as gpu_hash_runs.ps1's
+# Vulkan cases of that name, which Get-PerfGpuFallback does not judge), which must show neither VDP1 line.
+function Get-PerfGlFallback([string]$Log, [switch]$SoftwareVdp1) {
     $left = [regex]::Match($Log, '(falling back to software|frontend video driver is not OpenGL|OpenGL context unusable|' +
-        'using draw-only frame output|OpenGL frame output failed|OpenGL context still live|OpenGL VDP2 renderer (unavailable|off))[^\r\n]*')
+        'using draw-only frame output|OpenGL frame output failed|OpenGL context still live|' +
+        'OpenGL VDP2 renderer (unavailable|off)|VDP1 on the GPU unavailable)[^\r\n]*')
     if ($left.Success) { return $left.Value }
     foreach ($line in 'OpenGL frame output ready', 'OpenGL VDP2 renderer active') {
         $n = [regex]::Matches($Log, [regex]::Escape($line)).Count
         if ($n -ne 1) { return "$n '$line' lines (1 for a run on one OpenGL context)" }
     }
+    $want = if ($SoftwareVdp1) { 0 } else { 1 }
+    $where = if ($SoftwareVdp1) { 'in software' } else { 'on the GPU' }
+    $case = "$want for a run on one OpenGL context with VDP1 $where"
+    $vdp1 = 'OpenGL VDP1 renderer active (VDP1 on the GPU)'
+    $n = [regex]::Matches($Log, [regex]::Escape($vdp1)).Count
+    if ($n -ne $want) { return "$n '$vdp1' lines ($case)" }
+    $n = [regex]::Matches($Log, 'VDP1 on the GPU: \d+ ops-only submits').Count
+    if ($n -ne $want) { return "$n 'VDP1 on the GPU: ...' statistics lines ($case)" }
     $frames = [regex]::Match($Log, 'vkhost: recorded (\d+) frames \((\d+) hardware\)')
     if (-not $frames.Success) { return "no 'vkhost: recorded N frames' line" }
     if ($frames.Groups[1].Value -ne $frames.Groups[2].Value) { return "$($frames.Value): not every frame a hardware frame" }

@@ -257,13 +257,33 @@ Describe 'Get-PerfGpuFallback' {
     }
 }
 Describe 'Get-PerfGlFallback' {
-    # Lines of brimir_vkhost --opengl runs (f76318e): the plain run, and what each kind of fallback logs.
+    # Lines of brimir_vkhost --opengl runs (f76318e; the VDP1 lines plan 3b's): the plain run, and what each kind of
+    # fallback logs. $active holds both renderer lines of a run with VDP1 on the GPU; $summary is its statistics line,
+    # logged when the renderer detaches.
     $ready = "[core info] [Brimir] OpenGL frame output ready`n"
-    $active = "[core info] [Brimir] OpenGL VDP2 renderer active`n"
+    $vdp2 = "[core info] [Brimir] OpenGL VDP2 renderer active`n"
+    $vdp1 = "[core info] [Brimir] OpenGL VDP1 renderer active (VDP1 on the GPU)`n"
+    $active = $vdp2 + $vdp1
     $at = "[core info] [Brimir] Internal resolution: frames at 1x (requested 1x)`n"
-    $end = "vkhost: recorded 1200 frames (1200 hardware), warmup 120`nvkhost: timing: 9.089 ms/frame (7.717 without the host readback), 1200 frames`n"
-    It 'accepts a run on the OpenGL VDP2 renderer' {
+    $summary = "[core info] [Brimir] VDP1 on the GPU: 1199 ops-only submits, 0 sync submits (reads 0, saves 0, detaches 0, dumps 0; 0.000 ms, max 0.000 ms), fence waits (reads 0, saves 0; 0.000 ms, max 0.000 ms), refused 0 (output 0), readback slices 2398, merged 2398 (1.234 ms)`n"
+    $end = $summary + "vkhost: recorded 1200 frames (1200 hardware), warmup 120`nvkhost: timing: 9.089 ms/frame (7.717 without the host readback), 1200 frames`n"
+    $endSw = "vkhost: recorded 1200 frames (1200 hardware), warmup 120`nvkhost: timing: 9.089 ms/frame (7.717 without the host readback), 1200 frames`n"
+    It 'accepts a run on the OpenGL VDP renderer with VDP1 on the GPU' {
         Get-PerfGlFallback ($ready + $active + $at + $end) | Should Be ''
+    }
+    It 'rejects VDP1 in software, VDP1 on the GPU unavailable or no statistics line' {
+        Get-PerfGlFallback ($ready + $vdp2 + $at + $end) | Should Match "0 'OpenGL VDP1 renderer active \(VDP1 on the GPU\)'"
+        $log = $ready + $vdp2 + "[core warn] [Brimir] VDP1 on the GPU unavailable; VDP1 in software`n" + $at + $endSw
+        Get-PerfGlFallback $log | Should Match 'VDP1 on the GPU unavailable'
+        Get-PerfGlFallback ($ready + $active + $at + $endSw) | Should Match "0 'VDP1 on the GPU: \.\.\.' statistics lines"
+    }
+    It 'rejects a second VDP1 statistics line (a second renderer)' {
+        Get-PerfGlFallback ($ready + $active + $at + $summary + $end) | Should Match "2 'VDP1 on the GPU: \.\.\.' statistics lines"
+    }
+    It 'accepts a software-VDP1 case on the OpenGL VDP2 renderer, and only with VDP1 in software' {
+        Get-PerfGlFallback ($ready + $vdp2 + $at + $endSw) -SoftwareVdp1 | Should Be ''
+        Get-PerfGlFallback ($ready + $active + $at + $endSw) -SoftwareVdp1 | Should Match "1 'OpenGL VDP1 renderer active \(VDP1 on the GPU\)'"
+        Get-PerfGlFallback ($ready + $vdp2 + $at + $end) -SoftwareVdp1 | Should Match "1 'VDP1 on the GPU: \.\.\.' statistics lines"
     }
     It 'rejects the software renderer and the draw-only output' {
         $log = "[core warn] [Brimir] OpenGL renderer unavailable, falling back to software: the frontend refused an OpenGL 4.3 core context`n" + $end
@@ -279,8 +299,8 @@ Describe 'Get-PerfGlFallback' {
     It 'rejects a second context, a missing renderer line and frames that are not hardware frames' {
         Get-PerfGlFallback ($ready + $active + $at + $ready + $active + $end) | Should Match "2 'OpenGL frame output ready'"
         Get-PerfGlFallback ($ready + $at + $end) | Should Match "0 'OpenGL VDP2 renderer active'"
-        Get-PerfGlFallback ($ready + $active + $at + "vkhost: recorded 1200 frames (1199 hardware), warmup 120`n") | Should Match 'not every frame'
-        Get-PerfGlFallback ($ready + $active + $at) | Should Match 'recorded N frames'
+        Get-PerfGlFallback ($ready + $active + $at + $summary + "vkhost: recorded 1200 frames (1199 hardware), warmup 120`n") | Should Match 'not every frame'
+        Get-PerfGlFallback ($ready + $active + $at + $summary) | Should Match 'recorded N frames'
     }
     It 'rejects another scale, or no scale line' {
         Get-PerfGlFallback ($ready + $active + "[core info] [Brimir] Internal resolution: frames at 1x (requested 2x)`n" + $end) | Should Match 'requested 2x'

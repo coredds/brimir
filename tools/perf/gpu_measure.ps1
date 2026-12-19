@@ -22,12 +22,12 @@
   Exit 0 no case fails; 1 a case fails by the slowdown rule and every case was measured; 2 a script error, a missing
   ROM, BIOS, state or brimir_vkhost.exe, or a case with too few valid pairs (whatever the other cases show); 3 the
   self-check failed.
-  -Api opengl runs a side on the OpenGL renderer instead (VDP2 on the GPU, VDP1 in software, 1x only, so -Scales 1):
+  -Api opengl runs a side on the OpenGL renderer instead (VDP2 and VDP1 on the GPU, 1x only, so -Scales 1):
     brimir_vkhost --bios <bios> --fixed-date --opengl --no-validation --hash --game <rom> --load-state <state>
         --warmup <the window's> --frames <Frames>
   (--no-validation: a context without the debug flag, as a frontend's). -Api takes one API (both builds) or two (A's,
   B's) of vulkan, opengl and software: -Api vulkan,opengl times A on Vulkan and B on OpenGL (A and B may be one
-  build). A run on OpenGL is valid when its log shows the OpenGL VDP2 renderer on the
+  build). A run on OpenGL is valid when its log shows the OpenGL VDP renderer with VDP1 on the GPU on the
   compute frame output, every frame a hardware frame at 1x (Get-PerfGlFallback). With two different APIs the
   verdicts, the FAIL column and the exit code still apply the gate's slowdown rule, across two different renderers:
   they are not a regression verdict (read the table; gpu_measure.md and the console say so), and the self-check covers

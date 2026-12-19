@@ -170,10 +170,12 @@ tools\perf\gpu_measure.ps1 -A <bin dir> -B <bin dir> -Games 'vf2,burning' -Scale
 - **OpenGL** (`-Api`, default `vulkan`): `-Api opengl` runs both sides on the OpenGL renderer, `-Api vulkan,opengl`
   A on Vulkan and B on OpenGL (A and B may be the same bin directory: the B/A ratio is then OpenGL against Vulkan).
   An OpenGL run is `--opengl --no-validation` in place of `--vulkan --gpu-vdp1 --no-validation` (`--no-validation`:
-  a context without the debug flag, as a frontend's); stage 2's OpenGL renderer draws VDP2 on the GPU and VDP1 in
-  software at 1x only, so `-Api` with `opengl` needs `-Scales 1`. A valid OpenGL run shows one OpenGL VDP2 renderer on
-  the compute frame output, every frame a hardware frame, at 1x (`Get-PerfGlFallback` in `common.ps1`). The
-  self-check runs A's API. Without `-Api` the runs, the outputs and the exit codes are unchanged (the gate's
+  a context without the debug flag, as a frontend's); the OpenGL renderer draws VDP2 and VDP1 on the GPU (stage 3) at
+  1x only, so `-Api` with `opengl` needs `-Scales 1`. A valid OpenGL run shows one OpenGL VDP renderer on the compute
+  frame output with VDP1 on the GPU (its `OpenGL VDP1 renderer active (VDP1 on the GPU)` line and one `VDP1 on the
+  GPU: ...` statistics line, no `VDP1 on the GPU unavailable`), every frame a hardware frame, at 1x
+  (`Get-PerfGlFallback` in `common.ps1`; `-SoftwareVdp1` judges a `--software-vdp1` case, which shows neither VDP1
+  line). The self-check runs A's API. Without `-Api` the runs, the outputs and the exit codes are unchanged (the gate's
   `vk-speed`; Pester pins the host arguments and the report text, `Get-GpuMeasureHostArgs` and
   `Get-GpuMeasureApiText` in `common.ps1`); with it `gpu_measure.md` names each side's API (`provenance.json`'s `api`
   field always does). With two different APIs the slowdown rule still decides the verdicts, the FAIL column and the

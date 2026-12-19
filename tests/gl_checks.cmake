@@ -6,10 +6,12 @@
 # GL 4.3 core debug context of its own, its framebuffer as the frontend's) and compares the frame hashes with the
 # software path in the design's frontend situations: refused context, another video driver, an older context (draw-only
 # frame output, no usable context), driver reinits and context loss, hidden frames, run-ahead, rollback, state round
-# trips (also with no context or another context current in retro_serialize) and states loaded across renderers
-# (Vulkan's too with -DVULKAN=ON and a Vulkan device). Every OpenGL run must end with the host's GL counters at 0
-# (debug-output errors, GL calls outside retro_run and the context callbacks, draws into and binds of the frontend's
-# framebuffer in hidden frames, unwrapped functions, GL 4.x calls under an older fake version).
+# trips (and a save refused with no context or another context current in retro_serialize) and states loaded across
+# renderers (Vulkan's too with -DVULKAN=ON and a Vulkan device). The OpenGL VDP renderer runs VDP1 on the GPU (plan 3b;
+# one run keeps VDP1 in software, --software-vdp1), and its statistics lines give the sync submits of each run. Every
+# OpenGL run must end with the host's GL counters at 0 (debug-output errors, GL calls outside retro_run and the context
+# callbacks, draws into and binds of the frontend's framebuffer in hidden frames, unwrapped functions, GL 4.x calls
+# under an older fake version).
 # Prints GL_CHECKS_SKIPPED (ctest reports the test as skipped) when the BIOS or a GL 4.3 core context is missing (the
 # host exits 4); with BRIMIR_REQUIRE_GL=1 a missing context fails instead.
 
@@ -79,9 +81,12 @@ endfunction()
 # outside retro_run and the context callbacks (or from another thread, or with no context: those are problems, exit 3),
 # no function handed out unwrapped, no GL 4.x call while --fake-gl-version tells the core its context is older. With a
 # context the debug output must be on (otherwise its errors were not counted) and the core must have made GL calls;
-# NO_CONTEXT: the core never got one (refused, another video driver) and made no GL call.
+# NO_CONTEXT: the core never got one (refused, another video driver) and made no GL call. retro_serialize may only wait
+# for the VDP1 readbacks' fences and map them, on the host's context (decision 9 of plan 3b; anything else there is an
+# outside call): SAVES, a run whose saves succeed with VDP1 on the GPU, waited at least once (Review Focus 1); every
+# other run made no fence wait and no map in retro_serialize.
 function(check_gl_counters name)
-    cmake_parse_arguments(PARSE_ARGV 1 arg "NO_CONTEXT" "" "")
+    cmake_parse_arguments(PARSE_ARGV 1 arg "NO_CONTEXT;SAVES" "" "")
     foreach(field IN ITEMS "debug-output errors" "hidden-frame draws" "hidden-frame frontend framebuffer binds"
                            "hidden-frame presents" "GL calls outside retro_run and the context callbacks"
                            "unwrapped functions" "GL 4\\.x calls under an older fake version")
@@ -95,27 +100,103 @@ function(check_gl_counters name)
     else()
         require_log(${name} "vkhost: opengl: context resets [1-9][0-9]* \\([0-9]+ without context_destroy\\), core GL calls [1-9][0-9]* [^\r\n]*debug output on")
     endif()
+    if(arg_SAVES)
+        require_log(${name} "vkhost: opengl: [^\r\n]*, serialize waits [1-9][0-9]*, serialize maps [0-9]+([^0-9]|$)")
+    else()
+        require_log(${name} "vkhost: opengl: [^\r\n]*, serialize waits 0, serialize maps 0([^0-9]|$)")
+    endif()
+endfunction()
+
+# The core's GL calls in retro_serialize, into <out_var>: the summary's total less those in retro_run and the context
+# callbacks. That is the allowed calls there (the outside calls being 0: check_gl_counters) only while the host's
+# context is current in retro_serialize; with --serialize-context the host blocks a call there (no context or another
+# one current) and counts it as an outside call instead, so the difference is 0 whatever the core did and the outside
+# count is the check.
+function(gl_serialize_calls name out_var)
+    string(REGEX MATCH "core GL calls ([0-9]+) \\(retro_run ([0-9]+), context callbacks ([0-9]+)\\)" calls_line
+           "${${name}_err}")
+    if(calls_line STREQUAL "")
+        fail(${name} "no 'core GL calls' summary")
+    endif()
+    math(EXPR in_serialize "${CMAKE_MATCH_1} - ${CMAKE_MATCH_2} - ${CMAKE_MATCH_3}")
+    set(${out_var} ${in_serialize} PARENT_SCOPE)
 endfunction()
 
 # VDP2 ran on the GPU for the whole run (the OpenGL VDP2 renderer on the compute frame output at every context, never
 # reverted): none of the lines of a degraded run. The renderer records every frame's VDP2 work, shown or not: no frame
 # with video disabled went without a compute dispatch of the core in retro_run (the host's "hidden frames without GL
 # work"). That assumes every retro_run ends a VDP2 frame, as the BIOS menu's do; with content whose retro_run can end
-# without one, a hidden frame could count without work, and the check needs its own expectation there.
+# without one, a hidden frame could count without work, and the check needs its own expectation there. VDP1 ran on
+# the GPU in that renderer at every attach (plan 3b, decision 1), never dropped by a failed fence wait (decision 6);
+# SOFTWARE_VDP1: a --software-vdp1 run, VDP1 in software inside the renderer (no VDP1 renderer, no statistics line).
 function(check_gl_renderer name)
+    cmake_parse_arguments(PARSE_ARGV 1 arg "SOFTWARE_VDP1" "" "")
     require_log(${name} "OpenGL frame output ready")
     require_log(${name} "OpenGL VDP2 renderer active")
     require_log(${name} "vkhost: opengl: [^\r\n]*hidden frames without GL work 0([^0-9]|$)")
     foreach(regex IN ITEMS "falling back to software" "frontend video driver is not OpenGL" "OpenGL context unusable"
                            "using draw-only frame output" "OpenGL frame output failed" "OpenGL context still live"
-                           "OpenGL VDP2 renderer (unavailable|off)")
+                           "OpenGL VDP2 renderer (unavailable|off)" "VDP1 on the GPU unavailable"
+                           "OpenGL: a GPU fence wait failed")
         forbid_log(${name} "${regex}")
     endforeach()
+    if(arg_SOFTWARE_VDP1)
+        forbid_log(${name} "OpenGL VDP1 renderer active")
+        forbid_log(${name} "VDP1 on the GPU: ")
+    else()
+        require_log(${name} "OpenGL VDP1 renderer active \\(VDP1 on the GPU\\)")
+    endif()
 endfunction()
 
-# ... and the software renderer: the OpenGL VDP2 renderer was never installed.
+# ... and the software renderer: the OpenGL VDP2 renderer was never installed (nor VDP1 on the GPU).
 function(check_software_renderer name)
     forbid_log(${name} "OpenGL VDP2 renderer active")
+    forbid_log(${name} "OpenGL VDP1 renderer active")
+    forbid_log(${name} "VDP1 on the GPU: ")
+endfunction()
+
+# VDP1 on the GPU: the renderer's statistics line ("VDP1 on the GPU: N ops-only submits, M sync submits (reads, saves,
+# detaches, dumps; ...), ..., refused R (output O), ...": gpu/common/vdp1_sync_summary.hpp), logged at every detach of
+# a renderer with VDP1 on the GPU, the host's context_destroy at the end of the run included, and not when a context
+# loss forgets it: `LINES` of them (default 1). Its sync submit counts are the renderer's since it was installed (it
+# stays installed over context resets: the same in vkhost_checks.cmake's runs), so the last line holds the run's:
+# `reads`, `saves` and `detaches` sync submits, no dump, and no sync submit refused in any line, the output's gate
+# included (as vkhost_checks.cmake's check_sync_counts, without its count of the sync submits the host saw: the OpenGL
+# host cannot tell a sync submit's GL calls from a frame's).
+function(check_gl_sync_counts name reads saves detaches)
+    cmake_parse_arguments(PARSE_ARGV 4 arg "" "LINES" "")
+    set(want_lines 1)
+    if(DEFINED arg_LINES)
+        set(want_lines ${arg_LINES})
+    endif()
+    # The line's ';' would split the matches as a CMake list
+    string(REPLACE ";" "," text "${${name}_err}")
+    set(line_regex "VDP1 on the GPU: [0-9]+ ops-only submits, [0-9]+ sync submits \\(")
+    string(APPEND line_regex "[^\r\n]*refused [0-9]+ \\(output [0-9]+\\)[^\r\n]*")
+    string(REGEX MATCHALL "${line_regex}" lines "${text}")
+    list(LENGTH lines count)
+    if(NOT count EQUAL want_lines)
+        fail(${name} "${count} 'VDP1 on the GPU: ...' statistics lines, expected ${want_lines}")
+    endif()
+    list(GET lines -1 last)
+    if(NOT last MATCHES "sync submits \\(reads ([0-9]+), saves ([0-9]+), detaches ([0-9]+), dumps ([0-9]+),")
+        fail(${name} "unparsable statistics line '${last}'")
+    endif()
+    if(NOT CMAKE_MATCH_1 EQUAL reads OR NOT CMAKE_MATCH_2 EQUAL saves OR NOT CMAKE_MATCH_3 EQUAL detaches OR
+       NOT CMAKE_MATCH_4 EQUAL 0)
+        fail(${name} "'${last}': expected sync submits (reads ${reads}, saves ${saves}, detaches ${detaches}, dumps 0")
+    endif()
+    foreach(line IN LISTS lines)
+        string(REGEX MATCH "refused ([0-9]+) \\(output ([0-9]+)\\)" refused "${line}")
+        if(NOT refused STREQUAL "refused 0 (output 0)")
+            fail(${name} "'${line}': expected refused 0 (output 0)")
+        endif()
+    endforeach()
+    string(REGEX MATCH "fence waits \\(reads ([0-9]+), saves ([0-9]+)," waits "${last}")
+    set(waits "fence waits (reads ${CMAKE_MATCH_1}, saves ${CMAKE_MATCH_2})")
+    string(REGEX MATCH "^VDP1 on the GPU: ([0-9]+) ops-only submits" ops "${last}")
+    message(STATUS "${name}: ${count} VDP1 statistics line(s); sync submits (reads ${reads}, saves ${saves}, detaches "
+                   "${detaches}), refused 0 (output 0); last line: ${CMAKE_MATCH_1} ops-only submits, ${waits}")
 endfunction()
 
 # One device report line per content load (src/libretro/device_report.hpp), matching `regex`.
@@ -125,11 +206,48 @@ function(check_device_report name regex)
 endfunction()
 
 # A driver reinit or a context loss mid-run (`losses`: how many without context_destroy): two contexts, and on each the
-# frame output ready and the renderer attached.
+# frame output ready and the renderer attached, with VDP1 on the GPU.
 function(check_reattached name losses)
     require_log(${name} "context resets 2 \\(${losses} without context_destroy\\)")
     require_log_count(${name} "OpenGL frame output ready" 2)
     require_log_count(${name} "OpenGL VDP2 renderer active" 2)
+    require_log_count(${name} "OpenGL VDP1 renderer active \\(VDP1 on the GPU\\)" 2)
+endfunction()
+
+# Decision 11 of plan 3b: a context loss forgets the VDP1 work of the runs whose readbacks had not been merged (the
+# frame contexts' and the lost run's), so the recorded frames from the loss's (`first`) on may differ from
+# <reference>'s: at most 4 of them, contiguous, from `first` to `first` + 3; every other frame is identical. The window
+# measured is printed (frame indices and hashes).
+function(check_loss_window name reference first)
+    set(differing "")
+    foreach(i RANGE 0 299)
+        list(GET ${name}_hashes ${i} got)
+        list(GET ${reference}_hashes ${i} want)
+        if(NOT got STREQUAL want)
+            list(APPEND differing ${i})
+        endif()
+    endforeach()
+    list(LENGTH differing count)
+    if(count EQUAL 0)
+        message(STATUS "${name}: no recorded frame differs from ${reference} after the context loss (frame ${first})")
+        return()
+    endif()
+    list(GET differing 0 low)
+    list(GET differing -1 high)
+    math(EXPR span "${high} - ${low} + 1")
+    math(EXPR last_allowed "${first} + 3")
+    if(low LESS first OR high GREATER last_allowed OR NOT span EQUAL count)
+        fail(${name} "recorded frames ${differing} differ from ${reference}: expected at most 4 contiguous frames in \
+${first}..${last_allowed} (the context loss's window)")
+    endif()
+    set(shown "")
+    foreach(i IN LISTS differing)
+        list(GET ${name}_hashes ${i} got)
+        list(GET ${reference}_hashes ${i} want)
+        string(APPEND shown " [${got} vs ${want}]")
+    endforeach()
+    message(STATUS "${name}: the context loss's window: recorded frames ${low}..${high} (${count}) differ from "
+                   "${reference}, the loss at recorded frame ${first}; every other frame identical:${shown}")
 endfunction()
 
 # A --rollback run (RetroArch's single-instance run-ahead) loads the state it has just saved every frame: every load
@@ -201,8 +319,9 @@ endfunction()
 set(sw_state "${state_dir}/software.state")
 set(gl_state "${state_dir}/opengl.state")
 
-# The OpenGL renderer on the compute frame output: frames identical to software, the state saved after frame 100
-# matching software's. First, so a host without a GL 4.3 core context skips at once.
+# The OpenGL renderer on the compute frame output, VDP1 on the GPU: frames identical to software, the state saved after
+# frame 100 matching software's (Review Focus 1 of plan 3b: the save between two runs waits for the VDP1 readbacks'
+# fences and maps them, with no sync submit). First, so a host without a GL 4.3 core context skips at once.
 run_vkhost(opengl --opengl --save-state-at 100 "${gl_state}")
 if(opengl_code EQUAL 4)
     file(REMOVE_RECURSE "${state_dir}")
@@ -218,8 +337,11 @@ if(NOT EXISTS "${sw_state}")
     fail(software "no state saved")
 endif()
 check_run(opengl 300)
-check_gl_counters(opengl)
+check_gl_counters(opengl SAVES)
 check_gl_renderer(opengl)
+# Nothing reads the framebuffers in the menu, the save is between runs, and the end-of-run context_destroy finds every
+# readback merged (as vkhost_checks.cmake's gpu_vdp1 run)
+check_gl_sync_counts(opengl 0 0 0)
 require_log(opengl "vkhost: SET_HW_RENDER OpenGL core 4\\.3 accepted \\(bottom_left_origin 1, depth 0, stencil 0\\)")
 # The device report: the context's GL_RENDERER and its GL_VERSION, quoted (free text: llvmpipe's is
 # "4.5 (Core Profile) Mesa 25.2.8"), no fallback.
@@ -246,6 +368,13 @@ if(NOT compare_code EQUAL 0 OR NOT compare_out MATCHES "compare: OK, 300 frames 
 endif()
 string(REGEX MATCH "compare: OK[^\r\n]*" compare_line "${compare_out}")
 message(STATUS "${compare_line}")
+
+# The debug override --software-vdp1 (BRIMIR_VDP1_GPU=0): VDP1 in software inside the OpenGL VDP renderer, as in
+# stage 2, kept checked: frames identical to software, no VDP1 renderer and no statistics line.
+run_vkhost(software_vdp1 --opengl --software-vdp1)
+check_run(software_vdp1 300)
+check_gl_counters(software_vdp1)
+check_gl_renderer(software_vdp1 SOFTWARE_VDP1)
 
 # --no-validation (a context without the debug flag, for timing) is refused with --compare opengl, which counts
 # debug-output errors: a usage error (exit 1) before any run.
@@ -279,6 +408,7 @@ foreach(case IN ITEMS "pal;E;50\\.00" "ntsc;U;59\\.94")
     endif()
     check_gl_counters(${name})
     check_gl_renderer(${name})
+    check_gl_sync_counts(${name} 0 0 0)
     require_log(${name} "vkhost: av: retro_get_system_av_info after retro_load_game: 320x224 \\(max [0-9]+x[0-9]+\\) ${fps} fps, 44100 Hz")
     require_log(${name} "vkhost: av: SET_SYSTEM_AV_INFO calls 0,")
 endforeach()
@@ -334,6 +464,9 @@ message(STATUS "no_context: 0 frames presented, logged, no GL call in retro_run"
 
 # A driver reinit mid-run: context_destroy, a new context, context_reset; the renderer stays installed and is attached
 # to the new context (everything uploaded again). One device report per content load.
+# With VDP1 on the GPU each context_destroy (Review Focus 3 of plan 3b) reads everything back first: glFinish, every
+# readback merged, and one Detach sync submit only for VDP1 work no readback covers yet. Each detach logs a statistics
+# line: two contexts, two lines.
 run_vkhost(reset --opengl --reset-at 120)
 check_run(reset 300)
 check_gl_counters(reset)
@@ -341,6 +474,10 @@ check_gl_renderer(reset)
 require_log(reset "vkhost: opengl: driver reinit \\(context_destroy, new context, context_reset\\)")
 check_reattached(reset 0)
 check_device_report(reset "Device report: renderer opengl;")
+# The reinit comes between two runs, after the first one's FinishRun recorded every VDP1 op left (the ops-only record):
+# nothing on the GPU is newer than the readbacks the destroy merges, so no detach sync (vkhost_checks.cmake's reset run
+# has none either)
+check_gl_sync_counts(reset 0 0 0 LINES 2)
 
 # ... from inside retro_run (as RetroArch reinits inside a SET_SYSTEM_AV_INFO from retro_run).
 run_vkhost(reset_in_run --opengl --reset-in-run 150)
@@ -348,6 +485,9 @@ check_run(reset_in_run 300)
 check_gl_counters(reset_in_run)
 check_gl_renderer(reset_in_run)
 check_reattached(reset_in_run 0)
+# The host reinits from the run's first environment call, before the emulation: no VDP1 op of that run yet and the
+# previous run's all recorded, so no detach sync (as Vulkan's reset_in_run in vkhost_checks.cmake: detaches 0)
+check_gl_sync_counts(reset_in_run 0 0 0 LINES 2)
 
 # ... after the frame was emulated and before it is presented. Operational exception (as Vulkan's): context destroyed
 # during present. The frame is lost with the context, so recorded frame 90 (frame 150) repeats frame 89 exactly; every
@@ -357,6 +497,9 @@ check_run(reset_in_present 299 ALLOWED 1)
 check_gl_counters(reset_in_present)
 check_gl_renderer(reset_in_present)
 check_reattached(reset_in_present 0)
+# The frame's VDP1 ops were pending at context_destroy: the detach's sync submit takes them, so software continues with
+# them (vkhost_checks.cmake's reset_in_present: detaches 1)
+check_gl_sync_counts(reset_in_present 0 0 1 LINES 2)
 list(GET reset_in_present_hashes 90 got)
 list(GET reset_in_present_hashes 89 before)
 string(REGEX REPLACE "^frame [0-9]+ " "" got_pixels "${got}")
@@ -367,14 +510,19 @@ endif()
 
 # Context loss: context_reset without context_destroy (a new context that may reuse the old handle values). The core
 # forgets the old context's objects without a GL call on them (a call with no context or on a stale name is a host
-# problem or a debug-output error), the renderer attaches again and the frames continue identical to software.
+# problem or a debug-output error) and the renderer attaches again. VDP1 continues from the readbacks merged before the
+# loss (an accepted operational exception: decision 11 of plan 3b), so the frames from the loss's on may differ for a
+# few frames (check_loss_window), then continue identical to software. The loss forgets the renderer with no statistics
+# line and no sync submit: one line, the end-of-run destroy's (no Vulkan counterpart: Vulkan's host loses no device).
 run_vkhost(context_loss --opengl --reset-context-at 120)
-check_run(context_loss 300)
+check_run(context_loss 300 ALLOWED 4 FROM 60)
+check_loss_window(context_loss software 60)
 check_gl_counters(context_loss)
 check_gl_renderer(context_loss)
 require_log(context_loss "vkhost: opengl: context lost \\(a new context, context_reset without context_destroy\\)")
 require_log(context_loss "OpenGL context reset without context_destroy: the lost context's objects are forgotten")
 check_reattached(context_loss 1)
+check_gl_sync_counts(context_loss 0 0 0)
 
 # Hidden frames (video disabled: run-ahead, fast-forward): the renderer still records their VDP2 work (every hidden
 # frame has GL calls of the core in retro_run: check_gl_renderer), but nothing is drawn into or bound as the frontend's
@@ -386,14 +534,19 @@ check_run(hidden 300 REFERENCE software_hidden)
 check_gl_counters(hidden)
 check_gl_renderer(hidden)
 require_log(hidden "vkhost: 180 hidden frames")
+# Every VDP1 op recorded within its run, hidden or shown (Review Focus 5 of plan 3b): no sync submit, none refused (as
+# Vulkan's hidden runs: detaches 0)
+check_gl_sync_counts(hidden 0 0 0)
 
 # ... and the context lost before a hidden frame (frame 101 follows one): the hidden frame is the first on the new
-# context.
+# context; recorded frame 41 (frame 101) is the first that may differ.
 run_vkhost(context_loss_hidden --opengl --hide-every 2 --reset-context-at 101)
-check_run(context_loss_hidden 300 REFERENCE software_hidden)
+check_run(context_loss_hidden 300 REFERENCE software_hidden ALLOWED 4 FROM 41)
+check_loss_window(context_loss_hidden software_hidden 41)
 check_gl_counters(context_loss_hidden)
 check_gl_renderer(context_loss_hidden)
 check_reattached(context_loss_hidden 1)
+check_gl_sync_counts(context_loss_hidden 0 0 0)
 
 # ... the draw-only frame output with hidden frames and a context loss: draw-only again on the new context, no GL 4.x
 # call. The software renderer emulates the hidden frames on the CPU and a hidden frame is not drawn, so the core makes
@@ -413,55 +566,75 @@ run_vkhost(software_runahead --runahead)
 check_software_reference(software_runahead)
 run_vkhost(runahead --opengl --runahead)
 check_run(runahead 300 REFERENCE software_runahead)
+# The main instance never saves here (the second instance declines to load, so no state goes to it)
 check_gl_counters(runahead)
 check_gl_renderer(runahead)
 require_log(runahead "second instance ran 0 frames, 0 hardware frames, context none")
 require_log(runahead "second instance declined to load 2 times")
+# As the hidden run (Vulkan's gpu_vdp1_runahead: detaches 0)
+check_gl_sync_counts(runahead 0 0 0)
 
 # Rollback (RetroArch's single-instance run-ahead): a hidden frame, retro_serialize, the shown frame and
-# retro_unserialize every frame; every load reuses the state just saved.
+# retro_unserialize every frame; every load reuses the state just saved. Each save follows a run that recorded all its
+# VDP1 work, so it only waits for fences (Review Focus 5): no sync submit, none refused.
 run_vkhost(software_rollback --rollback)
 check_software_reference(software_rollback)
 run_vkhost(rollback --opengl --rollback)
 check_run(rollback 300 REFERENCE software_rollback)
-check_gl_counters(rollback)
+check_gl_counters(rollback SAVES)
 check_gl_renderer(rollback)
 require_rollback_reuse(rollback)
+check_gl_sync_counts(rollback 0 0 0)
 
-# Save states: a serialize and unserialize after every frame continues exactly.
+# Save states: a serialize and unserialize after every frame continues exactly (Review Focus 1: each save waits for
+# the readbacks of the run before it and maps them, with no sync submit; as Vulkan's gpu_vdp1_roundtrip).
 run_vkhost(roundtrip --opengl --state-roundtrip 1)
 check_run(roundtrip 300)
-check_gl_counters(roundtrip)
+check_gl_counters(roundtrip SAVES)
 check_gl_renderer(roundtrip)
 require_log(roundtrip "vkhost: 360 state round trips")
+check_gl_sync_counts(roundtrip 0 0 0)
+gl_serialize_calls(roundtrip roundtrip_serialize_calls)
+if(roundtrip_serialize_calls LESS_EQUAL 0)
+    fail(roundtrip "no core GL call in retro_serialize: the saves did not wait for the VDP1 readbacks")
+endif()
+message(STATUS "roundtrip: ${roundtrip_serialize_calls} core GL calls in retro_serialize (fence waits, readback maps "
+               "and the calls allowed with them)")
 
-# ... with no context current, or a second context of the host's, around every retro_serialize (--serialize-context:
-# a threaded frontend's shared context). VDP1 is in software here, so a save needs no GL call: the saves
-# succeed, the frames equal software's, and the core makes no GL call in retro_serialize (one there would reach no
-# context or another one: a problem naming it, exit 3), no fence wait and no readback map.
+# ... with no context current, or a second context of the host's, in retro_serialize (--serialize-context: a threaded
+# frontend's shared context; Review Focus 2 of plan 3b): the save after frame 100 is refused. Between the runs the
+# VDP1 readbacks are still pending (nothing on the GPU is newer than them, so no sync submit is asked for, and none
+# refused) and the core cannot wait for their fences off its context: retro_serialize answers false (the run's one host
+# failure, exit 3) with the core's line once, no GL call (one there is blocked and counted as an outside call naming
+# it) and no fence wait or map reaching GL; the emulation goes on, every frame identical to software.
 foreach(mode IN ITEMS released other)
     set(name serialize_${mode})
-    run_vkhost(${name} --opengl --state-roundtrip 1 --serialize-context ${mode})
+    set(refused_state "${state_dir}/serialize_${mode}.state")
+    run_vkhost(${name} --opengl --save-state-at 100 "${refused_state}" --serialize-context ${mode})
+    if(NOT "${${name}_code}" STREQUAL "3")
+        fail(${name} "brimir_vkhost exited with ${${name}_code}, expected 3 (the refused save)")
+    endif()
+    string(REGEX MATCHALL "vkhost: FAILED: [^\r\n]*" failures "${${name}_err}")
+    if(NOT failures STREQUAL "vkhost: FAILED: --save-state-at: cannot save the state to ${refused_state}")
+        fail(${name} "host failures '${failures}', expected only the refused save")
+    endif()
+    set(${name}_code 0) # the refusal checked: the rest as for a run that exits 0
     check_run(${name} 300)
     check_gl_counters(${name})
     check_gl_renderer(${name})
+    check_gl_sync_counts(${name} 0 0 0)
     require_log(${name} "vkhost: opengl: --serialize-context ${mode}: ")
-    require_log(${name} "vkhost: 360 state round trips")
-    require_log(${name} "vkhost: state: 360 retro_serialize calls")
-    require_log(${name} "vkhost: opengl: [^\r\n]*, serialize waits 0, serialize maps 0([^0-9]|$)")
-    # Every core GL call in retro_run or a context callback: none in retro_serialize
-    string(REGEX MATCH "core GL calls ([0-9]+) \\(retro_run ([0-9]+), context callbacks ([0-9]+)\\)" calls_line
-           "${${name}_err}")
-    if(calls_line STREQUAL "")
-        fail(${name} "no 'core GL calls' summary")
-    endif()
-    math(EXPR in_serialize "${CMAKE_MATCH_1} - ${CMAKE_MATCH_2} - ${CMAKE_MATCH_3}")
+    require_log(${name} "vkhost: state: 1 retro_serialize calls")
+    require_log_count(${name} "VDP1: the GPU framebuffers could not be read back before a save" 1)
+    # Redundant with the outside count here (gl_serialize_calls): its weight is in the round-trip runs above, where the
+    # host's context is current in retro_serialize
+    gl_serialize_calls(${name} in_serialize)
     if(NOT in_serialize EQUAL 0)
-        fail(${name} "${in_serialize} core GL calls in retro_serialize ('${calls_line}'), expected 0")
+        fail(${name} "${in_serialize} core GL calls in retro_serialize, expected 0")
     endif()
 endforeach()
-message(STATUS "serialize_released, serialize_other: saves with no context or another one current succeed, no core "
-               "GL call in retro_serialize")
+message(STATUS "serialize_released, serialize_other: the save with no context or another one current refused, logged "
+               "once, no core GL call in retro_serialize; every frame identical to software")
 
 # Cross-renderer loads (the renderer section is the software renderer's in every renderer): a software state loaded on
 # OpenGL and an OpenGL state loaded by software, against software's continuation of the software state, every frame.
@@ -472,6 +645,7 @@ run_vkhost(opengl_loads_software ${load_args} --opengl --load-state "${sw_state}
 check_run(opengl_loads_software 300 REFERENCE software_loaded)
 check_gl_counters(opengl_loads_software)
 check_gl_renderer(opengl_loads_software)
+check_gl_sync_counts(opengl_loads_software 0 0 0)
 run_vkhost(software_loads_opengl ${load_args} --load-state "${gl_state}")
 check_run(software_loads_opengl 0 REFERENCE software_loaded)
 
@@ -488,15 +662,19 @@ else()
         endif()
         message(STATUS "vulkan_loads: skipped (no usable Vulkan device)")
     else()
+        # VDP1 on the GPU on both sides (the OpenGL state above was saved with it too)
         check_run(vulkan_saves 300)
         require_log(vulkan_saves "Vulkan VDP2 renderer active")
+        require_log(vulkan_saves "Vulkan VDP1 renderer active \\(VDP1 on the GPU\\)")
         run_vkhost(opengl_loads_vulkan ${load_args} --opengl --load-state "${vk_state}")
         check_run(opengl_loads_vulkan 300 REFERENCE software_loaded)
         check_gl_counters(opengl_loads_vulkan)
         check_gl_renderer(opengl_loads_vulkan)
+        check_gl_sync_counts(opengl_loads_vulkan 0 0 0)
         run_vkhost(vulkan_loads_opengl ${load_args} --vulkan --load-state "${gl_state}")
         check_run(vulkan_loads_opengl 300 REFERENCE software_loaded)
         require_log(vulkan_loads_opengl "Vulkan VDP2 renderer active")
+        require_log(vulkan_loads_opengl "Vulkan VDP1 renderer active \\(VDP1 on the GPU\\)")
         message(STATUS "vulkan_loads: a Vulkan state loaded on OpenGL and an OpenGL state on Vulkan, identical to software")
     endif()
 endif()
