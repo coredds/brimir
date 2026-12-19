@@ -7,7 +7,8 @@
 # software path in the design's frontend situations: refused context, another video driver, an older context (draw-only
 # frame output, no usable context), driver reinits and context loss, hidden frames, run-ahead, rollback, state round
 # trips (and a save refused with no context or another context current in retro_serialize) and states loaded across
-# renderers (Vulkan's too with -DVULKAN=ON and a Vulkan device). The OpenGL VDP renderer runs VDP1 on the GPU (plan 3b;
+# renderers (Vulkan's too with -DVULKAN=ON and a Vulkan device, which also compares the frames with the Vulkan
+# renderer's: --compare opengl-vulkan). The OpenGL VDP renderer runs VDP1 on the GPU (plan 3b;
 # one run keeps VDP1 in software, --software-vdp1), and its statistics lines give the sync submits of each run. Every
 # OpenGL run must end with the host's GL counters at 0 (debug-output errors, GL calls outside retro_run and the context
 # callbacks, draws into and binds of the frontend's framebuffer in hidden frames, unwrapped functions, GL 4.x calls
@@ -83,8 +84,8 @@ endfunction()
 # context the debug output must be on (otherwise its errors were not counted) and the core must have made GL calls;
 # NO_CONTEXT: the core never got one (refused, another video driver) and made no GL call. retro_serialize may only wait
 # for the VDP1 readbacks' fences and map them, on the host's context (decision 9 of plan 3b; anything else there is an
-# outside call): SAVES, a run whose saves succeed with VDP1 on the GPU, waited at least once (Review Focus 1); every
-# other run made no fence wait and no map in retro_serialize.
+# outside call): SAVES, a run whose saves succeed with VDP1 on the GPU, waited and mapped at least once (Review Focus
+# 1); every other run made no fence wait and no map in retro_serialize.
 function(check_gl_counters name)
     cmake_parse_arguments(PARSE_ARGV 1 arg "NO_CONTEXT;SAVES" "" "")
     foreach(field IN ITEMS "debug-output errors" "hidden-frame draws" "hidden-frame frontend framebuffer binds"
@@ -101,7 +102,8 @@ function(check_gl_counters name)
         require_log(${name} "vkhost: opengl: context resets [1-9][0-9]* \\([0-9]+ without context_destroy\\), core GL calls [1-9][0-9]* [^\r\n]*debug output on")
     endif()
     if(arg_SAVES)
-        require_log(${name} "vkhost: opengl: [^\r\n]*, serialize waits [1-9][0-9]*, serialize maps [0-9]+([^0-9]|$)")
+        require_log(${name}
+                    "vkhost: opengl: [^\r\n]*, serialize waits [1-9][0-9]*, serialize maps [1-9][0-9]*([^0-9]|$)")
     else()
         require_log(${name} "vkhost: opengl: [^\r\n]*, serialize waits 0, serialize maps 0([^0-9]|$)")
     endif()
@@ -353,8 +355,8 @@ message(STATUS "opengl: ${opengl_device_report}")
 execute_process(COMMAND "${STATE_DIFF}" "${sw_state}" "${gl_state}"
                 OUTPUT_VARIABLE state_diff_out ERROR_VARIABLE state_diff_err RESULT_VARIABLE state_diff_code)
 if(NOT state_diff_code EQUAL 0)
-    fail(opengl "the software- and OpenGL-saved states differ outside the allowlist (exit ${state_diff_code}):\n"
-                "${state_diff_out}${state_diff_err}")
+    fail(opengl "the software- and OpenGL-saved states differ outside the allowlist (exit ${state_diff_code}):\n\
+${state_diff_out}${state_diff_err}")
 endif()
 string(REGEX MATCH "[0-9]+ allowed and 0 unexpected" state_diff_summary "${state_diff_out}")
 message(STATUS "opengl: the state saved after frame 100 matches software's renderer section (${state_diff_summary})")
@@ -368,6 +370,59 @@ if(NOT compare_code EQUAL 0 OR NOT compare_out MATCHES "compare: OK, 300 frames 
 endif()
 string(REGEX MATCH "compare: OK[^\r\n]*" compare_line "${compare_out}")
 message(STATUS "${compare_line}")
+
+# --compare opengl-vulkan (decision 10 of plan 3b): the same frames against the Vulkan renderer's, the Vulkan run the
+# reference (in the software run's place, also required on the compute output with the Vulkan VDP2 renderer), VDP1 on
+# the GPU on both sides. Where this build has Vulkan and the host a Vulkan device (BRIMIR_REQUIRE_VULKAN=1 makes a
+# missing device fail); a host built without Vulkan refuses it as a usage error (exit 1).
+if(NOT VULKAN)
+    run_vkhost(compare_unbuilt --compare opengl-vulkan)
+    if(NOT compare_unbuilt_code EQUAL 1 OR compare_unbuilt_hashes)
+        fail(compare_unbuilt "--compare opengl-vulkan without Vulkan: exit ${compare_unbuilt_code}, not a \
+usage error")
+    endif()
+    require_log(compare_unbuilt "--compare opengl-vulkan needs a brimir_vkhost built with both Vulkan and OpenGL")
+    message(STATUS "compare_vulkan: skipped (built without Vulkan); --compare opengl-vulkan is a usage error")
+else()
+    execute_process(COMMAND "${VKHOST}" ${common_args} --compare opengl-vulkan
+                    OUTPUT_VARIABLE compare_vk_out ERROR_VARIABLE compare_vk_err
+                    RESULT_VARIABLE compare_vk_code)
+    if(compare_vk_code EQUAL 4)
+        if("$ENV{BRIMIR_REQUIRE_VULKAN}" STREQUAL "1")
+            fail(compare_vk "no usable Vulkan device and BRIMIR_REQUIRE_VULKAN=1\n${compare_vk_out}")
+        endif()
+        message(STATUS "compare_vulkan: skipped (no usable Vulkan device)")
+    else()
+        set(want "compare: OK, 300 frames identical \\(vulkan vs opengl VDP2 renderer: 300 hardware frames, ")
+        string(APPEND want "[1-9][0-9]* core GL calls, debug output on, 0 debug-output errors; vulkan VDP2 renderer: ")
+        string(APPEND want "300 hardware ")
+        string(APPEND want "frames, [1-9][0-9]* core submits")
+        if(NOT compare_vk_code EQUAL 0 OR NOT compare_vk_out MATCHES "${want}" OR
+           NOT compare_vk_out MATCHES "compare: vulkan: [^\r\n]*Vulkan VDP1 renderer active \\(VDP1 on the GPU\\)" OR
+           NOT compare_vk_out MATCHES "compare: opengl: [^\r\n]*OpenGL VDP1 renderer active \\(VDP1 on the GPU\\)")
+            fail(compare_vk "--compare opengl-vulkan: exit ${compare_vk_code}\n${compare_vk_out}")
+        endif()
+        string(REGEX MATCH "compare: OK[^\r\n]*" compare_line "${compare_vk_out}")
+        message(STATUS "${compare_line}")
+        # ... and a Vulkan reference that silently stayed on software fails the comparison (it would only have
+        # compared OpenGL with software). The environment hook adds arguments to the Vulkan child only.
+        set(ENV{BRIMIR_VKHOST_COMPARE_VULKAN_ARGS} "--refuse-hw")
+        execute_process(COMMAND "${VKHOST}" --bios "${BIOS}" --warmup 30 --frames 30 --compare opengl-vulkan
+                        OUTPUT_VARIABLE compare_vacuous_out ERROR_VARIABLE compare_vacuous_err
+                        RESULT_VARIABLE compare_vacuous_code)
+        unset(ENV{BRIMIR_VKHOST_COMPARE_VULKAN_ARGS})
+        string(REGEX MATCH "work directory kept: ([^\r\n]*)\\)" ignored "${compare_vacuous_out}")
+        if(CMAKE_MATCH_1)
+            file(REMOVE_RECURSE "${CMAKE_MATCH_1}")
+        endif()
+        if(NOT compare_vacuous_code EQUAL 3 OR
+           NOT compare_vacuous_out MATCHES "compare: FAILED: no \"Vulkan frame output ready\" in the vulkan run's log")
+            fail(compare_vacuous "--compare opengl-vulkan with a software Vulkan reference: exit \
+${compare_vacuous_code}\n${compare_vacuous_out}")
+        endif()
+        message(STATUS "compare_vulkan: a Vulkan reference on software fails the comparison")
+    endif()
+endif()
 
 # The debug override --software-vdp1 (BRIMIR_VDP1_GPU=0): VDP1 in software inside the OpenGL VDP renderer, as in
 # stage 2, kept checked: frames identical to software, no VDP1 renderer and no statistics line.
@@ -500,6 +555,14 @@ check_reattached(reset_in_present 0)
 # The frame's VDP1 ops were pending at context_destroy: the detach's sync submit takes them, so software continues with
 # them (vkhost_checks.cmake's reset_in_present: detaches 1)
 check_gl_sync_counts(reset_in_present 0 0 1 LINES 2)
+# ... taken at that destroy: the first line (frame 150's destroy) already says so, not only the end-of-run one
+string(REPLACE ";" "," reset_in_present_text "${reset_in_present_err}")
+string(REGEX MATCH "VDP1 on the GPU: [0-9]+ ops-only submits, [0-9]+ sync submits \\([^\r\n]*" first_statistics
+       "${reset_in_present_text}")
+if(NOT first_statistics MATCHES "detaches 1,")
+    fail(reset_in_present "the first statistics line '${first_statistics}' (the destroy at frame 150): expected \
+detaches 1")
+endif()
 list(GET reset_in_present_hashes 90 got)
 list(GET reset_in_present_hashes 89 before)
 string(REGEX REPLACE "^frame [0-9]+ " "" got_pixels "${got}")

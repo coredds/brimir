@@ -237,7 +237,7 @@ void PrintTail(const char* label, const ChildResult& child) {
 // --compare-state: diffs each pair of states the children saved (brimir_state_diff: the VDP1 framebuffers strictly, the
 // renderer section up to its allowlist). Reports every differing pair, prints the first one's diff and copies both of
 // its states into <dumpRoot>/states. Returns the number of identical pairs.
-size_t CompareStates(const fs::path& self, const CompareConfig& config, const fs::path& swStates,
+size_t CompareStates(const fs::path& self, const CompareConfig& config, const fs::path& refStates,
                      const fs::path& vkStates, const fs::path& work, const fs::path& dumpRoot,
                      const std::function<void(const std::string&)>& fail) {
 #ifdef _WIN32
@@ -252,6 +252,7 @@ size_t CompareStates(const fs::path& self, const CompareConfig& config, const fs
     }
     const int expected = config.frames / config.stateEvery;
     const std::string gpuName = CompareApiName(config.api);
+    const std::string refName = CompareReferenceName(config.reference);
     size_t identical = 0;
     size_t differing = 0;
     int first = -1;
@@ -260,10 +261,10 @@ size_t CompareStates(const fs::path& self, const CompareConfig& config, const fs
     for (int k = 0; k < expected; ++k) {
         char name[32];
         std::snprintf(name, sizeof(name), "state_%05d.bin", (k + 1) * config.stateEvery - 1);
-        const fs::path a = swStates / name;
+        const fs::path a = refStates / name;
         const fs::path b = vkStates / name;
         if (!fs::exists(a, ec) || !fs::exists(b, ec)) {
-            fail(std::string("--compare-state: missing state ") + name + " (software " +
+            fail(std::string("--compare-state: missing state ") + name + " (" + refName + " " +
                  (fs::exists(a, ec) ? "saved" : "missing") + ", " + gpuName + " " + (fs::exists(b, ec) ? "saved" : "missing") +
                  ")");
             break;
@@ -309,7 +310,7 @@ size_t CompareStates(const fs::path& self, const CompareConfig& config, const fs
             }
             const fs::path dir = dumpRoot / "states";
             fs::create_directories(dir, ec);
-            fs::copy_file(a, dir / (std::string(name) + ".software"), fs::copy_options::overwrite_existing, ec);
+            fs::copy_file(a, dir / (std::string(name) + "." + refName), fs::copy_options::overwrite_existing, ec);
             fs::copy_file(b, dir / (std::string(name) + "." + gpuName), fs::copy_options::overwrite_existing, ec);
             std::printf("compare:   states copied to %s\n", dir.string().c_str());
         }
@@ -352,41 +353,57 @@ int RunCompare(const CompareConfig& config) {
     const std::string gpuName = CompareApiName(config.api);
     const bool vulkan = config.api == CompareApi::Vulkan;
     const std::string gpuTag = vulkan ? "vk" : "gl";
+    // The reference child: "software", or "vulkan" with --compare opengl-vulkan (then it runs first, as software does).
+    const std::string refName = CompareReferenceName(config.reference);
+    const bool vulkanReference = config.reference == CompareReference::Vulkan;
+    const std::string refTag = vulkanReference ? "vk" : "sw";
 
-    std::vector<std::string> swArgs = BuildChildArgs(config.args, false, config.api);
-    std::vector<std::string> gpuArgs = BuildChildArgs(config.args, true, config.api);
+    std::vector<std::string> swArgs = BuildChildArgs(config.args, false, config.api, config.reference);
+    std::vector<std::string> gpuArgs = BuildChildArgs(config.args, true, config.api, config.reference);
     for (const auto& [key, value] : config.vulkanOptions) {
         gpuArgs.push_back("--option");
         gpuArgs.push_back(key + "=" + value);
     }
-    // Test hook (tests/vkhost_checks.cmake): extra arguments for the GPU child only, so the "the GPU run really used the
-    // compute output" checks below can be exercised with --refuse-hw, --fake-api and the like.
-    if (const char* extra =
-            std::getenv(vulkan ? "BRIMIR_VKHOST_COMPARE_VULKAN_ARGS" : "BRIMIR_VKHOST_COMPARE_OPENGL_ARGS")) {
-        std::istringstream words(extra);
-        std::string word;
-        while (words >> word) {
-            gpuArgs.push_back(word);
+    // Test hook (tests/vkhost_checks.cmake, tests/gl_checks.cmake): extra arguments for the Vulkan child (the GPU child
+    // or a Vulkan reference) or the OpenGL child only, so the "the GPU run really used the compute output" checks below
+    // can be exercised with --refuse-hw, --fake-api and the like.
+    const auto addHookArgs = [](std::vector<std::string>& args, const char* variable) {
+        if (const char* extra = std::getenv(variable)) {
+            std::istringstream words(extra);
+            std::string word;
+            while (words >> word) {
+                args.push_back(word);
+            }
         }
+    };
+    addHookArgs(gpuArgs, vulkan ? "BRIMIR_VKHOST_COMPARE_VULKAN_ARGS" : "BRIMIR_VKHOST_COMPARE_OPENGL_ARGS");
+    if (vulkanReference) {
+        addHookArgs(swArgs, "BRIMIR_VKHOST_COMPARE_VULKAN_ARGS");
     }
     const std::vector<std::string> frameArgs = {"--frames", std::to_string(config.frames), "--hash"};
     swArgs.insert(swArgs.end(), frameArgs.begin(), frameArgs.end());
     gpuArgs.insert(gpuArgs.end(), frameArgs.begin(), frameArgs.end());
-    const fs::path swStates = work / "states-sw";
+    const fs::path swStates = work / ("states-" + refTag);
     const fs::path gpuStates = work / ("states-" + gpuTag);
     if (config.stateEvery > 0) {
         swArgs.insert(swArgs.end(), {"--save-state-every", std::to_string(config.stateEvery), swStates.string()});
         gpuArgs.insert(gpuArgs.end(), {"--save-state-every", std::to_string(config.stateEvery), gpuStates.string()});
     }
 
-    std::printf("compare: software run (%d frames)...\n", config.frames);
+    std::printf("compare: %s run (%d frames)...\n", refName.c_str(), config.frames);
     std::fflush(stdout);
-    const ChildResult sw = RunChild(self, swArgs, config.systemDir, work, "sw");
-    PrintSummary("software", sw);
-    std::printf("compare: software: exit %d, %zu frames, %.1f s\n", sw.exitCode, sw.hashLines.size(), sw.seconds);
-    if (sw.exitCode != 0) {
-        std::fprintf(stderr, "compare: the software run failed\n");
-        PrintTail("software", sw);
+    const ChildResult sw = RunChild(self, swArgs, config.systemDir, work, refTag);
+    PrintSummary(refName.c_str(), sw);
+    std::printf("compare: %s: exit %d, %zu frames, %.1f s\n", refName.c_str(), sw.exitCode, sw.hashLines.size(),
+                sw.seconds);
+    if (vulkanReference && sw.exitCode == 4) {
+        std::fprintf(stderr, "compare: no usable Vulkan device\n");
+        return 4;
+    }
+    // A Vulkan reference whose own checks failed (exit 3) is still compared, as the GPU child is, and fails below
+    if (sw.exitCode != 0 && !(vulkanReference && sw.exitCode == 3)) {
+        std::fprintf(stderr, "compare: the %s run failed\n", refName.c_str());
+        PrintTail(refName.c_str(), sw);
         return 2;
     }
 
@@ -423,38 +440,50 @@ int RunCompare(const CompareConfig& config) {
         failed = true;
         std::printf("compare: FAILED: %s\n", message.c_str());
     };
+    if (sw.exitCode != 0) {
+        fail("the " + refName + " run's own checks failed (exit 3)");
+    }
     if (gpu.exitCode != 0) {
         fail("the " + gpuName + " run's own checks failed (exit 3)");
     }
     if (sw.hashLines.size() != gpu.hashLines.size()) {
-        fail("frame counts differ: software " + std::to_string(sw.hashLines.size()) + ", " + gpuName + " " +
+        fail("frame counts differ: " + refName + " " + std::to_string(sw.hashLines.size()) + ", " + gpuName + " " +
              std::to_string(gpu.hashLines.size()));
     }
     if (sw.hashLines.size() != expected || gpu.hashLines.size() != expected) {
-        fail("expected " + std::to_string(expected) + " frames from each run, got software " +
+        fail("expected " + std::to_string(expected) + " frames from each run, got " + refName + " " +
              std::to_string(sw.hashLines.size()) + ", " + gpuName + " " + std::to_string(gpu.hashLines.size()));
     }
 
-    // The GPU run must have used the compute output for every frame, or the comparison proves nothing.
+    // The GPU run must have used the compute output for every frame, or the comparison proves nothing; so must a Vulkan
+    // reference, or the OpenGL run would only have been compared with software.
     const GpuFacts facts = ParseGpuFacts(ReadAll(gpu.stderrFile), config.api);
     for (const std::string& failure : GpuFactsFailures(facts, config.api, static_cast<long long>(expected))) {
         fail(failure);
+    }
+    GpuFacts refFacts;
+    if (vulkanReference) {
+        refFacts = ParseGpuFacts(ReadAll(sw.stderrFile), CompareApi::Vulkan);
+        for (const std::string& failure :
+             GpuFactsFailures(refFacts, CompareApi::Vulkan, static_cast<long long>(expected))) {
+            fail(failure);
+        }
     }
 
     if (differing > 0) {
         failed = true;
         std::printf("compare: FAILED: %zu of %zu frames differ, first at frame %zu\n", differing, common, first);
-        std::printf("compare:   software: %s\n", sw.hashLines[first].c_str());
+        std::printf("compare:   %-8s: %s\n", refName.c_str(), sw.hashLines[first].c_str());
         std::printf("compare:   %-8s: %s\n", gpuName.c_str(), gpu.hashLines[first].c_str());
 
         // Run both again up to that frame and dump just it.
-        const fs::path swDump = dumpRoot / "software";
+        const fs::path swDump = dumpRoot / refName;
         const fs::path gpuDump = dumpRoot / gpuName;
         fs::create_directories(swDump, ec);
         fs::create_directories(gpuDump, ec);
         const std::string frameCount = std::to_string(first + 1);
         auto rerun = [&](bool gpuChild, const fs::path& dir, const std::string& tag) {
-            std::vector<std::string> args = BuildChildArgs(config.args, gpuChild, config.api);
+            std::vector<std::string> args = BuildChildArgs(config.args, gpuChild, config.api, config.reference);
             if (gpuChild) {
                 for (const auto& [key, value] : config.vulkanOptions) {
                     args.push_back("--option");
@@ -468,7 +497,7 @@ int RunCompare(const CompareConfig& config) {
             }
             return RunChild(self, args, config.systemDir, work, tag);
         };
-        const ChildResult swAgain = rerun(false, swDump, "sw-dump");
+        const ChildResult swAgain = rerun(false, swDump, refTag + "-dump");
         const ChildResult gpuAgain = rerun(true, gpuDump, gpuTag + "-dump");
         const bool reproduced = swAgain.hashLines.size() == first + 1 && gpuAgain.hashLines.size() == first + 1 &&
                                 swAgain.hashLines[first] == sw.hashLines[first] &&
@@ -486,7 +515,7 @@ int RunCompare(const CompareConfig& config) {
         if (!haveA || !haveB) {
             std::printf("compare:   could not read the dumped frames in %s\n", dumpRoot.string().c_str());
         } else {
-            std::printf("compare:   frame %zu: software %ux%u, %s %ux%u; dumps: %s, %s\n", first, a.w, a.h,
+            std::printf("compare:   frame %zu: %s %ux%u, %s %ux%u; dumps: %s, %s\n", first, refName.c_str(), a.w, a.h,
                         gpuName.c_str(), b.w, b.h, (swDump / name).string().c_str(), (gpuDump / name).string().c_str());
             if (a.w == b.w && a.h == b.h) {
                 size_t pixels = 0;
@@ -498,10 +527,10 @@ int RunCompare(const CompareConfig& config) {
                             ++pixels;
                             if (!reported) {
                                 reported = true;
-                                std::printf("compare:   first differing pixel (%u,%u): software 0x%02X%02X%02X, "
+                                std::printf("compare:   first differing pixel (%u,%u): %s 0x%02X%02X%02X, "
                                             "%s 0x%02X%02X%02X\n",
-                                            x, y, a.rgb[o], a.rgb[o + 1], a.rgb[o + 2], gpuName.c_str(), b.rgb[o],
-                                            b.rgb[o + 1], b.rgb[o + 2]);
+                                            x, y, refName.c_str(), a.rgb[o], a.rgb[o + 1], a.rgb[o + 2],
+                                            gpuName.c_str(), b.rgb[o], b.rgb[o + 1], b.rgb[o + 2]);
                             }
                         }
                     }
@@ -529,6 +558,12 @@ int RunCompare(const CompareConfig& config) {
         std::printf("compare: OK, %zu frames identical (software vs vulkan VDP2 renderer: %lld hardware frames, "
                     "%lld core submits, validation %s, %lld validation errors)\n",
                     common, facts.hardwareFrames, facts.work, facts.checksOn ? "on" : "off", facts.checkErrors);
+    } else if (vulkanReference) {
+        std::printf("compare: OK, %zu frames identical (vulkan vs opengl VDP2 renderer: %lld hardware frames, "
+                    "%lld core GL calls, debug output %s, %lld debug-output errors; vulkan VDP2 renderer: %lld "
+                    "hardware frames, %lld core submits, validation %s, %lld validation errors)\n",
+                    common, facts.hardwareFrames, facts.work, facts.checksOn ? "on" : "off", facts.checkErrors,
+                    refFacts.hardwareFrames, refFacts.work, refFacts.checksOn ? "on" : "off", refFacts.checkErrors);
     } else {
         std::printf("compare: OK, %zu frames identical (software vs opengl VDP2 renderer: %lld hardware frames, "
                     "%lld core GL calls, debug output %s, %lld debug-output errors)\n",

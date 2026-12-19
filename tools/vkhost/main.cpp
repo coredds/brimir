@@ -49,7 +49,8 @@ struct CliArgs {
     vkhost::HostConfig config;
     bool hash = false;
     bool compare = false;
-    vkhost::CompareApi compareApi = vkhost::CompareApi::Vulkan; // --compare [vulkan|opengl]
+    vkhost::CompareApi compareApi = vkhost::CompareApi::Vulkan; // --compare [vulkan|opengl|opengl-vulkan]
+    vkhost::CompareReference compareReference = vkhost::CompareReference::Software; // Vulkan: --compare opengl-vulkan
     int dumpFrame = -1; // --dump-frame I: with --dump-dir, write only recorded frame I
     int dumpEvery = 0;  // --dump-every N: with --dump-dir, write only recorded frames 0, N, 2N, ...
     std::vector<std::pair<std::string, std::string>> compareVulkanOptions;
@@ -125,7 +126,7 @@ void PrintUsage(std::FILE* out) {
         "                frame with video disabled (not recorded; compare with a software run with the same N)\n"
         "  --state-roundtrip N  retro_serialize + retro_unserialize after every Nth frame\n"
         "  --save-state-at F <file>  retro_serialize after frame F (counting warmup frames from 0) into <file>; with\n"
-        "                --compare each child writes <file>.software or <file>.vulkan\n"
+        "                --compare each child writes <file>.software, <file>.vulkan or <file>.opengl\n"
         "  --save-state-every N <dir>  retro_serialize after every Nth recorded frame (recorded frames N-1, 2N-1, ...)\n"
         "                into <dir>/state_<recorded frame>.bin (not with --compare: see --compare-state)\n"
         "  --load-state <file>  retro_unserialize <file> before the first frame (after the context exists)\n"
@@ -173,6 +174,10 @@ void PrintUsage(std::FILE* out) {
         "                runs\n"
         "  --compare opengl  the same with the OpenGL renderer (--opengl) against software; exit 4 without an\n"
         "                OpenGL 4.3 core context (--compare vulkan is plain --compare)\n"
+        "  --compare opengl-vulkan  the OpenGL renderer against the Vulkan renderer: the Vulkan run (--vulkan, with\n"
+        "                the software run's arguments) is the reference in the software run's place and must be on\n"
+        "                the compute output too; exit 4 without an OpenGL context or a Vulkan device. Needs a host\n"
+        "                built with both (a usage error otherwise)\n"
         "  --compare-vulkan-option key=value  with --compare: core option for the Vulkan (or OpenGL) run only\n"
         "  --compare-state N  with --compare (N <= --frames): both runs save a state after every Nth recorded frame and each pair is\n"
         "                diffed with brimir_state_diff (next to this executable): the VDP1 framebuffers (vdp.FBRAM,\n"
@@ -390,9 +395,9 @@ ParseResult ParseArgs(int argc, char** argv, CliArgs& args) {
             args.config.rollback = true;
             continue;
         }
-        if (opt == "--compare") { // an optional value: the GPU child's API
+        if (opt == "--compare") { // an optional value: the GPU child's API and the reference
             args.compare = true;
-            if (i + 1 < argc && vkhost::ParseCompareApi(argv[i + 1], args.compareApi)) {
+            if (i + 1 < argc && vkhost::ParseCompareApi(argv[i + 1], args.compareApi, args.compareReference)) {
                 ++i;
             }
             continue;
@@ -789,9 +794,17 @@ ParseResult ParseArgs(int argc, char** argv, CliArgs& args) {
     }
     if (args.compare && ((args.compareApi == vkhost::CompareApi::Vulkan && args.config.opengl) ||
                          (args.compareApi == vkhost::CompareApi::OpenGl && args.config.vulkan))) {
-        std::fprintf(stderr, "--compare (vulkan) cannot be combined with --opengl, --compare opengl with --vulkan\n");
+        std::fprintf(stderr, "--compare (vulkan) cannot be combined with --opengl, --compare opengl (or opengl-vulkan) "
+                             "with --vulkan\n");
         return ParseResult::Error;
     }
+#if !defined(BRIMIR_VULKAN) || !defined(BRIMIR_OPENGL)
+    // OpenGL against Vulkan: the reference child runs --vulkan, the other --opengl.
+    if (args.compare && args.compareReference == vkhost::CompareReference::Vulkan) {
+        std::fprintf(stderr, "--compare opengl-vulkan needs a brimir_vkhost built with both Vulkan and OpenGL\n");
+        return ParseResult::Error;
+    }
+#endif
     if (((args.config.preferGl && !openglRun) || args.config.fakeApi != 0 || args.config.growMaskAt >= 0 ||
          args.config.failComputeOnGrow || args.config.failComputeOnReset) &&
         !vulkanRun) {
@@ -1299,6 +1312,7 @@ int main(int argc, char** argv) {
         vkhost::CompareConfig compare;
         compare.args.assign(argv + 1, argv + argc);
         compare.api = args.compareApi;
+        compare.reference = args.compareReference;
         compare.systemDir = args.config.systemDir;
         compare.dumpDir = args.config.dumpDir;
         compare.frames = args.config.frames;

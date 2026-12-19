@@ -2,9 +2,9 @@
 // Copyright (C) 2026 coredds
 // Licensed under GPL-3.0
 //
-// --compare's children (compare.cpp): the API the GPU child runs (--compare [vulkan|opengl]), the command lines of the
-// software and the GPU child, and what the GPU child's log says about how it ran. Header-only (unit-tested in
-// tests/unit/test_vkhost_compare_child.cpp).
+// --compare's children (compare.cpp): the API the GPU child runs and the reference child (--compare
+// [vulkan|opengl|opengl-vulkan]), the command lines of the reference and the GPU child, and what a GPU child's log says
+// about how it ran. Header-only (unit-tested in tests/unit/test_vkhost_compare_child.cpp).
 
 #pragma once
 
@@ -17,16 +17,27 @@
 
 namespace vkhost {
 
-// The renderer the GPU child runs, against the software child.
+// The renderer the GPU child runs, against the reference child.
 enum class CompareApi { Vulkan, OpenGl };
 
-// The optional value after --compare: "vulkan" or "opengl" (api set); anything else is not one (the next flag).
-inline bool ParseCompareApi(const std::string& text, CompareApi& api) {
-    if (text == "vulkan" || text == "opengl") {
+// The reference child, whose frames the GPU child's must equal: the software renderer, or the Vulkan renderer
+// (--compare opengl-vulkan: OpenGL against Vulkan, the Vulkan child in the software child's place).
+enum class CompareReference { Software, Vulkan };
+
+// The optional value after --compare: "vulkan", "opengl" or "opengl-vulkan" (api and reference set); anything else is
+// not one (the next flag).
+inline bool ParseCompareApi(const std::string& text, CompareApi& api, CompareReference& reference) {
+    if (text == "vulkan" || text == "opengl" || text == "opengl-vulkan") {
         api = text == "vulkan" ? CompareApi::Vulkan : CompareApi::OpenGl;
+        reference = text == "opengl-vulkan" ? CompareReference::Vulkan : CompareReference::Software;
         return true;
     }
     return false;
+}
+
+// "software" / "vulkan": the reference child's label, its --save-state-at suffix and its dump directory.
+inline const char* CompareReferenceName(CompareReference reference) {
+    return reference == CompareReference::Software ? "software" : "vulkan";
 }
 
 // "vulkan" / "opengl": the child's label, the --save-state-at suffix and the log's run name.
@@ -48,9 +59,11 @@ inline bool IsFixedDateValue(const std::string& text) {
     return text.size() >= 5 && text[4] == '-' && text.find_first_not_of("0123456789") == 4;
 }
 
-// A child's command line from the parent's (`in`, after argv[0]): the software child (gpu false) or the GPU child of
-// `api`, which gets --vulkan or --opengl at the end.
-inline std::vector<std::string> BuildChildArgs(const std::vector<std::string>& in, bool gpu, CompareApi api) {
+// A child's command line from the parent's (`in`, after argv[0]): the reference child (gpu false) or the GPU child of
+// `api`, which gets --vulkan or --opengl at the end. A Vulkan reference gets the software child's command line (the
+// GPU-only flags go to the GPU child only) with --vulkan at the end.
+inline std::vector<std::string> BuildChildArgs(const std::vector<std::string>& in, bool gpu, CompareApi api,
+                                               CompareReference reference = CompareReference::Software) {
     // Command line flags that take no value; every other flag consumes the next argument.
     static const std::set<std::string> kValueless = {"--hash",        "--verbose", "--vulkan",  "--refuse-hw",
                                                      "--runahead",    "--compare", "--fail-compute-on-grow", "--fail-compute-on-reset", "--no-validation",
@@ -85,7 +98,7 @@ inline std::vector<std::string> BuildChildArgs(const std::vector<std::string>& i
         if (arg == kSaveStateAt && i + 2 < in.size()) {
             out.push_back(arg);
             out.push_back(in[i + 1]);
-            out.push_back(in[i + 2] + "." + (gpu ? CompareApiName(api) : "software"));
+            out.push_back(in[i + 2] + "." + (gpu ? CompareApiName(api) : CompareReferenceName(reference)));
             i += 2;
             continue;
         }
@@ -108,7 +121,8 @@ inline std::vector<std::string> BuildChildArgs(const std::vector<std::string>& i
         }
         if (arg == "--compare") { // an optional value; neither child gets either
             CompareApi named = api;
-            if (i + 1 < in.size() && ParseCompareApi(in[i + 1], named)) {
+            CompareReference namedReference = reference;
+            if (i + 1 < in.size() && ParseCompareApi(in[i + 1], named, namedReference)) {
                 ++i;
             }
             continue;
@@ -132,6 +146,8 @@ inline std::vector<std::string> BuildChildArgs(const std::vector<std::string>& i
     }
     if (gpu) {
         out.push_back(api == CompareApi::Vulkan ? "--vulkan" : "--opengl");
+    } else if (reference == CompareReference::Vulkan) {
+        out.push_back("--vulkan");
     }
     return out;
 }

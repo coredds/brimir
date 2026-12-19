@@ -442,6 +442,7 @@ frame the core outputs.
 | `--probe-passes` | with `--vulkan`, not with `--compare`: sets `BRIMIR_GPU_PASS_PROFILE=1` for the core (diagnostics; `src/gpu/gpu_pass_profile.hpp`), whose back halves then write a GPU timestamp after every VDP1 and VDP2 pass they record and log one `GPU passes:` debug line per VDP2 frame. The host prints, per pass kind with any time, the mean, median, 99th percentile and maximum microseconds per VDP2 frame, the frames with that kind of work (`active`) and their mean, then the VDP1 total (every `vdp1_*` and `nx_*` kind) and its N x part. The extra timestamps perturb the timing a little: measure frame times with `--probe` alone. Unavailable results (the frame's command buffer not complete when its context is reused) are dropped, never waited for |
 | `--compare` | run the content on the software and on the Vulkan renderer in two child processes and compare the frame hashes (below). Exit 3 on any difference or when the Vulkan run was not on the compute output with the Vulkan VDP2 renderer (log line `Vulkan VDP2 renderer active`) for every frame |
 | `--compare opengl` | the same with the OpenGL renderer (`--opengl`) as the second run (below); `--compare vulkan` is plain `--compare` |
+| `--compare opengl-vulkan` | the OpenGL run against the Vulkan run, which takes the software run's place as the reference (below); needs a host built with both (a usage error, exit 1, otherwise) |
 | `--compare-vulkan-option key=value` | with `--compare`: a core option for the Vulkan (with `--compare opengl` the OpenGL) run only (repeatable; to check that a difference is reported) |
 | `--compare-state N` | with `--compare`, N at most `--frames` (otherwise a usage error: no state pair would be compared): both children save a state after every Nth recorded frame (`--save-state-every`) and each pair is diffed by `brimir_state_diff` (next to `brimir_vkhost`): the VDP1 framebuffers (`vdp.FBRAM`, `displayFB`) strictly, the rest of the VDP section (VDP1/VDP2 VRAM, CRAM, registers, VDP1 state, phases) strictly, the renderer section (`vdp1State` with `doubleV` and the mesh framebuffers, layer and rotation states, ...) up to its allowlist of line-local fetcher caches; differing work RAM offsets and SMPC output registers are named for information (two runs started at different host times differ there: the RTC follows the host clock). A differing pair fails the compare (exit 3); the first one's diff is printed and both states are copied to `<dump-dir>/states`. The other sections' differing bytes are printed for information (`compare: states:` line) |
 | `--save-state-every N <dir>` | `retro_serialize` after every Nth recorded frame (recorded frames N-1, 2N-1, ...) into `<dir>/state_<frame>.bin` (not with `--compare`) |
@@ -703,6 +704,19 @@ output on, 0 debug-output errors)`. It is refused with `--fake-gl-version` as we
 `--no-validation` (a usage error, exit 1; `brimir_vkhost_opengl` checks it). The children's command lines and what the
 GPU child's log says are header-only (`tools/vkhost/compare_child.hpp`) and unit-tested
 (`tests/unit/test_vkhost_compare_child.cpp`, tag `[vkhost]`).
+
+`--compare opengl-vulkan` compares the OpenGL run with the Vulkan run instead of software: the reference child runs
+`--vulkan` in the software child's place, with the software child's command line (the GPU-only flags go to the OpenGL
+run only; VDP1 runs on the GPU on both sides by default), and runs first. Everything else is as with `--compare opengl`
+(the exit codes, `--compare-state`, the `--save-state-at` files, now `<file>.vulkan` and `<file>.opengl`), and the
+Vulkan run must pass the same checks as a Vulkan GPU child (`Vulkan frame output ready`, `Vulkan VDP2 renderer active`,
+no fallback or copy-only line, as many hardware frames as frames, more than 0 core submits): otherwise the OpenGL run
+would only have been compared with software. Its own failed checks (exit 3) fail the comparison, exit 4 means no usable
+Vulkan device, the dumps go to `<dump-dir>/vulkan` and `BRIMIR_VKHOST_COMPARE_VULKAN_ARGS` adds arguments to it. The
+result line: `compare: OK, 300 frames identical (vulkan vs opengl VDP2 renderer: 300 hardware frames, 132015 core GL
+calls, debug output on, 0 debug-output errors; vulkan VDP2 renderer: 300 hardware frames, 360 core submits, validation
+on, 0 validation errors)`. A host built without Vulkan or OpenGL refuses it (exit 1); `brimir_vkhost_opengl` runs it
+on the BIOS menu where both are built and a Vulkan device is present, and checks the refusal otherwise.
 
 Each run also prints `vkhost: timing: X ms/frame (Y without the host readback)`: the wall time of the recorded frames'
 `retro_run` calls, minus the time spent hashing or writing PPMs. With `--vulkan`, X includes the host's readback of

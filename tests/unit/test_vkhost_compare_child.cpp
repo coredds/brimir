@@ -1,6 +1,7 @@
 // brimir_vkhost --compare's children (tools/vkhost/compare_child.hpp): the value of --compare, the command lines the
-// software and the GPU child get (the Vulkan ones unchanged, the OpenGL child with --opengl and the GPU-only flags), and
-// what the GPU child's log says about how it ran, and what fails the comparison.
+// software and the GPU child get (the Vulkan ones unchanged, the OpenGL child with --opengl and the GPU-only flags;
+// with --compare opengl-vulkan the Vulkan child in the software child's place), and what the GPU child's log says about
+// how it ran, and what fails the comparison.
 #include "catch_amalgamated.hpp"
 
 #include "../../tools/vkhost/compare_child.hpp"
@@ -11,6 +12,8 @@
 using vkhost::BuildChildArgs;
 using vkhost::CompareApi;
 using vkhost::CompareLeavesComputeMessage;
+using vkhost::CompareReference;
+using vkhost::CompareReferenceName;
 using vkhost::GpuFacts;
 using vkhost::GpuFactsFailures;
 using vkhost::ParseCompareApi;
@@ -22,17 +25,31 @@ using Args = std::vector<std::string>;
 
 } // namespace
 
-TEST_CASE("--compare takes vulkan or opengl as its optional value", "[vkhost]") {
+TEST_CASE("--compare takes vulkan, opengl or opengl-vulkan as its optional value", "[vkhost]") {
     CompareApi api = CompareApi::OpenGl;
-    CHECK(ParseCompareApi("vulkan", api));
+    CompareReference reference = CompareReference::Vulkan;
+    CHECK(ParseCompareApi("vulkan", api, reference));
     CHECK(api == CompareApi::Vulkan);
-    CHECK(ParseCompareApi("opengl", api));
+    CHECK(reference == CompareReference::Software);
+    reference = CompareReference::Vulkan;
+    CHECK(ParseCompareApi("opengl", api, reference));
     CHECK(api == CompareApi::OpenGl);
+    CHECK(reference == CompareReference::Software);
+    // OpenGL against Vulkan: the Vulkan run is the reference
     api = CompareApi::Vulkan;
-    CHECK_FALSE(ParseCompareApi("gl", api));
-    CHECK_FALSE(ParseCompareApi("--bios", api));
-    CHECK_FALSE(ParseCompareApi("", api));
+    CHECK(ParseCompareApi("opengl-vulkan", api, reference));
+    CHECK(api == CompareApi::OpenGl);
+    CHECK(reference == CompareReference::Vulkan);
+    api = CompareApi::Vulkan;
+    reference = CompareReference::Software;
+    CHECK_FALSE(ParseCompareApi("gl", api, reference));
+    CHECK_FALSE(ParseCompareApi("vulkan-opengl", api, reference));
+    CHECK_FALSE(ParseCompareApi("--bios", api, reference));
+    CHECK_FALSE(ParseCompareApi("", api, reference));
     CHECK(api == CompareApi::Vulkan);
+    CHECK(reference == CompareReference::Software);
+    CHECK(std::string(CompareReferenceName(CompareReference::Software)) == "software");
+    CHECK(std::string(CompareReferenceName(CompareReference::Vulkan)) == "vulkan");
 }
 
 TEST_CASE("Vulkan compare children get the command lines they always got", "[vkhost]") {
@@ -71,6 +88,21 @@ TEST_CASE("Compare children: the VDP1 mode and --serialize-context for the GPU c
     const Args vulkan = {"--compare", "--gpu-vdp1", "--bios", "b.bin"};
     CHECK(BuildChildArgs(vulkan, false, CompareApi::Vulkan) == Args{"--bios", "b.bin"});
     CHECK(BuildChildArgs(vulkan, true, CompareApi::Vulkan) == Args{"--gpu-vdp1", "--bios", "b.bin", "--vulkan"});
+}
+
+TEST_CASE("OpenGL against Vulkan: the Vulkan reference gets --vulkan in the software child's place", "[vkhost]") {
+    const Args in = {"--bios",          "b.bin", "--compare",     "opengl-vulkan", "--reset-context-at", "20",
+                     "--software-vdp1", "--save-state-at", "5",   "s.bin",         "--hash-sample",      "1",
+                     "--fixed-date",    "--opengl"};
+    CHECK(BuildChildArgs(in, false, CompareApi::OpenGl, CompareReference::Vulkan) ==
+          Args{"--bios", "b.bin", "--save-state-at", "5", "s.bin.vulkan", "--hash-sample", "1", "--fixed-date",
+               "--vulkan"});
+    CHECK(BuildChildArgs(in, true, CompareApi::OpenGl, CompareReference::Vulkan) ==
+          Args{"--bios", "b.bin", "--reset-context-at", "20", "--software-vdp1", "--save-state-at", "5", "s.bin.opengl",
+               "--hash-sample", "1", "--fixed-date", "--opengl"});
+    // The software reference is the default, unchanged
+    CHECK(BuildChildArgs(in, false, CompareApi::OpenGl) ==
+          Args{"--bios", "b.bin", "--save-state-at", "5", "s.bin.software", "--hash-sample", "1", "--fixed-date"});
 }
 
 TEST_CASE("The OpenGL child's log: frame output, renderer, fallbacks, hardware frames and the counters", "[vkhost]") {
