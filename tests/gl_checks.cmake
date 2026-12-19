@@ -85,9 +85,10 @@ endfunction()
 # NO_CONTEXT: the core never got one (refused, another video driver) and made no GL call. retro_serialize may only wait
 # for the VDP1 readbacks' fences and map them, on the host's context (decision 9 of plan 3b; anything else there is an
 # outside call): SAVES, a run whose saves succeed with VDP1 on the GPU, waited and mapped at least once (Review Focus
-# 1); every other run made no fence wait and no map in retro_serialize.
+# 1); FAILED_WAITS, a run whose fence waits there fail (--fail-serialize-waits), waited and mapped nothing; every other
+# run made no fence wait and no map in retro_serialize.
 function(check_gl_counters name)
-    cmake_parse_arguments(PARSE_ARGV 1 arg "NO_CONTEXT;SAVES" "" "")
+    cmake_parse_arguments(PARSE_ARGV 1 arg "NO_CONTEXT;SAVES;FAILED_WAITS" "" "")
     foreach(field IN ITEMS "debug-output errors" "hidden-frame draws" "hidden-frame frontend framebuffer binds"
                            "hidden-frame presents" "GL calls outside retro_run and the context callbacks"
                            "unwrapped functions" "GL 4\\.x calls under an older fake version")
@@ -104,6 +105,8 @@ function(check_gl_counters name)
     if(arg_SAVES)
         require_log(${name}
                     "vkhost: opengl: [^\r\n]*, serialize waits [1-9][0-9]*, serialize maps [1-9][0-9]*([^0-9]|$)")
+    elseif(arg_FAILED_WAITS)
+        require_log(${name} "vkhost: opengl: [^\r\n]*, serialize waits [1-9][0-9]*, serialize maps 0([^0-9]|$)")
     else()
         require_log(${name} "vkhost: opengl: [^\r\n]*, serialize waits 0, serialize maps 0([^0-9]|$)")
     endif()
@@ -698,6 +701,33 @@ foreach(mode IN ITEMS released other)
 endforeach()
 message(STATUS "serialize_released, serialize_other: the save with no context or another one current refused, logged "
                "once, no core GL call in retro_serialize; every frame identical to software")
+
+# A save whose fence wait fails (--fail-serialize-waits: glClientWaitSync answers GL_WAIT_FAILED in retro_serialize, as
+# a hung GPU's fence; decision 6 of plan 3b): the save after frame 100 fails (the run's one host failure, exit 3), the
+# output drops the renderer at the next run's start (logged once) and the core switches to the software renderer with
+# the frame output before that run's emulation, so every frame is presented (300 hardware: none repeated). The drop
+# forgets the VDP1 readbacks not merged, as a context loss does, so the frames from the drop's (recorded frame 41) may
+# differ for a few (check_loss_window); an abandoned renderer logs no statistics line, and none is installed at the end.
+set(failed_state "${state_dir}/fence_failed.state")
+run_vkhost(fence_failed --opengl --save-state-at 100 "${failed_state}" --fail-serialize-waits)
+if(NOT "${fence_failed_code}" STREQUAL "3")
+    fail(fence_failed "brimir_vkhost exited with ${fence_failed_code}, expected 3 (the failed save)")
+endif()
+string(REGEX MATCHALL "vkhost: FAILED: [^\r\n]*" failures "${fence_failed_err}")
+if(NOT failures STREQUAL "vkhost: FAILED: --save-state-at: cannot save the state to ${failed_state}")
+    fail(fence_failed "host failures '${failures}', expected only the failed save")
+endif()
+set(fence_failed_code 0) # the failed save checked: the rest as for a run that exits 0
+check_run(fence_failed 300 ALLOWED 4 FROM 41)
+check_loss_window(fence_failed software 41)
+check_gl_counters(fence_failed FAILED_WAITS)
+require_log(fence_failed "vkhost: opengl: --fail-serialize-waits: ")
+# (up to the line's ';', which would split the matches as a CMake list)
+require_log_count(fence_failed "OpenGL: a GPU fence wait failed or timed out" 1)
+require_log_count(fence_failed "OpenGL VDP2 renderer off" 1)
+forbid_log(fence_failed "OpenGL frame output failed")
+forbid_log(fence_failed "OpenGL VDP2 renderer unavailable")
+forbid_log(fence_failed "VDP1 on the GPU: ")
 
 # Cross-renderer loads (the renderer section is the software renderer's in every renderer): a software state loaded on
 # OpenGL and an OpenGL state loaded by software, against software's continuation of the software state, every frame.

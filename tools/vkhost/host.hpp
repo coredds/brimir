@@ -79,6 +79,8 @@ struct HostConfig {
     // --serialize-context released|other: with --opengl, no context or a second one of the host's current around every
     // retro_serialize (Current: the host's, the default)
     SerializeContext serializeContext = SerializeContext::Current;
+    // --fail-serialize-waits: with --opengl, the core's fence waits in retro_serialize answer GL_WAIT_FAILED
+    bool failSerializeWaits = false;
     int resetInRun = -1;   // --reset-in-run F: the same from inside frame F's retro_run (as SET_SYSTEM_AV_INFO)
     int resetInPresent = -1; // --reset-in-present F: the same at frame F's GET_AUDIO_VIDEO_ENABLE (after the
                              // emulated frame, before the core records and presents it)

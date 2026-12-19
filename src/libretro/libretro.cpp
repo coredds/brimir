@@ -1067,22 +1067,31 @@ static void RETRO_CALLCONV gl_context_destroy(void) {
     sync_gpu_output();
 }
 
+// A renderer the output dropped after a failed fence wait (decision 6 of plan 3b; the output logged it) gives way to
+// the software renderer with the frame output, as one whose attach fails: true then, once per drop (until the next
+// context_reset). The output drops it at three points: in BeginRun (a wait that failed between the runs, a save's:
+// prepare_gpu_frame switches before the emulation), in the run's frame record (PresentRenderer or SubmitHidden: their
+// own waits, or a CPU read's sync submit during the emulation) and in FinishRun (the ops-only record's): finish_gl_run
+// switches after those two.
+static bool switch_from_dropped_gl_renderer(void) {
+    if (!g_glOutput->RendererLost() || g_glRendererFailed) {
+        return false; // no drop, or handled at the drop
+    }
+    g_glRendererFailed = true;
+    g_deviceReport.fallbackReason = "OpenGL VDP renderer dropped: a GPU fence wait failed";
+    sync_vdp_renderer();
+    return true;
+}
+
 // The end of retro_run's OpenGL video output, on its every exit while the output is live (a hidden frame, a frame
 // presented or not): the VDP1 work no frame record took goes in the ops-only record (GlOutput::FinishRun), so a save
-// between runs only waits. A renderer dropped by a failed fence wait (decision 6 of plan 3b: in this run's records or
-// in FinishRun; the output logged it) gives way to the software renderer with the frame output, as one whose attach
-// fails: true then, once per drop (until the next context_reset), and the caller logs no error of its own for it.
+// between runs only waits. True when a drop in this run's frame record or in FinishRun switched to the software
+// renderer (switch_from_dropped_gl_renderer); the caller logs no error of its own for it.
 static bool finish_gl_run(void) {
     std::string error;
     const bool finished = g_glOutput->FinishRun(error);
     if (g_glOutput->RendererLost()) {
-        if (g_glRendererFailed) {
-            return false; // handled at the drop
-        }
-        g_glRendererFailed = true;
-        g_deviceReport.fallbackReason = "OpenGL VDP renderer dropped: a GPU fence wait failed";
-        sync_vdp_renderer();
-        return true;
+        return switch_from_dropped_gl_renderer();
     }
     if (!finished && !g_glPresentErrorLogged) {
         g_glPresentErrorLogged = true;
@@ -1185,6 +1194,8 @@ static void prepare_gpu_frame(void) {
 #ifdef BRIMIR_OPENGL
     if (g_glOutput) {
         g_glOutput->BeginRun();
+        // A save's fence wait that failed between the runs dropped the renderer: software before this run's emulation
+        switch_from_dropped_gl_renderer();
     }
 #endif
 }

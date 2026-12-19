@@ -117,6 +117,9 @@ void PrintUsage(std::FILE* out) {
         "                context, or makes a second context of its own current (a threaded frontend's shared context);\n"
         "                a core GL call made then is a problem. Refused with --refuse-hw; with --compare opengl it\n"
         "                goes to the OpenGL run only\n"
+        "  --fail-serialize-waits  with --opengl: the core's glClientWaitSync in retro_serialize answers\n"
+        "                GL_WAIT_FAILED without reaching GL (a hung GPU's fence; the core drops the OpenGL VDP\n"
+        "                renderer). Refused with --refuse-hw; with --compare opengl it goes to the OpenGL run only\n"
         "  --reset-in-run F  the same reinit from inside frame F's retro_run (at the core's first environment\n"
         "                call), as RetroArch does inside a SET_SYSTEM_AV_INFO from retro_run; a SET_SYSTEM_AV_INFO\n"
         "                that changes the frame rate or maximum geometry also triggers one\n"
@@ -393,6 +396,10 @@ ParseResult ParseArgs(int argc, char** argv, CliArgs& args) {
         }
         if (opt == "--rollback") {
             args.config.rollback = true;
+            continue;
+        }
+        if (opt == "--fail-serialize-waits") {
+            args.config.failSerializeWaits = true;
             continue;
         }
         if (opt == "--compare") { // an optional value: the GPU child's API and the reference
@@ -927,6 +934,10 @@ ParseResult ParseArgs(int argc, char** argv, CliArgs& args) {
     }
     if (args.config.serializeContext != vkhost::SerializeContext::Current && (!openglRun || args.config.refuseHw)) {
         std::fprintf(stderr, "--serialize-context needs --opengl (without --refuse-hw)\n");
+        return ParseResult::Error;
+    }
+    if (args.config.failSerializeWaits && (!openglRun || args.config.refuseHw)) {
+        std::fprintf(stderr, "--fail-serialize-waits needs --opengl (without --refuse-hw)\n");
         return ParseResult::Error;
     }
     if ((args.config.gpuVdp1 || args.config.softwareVdp1) && !vulkanRun && !openglRun) {

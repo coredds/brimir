@@ -109,6 +109,10 @@ public:
     // live context.
     void BeginSerialize();
     void EndSerialize();
+    // --fail-serialize-waits: the core's glClientWaitSync in retro_serialize answers GL_WAIT_FAILED without reaching GL
+    // (a hung GPU's fence: decision 6 of plan 3b). FailSerializeWait: the call being made must.
+    void SetFailSerializeWaits(bool fail) { m_failSerializeWaits = fail; }
+    bool FailSerializeWait() const { return m_failSerializeWaits && m_phase == CorePhase::Serialize; }
 
     // A hardware frame (video_cb with RETRO_HW_FRAME_BUFFER_VALID, w x h) must fit the framebuffer.
     void CheckFrameExtent(unsigned w, unsigned h);
@@ -154,6 +158,7 @@ private:
     std::unique_ptr<brimir::gpu::gl::HeadlessGlContext> m_otherContext;
     SerializeContext m_serializeContext = SerializeContext::Current;
     bool m_serializeSwitched = false; // BeginSerialize changed the current context; EndSerialize restores it
+    bool m_failSerializeWaits = false; // --fail-serialize-waits
     unsigned m_framebuffer = 0; // GLuint
     unsigned m_texture = 0;     // GLuint
     unsigned m_drawFramebuffer = 0; // GLuint: the draw framebuffer as the host and the core's binds left it

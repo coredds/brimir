@@ -363,6 +363,11 @@ bool LibretroHost::Load(const HostConfig& config, const std::string& systemDir, 
         // Like a frontend's video driver, the context exists before the core is loaded.
         m_gl = std::make_unique<GlProvider>(config.fakeGlMajor, config.fakeGlMinor, config.verbose, !config.noValidation,
                                             config.serializeContext);
+        if (config.failSerializeWaits) {
+            m_gl->SetFailSerializeWaits(true);
+            std::fprintf(stderr, "vkhost: opengl: --fail-serialize-waits: the core's glClientWaitSync in "
+                                 "retro_serialize answers GL_WAIT_FAILED\n");
+        }
     }
 #endif
 #ifdef BRIMIR_VULKAN

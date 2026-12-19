@@ -92,6 +92,11 @@ struct Wrapped<R(BRIMIR_GL_APIENTRY*)(Args...), Index> {
                 return;
             }
         }
+        if constexpr (Index == k_glClientWaitSync) {
+            if (g_provider->FailSerializeWait()) {
+                return GL_WAIT_FAILED; // --fail-serialize-waits
+            }
+        }
         const Fn real = reinterpret_cast<Fn>(g_real[Index]);
         if constexpr (Index == k_glGetString) {
             const GLenum name = std::get<0>(std::forward_as_tuple(args...));

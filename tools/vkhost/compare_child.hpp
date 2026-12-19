@@ -68,7 +68,7 @@ inline std::vector<std::string> BuildChildArgs(const std::vector<std::string>& i
     static const std::set<std::string> kValueless = {"--hash",        "--verbose", "--vulkan",  "--refuse-hw",
                                                      "--runahead",    "--compare", "--fail-compute-on-grow", "--fail-compute-on-reset", "--no-validation",
                                                      "--fail-output-images-on-grow", "--gpu-vdp1", "--software-vdp1",
-                                                     "--probe", "--rollback", "--opengl"};
+                                                     "--probe", "--rollback", "--opengl", "--fail-serialize-waits"};
     // Dropped from both children (the compare adds its own).
     static const std::set<std::string> kDropped = {"--compare", "--hash",   "--vulkan",       "--dump-dir", "--dump-frame",
                                                    "--system-dir", "--frames", "--compare-vulkan-option", "--compare-state",
@@ -80,7 +80,7 @@ inline std::vector<std::string> BuildChildArgs(const std::vector<std::string>& i
                                                    "--fail-output-images-above", "--defer-image-read", "--fail-submit-at",
                                                    "--fail-submits", "--fail-output-images-on-grow", "--reset-context-at",
                                                    "--fake-gl-version", "--gpu-vdp1", "--software-vdp1",
-                                                   "--serialize-context"};
+                                                   "--serialize-context", "--fail-serialize-waits"};
     // Takes a frame number and a file; each child writes its own file (<file>.software, <file>.vulkan, <file>.opengl).
     static const std::string kSaveStateAt = "--save-state-at";
     // Takes a frame number and key=value; both children get it.

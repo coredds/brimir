@@ -81,10 +81,11 @@ TEST_CASE("OpenGL compare children: --opengl and the GPU-only flags for the GPU 
 
 TEST_CASE("Compare children: the VDP1 mode and --serialize-context for the GPU child only", "[vkhost]") {
     const Args in = {"--bios", "b.bin", "--compare", "opengl", "--software-vdp1", "--serialize-context", "other",
-                     "--warmup", "30"};
+                     "--fail-serialize-waits", "--warmup", "30"};
     CHECK(BuildChildArgs(in, false, CompareApi::OpenGl) == Args{"--bios", "b.bin", "--warmup", "30"});
     CHECK(BuildChildArgs(in, true, CompareApi::OpenGl) ==
-          Args{"--bios", "b.bin", "--software-vdp1", "--serialize-context", "other", "--warmup", "30", "--opengl"});
+          Args{"--bios", "b.bin", "--software-vdp1", "--serialize-context", "other", "--fail-serialize-waits",
+               "--warmup", "30", "--opengl"});
     const Args vulkan = {"--compare", "--gpu-vdp1", "--bios", "b.bin"};
     CHECK(BuildChildArgs(vulkan, false, CompareApi::Vulkan) == Args{"--bios", "b.bin"});
     CHECK(BuildChildArgs(vulkan, true, CompareApi::Vulkan) == Args{"--gpu-vdp1", "--bios", "b.bin", "--vulkan"});
