@@ -62,6 +62,17 @@ TEST_CASE("OpenGL compare children: --opengl and the GPU-only flags for the GPU 
                "--save-state-at", "5", "s.bin.opengl", "--option", "brimir_overscan=1", "--opengl"});
 }
 
+TEST_CASE("Compare children: the VDP1 mode and --serialize-context for the GPU child only", "[vkhost]") {
+    const Args in = {"--bios", "b.bin", "--compare", "opengl", "--software-vdp1", "--serialize-context", "other",
+                     "--warmup", "30"};
+    CHECK(BuildChildArgs(in, false, CompareApi::OpenGl) == Args{"--bios", "b.bin", "--warmup", "30"});
+    CHECK(BuildChildArgs(in, true, CompareApi::OpenGl) ==
+          Args{"--bios", "b.bin", "--software-vdp1", "--serialize-context", "other", "--warmup", "30", "--opengl"});
+    const Args vulkan = {"--compare", "--gpu-vdp1", "--bios", "b.bin"};
+    CHECK(BuildChildArgs(vulkan, false, CompareApi::Vulkan) == Args{"--bios", "b.bin"});
+    CHECK(BuildChildArgs(vulkan, true, CompareApi::Vulkan) == Args{"--gpu-vdp1", "--bios", "b.bin", "--vulkan"});
+}
+
 TEST_CASE("The OpenGL child's log: frame output, renderer, fallbacks, hardware frames and the counters", "[vkhost]") {
     const std::string good = "[core info] [Brimir] OpenGL frame output ready\n"
                              "[core info] [Brimir] OpenGL VDP2 renderer active\r\n"
@@ -171,6 +182,6 @@ TEST_CASE("--compare refuses the flags that leave the compute output, worded per
           "--compare cannot be combined with --refuse-hw, --preferred-hw, --fake-api or --fail-compute-on-grow (they "
           "make the Vulkan run leave the compute output)\n");
     CHECK(std::string(CompareLeavesComputeMessage(CompareApi::OpenGl)) ==
-          "--compare opengl cannot be combined with --refuse-hw or --preferred-hw (they make the OpenGL run leave the "
-          "compute output)\n");
+          "--compare opengl cannot be combined with --refuse-hw or --preferred-hw vulkan (they make the OpenGL run "
+          "leave the compute output)\n");
 }

@@ -419,7 +419,8 @@ frame the core outputs.
 | `--refuse-hw` | refuse `SET_HW_RENDER` and the negotiation interface, as RetroArch does on a gl/d3d driver without driver switching (and in a run-ahead second instance) |
 | `--reset-at F` | with `--vulkan` or `--opengl`: a video driver reinit before frame F (counted from 0, warmup included): `context_destroy`, the old device destroyed, a new one through the negotiation (OpenGL: the context and the framebuffer destroyed, new ones made), `context_reset` |
 | `--reset-context-at F` | with `--opengl`: the context lost before frame F (counted as `--reset-at`): destroyed without `context_destroy`, a new one made (it may get the old one's handle value) and `context_reset` called. The core must forget the lost context's objects (no GL call on them: the debug output reports a call on a name the new context does not have) and attach again; the summary counts these resets apart (`without context_destroy`) |
-| `--fake-gl-version X.Y` | with `--opengl` (not `--compare`): the core's `glGetString(GL_VERSION)` answers `X.Y vkhost --fake-gl-version (the context's: <real>)` and `glGetIntegerv(GL_MAJOR_VERSION / GL_MINOR_VERSION)` X and Y, on any driver (`MESA_GL_VERSION_OVERRIDE` cannot do it: the host needs a 4.3 context itself). 3.3: the core's draw-only frame output (software frames through the blit); 2.1: no usable context (`OpenGL context unusable, no frames presented`; with no earlier frame to repeat nothing is recorded) |
+| `--fake-gl-version X.Y` | with `--opengl` (not `--compare`): the core's `glGetString(GL_VERSION)` answers `X.Y vkhost --fake-gl-version (the context's: <real>)` and `glGetIntegerv(GL_MAJOR_VERSION / GL_MINOR_VERSION)` X and Y, on any driver (`MESA_GL_VERSION_OVERRIDE` cannot do it: the host needs a 4.3 context itself). 3.3: the core's draw-only frame output (software frames through the blit); 2.1: no usable context (`OpenGL context unusable, no frames presented`; with no earlier frame to repeat nothing is recorded). The value must be `X.Y` and nothing else |
+| `--serialize-context released\|other` | with `--opengl` (without `--refuse-hw`; with `--compare opengl` the OpenGL run only): around every `retro_serialize` (and `retro_serialize_size`) the host releases its context (`released`: none current, as on a thread without the frontend's context) or makes a second context of its own current (`other`: a threaded frontend's shared context, or another core's), and makes its own current again afterwards. A core GL call made then reaches no GL and is a problem naming it (`GL calls with no context current (in retro_serialize; the first: ...)`, `... with another context current ...`), counted with the calls outside `retro_run` and the context callbacks. Logs `vkhost: opengl: --serialize-context <mode>: ...` at the start |
 | `--reset-in-run F` | the same reinit from inside frame F's `retro_run`, at the core's first environment call, the way RetroArch reinits inside a `SET_SYSTEM_AV_INFO` from `retro_run`. A `SET_SYSTEM_AV_INFO` that changes the frame rate or the maximum geometry while a context is live also triggers one |
 | `--reset-in-present F` | the same reinit at frame F's `GET_AUDIO_VIDEO_ENABLE`, after the core emulated the frame (its VDP2 frame ended) and before it records and presents it: that frame is lost with the device (a dupe) |
 | `--hide-every N` | before every Nth frame (frames N-1, 2N-1, ... counted from 0, warmup included) one extra frame with video disabled, not recorded (fast-forward or run-ahead frames); compare against a software run with the same N |
@@ -435,8 +436,8 @@ frame the core outputs.
 | `--runahead` | run-ahead simulation: before each frame the main instance runs one hidden frame (`GET_AUDIO_VIDEO_ENABLE` without video); a second instance (a copy of the library, refused a hardware context) runs one frame per frame with audio and video disabled. With `--vulkan` it models RetroArch 1.22.2 on the vulkan driver (its `GET_PREFERRED_HW_RENDER` reports Vulkan, a `SET_HW_RENDER` from it is a problem, a failed `retro_load_game` is followed by `retro_unload_game` and `retro_deinit`): the core must decline it while the main instance holds the context, at the start and when it is created again half way; it then runs no frames. Prints `vkhost: runahead: second instance declined to load N times`. Hidden frames are not rolled back (a pre-existing heap corruption in `retro_unserialize` was observed on BIOS-menu states; it may affect any state), so compare against a software run with `--runahead` |
 | `--rollback` | RetroArch's single-instance run-ahead of one frame: per frame one hidden frame, `retro_serialize`, the recorded frame, `retro_unserialize` (so the recorded frames run one frame ahead and every frame after the first is emulated twice). Prints `vkhost: N rollbacks`; compare against a software run with `--rollback`. With VDP1 on the GPU the core logs, when the renderer detaches, `VDP1 state loads L: main and mesh slices uploaded U, kept K` (a slice whose loaded bytes equal what the GPU holds is not uploaded and keeps its N x detail) |
 | `--no-validation` | with `--vulkan` or `--compare`: do not load the Vulkan validation layer (the layer slows the Vulkan run; use it for timing). With `--opengl`: the host's contexts are made without the debug flag, so there is no debug output (the summary says `debug output off` and debug-output errors are not counted), as a frontend's context; use it for timing. Refused with `--compare opengl`, which needs the debug output |
-| `--gpu-vdp1` | with `--vulkan` or `--compare`: sets `BRIMIR_VDP1_GPU=1` for the core, whose Vulkan VDP renderer then draws VDP1 on the GPU (GPU stage 2; the default, so this only makes it explicit; the log says `Vulkan VDP1 renderer active`, and `VDP1 on the GPU: N ops-only submits, M sync submits (...)` with the waits by kind and their times when the renderer detaches) |
-| `--software-vdp1` | with `--vulkan` or `--compare`: sets `BRIMIR_VDP1_GPU=0` (the core's debug override): VDP1 in software inside the Vulkan VDP renderer, as in stage 1. With `--vulkan` the host also prints `submits: sync S, context C, refused R, ops-only after refused E, outside O; waits: frame F, sync W, serialize Z, context X, outside the allowed list Y`: a submit with the fence the core logs for its VDP1 sync context (`VDP1 sync submit fence 0x...`, debug level) is a sync submit (not one of the run's frame submits); a refused submit (`--fail-submit-at`) is counted apart, and one accepted submit after it in the same run is allowed only with the core's `VDP1 ops-only submit after a refused frame submit` line; submits and waits outside `retro_run`, `retro_serialize` (waits only) and the context callbacks are problems. With `--state-roundtrip` it prints the mean and maximum `retro_serialize` time. |
+| `--gpu-vdp1` | with `--vulkan`, `--opengl` or `--compare` (the GPU run only; a usage error otherwise, and with `--software-vdp1`): sets `BRIMIR_VDP1_GPU=1` for the core, whose Vulkan VDP renderer then draws VDP1 on the GPU (GPU stage 2; the default, so this only makes it explicit; the log says `Vulkan VDP1 renderer active`, and `VDP1 on the GPU: N ops-only submits, M sync submits (...)` with the waits by kind and their times when the renderer detaches). With `--opengl` it sets the same variable, for the OpenGL VDP renderer |
+| `--software-vdp1` | with `--vulkan`, `--opengl` or `--compare` (the GPU run only; a usage error otherwise): sets `BRIMIR_VDP1_GPU=0` (the core's debug override): VDP1 in software inside the Vulkan (or OpenGL) VDP renderer, as in stage 1. With `--vulkan` the host also prints `submits: sync S, context C, refused R, ops-only after refused E, outside O; waits: frame F, sync W, serialize Z, context X, outside the allowed list Y`: a submit with the fence the core logs for its VDP1 sync context (`VDP1 sync submit fence 0x...`, debug level) is a sync submit (not one of the run's frame submits); a refused submit (`--fail-submit-at`) is counted apart, and one accepted submit after it in the same run is allowed only with the core's `VDP1 ops-only submit after a refused frame submit` line; submits and waits outside `retro_run`, `retro_serialize` (waits only) and the context callbacks are problems. With `--state-roundtrip` it prints the mean and maximum `retro_serialize` time. |
 | `--probe` | not with `--compare`. With `--vulkan`: sets `BRIMIR_VDP2_PROBE=1` for the core, whose Vulkan VDP renderer then logs one `VDP2 probe:` debug line per VDP2 frame (the front half's `Vdp2FeatureCounters` and its CPU time for the frame; with VDP1 on the GPU also, since the previous frame, the VDP1 front half's CPU time `vdp1_front_us`, the CPU time recording the VDP1 work `vdp1_record_us` and its GPU time `vdp1_gpu_us` from timestamp queries, which trails by the frames in flight; 0 where the queue family has no timestamps (`timestampValidBits` 0), logged once as `VDP1 probe: no GPU timestamps on this queue`). The summary's `probe-vdp1:` lines also give each counter's total over the recorded frames. Any renderer: sets `BRIMIR_VDP1_PROBE=1`; a core configured with `-DBRIMIR_VDP1_PROBE=ON` (counters in `src/core/include/ymir/hw/vdp/renderer/vdp1_probe.hpp`; other builds compile them out) logs one `VDP1 probe:` debug line per `retro_run` with the software VDP1 renderer's work: commands, lines, pixel writes, `VDP1SyncFB` calls, those of them after a draw or erase (`dirtysyncs`), CPU framebuffer writes and erases, the GPU VDP1 front half's batches by end reason and the N× VDP1 generator's spans by kind (`nx_rect`, `nx_quad`, `nx_repl`), slots (`nx_slots`), sub-batches (`nx_subb`) and CPU time (`nx_gen_us`; all zero with VDP1 upscaling off). The host collects the recorded frames' lines instead of printing them and prints a summary (below; `probe-vdp1:` lines give median, maximum, mean and frames with a non-zero count) |
 | `--probe-passes` | with `--vulkan`, not with `--compare`: sets `BRIMIR_GPU_PASS_PROFILE=1` for the core (diagnostics; `src/gpu/gpu_pass_profile.hpp`), whose back halves then write a GPU timestamp after every VDP1 and VDP2 pass they record and log one `GPU passes:` debug line per VDP2 frame. The host prints, per pass kind with any time, the mean, median, 99th percentile and maximum microseconds per VDP2 frame, the frames with that kind of work (`active`) and their mean, then the VDP1 total (every `vdp1_*` and `nx_*` kind) and its N x part. The extra timestamps perturb the timing a little: measure frame times with `--probe` alone. Unavailable results (the frame's command buffer not complete when its context is reused) are dropped, never waited for |
 | `--compare` | run the content on the software and on the Vulkan renderer in two child processes and compare the frame hashes (below). Exit 3 on any difference or when the Vulkan run was not on the compute output with the Vulkan VDP2 renderer (log line `Vulkan VDP2 renderer active`) for every frame |
@@ -583,21 +584,30 @@ ones the core loads), forwarding to the context's function; the host's own GL ca
 them and the context's debug output (synchronous; `GL_DEBUG_TYPE_ERROR` and `GL_DEBUG_TYPE_UNDEFINED_BEHAVIOR` count,
 the first 20 are printed as `vkhost: opengl: debug output (error, ...)`, every message with `--verbose`) the host fails
 the run (exit 3) on: a GL call outside `retro_run` and the context callbacks (`retro_serialize`, `retro_unserialize`,
-`retro_load_game`, ...), from another thread, or with no context; a draw (`glDrawArrays`, `glBlitFramebuffer`,
-`glClearBufferuiv`) or a bind of the frontend's framebuffer in a frame with video disabled; a hardware frame in such a
-frame or one larger than the framebuffer; a debug-output error; a name `get_proc_address` was asked for that the host
+`retro_load_game`, ...), from another thread, with no context, or with the host's context not current (`with no
+context current`, `with another context current`: `--serialize-context`), except in `retro_serialize` (and
+`retro_serialize_size`) the fence waits and readback maps a save with VDP1 work on the GPU makes on the core's context
+(`glClientWaitSync`, `glGetSynciv`, `glMapBufferRange`, `glUnmapBuffer`, `glBindBuffer`, `glGetError`, with the
+host's context current; any other call there is a problem naming it); a draw (`glDrawArrays`, `glBlitFramebuffer`,
+`glClearBufferuiv`) into the frontend's framebuffer (or the default one) or a bind of the frontend's framebuffer in a
+frame with video disabled (the host follows the core's `glBindFramebuffer` calls from the binding it makes before each
+`retro_run`; a draw into the core's own framebuffers is not counted); a hardware frame in such a frame or one larger
+than the framebuffer; a debug-output error; a name `get_proc_address` was asked for that the host
 does not wrap (except the current-context queries the core's context probe asks for, `eglGetCurrentContext`,
 `glXGetCurrentContext` and `wglGetCurrentContext`: not GL calls, handed out as the context's getter answers them);
 under a `--fake-gl-version` below 4.3, a call to a GL 4.x function (they are still handed out and work,
 as many older drivers do, but a core told the context is older must not use them). The host restores what its frame
 read changes (the read framebuffer, pack buffer and `GL_PACK_*` state). The summary is two lines; every counter of the
-second must be 0. The first says what ran, with the frames with video disabled in which the core made no GL call in
-`retro_run` (`hidden frames without GL work`): 0 when the OpenGL VDP2 renderer is on the compute output (it records
-every frame's VDP2 work, shown or not), every hidden frame on the draw-only output (the software renderer's frames: a
-hidden one is not drawn):
+second must be 0. The first says what ran: the core's GL calls (those in `retro_run`, the context callbacks, the
+allowed ones in `retro_serialize` and any outside them), the frames with video disabled in which the core made no
+compute dispatch (`glDispatchCompute`, `glDispatchComputeIndirect`) in `retro_run` (`hidden frames without GL work`: 0
+when the OpenGL VDP2 renderer is on the compute output, which records every frame's VDP2 work, shown or not; every
+hidden frame on the draw-only output, the software renderer's frames, a hidden one not drawn), and of the allowed
+calls in `retro_serialize` the `glClientWaitSync` calls (`serialize waits`) and the `glMapBufferRange` calls
+(`serialize maps`):
 
 ```
-vkhost: opengl: context resets 1 (0 without context_destroy), core GL calls 77716 (retro_run 77495, context callbacks 221), debug output on, hidden frames without GL work 0
+vkhost: opengl: context resets 1 (0 without context_destroy), core GL calls 88942 (retro_run 88720, context callbacks 222), debug output on, hidden frames without GL work 0, serialize waits 0, serialize maps 0
 vkhost: opengl: debug-output errors 0, hidden-frame draws 0, hidden-frame frontend framebuffer binds 0, hidden-frame presents 0, GL calls outside retro_run and the context callbacks 0, unwrapped functions 0, GL 4.x calls under an older fake version 0
 ```
 
@@ -616,10 +626,11 @@ frame output; also with hidden frames and a context loss, where every hidden fra
 usable context: 0 frames presented, logged, no GL call in `retro_run`), `--reset-at 120`, `--reset-in-run 150`,
 `--reset-in-present 150` (one repeated frame, as with Vulkan), `--reset-context-at 120` (and 101 with
 `--hide-every 2`), each reinit or loss with two contexts and the frame output and renderer ready on both,
-`--hide-every 2`, `--runahead`, `--rollback`, `--state-roundtrip 1`, a generated PAL and NTSC data disc (30 frames
-each, no frame comparison: 50 and 59.94 fps from `retro_get_system_av_info` after the load, no `SET_SYSTEM_AV_INFO`), and states across
-renderers: software to OpenGL and back, and, where the build has Vulkan and a device, Vulkan to OpenGL and back (else
-only that part is skipped).
+`--hide-every 2`, `--runahead`, `--rollback`, `--state-roundtrip 1` (also with `--serialize-context released` and
+`other`: with VDP1 in software the saves succeed and the core makes no GL call in `retro_serialize`, `serialize waits
+0, serialize maps 0`), a generated PAL and NTSC data disc (30 frames each, no frame comparison: 50 and 59.94 fps from
+`retro_get_system_av_info` after the load, no `SET_SYSTEM_AV_INFO`), and states across renderers: software to OpenGL
+and back, and, where the build has Vulkan and a device, Vulkan to OpenGL and back (else only that part is skipped).
 Every run with a context needs the debug output on, and every run with the renderer on the compute output 0 hidden
 frames without GL work. The draw-only and no-context runs use `--fake-gl-version` rather than
 `MESA_GL_VERSION_OVERRIDE`, which would take the host's own 4.3 context away. It prints `GL_CHECKS_SKIPPED` (ctest:
@@ -645,10 +656,11 @@ build\bin\brimir_vkhost.exe --compare --bios <bios> --system-dir <dir> --game Ga
 Runs the same content twice, each in its own child process (a copy of this executable, so the Vulkan run's volk and
 device state cannot disturb the software run): first the software renderer, then `--vulkan`, both with `--hash`. All
 other flags (`--option`, `--warmup`, `--frames`, `--game`, ...) go to both runs; the Vulkan-only switches
-(`--reset-at`, `--fake-api`, ...) go to the Vulkan run only, `--compare-vulkan-option` adds core options to the Vulkan
-run only. Each child gets its own copy of `--system-dir` (the core rewrites the RTC file), so the directory is never
-modified. The children's own summary lines are printed with a `compare: software:` / `compare: vulkan:` prefix; their
-full logs are in the work directory (`%TEMP%\brimir_vkhost\compare-*`), which is removed after a successful comparison.
+(`--reset-at`, `--fake-api`, `--gpu-vdp1`, `--software-vdp1`, ...) go to the Vulkan run only,
+`--compare-vulkan-option` adds core options to the Vulkan run only. Each child gets its own copy of `--system-dir`
+(the core rewrites the RTC file), so the directory is never modified. The children's own summary lines are printed
+with a `compare: software:` / `compare: vulkan:` prefix; their full logs are in the work directory
+(`%TEMP%\brimir_vkhost\compare-*`), which is removed after a successful comparison.
 
 The per-frame hash lines are compared one by one. On the first difference the tool prints the frame index and both
 hash lines, re-runs both configurations up to that frame with `--dump-frame`, writes both images as PPM
@@ -681,11 +693,13 @@ the host converting the Vulkan image to XRGB8888.
 `--compare opengl` runs the second child with `--opengl` instead, with the same rules read from the OpenGL log
 (`OpenGL frame output ready`, `OpenGL VDP2 renderer active`, no fallback or draw-only line, as many hardware frames as
 frames, more than 0 core GL calls, and the debug output on: without it the error count proves nothing); the GPU-only
-flags (`--reset-at`, `--reset-context-at`, ...) go to the OpenGL run only, the dumps go to `<dump-dir>/opengl`,
+flags (`--reset-at`, `--reset-context-at`, `--gpu-vdp1`, `--software-vdp1`, `--serialize-context`, ...) go to the
+OpenGL run only, the dumps go to `<dump-dir>/opengl`,
 `BRIMIR_VKHOST_COMPARE_OPENGL_ARGS` is its test hook, and exit 4 means no OpenGL 4.3 core context. The result line:
 `compare: OK, 300 frames identical (software vs opengl VDP2 renderer: 300 hardware frames, 107416 core GL calls, debug
 output on, 0 debug-output errors)`. It is refused with `--fake-gl-version` as well, with `--refuse-hw` or
-`--preferred-hw` (`--compare opengl cannot be combined with --refuse-hw or --preferred-hw (...)`), and with
+`--preferred-hw vulkan` (`--compare opengl cannot be combined with --refuse-hw or --preferred-hw vulkan (...)`; with
+`--preferred-hw gl`, RetroArch's gl driver, the OpenGL run still gets its core context and is compared), and with
 `--no-validation` (a usage error, exit 1; `brimir_vkhost_opengl` checks it). The children's command lines and what the
 GPU child's log says are header-only (`tools/vkhost/compare_child.hpp`) and unit-tested
 (`tests/unit/test_vkhost_compare_child.cpp`, tag `[vkhost]`).

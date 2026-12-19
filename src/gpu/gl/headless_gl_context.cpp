@@ -467,4 +467,8 @@ void HeadlessGlContext::ReleaseCurrent() {
     }
 }
 
+bool HeadlessGlContext::IsCurrent() const {
+    return m_native->IsCurrent();
+}
+
 } // namespace brimir::gpu::gl

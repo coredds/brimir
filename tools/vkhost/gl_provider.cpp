@@ -6,6 +6,7 @@
 
 #include "host.hpp"
 
+#include <gpu/gl/gl_context_probe.hpp>
 #include <gpu/gl/gl_functions.hpp>
 #include <gpu/gl/headless_gl_context.hpp>
 
@@ -64,14 +65,24 @@ struct Wrapped<R(BRIMIR_GL_APIENTRY*)(Args...), Index> {
     using Fn = R(BRIMIR_GL_APIENTRY*)(Args...);
 
     static R BRIMIR_GL_APIENTRY Call(Args... args) {
-        GlProvider::CallKind kind = GlProvider::CallKind::Other;
+        using Kind = GlProvider::CallKind;
+        Kind kind = Kind::Other;
         if constexpr (Index == k_glDrawArrays || Index == k_glBlitFramebuffer || Index == k_glClearBufferuiv) {
-            kind = GlProvider::CallKind::Draw;
+            kind = Kind::Draw;
+        } else if constexpr (Index == k_glDispatchCompute || Index == k_glDispatchComputeIndirect) {
+            kind = Kind::Dispatch;
+        } else if constexpr (Index == k_glClientWaitSync) {
+            kind = Kind::SerializeWait;
+        } else if constexpr (Index == k_glMapBufferRange) {
+            kind = Kind::SerializeMap;
+        } else if constexpr (Index == k_glGetSynciv || Index == k_glUnmapBuffer || Index == k_glBindBuffer ||
+                             Index == k_glGetError) {
+            kind = Kind::SerializeOther;
         }
         if constexpr (Index == k_glBindFramebuffer) {
             const GLuint framebuffer = std::get<1>(std::forward_as_tuple(args...));
             if (framebuffer != 0 && framebuffer == g_provider->Framebuffer()) {
-                kind = GlProvider::CallKind::FrontendBind;
+                kind = Kind::FrontendBind;
             }
         }
         if (!g_provider->OnCoreCall(kNames[Index], kind, kTiers[Index] != 33)) {
@@ -90,6 +101,10 @@ struct Wrapped<R(BRIMIR_GL_APIENTRY*)(Args...), Index> {
         }
         if constexpr (std::is_void_v<R>) {
             real(args...);
+            if constexpr (Index == k_glBindFramebuffer) {
+                const auto [target, framebuffer] = std::forward_as_tuple(args...);
+                g_provider->OnFramebufferBound(target, framebuffer);
+            }
             if constexpr (Index == k_glGetIntegerv) {
                 const auto [pname, data] = std::forward_as_tuple(args...);
                 if (g_provider->FakeVersion() != nullptr && data != nullptr) {
@@ -129,14 +144,22 @@ const char* PhaseName(CorePhase phase) {
 
 } // namespace
 
-GlProvider::GlProvider(unsigned fakeMajor, unsigned fakeMinor, bool verbose, bool debug)
-    : m_fakeMajor(fakeMajor), m_fakeMinor(fakeMinor),
+GlProvider::GlProvider(unsigned fakeMajor, unsigned fakeMinor, bool verbose, bool debug,
+                       SerializeContext serializeContext)
+    : m_serializeContext(serializeContext), m_fakeMajor(fakeMajor), m_fakeMinor(fakeMinor),
       m_fakeBelowCompute(fakeMajor != 0 && (fakeMajor < 4 || (fakeMajor == 4 && fakeMinor < 3))), m_verbose(verbose),
       m_debug(debug), m_thread(std::this_thread::get_id()) {
     if (g_provider != nullptr) {
         throw GlUnavailable("only one OpenGL provider per process");
     }
     std::string reason;
+    if (m_serializeContext == SerializeContext::Other) {
+        // First, so the host's context is the one left current (Create makes each new context current)
+        m_otherContext = HeadlessGlContext::Create(reason, m_debug);
+        if (!m_otherContext) {
+            throw GlUnavailable("--serialize-context other: " + reason);
+        }
+    }
     m_context = HeadlessGlContext::Create(reason, m_debug);
     if (!m_context) {
         throw GlUnavailable(reason);
@@ -152,6 +175,12 @@ GlProvider::GlProvider(unsigned fakeMajor, unsigned fakeMinor, bool verbose, boo
         m_fakeVersion = std::to_string(m_fakeMajor) + "." + std::to_string(m_fakeMinor) +
                         " vkhost --fake-gl-version (the context's: " + text(GL_VERSION) + ")";
         std::fprintf(stderr, "vkhost: opengl: the core is told GL_VERSION \"%s\"\n", m_fakeVersion.c_str());
+    }
+    if (m_serializeContext == SerializeContext::Released) {
+        std::fprintf(stderr, "vkhost: opengl: --serialize-context released: no context current in retro_serialize\n");
+    } else if (m_serializeContext == SerializeContext::Other) {
+        std::fprintf(stderr, "vkhost: opengl: --serialize-context other: a second context of the host's current in "
+                             "retro_serialize\n");
     }
 }
 
@@ -201,6 +230,7 @@ bool GlProvider::CreateContext(unsigned width, unsigned height) {
     const GLenum status = gl.glCheckFramebufferStatus(GL_FRAMEBUFFER);
     m_texture = texture;
     m_framebuffer = framebuffer;
+    m_drawFramebuffer = framebuffer;
     if (status != GL_FRAMEBUFFER_COMPLETE) {
         char text[96];
         std::snprintf(text, sizeof(text), "the frontend framebuffer (%ux%u) is incomplete (status 0x%04X)", width,
@@ -236,6 +266,7 @@ void GlProvider::LoseContext() {
     m_context.reset(); // released, then deleted
     m_framebuffer = 0;
     m_texture = 0;
+    m_drawFramebuffer = 0;
     m_live = false;
 }
 
@@ -275,20 +306,48 @@ retro_proc_address_t GlProvider::UnwrappedFunction(const char* name) {
 void GlProvider::BeginRun() {
     if (m_live) {
         m_context->Gl().glBindFramebuffer(GL_FRAMEBUFFER, m_framebuffer);
+        m_drawFramebuffer = m_framebuffer;
     }
     m_phase = CorePhase::Run;
-    m_hiddenWork.BeginRun(m_videoEnabled, m_calls.runCalls);
+    m_hiddenWork.BeginRun(m_videoEnabled, m_calls.runDispatches);
 }
 
 void GlProvider::EndRun() {
-    m_hiddenWork.EndRun(m_calls.runCalls);
+    m_hiddenWork.EndRun(m_calls.runDispatches);
     m_calls.hiddenFramesWithoutWork = m_hiddenWork.WithoutWork();
     m_phase = CorePhase::Other;
 }
 
+void GlProvider::BeginSerialize() {
+    m_serializeSwitched = false;
+    if (!m_live || m_serializeContext == SerializeContext::Current) {
+        return;
+    }
+    if (m_serializeContext == SerializeContext::Released) {
+        m_context->ReleaseCurrent();
+    } else if (!m_otherContext->MakeCurrent()) {
+        AddProblem("--serialize-context other: the second context could not be made current");
+    }
+    m_serializeSwitched = true;
+}
+
+void GlProvider::EndSerialize() {
+    if (m_serializeSwitched && !m_context->MakeCurrent()) {
+        AddProblem("--serialize-context: the host's context could not be made current again after retro_serialize");
+    }
+    m_serializeSwitched = false;
+}
+
+GlCallStats GlProvider::Calls() const {
+    GlCallStats calls = m_calls;
+    calls.outsideCalls += m_otherThreadCalls.load();
+    return calls;
+}
+
 bool GlProvider::OnCoreCall(const char* name, CallKind kind, bool computeTier) {
     if (std::this_thread::get_id() != m_thread) {
-        ++m_calls.outsideCalls;
+        // The only path another thread takes: nothing but these atomics and AddProblem (locked)
+        m_otherThreadCalls.fetch_add(1);
         if (!m_otherThreadReported.exchange(true)) {
             AddProblem(std::string("GL calls from another thread than the one with the context current (the first: ") +
                        name + ")");
@@ -304,14 +363,40 @@ bool GlProvider::OnCoreCall(const char* name, CallKind kind, bool computeTier) {
         }
         return false;
     }
+    const auto phase = static_cast<size_t>(m_phase);
+    if (!m_context->IsCurrent()) {
+        // The host released its context or made another one current (--serialize-context): the call would reach no
+        // context, or another context than the core's
+        ++m_calls.outsideCalls;
+        const bool none = !brimir::gpu::gl::GlContextCurrent();
+        bool& reported = none ? m_notCurrentReported[phase] : m_otherCurrentReported[phase];
+        if (!reported) {
+            reported = true;
+            AddProblem(std::string("GL calls with ") + (none ? "no context current" : "another context current") +
+                       " (in " + PhaseName(m_phase) + "; the first: " + name + ")");
+        }
+        return false;
+    }
+    const bool serializeAllowed =
+        kind == CallKind::SerializeWait || kind == CallKind::SerializeMap || kind == CallKind::SerializeOther;
     switch (m_phase) {
     case CorePhase::Run: ++m_calls.runCalls; break;
     case CorePhase::Context: ++m_calls.contextCalls; break;
+    case CorePhase::Serialize:
+        // Fence waits and readback maps on the core's context (a save after a run with VDP1 work); anything else would
+        // be GPU work outside retro_run (a sync submit the core must have refused)
+        if (serializeAllowed) {
+            ++m_calls.serializeCalls;
+            m_calls.serializeWaits += kind == CallKind::SerializeWait ? 1 : 0;
+            m_calls.serializeMaps += kind == CallKind::SerializeMap ? 1 : 0;
+            break;
+        }
+        [[fallthrough]];
     default:
         ++m_calls.outsideCalls;
         // Once per phase, naming the first call
-        if (!m_outsideReported[static_cast<size_t>(m_phase)]) {
-            m_outsideReported[static_cast<size_t>(m_phase)] = true;
+        if (!m_outsideReported[phase]) {
+            m_outsideReported[phase] = true;
             AddProblem(std::string("GL calls outside retro_run and the context callbacks (in ") + PhaseName(m_phase) +
                        "; the first: " + name + ")");
         }
@@ -323,20 +408,34 @@ bool GlProvider::OnCoreCall(const char* name, CallKind kind, bool computeTier) {
         ++m_calls.fakedOutCalls;
         if (!m_fakedOutReported) {
             m_fakedOutReported = true;
-            AddProblem("GL 4.x calls while --fake-gl-version " + std::to_string(m_fakeMajor) + "." +
-                       std::to_string(m_fakeMinor) + " tells the core the context is older (the first: " + name + ")");
+            AddProblem("GL 4.x calls under an older fake version (--fake-gl-version " + std::to_string(m_fakeMajor) +
+                       "." + std::to_string(m_fakeMinor) + "; the first: " + name + ")");
         }
     }
+    if (m_phase == CorePhase::Run && kind == CallKind::Dispatch) {
+        ++m_calls.runDispatches;
+    }
     if (m_phase == CorePhase::Run && !m_videoEnabled) {
-        if (kind == CallKind::Draw) {
+        // A draw counts when it lands in the frontend's framebuffer or the default one (the frontend's window); the
+        // core's own framebuffers are its business
+        const bool frontendTarget = m_drawFramebuffer == m_framebuffer || m_drawFramebuffer == 0;
+        if (kind == CallKind::Draw && frontendTarget) {
             ++m_calls.hiddenDraws;
-            AddProblem(std::string("draw (") + name + ") in a frame with video disabled");
+            AddProblem(std::string("draw (") + name + ") into " +
+                       (m_drawFramebuffer == 0 ? "the default framebuffer" : "the frontend's framebuffer") +
+                       " in a frame with video disabled");
         } else if (kind == CallKind::FrontendBind) {
             ++m_calls.hiddenFramebufferBinds;
             AddProblem("the frontend's framebuffer bound in a frame with video disabled");
         }
     }
     return true;
+}
+
+void GlProvider::OnFramebufferBound(unsigned target, unsigned framebuffer) {
+    if (target == GL_FRAMEBUFFER || target == GL_DRAW_FRAMEBUFFER) {
+        m_drawFramebuffer = framebuffer;
+    }
 }
 
 void GlProvider::OnDebugMessage(unsigned type, unsigned severity, unsigned id, const char* message) {

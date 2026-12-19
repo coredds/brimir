@@ -46,6 +46,9 @@ public:
     // Makes no context current on the calling thread if this one is.
     void ReleaseCurrent();
 
+    // This context is the one current on the calling thread.
+    bool IsCurrent() const;
+
 private:
     struct Native;
 

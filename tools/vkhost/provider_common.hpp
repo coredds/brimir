@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <stdexcept>
 
@@ -44,18 +45,24 @@ struct SubmitWaitStats {
 
 // What the host is calling into the core (for SubmitWaitStats and the OpenGL call checks).
 enum class CorePhase { Other, Run, Serialize, Unserialize, Context };
+inline constexpr size_t kCorePhaseCount = static_cast<size_t>(CorePhase::Context) + 1; // Context is the last
 
-// Hidden frames (video disabled: run-ahead, fast-forward) in which the core made no GPU call: a GPU renderer records
+// --serialize-context (OpenGL): the context current on the host's thread around every retro_serialize. Current: the
+// host's (the core's), as RetroArch's main thread has it by default; Released: none; Other: a second context of the
+// host's (a threaded frontend's shared context, or another core's).
+enum class SerializeContext { Current, Released, Other };
+
+// Hidden frames (video disabled: run-ahead, fast-forward) in which the core recorded no GPU work: a GPU renderer records
 // every frame's work, shown or not, so a hidden frame without any is work gone missing. BeginRun / EndRun around each
-// retro_run with the provider's count of the core's calls inside retro_run.
+// retro_run with the provider's count of the core's GPU work inside retro_run (OpenGL: its compute dispatches).
 class HiddenFrameWork {
 public:
-    void BeginRun(bool videoEnabled, uint64_t runCalls) {
+    void BeginRun(bool videoEnabled, uint64_t runWork) {
         m_hidden = !videoEnabled;
-        m_runCallsAtBegin = runCalls;
+        m_runWorkAtBegin = runWork;
     }
-    void EndRun(uint64_t runCalls) {
-        if (m_hidden && runCalls == m_runCallsAtBegin) {
+    void EndRun(uint64_t runWork) {
+        if (m_hidden && runWork == m_runWorkAtBegin) {
             ++m_withoutWork;
         }
         m_hidden = false;
@@ -64,7 +71,7 @@ public:
 
 private:
     bool m_hidden = false;
-    uint64_t m_runCallsAtBegin = 0;
+    uint64_t m_runWorkAtBegin = 0;
     uint64_t m_withoutWork = 0;
 };
 

@@ -66,7 +66,8 @@ inline std::vector<std::string> BuildChildArgs(const std::vector<std::string>& i
                                                    "--sharpness",  "--region",       "--fail-alloc-above", "--fail-alloc-total-above",
                                                    "--fail-output-images-above", "--defer-image-read", "--fail-submit-at",
                                                    "--fail-submits", "--fail-output-images-on-grow", "--reset-context-at",
-                                                   "--fake-gl-version"};
+                                                   "--fake-gl-version", "--gpu-vdp1", "--software-vdp1",
+                                                   "--serialize-context"};
     // Takes a frame number and a file; each child writes its own file (<file>.software, <file>.vulkan, <file>.opengl).
     static const std::string kSaveStateAt = "--save-state-at";
     // Takes a frame number and key=value; both children get it.
@@ -265,8 +266,8 @@ inline const char* CompareLeavesComputeMessage(CompareApi api) {
     return api == CompareApi::Vulkan
                ? "--compare cannot be combined with --refuse-hw, --preferred-hw, --fake-api or --fail-compute-on-grow "
                  "(they make the Vulkan run leave the compute output)\n"
-               : "--compare opengl cannot be combined with --refuse-hw or --preferred-hw (they make the OpenGL run "
-                 "leave the compute output)\n";
+               : "--compare opengl cannot be combined with --refuse-hw or --preferred-hw vulkan (they make the OpenGL "
+                 "run leave the compute output)\n";
 }
 
 } // namespace vkhost

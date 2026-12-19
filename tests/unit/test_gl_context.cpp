@@ -112,11 +112,16 @@ TEST_CASE("GL context: the current context's handle tells two contexts apart", "
         void *const handle = GlCurrentContextHandle();
         CHECK(handle != nullptr);
         CHECK(handle != first);
+        CHECK(second->IsCurrent());
+        CHECK_FALSE(context->IsCurrent());
         second->ReleaseCurrent();
         CHECK(GlCurrentContextHandle() == nullptr);
+        CHECK_FALSE(second->IsCurrent());
+        CHECK_FALSE(context->IsCurrent());
     }
     REQUIRE(context->MakeCurrent());
     CHECK(GlCurrentContextHandle() == first);
+    CHECK(context->IsCurrent());
     CloseAndCheckGlErrors(context);
 }
 

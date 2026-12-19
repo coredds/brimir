@@ -339,7 +339,8 @@ bool LibretroHost::Load(const HostConfig& config, const std::string& systemDir, 
 #endif
     }
     if (config.gpuVdp1 || config.softwareVdp1) {
-        // The core reads BRIMIR_VDP1_GPU when it first attaches the Vulkan VDP renderer (VDP1 on the GPU unless 0).
+        // The core reads BRIMIR_VDP1_GPU when it first attaches the Vulkan or OpenGL VDP renderer (VDP1 on the GPU
+        // unless 0).
         const char* value = config.softwareVdp1 ? "0" : "1";
 #ifdef _WIN32
         _putenv_s("BRIMIR_VDP1_GPU", value);
@@ -360,7 +361,8 @@ bool LibretroHost::Load(const HostConfig& config, const std::string& systemDir, 
 #ifdef BRIMIR_OPENGL
     if (config.opengl && !config.refuseHw) {
         // Like a frontend's video driver, the context exists before the core is loaded.
-        m_gl = std::make_unique<GlProvider>(config.fakeGlMajor, config.fakeGlMinor, config.verbose, !config.noValidation);
+        m_gl = std::make_unique<GlProvider>(config.fakeGlMajor, config.fakeGlMinor, config.verbose, !config.noValidation,
+                                            config.serializeContext);
     }
 #endif
 #ifdef BRIMIR_VULKAN
@@ -745,9 +747,12 @@ void LibretroHost::Unload() {
     }
 #ifdef BRIMIR_OPENGL
     if (m_gl) {
-        const GlCallStats& calls = m_gl->Calls();
+        const GlCallStats calls = m_gl->Calls();
         m_glRunCalls = calls.runCalls;
         m_glContextCalls = calls.contextCalls;
+        m_glSerializeCalls = calls.serializeCalls;
+        m_glSerializeWaits = calls.serializeWaits;
+        m_glSerializeMaps = calls.serializeMaps;
         m_glOutsideCalls = calls.outsideCalls;
         m_glHiddenDraws = calls.hiddenDraws;
         m_glHiddenFramebufferBinds = calls.hiddenFramebufferBinds;
@@ -868,10 +873,20 @@ bool LibretroHost::Serialize(std::vector<uint8_t>& state) {
         return false;
     }
     const CorePhase previous = SetPhase(CorePhase::Serialize);
+#ifdef BRIMIR_OPENGL
+    if (m_gl) {
+        m_gl->BeginSerialize(); // --serialize-context
+    }
+#endif
     const auto start = std::chrono::steady_clock::now();
     state.resize(m_api->serialize_size());
     const bool ok = !state.empty() && m_api->serialize(state.data(), state.size());
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+#ifdef BRIMIR_OPENGL
+    if (m_gl) {
+        m_gl->EndSerialize();
+    }
+#endif
     m_serializeSeconds += seconds;
     m_maxSerializeSeconds = std::max(m_maxSerializeSeconds, seconds);
     ++m_serializeCalls;
@@ -1188,9 +1203,12 @@ void LibretroHost::FillReport(RunReport& report) const {
     report.contextLosses += m_contextLosses;
 #ifdef BRIMIR_OPENGL
     if (m_gl) {
-        const GlCallStats& calls = m_gl->Calls();
+        const GlCallStats calls = m_gl->Calls();
         report.glRunCalls += calls.runCalls;
         report.glContextCalls += calls.contextCalls;
+        report.glSerializeCalls += calls.serializeCalls;
+        report.glSerializeWaits += calls.serializeWaits;
+        report.glSerializeMaps += calls.serializeMaps;
         report.glOutsideCalls += calls.outsideCalls;
         report.glHiddenDraws += calls.hiddenDraws;
         report.glHiddenFramebufferBinds += calls.hiddenFramebufferBinds;
@@ -1205,6 +1223,9 @@ void LibretroHost::FillReport(RunReport& report) const {
     {
         report.glRunCalls += m_glRunCalls;
         report.glContextCalls += m_glContextCalls;
+        report.glSerializeCalls += m_glSerializeCalls;
+        report.glSerializeWaits += m_glSerializeWaits;
+        report.glSerializeMaps += m_glSerializeMaps;
         report.glOutsideCalls += m_glOutsideCalls;
         report.glHiddenDraws += m_glHiddenDraws;
         report.glHiddenFramebufferBinds += m_glHiddenFramebufferBinds;

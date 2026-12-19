@@ -76,6 +76,9 @@ struct HostConfig {
     // --fake-gl-version X.Y: with --opengl, the core's glGetString(GL_VERSION) answers X.Y (0: off)
     unsigned fakeGlMajor = 0;
     unsigned fakeGlMinor = 0;
+    // --serialize-context released|other: with --opengl, no context or a second one of the host's current around every
+    // retro_serialize (Current: the host's, the default)
+    SerializeContext serializeContext = SerializeContext::Current;
     int resetInRun = -1;   // --reset-in-run F: the same from inside frame F's retro_run (as SET_SYSTEM_AV_INFO)
     int resetInPresent = -1; // --reset-in-present F: the same at frame F's GET_AUDIO_VIDEO_ENABLE (after the
                              // emulated frame, before the core records and presents it)
@@ -113,9 +116,11 @@ struct HostConfig {
     bool probe = false;
     // --probe-passes: collect the core's per-frame GPU pass times (BRIMIR_GPU_PASS_PROFILE, "GPU passes:" lines)
     bool probePasses = false;
-    // --gpu-vdp1: VDP1 on the GPU in the Vulkan VDP renderer (sets BRIMIR_VDP1_GPU=1 for the core; the default)
+    // --gpu-vdp1: VDP1 on the GPU in the Vulkan or OpenGL VDP renderer (sets BRIMIR_VDP1_GPU=1 for the core; the
+    // default)
     bool gpuVdp1 = false;
-    // --software-vdp1: VDP1 in software inside the Vulkan VDP renderer (sets BRIMIR_VDP1_GPU=0, the debug override)
+    // --software-vdp1: VDP1 in software inside the Vulkan or OpenGL VDP renderer (sets BRIMIR_VDP1_GPU=0, the debug
+    // override)
     bool softwareVdp1 = false;
     // --set-option-at F key=value: the option changes before frame F (counting warmup frames from 0, as --reset-at),
     // reported to the core through GET_VARIABLE_UPDATE (a live change, as RetroArch's Quick Menu).
@@ -271,12 +276,15 @@ struct RunReport {
     uint64_t glDebugErrors = 0;
     uint64_t glRunCalls = 0;
     uint64_t glContextCalls = 0;
+    uint64_t glSerializeCalls = 0; // the allowed ones in retro_serialize (GlCallStats::serializeCalls)
+    uint64_t glSerializeWaits = 0;
+    uint64_t glSerializeMaps = 0;
     uint64_t glOutsideCalls = 0;
     uint64_t glHiddenDraws = 0;
     uint64_t glHiddenFramebufferBinds = 0;
     uint64_t glUnwrappedFunctions = 0;
-    uint64_t glFakedOutCalls = 0; // GL 4.x calls under a --fake-gl-version below 4.3
-    uint64_t glHiddenFramesWithoutWork = 0; // frames with video disabled and no GL call of the core in retro_run
+    uint64_t glFakedOutCalls = 0; // GL 4.x calls under an older fake version
+    uint64_t glHiddenFramesWithoutWork = 0; // frames with video disabled and no compute dispatch of the core
     std::vector<std::string> problems; // anything that fails the run
 };
 
@@ -472,6 +480,9 @@ private:
     uint64_t m_glDebugErrors = 0;
     uint64_t m_glRunCalls = 0;
     uint64_t m_glContextCalls = 0;
+    uint64_t m_glSerializeCalls = 0;
+    uint64_t m_glSerializeWaits = 0;
+    uint64_t m_glSerializeMaps = 0;
     uint64_t m_glOutsideCalls = 0;
     uint64_t m_glHiddenDraws = 0;
     uint64_t m_glHiddenFramebufferBinds = 0;

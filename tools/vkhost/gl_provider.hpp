@@ -8,10 +8,13 @@
 // framebuffer (get_current_framebuffer; bound before every retro_run, as RetroArch's GL drivers leave it); and
 // readback of each hardware frame with glReadPixels, rows in the order bottom_left_origin gives. It also checks the
 // core's side of the contract through the functions get_proc_address hands out, each one wrapped (as the Vulkan host
-// wraps vk* functions): GL calls only inside retro_run and the context callbacks, on the host's thread; no draw and no
-// bind of the frontend's framebuffer in a frame with video disabled; and no error from the context's debug output
-// (synchronous; GL_DEBUG_TYPE_ERROR and GL_DEBUG_TYPE_UNDEFINED_BEHAVIOR). The host's own GL calls use the context's
-// functions directly and are not counted.
+// wraps vk* functions): GL calls only inside retro_run and the context callbacks, on the host's thread with the host's
+// context current, except fence waits and readback maps in retro_serialize (glClientWaitSync, glGetSynciv,
+// glMapBufferRange, glUnmapBuffer, glBindBuffer, glGetError); no draw into and no bind of the frontend's
+// framebuffer in a frame with video disabled; and no error from the context's debug output (synchronous;
+// GL_DEBUG_TYPE_ERROR and GL_DEBUG_TYPE_UNDEFINED_BEHAVIOR). The host's own GL calls use the context's functions
+// directly and are not counted. --serialize-context releases the host's context, or makes a second one current, around
+// every retro_serialize.
 
 #pragma once
 
@@ -19,6 +22,7 @@
 
 #include <libretro.h>
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -37,16 +41,25 @@ struct HostFrame;
 
 // The core's GL calls through the wrapped functions, over every context of the run.
 struct GlCallStats {
-    uint64_t runCalls = 0;               // inside retro_run
-    uint64_t contextCalls = 0;           // inside context_reset / context_destroy
-    uint64_t outsideCalls = 0;           // anywhere else, from another thread or with no context: must stay 0
-    uint64_t hiddenDraws = 0;            // glDrawArrays, glBlitFramebuffer, glClearBufferuiv with video disabled: 0
+    uint64_t runCalls = 0;     // inside retro_run
+    uint64_t contextCalls = 0; // inside context_reset / context_destroy
+    // inside retro_serialize / retro_serialize_size, of the allowed ones (fence waits and readback maps, with the host's
+    // context current); serializeWaits of them glClientWaitSync, serializeMaps glMapBufferRange
+    uint64_t serializeCalls = 0;
+    uint64_t serializeWaits = 0;
+    uint64_t serializeMaps = 0;
+    // anywhere else, from another thread, with no context, or with the host's context not current: must stay 0
+    uint64_t outsideCalls = 0;
+    // glDrawArrays, glBlitFramebuffer, glClearBufferuiv into the frontend's (or the default) framebuffer with video
+    // disabled: 0
+    uint64_t hiddenDraws = 0;
     uint64_t hiddenFramebufferBinds = 0; // glBindFramebuffer of the frontend's framebuffer with video disabled: 0
     uint64_t unwrappedFunctions = 0;     // get_proc_address names the host does not wrap (unchecked calls): 0
-    // GL 4.x (tier 43) functions called while --fake-gl-version says the context is older than 4.3: 0
-    uint64_t fakedOutCalls = 0;
-    // Frames with video disabled in which the core made no GL call: 0 with the renderer on the compute output (it
-    // records every frame's VDP2 work); every hidden frame of the draw-only output (the software renderer's frames)
+    uint64_t fakedOutCalls = 0;          // GL 4.x calls under an older fake version (--fake-gl-version below 4.3): 0
+    uint64_t runDispatches = 0;          // glDispatchCompute / glDispatchComputeIndirect inside retro_run
+    // Frames with video disabled in which the core dispatched no compute work: 0 with the renderer on the compute
+    // output (it records every frame's VDP2 work); every hidden frame of the draw-only output (the software renderer's
+    // frames)
     uint64_t hiddenFramesWithoutWork = 0;
 };
 
@@ -57,7 +70,9 @@ public:
     // is the version the core's glGetString(GL_VERSION) and glGetIntegerv(GL_MAJOR_VERSION / GL_MINOR_VERSION) answer;
     // below 4.3 the GL 4.x functions are still handed out and work, but every call to one is a problem. debug false
     // (--no-validation): contexts without the debug flag and no debug output, as a frontend's (timing runs).
-    explicit GlProvider(unsigned fakeMajor = 0, unsigned fakeMinor = 0, bool verbose = false, bool debug = true);
+    // serializeContext (--serialize-context): what BeginSerialize makes current; Other creates the second context now.
+    explicit GlProvider(unsigned fakeMajor = 0, unsigned fakeMinor = 0, bool verbose = false, bool debug = true,
+                        SerializeContext serializeContext = SerializeContext::Current);
     ~GlProvider();
     GlProvider(const GlProvider&) = delete;
     GlProvider& operator=(const GlProvider&) = delete;
@@ -89,6 +104,11 @@ public:
     // Around each retro_run: binds the frontend's framebuffer, then the core's calls count as retro_run's until EndRun.
     void BeginRun();
     void EndRun();
+    // Around each retro_serialize (with retro_serialize_size), inside its phase: with --serialize-context, releases the
+    // host's context or makes the second one current; EndSerialize makes the host's current again. Nothing without a
+    // live context.
+    void BeginSerialize();
+    void EndSerialize();
 
     // A hardware frame (video_cb with RETRO_HW_FRAME_BUFFER_VALID, w x h) must fit the framebuffer.
     void CheckFrameExtent(unsigned w, unsigned h);
@@ -98,16 +118,26 @@ public:
 
     void AddProblem(const std::string& text);
     const std::vector<std::string>& Problems() const { return m_problems; }
-    const GlCallStats& Calls() const { return m_calls; }
+    GlCallStats Calls() const;
     // The context was made with the debug flag and the host's message callback is installed.
     bool DebugOutput() const { return m_debugOutput; }
     uint64_t DebugErrors() const { return m_debugErrors; }
 
     // Hooks behind the wrapped functions and the debug callback.
-    enum class CallKind { Other, Draw, FrontendBind };
-    // Counts a call of the core (`name`; computeTier: a GL 4.x function); false when it must not reach GL (no context,
-    // or another thread).
+    enum class CallKind {
+        Other,
+        Draw,          // glDrawArrays, glBlitFramebuffer, glClearBufferuiv: into the bound draw framebuffer
+        FrontendBind,  // glBindFramebuffer of the frontend's framebuffer
+        Dispatch,      // glDispatchCompute, glDispatchComputeIndirect
+        SerializeWait, // glClientWaitSync: allowed in retro_serialize, a serialize wait
+        SerializeMap,  // glMapBufferRange: allowed in retro_serialize, a serialize map
+        SerializeOther // glGetSynciv, glUnmapBuffer, glBindBuffer, glGetError: allowed in retro_serialize
+    };
+    // Counts a call of the core (`name`; computeTier: a GL 4.x function); false when it must not reach GL (another
+    // thread, no context, or the host's context not current).
     bool OnCoreCall(const char* name, CallKind kind, bool computeTier);
+    // A glBindFramebuffer of the core that reached GL: follows the draw framebuffer (the hidden-draw check).
+    void OnFramebufferBound(unsigned target, unsigned framebuffer);
     void OnDebugMessage(unsigned type, unsigned severity, unsigned id, const char* message);
     // --fake-gl-version: the version string the core sees (null without the option).
     const char* FakeVersion() const { return m_fakeVersion.empty() ? nullptr : m_fakeVersion.c_str(); }
@@ -118,8 +148,13 @@ public:
 
 private:
     std::unique_ptr<brimir::gpu::gl::HeadlessGlContext> m_context;
+    // --serialize-context other: current around retro_serialize instead of m_context (made once, kept for the run)
+    std::unique_ptr<brimir::gpu::gl::HeadlessGlContext> m_otherContext;
+    SerializeContext m_serializeContext = SerializeContext::Current;
+    bool m_serializeSwitched = false; // BeginSerialize changed the current context; EndSerialize restores it
     unsigned m_framebuffer = 0; // GLuint
     unsigned m_texture = 0;     // GLuint
+    unsigned m_drawFramebuffer = 0; // GLuint: the draw framebuffer as the host and the core's binds left it
     unsigned m_width = 0;
     unsigned m_height = 0;
     bool m_live = false;
@@ -135,10 +170,13 @@ private:
     CorePhase m_phase = CorePhase::Other;
     bool m_debugOutput = false;
     uint64_t m_debugErrors = 0;
-    GlCallStats m_calls;
+    GlCallStats m_calls; // the host thread's; calls from other threads are counted in m_otherThreadCalls
     HiddenFrameWork m_hiddenWork;
-    bool m_outsideReported[5] = {}; // per CorePhase
+    std::array<bool, kCorePhaseCount> m_outsideReported = {};    // per CorePhase
+    std::array<bool, kCorePhaseCount> m_notCurrentReported = {}; // per CorePhase: no context current
+    std::array<bool, kCorePhaseCount> m_otherCurrentReported = {}; // per CorePhase: another context current
     bool m_noContextReported = false;
+    std::atomic<uint64_t> m_otherThreadCalls{0};
     std::atomic<bool> m_otherThreadReported{false};
     std::mutex m_problemMutex;
     std::vector<std::string> m_problems;

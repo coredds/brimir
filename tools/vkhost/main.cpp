@@ -112,6 +112,9 @@ void PrintUsage(std::FILE* out) {
         "                without context_destroy first (the core must forget the old context's objects)\n"
         "  --fake-gl-version X.Y  with --opengl: the core's glGetString(GL_VERSION) answers X.Y (3.3: the draw-only\n"
         "                frame output; 2.1: no usable context)\n"
+        "  --serialize-context released|other  with --opengl: around every retro_serialize the host releases its\n"
+        "                context, or makes a second context of its own current (a threaded frontend's shared context);\n"
+        "                a core GL call made then is a problem\n"
         "  --reset-in-run F  the same reinit from inside frame F's retro_run (at the core's first environment\n"
         "                call), as RetroArch does inside a SET_SYSTEM_AV_INFO from retro_run; a SET_SYSTEM_AV_INFO\n"
         "                that changes the frame rate or maximum geometry also triggers one\n"
@@ -156,10 +159,11 @@ void PrintUsage(std::FILE* out) {
         "  --probe-passes  with --vulkan: the GPU time of every VDP1 and VDP2 pass kind per VDP2 frame (sets\n"
         "                BRIMIR_GPU_PASS_PROFILE; a timestamp after each pass, so it perturbs the timing a little):\n"
         "                mean, median, 99th percentile and maximum per kind, and the VDP1 total\n"
-        "  --gpu-vdp1    with --vulkan/--compare: VDP1 on the GPU in the Vulkan VDP renderer (the core's default; sets\n"
-        "                BRIMIR_VDP1_GPU=1; its log says 'Vulkan VDP1 renderer active')\n"
-        "  --software-vdp1  with --vulkan/--compare: VDP1 in software inside the Vulkan VDP renderer, as in stage 1\n"
-        "                (sets BRIMIR_VDP1_GPU=0, the core's debug override)\n"
+        "  --gpu-vdp1    with --vulkan, --opengl or --compare (the GPU run only): VDP1 on the GPU in the Vulkan or\n"
+        "                OpenGL VDP renderer (the core's default; sets BRIMIR_VDP1_GPU=1)\n"
+        "  --software-vdp1  with --vulkan, --opengl or --compare (the GPU run only): VDP1 in software inside the\n"
+        "                Vulkan or OpenGL VDP renderer, as in stage 1 (sets BRIMIR_VDP1_GPU=0, the core's debug\n"
+        "                override)\n"
         "  --compare     run the same content on the software and the Vulkan renderer in two child processes and\n"
         "                compare the per-frame hashes; on the first difference report the frame, the first\n"
         "                differing pixel and both values and dump both frames as PPM (into --dump-dir, default a\n"
@@ -257,6 +261,13 @@ bool ParseInt(const char* text, int& out) {
     }
     out = static_cast<int>(value);
     return true;
+}
+
+// "X.Y", two decimal numbers and nothing after them.
+bool ParseVersion(const char* text, unsigned& major, unsigned& minor) {
+    int consumed = 0;
+    return text[0] >= '0' && text[0] <= '9' && std::sscanf(text, "%u.%u%n", &major, &minor, &consumed) == 2 &&
+           text[consumed] == '\0';
 }
 
 // Decimal or 0x-prefixed hexadecimal.
@@ -636,10 +647,18 @@ ParseResult ParseArgs(int argc, char** argv, CliArgs& args) {
                 std::fprintf(stderr, "Invalid --reset-context-at value: %s\n", value);
                 return ParseResult::Error;
             }
+        } else if (opt == "--serialize-context") {
+            const std::string mode = value;
+            if (mode != "released" && mode != "other") {
+                std::fprintf(stderr, "Invalid --serialize-context value (released or other): %s\n", value);
+                return ParseResult::Error;
+            }
+            args.config.serializeContext =
+                mode == "released" ? vkhost::SerializeContext::Released : vkhost::SerializeContext::Other;
         } else if (opt == "--fake-gl-version") {
             unsigned major = 0;
             unsigned minor = 0;
-            if (std::sscanf(value, "%u.%u", &major, &minor) != 2 || major < 1 || major > 4 || minor > 9) {
+            if (!ParseVersion(value, major, minor) || major < 1 || major > 4 || minor > 9) {
                 std::fprintf(stderr, "Invalid --fake-gl-version value (X.Y, 1.0 to 4.9): %s\n", value);
                 return ParseResult::Error;
             }
@@ -673,7 +692,7 @@ ParseResult ParseArgs(int argc, char** argv, CliArgs& args) {
         } else if (opt == "--fake-api") {
             unsigned major = 0;
             unsigned minor = 0;
-            if (std::sscanf(value, "%u.%u", &major, &minor) != 2 || major != 1 || minor > 9) {
+            if (!ParseVersion(value, major, minor) || major != 1 || minor > 9) {
                 std::fprintf(stderr, "Invalid --fake-api value (1.N): %s\n", value);
                 return ParseResult::Error;
             }
@@ -853,9 +872,11 @@ ParseResult ParseArgs(int argc, char** argv, CliArgs& args) {
     }
     if (args.compare) {
         // The comparison is only meaningful when the GPU run really uses the compute output. (With --compare opengl the
-        // Vulkan-only flags were refused above.)
+        // Vulkan-only flags were refused above; --preferred-hw gl is RetroArch's gl driver, which makes the core's
+        // OpenGL core context too, so the OpenGL run stays on the compute output.)
         const bool openglCompare = args.compareApi == vkhost::CompareApi::OpenGl;
-        if (args.config.refuseHw || args.config.preferGl || (openglCompare && args.config.preferVulkan) ||
+        if (args.config.refuseHw || (!openglCompare && args.config.preferGl) ||
+            (openglCompare && args.config.preferVulkan) ||
             args.config.fakeApi != 0 || args.config.failComputeOnGrow || args.config.failComputeOnReset) {
             std::fputs(vkhost::CompareLeavesComputeMessage(args.compareApi), stderr);
             return ParseResult::Error;
@@ -879,6 +900,18 @@ ParseResult ParseArgs(int argc, char** argv, CliArgs& args) {
     }
     if (args.config.fakeGlMajor != 0 && !openglRun) {
         std::fprintf(stderr, "--fake-gl-version needs --opengl\n");
+        return ParseResult::Error;
+    }
+    if (args.config.serializeContext != vkhost::SerializeContext::Current && (!openglRun || args.config.refuseHw)) {
+        std::fprintf(stderr, "--serialize-context needs --opengl (without --refuse-hw)\n");
+        return ParseResult::Error;
+    }
+    if ((args.config.gpuVdp1 || args.config.softwareVdp1) && !vulkanRun && !openglRun) {
+        std::fprintf(stderr, "--gpu-vdp1 and --software-vdp1 need --vulkan, --opengl or --compare\n");
+        return ParseResult::Error;
+    }
+    if (args.config.gpuVdp1 && args.config.softwareVdp1) {
+        std::fprintf(stderr, "--gpu-vdp1 and --software-vdp1 cannot be combined\n");
         return ParseResult::Error;
     }
     if (args.compare && args.config.fakeGlMajor != 0) {
@@ -1344,14 +1377,17 @@ int main(int argc, char** argv) {
     if (args.config.opengl) {
         const auto u = [](uint64_t n) { return static_cast<unsigned long long>(n); };
         // The first line says what ran (hidden frames without GL work: 0 on the compute output, every hidden frame on
-        // the draw-only one); every counter of the second must be 0 (each one above 0 is also a problem).
+        // the draw-only one; the core GL calls are those in retro_run, the context callbacks, retro_serialize (the
+        // allowed ones, of which the fence waits and readback maps are counted apart) and outside them (the second
+        // line)); every counter of the second must be 0 (each one above 0 is also a problem).
         std::fprintf(stderr,
                      "vkhost: opengl: context resets %llu (%llu without context_destroy), core GL calls %llu (retro_run "
-                     "%llu, context callbacks %llu), debug output %s, hidden frames without GL work %llu\n",
+                     "%llu, context callbacks %llu), debug output %s, hidden frames without GL work %llu, serialize "
+                     "waits %llu, serialize maps %llu\n",
                      u(report.contextResets), u(report.contextLosses),
-                     u(report.glRunCalls + report.glContextCalls + report.glOutsideCalls), u(report.glRunCalls),
-                     u(report.glContextCalls), report.glDebugOutput ? "on" : "off",
-                     u(report.glHiddenFramesWithoutWork));
+                     u(report.glRunCalls + report.glContextCalls + report.glSerializeCalls + report.glOutsideCalls),
+                     u(report.glRunCalls), u(report.glContextCalls), report.glDebugOutput ? "on" : "off",
+                     u(report.glHiddenFramesWithoutWork), u(report.glSerializeWaits), u(report.glSerializeMaps));
         std::fprintf(stderr,
                      "vkhost: opengl: debug-output errors %llu, hidden-frame draws %llu, hidden-frame frontend "
                      "framebuffer binds %llu, hidden-frame presents %llu, GL calls outside retro_run and the context "

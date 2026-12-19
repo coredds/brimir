@@ -6,9 +6,10 @@
 # GL 4.3 core debug context of its own, its framebuffer as the frontend's) and compares the frame hashes with the
 # software path in the design's frontend situations: refused context, another video driver, an older context (draw-only
 # frame output, no usable context), driver reinits and context loss, hidden frames, run-ahead, rollback, state round
-# trips and states loaded across renderers (Vulkan's too with -DVULKAN=ON and a Vulkan device). Every OpenGL run must
-# end with the host's GL counters at 0 (debug-output errors, GL calls outside retro_run and the context callbacks, draws
-# and frontend framebuffer binds in hidden frames, unwrapped functions, GL 4.x calls under a faked older version).
+# trips (also with no context or another context current in retro_serialize) and states loaded across renderers
+# (Vulkan's too with -DVULKAN=ON and a Vulkan device). Every OpenGL run must end with the host's GL counters at 0
+# (debug-output errors, GL calls outside retro_run and the context callbacks, draws into and binds of the frontend's
+# framebuffer in hidden frames, unwrapped functions, GL 4.x calls under an older fake version).
 # Prints GL_CHECKS_SKIPPED (ctest reports the test as skipped) when the BIOS or a GL 4.3 core context is missing (the
 # host exits 4); with BRIMIR_REQUIRE_GL=1 a missing context fails instead.
 
@@ -98,7 +99,9 @@ endfunction()
 
 # VDP2 ran on the GPU for the whole run (the OpenGL VDP2 renderer on the compute frame output at every context, never
 # reverted): none of the lines of a degraded run. The renderer records every frame's VDP2 work, shown or not: no frame
-# with video disabled went without a GL call of the core in retro_run (the host's "hidden frames without GL work").
+# with video disabled went without a compute dispatch of the core in retro_run (the host's "hidden frames without GL
+# work"). That assumes every retro_run ends a VDP2 frame, as the BIOS menu's do; with content whose retro_run can end
+# without one, a hidden frame could count without work, and the check needs its own expectation there.
 function(check_gl_renderer name)
     require_log(${name} "OpenGL frame output ready")
     require_log(${name} "OpenGL VDP2 renderer active")
@@ -431,6 +434,34 @@ check_run(roundtrip 300)
 check_gl_counters(roundtrip)
 check_gl_renderer(roundtrip)
 require_log(roundtrip "vkhost: 360 state round trips")
+
+# ... with no context current, or a second context of the host's, around every retro_serialize (--serialize-context:
+# a threaded frontend's shared context). VDP1 is in software here, so a save needs no GL call: the saves
+# succeed, the frames equal software's, and the core makes no GL call in retro_serialize (one there would reach no
+# context or another one: a problem naming it, exit 3), no fence wait and no readback map.
+foreach(mode IN ITEMS released other)
+    set(name serialize_${mode})
+    run_vkhost(${name} --opengl --state-roundtrip 1 --serialize-context ${mode})
+    check_run(${name} 300)
+    check_gl_counters(${name})
+    check_gl_renderer(${name})
+    require_log(${name} "vkhost: opengl: --serialize-context ${mode}: ")
+    require_log(${name} "vkhost: 360 state round trips")
+    require_log(${name} "vkhost: state: 360 retro_serialize calls")
+    require_log(${name} "vkhost: opengl: [^\r\n]*, serialize waits 0, serialize maps 0([^0-9]|$)")
+    # Every core GL call in retro_run or a context callback: none in retro_serialize
+    string(REGEX MATCH "core GL calls ([0-9]+) \\(retro_run ([0-9]+), context callbacks ([0-9]+)\\)" calls_line
+           "${${name}_err}")
+    if(calls_line STREQUAL "")
+        fail(${name} "no 'core GL calls' summary")
+    endif()
+    math(EXPR in_serialize "${CMAKE_MATCH_1} - ${CMAKE_MATCH_2} - ${CMAKE_MATCH_3}")
+    if(NOT in_serialize EQUAL 0)
+        fail(${name} "${in_serialize} core GL calls in retro_serialize ('${calls_line}'), expected 0")
+    endif()
+endforeach()
+message(STATUS "serialize_released, serialize_other: saves with no context or another one current succeed, no core "
+               "GL call in retro_serialize")
 
 # Cross-renderer loads (the renderer section is the software renderer's in every renderer): a software state loaded on
 # OpenGL and an OpenGL state loaded by software, against software's continuation of the software state, every frame.
