@@ -4,6 +4,7 @@
 
 #include "libretro_vulkan.hpp"
 
+#include <gpu/common/vdp1_sync_summary.hpp>
 #include <gpu/frame_presenter.hpp>
 #include <gpu/gpu_version.hpp>
 #include <gpu/vk_device.hpp>
@@ -1226,30 +1227,12 @@ void VulkanOutput::Impl::DetachRendererIdle(bool discardState) {
         renderer->DetachDevice(discardState);
         if (gpuVdp1) {
             // Diagnostics (brimir_vkhost checks): the submits and waits VDP1 on the GPU added since the renderer was
-            // created, by kind, with their times.
-            using Kind = gpu::VulkanVDPRenderer::Vdp1SyncKind;
+            // created, by kind, with their times (gpu/common/vdp1_sync_summary.hpp), and the N x work.
             const gpu::VulkanVDPRenderer::Vdp1SyncStats &s = renderer->Vdp1Sync();
             const auto count = [](uint64_t n) { return std::to_string(n); };
-            const auto at = [](const auto &a, Kind k) { return a[static_cast<uint32_t>(k)]; };
-            const auto ms = [](double seconds) {
-                char text[32];
-                std::snprintf(text, sizeof(text), "%.3f", seconds * 1e3);
-                return std::string(text);
-            };
-            NegotiationLog(RETRO_LOG_INFO,
-                           "VDP1 on the GPU: " + count(vdp1OpsOnlySubmits) + " ops-only submits, " +
-                               count(renderer->Vdp1SyncSubmits()) + " sync submits (reads " +
-                               count(at(s.syncSubmits, Kind::Read)) + ", saves " + count(at(s.syncSubmits, Kind::Save)) +
-                               ", detaches " + count(at(s.syncSubmits, Kind::Detach)) + ", dumps " +
-                               count(at(s.syncSubmits, Kind::Dump)) + "; " + ms(s.syncSeconds) + " ms, max " +
-                               ms(s.maxSyncSeconds) + " ms), fence waits (reads " +
-                               count(at(s.fenceWaits, Kind::Read)) + ", saves " + count(at(s.fenceWaits, Kind::Save)) +
-                               "; " + ms(s.waitSeconds) + " ms, max " + ms(s.maxWaitSeconds) + " ms), refused " +
-                               count(s.refusedSyncs) + " (output " + count(refusedSyncSubmits) + "), readback slices " +
-                               count(s.readbackSlices) + ", merged " + count(s.mergedSlices) + " (" +
-                               ms(s.mergeSeconds) + " ms)");
-            NegotiationLog(RETRO_LOG_INFO, "VDP1 state loads " + count(s.stateLoads) + ": main and mesh slices uploaded " +
-                                               count(s.loadUploadedSlices) + ", kept " + count(s.loadKeptSlices));
+            NegotiationLog(RETRO_LOG_INFO, gpu::FormatVdp1SyncSummary(vdp1OpsOnlySubmits, refusedSyncSubmits,
+                                                                      renderer->Vdp1SyncSubmits(), s));
+            NegotiationLog(RETRO_LOG_INFO, gpu::FormatVdp1StateLoads(s));
             NegotiationLog(RETRO_LOG_INFO, "VDP1 upscaling: N x sprite frames shown " + count(nxShown.frames) +
                                                ", hidden " + count(nxHidden.frames) + "; N x VDP1 passes shown " +
                                                count(nxShown.vdp1Passes) + ", hidden " + count(nxHidden.vdp1Passes));
