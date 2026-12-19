@@ -10,14 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **OpenGL renderer (VDP2 on the GPU, 1x) - in development on this branch** - for RetroArch's `glcore` video driver
-  (its `gl` driver is accepted too; Windows x64 and Linux builds): Renderer = `OpenGL` draws VDP2 (backgrounds) on the
-  GPU and VDP1 (polygons and sprites) in software, at native resolution (1x) only. In tests of the BIOS menu and six
-  games (each game for 20 s from 10 s after boot, and for 10 s starting at a saved state or up to 17 s after it), every
-  frame was identical to the software renderer's. It needs OpenGL 4.3; if the video driver gives the core OpenGL 3.3 to
-  4.2 instead, it shows the software renderer's frames through OpenGL, and with any other video driver it runs the
-  software renderer (it never switches drivers). The core links no OpenGL library. Internal Resolution and VDP1
-  Upscaling stay Vulkan options (README, OpenGL renderer).
+- **OpenGL renderer (VDP1 and VDP2 on the GPU, 1x) - in development on this branch** - for RetroArch's `glcore`
+  video driver (its `gl` driver is accepted too; Windows x64 and Linux builds): Renderer = `OpenGL` draws VDP2
+  (backgrounds) and VDP1 (polygons and sprites) on the GPU, at native resolution (1x) only. In tests of the BIOS menu
+  and six games (each game for 20 s from 10 s after boot, and for 10 s from 2 s after a saved state, one game from
+  17 s after it), every frame was identical to the software renderer's and to the Vulkan renderer's. Save states,
+  rewind and run-ahead work: a save waits for the GPU's VDP1 framebuffers; a save made while the core's OpenGL context
+  is not current (not seen in RetroArch's usual setups) fails, with a log line, rather than hold older framebuffers. A
+  GPU wait that fails or takes 10 s drops the OpenGL renderer for the software one (logged). It needs OpenGL 4.3; if
+  the video driver gives the core OpenGL 3.3 to 4.2 instead, it shows the software renderer's frames through OpenGL,
+  and with any other video driver it runs the software renderer (it never switches drivers). The core links no OpenGL
+  library. Internal Resolution and VDP1 Upscaling stay Vulkan options (README, OpenGL renderer).
 
 ### Changed
 - **Ten more tested ST-V games** (23 in all): Dynamite Deka (`dnmtdeka`), Final Fight Revenge 990714 V1.000

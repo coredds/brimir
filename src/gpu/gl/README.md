@@ -6,10 +6,11 @@ beside it). Built when `BRIMIR_OPENGL` is on: the default on Windows x64 and Lin
 macOS, 32-bit). It links no GL library; consumers get `BRIMIR_OPENGL=1` through it, as `brimir-gpu` gives
 `BRIMIR_VULKAN=1`. The two options are independent.
 
-**Stage.** Stage 3a: VDP1 on the GPU at the renderer level. `GlVDPRenderer` renders VDP2 on the GPU through the GL
-back half (`Vdp2GlBackend`), and VDP1 in software or, in Gpu mode, on the GPU through the GL VDP1 back half
-(`Vdp1GlBackend`, below), at internal resolution 1x only. The core still sets VDP1 to software on OpenGL
-(`sync_gl_vdp_renderer` in `src/libretro/libretro.cpp`) until stage 3b turns it on. Since stage 2c the core runs the
+**Stage.** Stage 3b: VDP1 on the GPU in the core. `GlVDPRenderer` renders VDP2 on the GPU through the GL back half
+(`Vdp2GlBackend`) and, in Gpu mode, VDP1 on the GPU through the GL VDP1 back half (`Vdp1GlBackend`, below), at
+internal resolution 1x only. The core sets Gpu mode on OpenGL as on Vulkan (`sync_gl_vdp_renderer` in
+`src/libretro/libretro.cpp`; "The core with VDP1 on the GPU", below); VDP1 stays in software with the debug override
+`BRIMIR_VDP1_GPU=0` or when the back half cannot be created. Since stage 2c the core runs the
 renderer in a libretro frontend: `brimir_renderer = opengl` asks for a GL 4.3 core context when the frontend's
 preferred context is `OPENGL_CORE` or `OPENGL` (RetroArch's `glcore` driver, the one to use, or its `gl` driver; never
 a driver switch), `CoreWrapper::InstallGlRenderer` installs the renderer (the same install path as Vulkan's), and
@@ -73,6 +74,14 @@ distances and the sample mask are neither set nor reset: a frontend is expected 
 flags (decision 10): flags left set before the core's frame work (by the frontend or anything else on the context) are
 taken then (and logged once per context), so its own out-of-memory checks see only theirs.
 
+Two notes on programs (ruling R13(d) of stage 2c). Between the frame output pass and the blit the core makes no
+`glUseProgram(0)`: the blit's `glUseProgram` replaces the pass's program and `ResetToNeutral` after the blit leaves
+none, so one there would be optional, with no effect on the state the frontend gets. And Mesa's llvmpipe answers
+`glIsProgram` true for the blit's program after its `glDeleteProgram` although no program is in use
+(`GL_CURRENT_PROGRAM` 0 at every delete; a standalone repro shows it, and AMD answers false): a Mesa quirk, not a leak
+of the core's, so the `[gl]` case that checks `context_destroy` deletes every object checks programs by the deletes it
+records (`UndeletedObjects` in `tests/unit/test_libretro_gl.cpp`), the other kinds by `glIs*` too.
+
 Context loss (decision 6): a `context_reset` with no `context_destroy` before it means the old context is gone and the
 new one may have its handle value, so nothing is deleted: the renderer's `AbandonContext()` first, then the output's
 objects (`GlFrameOutput::Abandon`, `GlBlit::Abandon`), before anything is made on the new context; then the renderer
@@ -93,15 +102,108 @@ With VDP1 on the GPU `GlOutput` meets the duties the core puts on an owner (plan
   waits for fences. A detach with VDP1 on the GPU on our context, and a drop after such a sync submit, leave the
   neutral bindings too.
 - The sync gate (`SetSyncSubmitGate`) answers `SetGpuWorkAllowed` (inside `retro_run` and the context callbacks) and
-  counts each refusal as the output's. It is installed before the attach and cleared after every detach (whose sync
-  needs it) and abandon.
+  counts each refusal as the output's. It is installed before the attach. A detach clears it after `DetachContext`,
+  not before, since the detach's sync submit needs it open (plan 3b's decision 4 said "first"; that would refuse the
+  sync and leave software older VDP1 framebuffers); an abandon and a drop clear it first.
 - A fence wait that fails (`GlVDPRenderer::FenceWaitFailed`: 10 s, or `GL_WAIT_FAILED`; a hung GPU) drops the renderer
   as for a lost context (`AbandonContext`, no GL call), logged once at ERROR, checked in `BeginRun`, `FinishRun` and
   before and after every record call; `RendererLost()` (and `AttachRenderer` refused) until the next `context_reset`.
   So a hang costs one stall.
-- At every detach of a renderer with VDP1 on the GPU (not at an abandon) the two lines of
+- At every detach of a renderer with VDP1 on the GPU (not at an abandon or a drop) the two lines of
   `gpu/common/vdp1_sync_summary.hpp`, byte for byte the Vulkan output's (`VDP1 on the GPU: N ops-only submits, ...`
-  and `VDP1 state loads ...`), with the output's ops-only records and refusals since the attach. GL has no N x line.
+  and `VDP1 state loads ...`), with the output's ops-only records and refusals since the attach; the renderer's counts
+  are its own since it was installed (it stays installed across context resets), as Vulkan's. GL has no N x line.
+
+Context loss and destroy with VDP1 on the GPU (decision 18 of the stage 3 addendum): a loss loses the VDP1 work of the
+runs whose readbacks were not merged yet (the shared layer's rule 8). VDP1 continues from the CPU copy as of the last
+merge, so frames from the loss on may differ from software's until the game draws them again; `BeginRun`'s poll keeps
+that to the work in flight. `gl_checks` allows at most 4 recorded frames, contiguous, from the loss's (the 3 frame
+contexts' unmerged runs and the loss frame); every later frame must equal software's. Measured on the BIOS menu, the
+same on AMD and llvmpipe: 1 frame for `context_loss` (`--reset-context-at 120`: recorded frame 60 only) and 0 for
+`context_loss_hidden` (`--hide-every 2 --reset-context-at 101`: a hidden run redraws before the next shown frame). A
+loss logs no statistics line (an abandon). A `context_destroy` reads back first: `glFinish`, then the detach
+(`LeaveGpuVdp1`) waits for every context's work, merges the readbacks and makes one Detach sync submit only when
+something is still newer on the GPU (`context_destroy` runs in a `GpuWorkScope`, so the gate allows it); every frame
+afterwards equals software's. How many Detach syncs depends on where the destroy falls (ruling R-3b-2 of plan 3b: the
+same as Vulkan's for each shape). Between runs (`--reset-at`) and at a run's first environment call (`--reset-in-run`,
+before any VDP1 op of the run) it is `detaches 0`, since `FinishRun` left nothing newer; after the emulation and before
+the present (`--reset-in-present`) it is `detaches 1`, the frame's VDP1 ops pending.
+
+## The core with VDP1 on the GPU (`libretro.cpp`)
+
+The mode (decision 13 of the stage 3 addendum): `sync_gl_vdp_renderer` sets `Vdp1Mode::Gpu` unless
+`BRIMIR_VDP1_GPU=0` (`vdp1_mode_requested()`, one function for both APIs; `brimir_vkhost --software-vdp1`) before
+`GlOutput::AttachRenderer`, and logs after `OpenGL VDP2 renderer active` either `OpenGL VDP1 renderer active (VDP1 on
+the GPU)` (INFO) or, when Gpu was asked for and the renderer has no VDP1 back half, `VDP1 on the GPU unavailable; VDP1
+in software` (WARN, Vulkan's sentence; the shared layer has logged `VDP1 on the GPU unavailable; VDP1 stays in
+software` before it). `gl_checks` and `tools/perf`'s `Get-PerfGlFallback` parse these lines.
+
+A run: `retro_run` holds a `GpuWorkScope` (so do the context callbacks), which opens the gate (`SetGpuWorkAllowed`).
+`prepare_gpu_frame` calls `BeginRun` before the emulation; `present_gl_frame` records the frame (`PresentRenderer`, or
+`SubmitHidden` for a frame with video disabled) and then, on every exit while the output is live (a hidden frame, a
+frame presented or not), `finish_gl_run`, which calls `FinishRun`: on the shown path after the blit and before
+`video_cb`, as Vulkan's ops-only submit. `FinishRun` resets no framebuffer binding, so the frontend's stays bound for
+`video_cb`. A `FinishRun` failure that is not a drop is logged once, `OpenGL frame output failed (VDP1 ops): ...`.
+
+The fence-failure drop (decision 6 of plan 3b) reaches the core at three points, and the core switches to the software
+renderer with the GL frame output, as for an attach that fails (`switch_from_dropped_gl_renderer`, once per drop):
+
+1. in `BeginRun`, a wait that failed between the runs (a save's): `prepare_gpu_frame` switches before the emulation, so
+   the run is emulated in software;
+2. in the run's frame record (`PresentRenderer` or `SubmitHidden`: their own reuse waits, or a CPU read's sync submit
+   during the emulation): `finish_gl_run` switches after the run;
+3. in `FinishRun` (the ops-only record's reuse wait): `finish_gl_run` switches after the run.
+
+The switch sets `g_glRendererFailed` and the device report's fallback reason (`OpenGL VDP renderer dropped: a GPU fence
+wait failed`), and `sync_vdp_renderer()` logs `OpenGL VDP2 renderer off (frame output compute); software renderer`.
+The run that dropped logs no error line of its own (`OpenGL frame output failed` is not logged for it), and the drop
+logs no statistics line (an abandon). Later frames go through the frame output (`Present`, `RunRaw`) until the next
+`context_reset`, which clears both `g_glRendererFailed` and `RendererLost()`. The host pins the first point
+(`gl_checks`' `fence_failed`: `--fail-serialize-waits` with a save after frame 100; every frame a hardware frame, none
+different from software's). `GlOutput`'s drop is pinned by the `[gl]` case "GL output: a fence wait that times out
+drops the renderer once" (`tests/unit/test_libretro_gl.cpp`: a `glClientWaitSync` that times out after 50 ms, in the
+records' reuse waits and in a CPU read's sync submit before a present); no test drives the core's switch at the other
+two points.
+
+An unload with no `context_destroy` before it (libretro.h does not order the two; RetroArch destroys first):
+`revert_gpu_renderer` calls `GlOutput::AbandonRenderer()` while the output is live, since a renderer identified by its
+thread alone ("The probe", below) would pass the context check on that thread whatever is current there.
+
+The statistics lines are logged at every detach of a Gpu-mode renderer, the host's end-of-run `context_destroy`
+included, and the compile line names the VDP1 renderer's share ("Compile time", below). On the BIOS menu and on the six
+games of `tools/perf` (from boot and from a saved state, against software and against Vulkan; AMD, and the states on
+llvmpipe too) the ops-only count was 0 in every run, on OpenGL and on Vulkan alike: no real content has used the
+ops-only record yet, so only the `[gl]` cases exercise it. The only sync submits there were Burning Rangers' 240 CPU
+reads in its state case, the same count on both APIs.
+
+## Saves with VDP1 on the GPU (`retro_serialize`)
+
+After `FinishRun` every readback is pending and nothing is newer on the GPU, so a save between runs only waits for
+fences and maps readback buffers (`PreSaveStateSync`, the shared layer's rule 5); it never records or dispatches. A
+sync submit is made only for a save inside `retro_run` with newer GPU data. In `gl_checks` a save after frame 100, the
+`rollback` run and a state round trip every frame make serialize waits and maps on the host's context and no other GL
+call in `retro_serialize`.
+
+Where saves run (decision 25 of the stage 3 addendum, from a spike on RetroArch 1.22.2, Windows, AMD): every
+`retro_serialize_size`, `retro_serialize` and `retro_unserialize` ran on the main thread with the core's own context
+current, about 13,000 calls in 30 runs, for saves, loads, rewind, run-ahead and preemptive frames, under `glcore` and
+`gl`, with `video_threaded` and `video_shared_context` each on and off, and after a fullscreen context rebuild.
+RetroArch turns threaded video off for every hardware-render core, and `glcore` gives the core its own context and
+switches back to it after each of its own video calls. So no save is refused in a usual setup. Run-ahead and preemptive
+frames serialize every frame (rewind every `rewind_granularity` frames), so the fence waits and maps are frame time
+there, as on Vulkan.
+
+The refusal: a save while our context is not current (none, or another: a threaded frontend, a shared context) makes
+no GL call. The renderer's fence hooks answer false off our context (decision 5), so the shared layer logs, for every
+failed wait (once per pending frame context, at every refused save; `GpuVdpRendererCore::WaitContext`, shared with
+Vulkan), `VDP1: waiting for a framebuffer readback failed; the CPU copy stays behind`, then, once per renderer, `VDP1:
+the GPU framebuffers could not be read back before a save; a save state fails rather than hold older framebuffers`;
+`CoreWrapper::SaveState` fails (`SaveSyncFailed`), so `retro_serialize` answers false, and the emulation goes on. In
+`gl_checks`' `serialize_released` and `serialize_other` runs (`--serialize-context`, a save after frame 100) that is two
+per-wait lines and one refusal line, `fence waits (reads 0, saves 2; ...)` and `refused 0 (output 0)` in the statistics
+line (no sync submit is asked for, nothing being newer than the pending readbacks), no GL call in `retro_serialize`,
+and every frame equal to software's. A save whose fence wait fails on our context (a hung GPU) fails too, and the next
+`BeginRun` drops the renderer (above).
 
 ## The host checks
 
@@ -118,6 +220,28 @@ states across renderers. It needs the BIOS, so it runs locally (and at a stage's
 counters but not the VDP2 picture; `DrawOnly`/`None` are also pinned by the `[gl]` cases with fake version strings
 (`tests/unit/test_libretro_gl.cpp`).
 
+With VDP1 on the GPU (stage 3b) every run on the OpenGL VDP renderer requires `OpenGL VDP1 renderer active (VDP1 on
+the GPU)` and the statistics lines (`check_gl_sync_counts`: one line per detach of a Gpu-mode renderer, the last
+line's reads, saves and detaches, `refused 0 (output 0)` in each; the detach counts per run shape as in "`GlOutput`"
+above, `reset_in_present`'s first line carrying `detaches 1`) and forbids the drop's ERROR line. Beyond 2c's runs:
+`software_vdp1` (`--software-vdp1`: no VDP1 renderer line, no statistics line), `--compare opengl-vulkan` (the same
+300 frames as the Vulkan renderer's, VDP1 on the GPU on both sides; a usage error checked instead in a build without
+Vulkan), the loss window (`check_loss_window`), the refused saves (`serialize_released`, `serialize_other`) and the
+fence-failure drop (`fence_failed`). The stand-in BIOS draws no VDP1, so CI checks these mechanics and counters, and
+the VDP1 pictures are checked locally with the BIOS (decision 17 of the stage 3 addendum).
+
+The host's serialize rules (plan 3b, decision 9): in `retro_serialize` (and `retro_serialize_size`) the host allows,
+on its context, `glClientWaitSync`, `glGetSynciv`, `glMapBufferRange`, `glUnmapBuffer`, `glBindBuffer` and
+`glGetError`, and counts the first as `serialize waits` and `glMapBufferRange` as `serialize maps` in the summary; any
+other call there is an outside call, a problem naming the function. `retro_unserialize` allows none. The host also
+asks, at every core GL call, whether its own context is current; a call made while it is not reaches no GL and is a
+problem (`GL calls with no context current (in <phase>; ...)` or `... with another context current ...`), counted
+with the outside calls. Two options drive the save paths: `--serialize-context released|other` releases the host's
+context, or makes a second context of its own current, around every `retro_serialize` (a frontend that saves on
+another thread, or with a shared context current); `--fail-serialize-waits`, a test-only fault, makes the core's
+`glClientWaitSync` in `retro_serialize` answer `GL_WAIT_FAILED` without reaching GL (a hung GPU's fence). With
+`--compare opengl` both go to the OpenGL run only.
+
 ## Compile time
 
 `context_reset` compiles and links every program once and logs `OpenGL programs compiled in T ms (frame output and
@@ -131,6 +255,9 @@ save or system directory. `GlOutput::AttachRenderer` times `GlVDPRenderer::Attac
 back half is created, and its programs compiled, inside that call, so the line then reads `OpenGL programs compiled
 in T ms (frame output and blit F ms, VDP2 renderer V ms, VDP1 renderer W ms)`, W being
 `GlVDPRenderer::Vdp1CompileSeconds()` and V the rest of the attach. With VDP1 in software the line is the one above.
+Measured for stage 3 (the stage 3 research, §3.3, decision 14): VDP1's programs add about 1.1 s cold on the AMD GPU
+(about 0.6 s at the link, inside W, and about 0.46 s at their first dispatch, which no line reports) and under 0.1 s
+warm. They are compiled at the attach with VDP2's, with no warm-up dispatch.
 
 ## The loader rule
 
@@ -171,8 +298,15 @@ and the creating thread, and test it with `IsCurrentGlContext`, step by step:
 Each GL back half deletes its GL objects only while its context is current (the renderer's VDP1 hooks check it too:
 "VDP1 on the GPU", below). `GlFrameOutput` and `GlBlit` compare the handle alone. The check cannot tell a new context
 that has a lost one's handle value: after a context loss (a `context_reset` without `context_destroy`) the objects are
-abandoned first (`GlVDPRenderer::AbandonContext`, `GlOutput::ContextReset`). The fallbacks are unverified on a Linux
-frontend (the headless tests hide the platform symbols and stand in for the frontend's `get_proc_address`).
+abandoned first (`GlVDPRenderer::AbandonContext`, `GlOutput::ContextReset`). `GlOutput::ContextReset` sets the
+frontend's query before anything is made on the context, and `ContextDestroy`, `Forget` and a failed reset clear it.
+
+On Linux (decision 22) both fallbacks, the frontend's `get_proc_address` and the creating thread, are unverified on a
+real Linux frontend: the headless tests on llvmpipe hide the platform symbols and stand in for the frontend's
+`get_proc_address`, and the thread rule is tested with a probe that finds no handle. Until the stage 3b check in a
+Linux RetroArch, that is all the evidence. A thread-only identity trusts whatever is current on its thread, so an
+unload without `context_destroy` abandons the renderer rather than detach it ("The core with VDP1 on the GPU",
+above).
 
 ## Headless contexts (tests and tools only)
 
@@ -221,14 +355,15 @@ file (the cache is checked to be enabled, not that a program was read back from 
 The renderer runs VDP1 in the mode the caller set before `AttachContext` (`SetVdp1Mode`; Software until set); the
 attach forces none. In Gpu mode the attach creates the VDP1 back half on its context, which compiles VDP1's programs
 then, and takes our context's identity (`CurrentGlContextId()`: its handle, or the attaching thread when none is
-found; "The probe", above). The core keeps setting Software on OpenGL until stage 3b, so for now only the tests run it.
+found; "The probe", above). The core sets Gpu unless `BRIMIR_VDP1_GPU=0` ("The core with VDP1 on the GPU", above).
 
 The block size: VDP1's fragment buffer, bound whole, needs a `GL_MAX_SHADER_STORAGE_BLOCK_SIZE` of 32 MiB
 (`Vdp1GlBackend::kRequiredStorageBlockSize`), above GL 4.3's guaranteed 16 MiB; `kRequiredGlLimits` stays at VDP2's.
 `Vdp1GlBackend::CheckLimits` reads it before anything is built. Below it the attach logs, once per renderer, `VDP1 on
 the GPU needs GL_MAX_SHADER_STORAGE_BLOCK_SIZE of 33554432 bytes; this context has <N>: VDP1 stays in software`, the
-core logs `VDP1 on the GPU unavailable; VDP1 stays in software`, and VDP2 stays on the GPU. A back half that cannot be
-created (out of memory) leaves VDP1 in software the same way.
+shared layer logs `VDP1 on the GPU unavailable; VDP1 stays in software` and the core then `VDP1 on the GPU
+unavailable; VDP1 in software`, and VDP2 stays on the GPU. A back half that cannot be created (out of memory) leaves
+VDP1 in software the same way.
 
 The back half's resources: the ten native programs (raster, batch_range, bucket, bucket_sums, scatter, resolve,
 erase, fb_write_mark, fb_write, fb_write_clear) and eleven storage buffers of the sizes `Vdp1VulkanBackend` allocates

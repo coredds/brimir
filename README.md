@@ -52,8 +52,9 @@ The history of every release is in [CHANGELOG.md](CHANGELOG.md).
 - **Vulkan Renderer** (optional, 64-bit desktop and Android builds): VDP1 and VDP2 on the GPU, identical to the
   software renderer at native resolution, with an internal resolution of 2x-4x for sharper 3D on desktop (1x only on
   Android for now) (see [Vulkan renderer](#vulkan-renderer))
-- **OpenGL Renderer** (in development; Windows x64 and Linux builds): VDP2 on the GPU and VDP1 in software, at native
-  resolution only, for RetroArch's `glcore` video driver (see [OpenGL renderer](#opengl-renderer-in-development))
+- **OpenGL Renderer** (in development; Windows x64 and Linux builds): VDP1 and VDP2 on the GPU, identical to the
+  software renderer, at native resolution only, for RetroArch's `glcore` video driver
+  (see [OpenGL renderer](#opengl-renderer-in-development))
 - **Deinterlacing**: Multiple modes for interlaced video
   - Bob (smooth 60 FPS, no scanlines)
   - Weave (CRT-style scanlines)
@@ -494,9 +495,9 @@ Developer notes: [src/gpu/shaders/vdp2/README.md](src/gpu/shaders/vdp2/README.md
 ## OpenGL renderer (in development)
 
 The OpenGL renderer is for RetroArch's `glcore` video driver (Windows x64 and Linux builds). At this stage it draws VDP2
-(backgrounds) on the GPU and VDP1 (polygons and sprites) in software, at native resolution (1x) only. In tests of the
-BIOS menu and six games (each game for 20 s from 10 s after boot, and for 10 s starting at a saved state or up to 17 s
-after it), every frame was identical to the software renderer's.
+(backgrounds) and VDP1 (polygons and sprites) on the GPU, at native resolution (1x) only. In tests of the BIOS menu and
+six games (each game for 20 s from 10 s after boot, and for 10 s from 2 s after a saved state, one game from 17 s after
+it), every frame was identical to the software renderer's and to the Vulkan renderer's.
 
 ### Turning it on (RetroArch)
 
@@ -515,10 +516,20 @@ RetroArch to switch drivers. Internal Resolution and VDP1 Upscaling are Vulkan o
   showing the last one. Whether RetroArch ever gives an older context to a core that asks for 4.3 has not been
   checked.
 - The core links no OpenGL library; it takes every OpenGL function from RetroArch.
-- The first content load after installing the core compiles the renderer's shaders: about 1.3 s on the test GPU (a
-  Radeon RX 9060 XT), about 0.15 s on later loads, once the GPU driver has cached them. The driver caches them per
-  RetroArch executable and per set of shaders, so a core update that changes the shaders compiles them again (not
-  measured).
+- The first content load after installing the core compiles the renderer's shaders: without VDP1's about 1.3 s on
+  the test GPU (a Radeon RX 9060 XT), about 0.15 s on later loads, once the GPU driver has cached them. VDP1's add
+  about 1.1 s to the first load (part of it at the first frame) and under 0.1 s to later ones (measured with the test
+  host, `brimir_vkhost`, not in RetroArch). The driver caches them per RetroArch executable and per set of shaders, so
+  a core update that changes the shaders compiles them again (not measured).
+- VDP1 on the GPU needs a driver that allows 32 MiB shader storage blocks (`GL_MAX_SHADER_STORAGE_BLOCK_SIZE`); with
+  less, VDP1 is drawn in software and VDP2 stays on the GPU (logged).
+- Save states, rewind and run-ahead work. A save waits for the GPU's VDP1 framebuffers; run-ahead and rewind save
+  often, so that wait is part of their frame time, as with Vulkan. A save made while the core's OpenGL context is not
+  current (another thread or another context; RetroArch's usual setups do not do this) fails, with a log line, rather
+  than hold older framebuffers.
+- A GPU wait that fails or takes 10 s (a hung GPU) is logged, and the software renderer continues. A lost OpenGL
+  context: the renderer starts again on the new one, and a few frames of VDP1 drawing may differ from the software
+  renderer's until the game draws them again.
 - Run-ahead's "Use Second Instance" is not available, as with Vulkan: RetroArch runs run-ahead on one instance.
 
 ### Shader presets cost more on `glcore`
@@ -528,7 +539,8 @@ same preset can cost far more on `glcore` than on `vulkan`. A preset saved for B
 is used with whichever driver is active, so switching to `glcore` for the OpenGL renderer also moves your shader to
 OpenGL.
 
-Measured on the test machine (Radeon RX 9060 XT, 2560x1440, Sega Rally in game) with `crt-geom-deluxe`:
+Measured on the test machine (Radeon RX 9060 XT, 2560x1440, Sega Rally in game) with `crt-geom-deluxe`, when the
+OpenGL renderer still drew VDP1 in software:
 
 | Video driver | Core renderer | Shader preset | Frame rate |
 |---|---|---|---|

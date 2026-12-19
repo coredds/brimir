@@ -218,8 +218,11 @@ jobs:
   # and frames, the random tables on 10 seeds (llvmpipe counts as a CPU device), with exactly 9 skipped cases: those 7
   # and two VDP1 state cases whose N 2 section SKIPs (N x: stage 4). Catch2 leaves zero columns out of the summary, so
   # "skipped" may end the line.
-  # The host checks below use the stand-in BIOS, which draws no VDP1 (and the core still sets VDP1 to software on
-  # OpenGL); the VDP1 pictures through the core are checked locally.
+  # The host checks below run the core with VDP1 on the GPU (stage 3b), but the stand-in BIOS draws no VDP1: they check
+  # the mechanics and the counters (the renderer lines, the VDP1 statistics lines, serialize waits and refused saves,
+  # reinits, context losses and the fence-failure drop), not the VDP1 pictures and paths, which are checked locally
+  # with the BIOS (ctest brimir_vkhost_opengl). Measured with VDP1 on the GPU: the host checks step about 1.5 min (its
+  # limit 10), the job 17-21 min (its limit 60).
   # A context older than 4.3 (draw-only frame output for 3.3, no usable context below) is pinned by the [gl] cases
   # "GlOutput: GL 3.3, or no GL 4.x functions, is DrawOnly" and "GlOutput: GL 2.1 is None"
   # (tests/unit/test_libretro_gl.cpp, fake GL_VERSION strings), and through the host by brimir_vkhost --fake-gl-version
@@ -366,8 +369,9 @@ jobs:
 
       # tests/gl_checks.cmake as ctest's brimir_vkhost_opengl runs it, with the stand-in instead of the BIOS: the
       # frontend situations (refused context, other driver, older contexts, reinits, context loss, hidden frames,
-      # run-ahead, rollback, states across renderers) with the host's GL counters at 0. BRIMIR_REQUIRE_GL=1: no context
-      # fails; the stand-in is there, so the script must not report a skip.
+      # run-ahead, rollback, states across renderers, saves refused off the core's context, a failed fence wait) with
+      # VDP1 on the GPU and the host's GL counters at 0. BRIMIR_REQUIRE_GL=1: no context fails; the stand-in is there,
+      # so the script must not report a skip.
       - name: The host checks, stand-in BIOS
         timeout-minutes: 10
         env:
