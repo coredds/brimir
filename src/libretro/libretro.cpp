@@ -1219,7 +1219,11 @@ static void revert_gpu_renderer(void) {
 #endif
 #ifdef BRIMIR_OPENGL
     if (g_glOutput && g_glOutput->Live()) {
-        g_glOutput->AbandonRenderer(); // context_destroy did not come
+        // context_destroy did not come. The renderer's GL objects (programs, buffers, textures, fences) are left on
+        // the context, leaked if the frontend keeps it: with an identity by thread alone the probe cannot tell whether
+        // that context is current, so a delete could reach another one. With a handle identity, which can tell, the
+        // delete would be safe; it abandons all the same (that refinement is left to stage 4).
+        g_glOutput->AbandonRenderer();
     } else if (g_glOutput) {
         g_glOutput->DetachRenderer(true);
     }

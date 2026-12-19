@@ -525,9 +525,12 @@ RetroArch to switch drivers. Internal Resolution and VDP1 Upscaling are Vulkan o
 - VDP1 on the GPU needs a driver that allows 32 MiB shader storage blocks (`GL_MAX_SHADER_STORAGE_BLOCK_SIZE`); with
   less, VDP1 is drawn in software and VDP2 stays on the GPU (logged).
 - Save states, rewind and run-ahead work. A save waits for the GPU's VDP1 framebuffers; run-ahead and rewind save
-  often, so that wait is part of their frame time, as with Vulkan. A save made while the core's OpenGL context is not
-  current (another thread or another context; RetroArch's usual setups do not do this) fails, with a log line, rather
-  than hold older framebuffers.
+  often, so that wait is part of their frame time, as with Vulkan. Run-ahead and preemptive frames save a state every
+  frame, so in heavy games both GPU renderers, Vulkan and OpenGL alike, may run below full speed with them: with
+  one-frame run-ahead Sega Rally took about 18.9 ms per frame on OpenGL, 18.6 ms on Vulkan and 16.8 ms with the
+  software renderer on the developer's PC, against 16.7 ms for 60 fps. A save made while the core's OpenGL context is
+  not current (another thread or another context; RetroArch's usual setups do not do this) fails, with a log line,
+  rather than hold older framebuffers.
 - A GPU wait that fails or takes 10 s (a hung GPU) is logged, and the software renderer continues. A lost OpenGL
   context: the renderer starts again on the new one, and a few frames of VDP1 drawing may differ from the software
   renderer's until the game draws them again.

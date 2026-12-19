@@ -108,7 +108,10 @@ With VDP1 on the GPU `GlOutput` meets the duties the core puts on an owner (plan
 - A fence wait that fails (`GlVDPRenderer::FenceWaitFailed`: 10 s, or `GL_WAIT_FAILED`; a hung GPU) drops the renderer
   as for a lost context (`AbandonContext`, no GL call), logged once at ERROR, checked in `BeginRun`, `FinishRun` and
   before and after every record call; `RendererLost()` (and `AttachRenderer` refused) until the next `context_reset`.
-  So a hang costs one stall.
+  Until that drop the renderer itself waits no more: after the first failure every fence wait fails at once, without a
+  `glClientWaitSync`, and every sync submit is `NotIssued` without recording (the shared layer then counts a refused
+  sync and logs its usual per-wait line). So a hang costs one stall, however many waits a save or the rest of a run
+  asks for.
 - At every detach of a renderer with VDP1 on the GPU (not at an abandon or a drop) the two lines of
   `gpu/common/vdp1_sync_summary.hpp`, byte for byte the Vulkan output's (`VDP1 on the GPU: N ops-only submits, ...`
   and `VDP1 state loads ...`), with the output's ops-only records and refusals since the attach; the renderer's counts
@@ -163,10 +166,12 @@ logs no statistics line (an abandon). Later frames go through the frame output (
 `context_reset`, which clears both `g_glRendererFailed` and `RendererLost()`. The host pins the first point
 (`gl_checks`' `fence_failed`: `--fail-serialize-waits` with a save after frame 100; every frame a hardware frame, and
 at most 4 contiguous frames from the drop's may differ from software's, as after a context loss: 0 differed when
-measured). `GlOutput`'s drop is pinned by the `[gl]` case "GL output: a fence wait that times out
-drops the renderer once" (`tests/unit/test_libretro_gl.cpp`: a `glClientWaitSync` that times out after 50 ms, in the
-records' reuse waits and in a CPU read's sync submit before a present); no test drives the core's switch at the other
-two points.
+measured; the save makes `serialize waits 1`, the first failed wait ending the waiting). `GlOutput`'s drop is pinned
+by the `[gl]` case "GL output: a fence wait that times out drops the renderer once" (`tests/unit/test_libretro_gl.cpp`:
+a `glClientWaitSync` that times out after 50 ms, in the records' reuse waits and in a CPU read's sync submit before a
+present), the drop on `FinishRun`'s entry by "GL output: FinishRun drops the renderer on entry after a CPU read's
+failed sync wait", and the single stall by "GL output: after a failed fence wait, a save waits no more" and "... CPU
+reads in the same run wait no more"; no test drives the core's switch at the other two points.
 
 An unload with no `context_destroy` before it (libretro.h does not order the two; RetroArch destroys first):
 `revert_gpu_renderer` calls `GlOutput::AbandonRenderer()` while the output is live, since a renderer identified by its
@@ -208,7 +213,10 @@ the GPU framebuffers could not be read back before a save; a save state fails ra
 per-wait lines and one refusal line, `fence waits (reads 0, saves 2; ...)` and `refused 0 (output 0)` in the statistics
 line (no sync submit is asked for, nothing being newer than the pending readbacks), no GL call in `retro_serialize`,
 and every frame equal to software's. A save whose fence wait fails on our context (a hung GPU) fails too, and the next
-`BeginRun` drops the renderer (above).
+`BeginRun` drops the renderer (above). RetroArch's own reaction to a refused save is stronger than the log line: a
+failed run-ahead save turns run-ahead off (`runahead_err` clears `RUNLOOP_FLAG_RUNAHEAD_AVAILABLE`, with a "failed to
+save state" message) until the content is closed, and a failed preemptive-frames save frees the preemptive frames
+(`preempt_deinit`) until they are set up again (RetroArch 1.22.2, `runahead.c`).
 
 ## The host checks
 
@@ -403,15 +411,17 @@ context's next `Vdp1BeginContext`, before any copy into it and at destruction: n
 
 Fences: one `GLsync` per context (the frame contexts and the sync context), made with `glFenceSync` + `glFlush` after
 a record call in which the back half's `BeginContext` succeeded for that context (`Vdp1BeginContext` answered true),
-and passed to `Submitted` as its `GpuFence`; deleted at the context's next `Vdp1BeginContext` (the sync context's at
-the next sync submit), and every one at the detach and at destruction. A wait polls `glClientWaitSync` in 100 ms steps,
-10 s at most, then fails. When `glFenceSync` returns no fence (a lost context), the renderer calls `glFinish` and
-reports `GpuFence::None` (the work has completed); a sync submit then calls `glFinish` and answers `Completed`.
+and passed to `Submitted` as its `GpuFence`; deleted at the context's next `Vdp1BeginContext`, and every one at the
+detach and at destruction. A wait polls `glClientWaitSync` in 100 ms steps, 10 s at most, then fails; after that every
+wait fails at once, with no call, until the next attach (polls still ask). When `glFenceSync` returns no fence (a lost
+context), the renderer calls `glFinish` and reports `GpuFence::None` (the work has completed); a sync submit then calls
+`glFinish` and answers `Completed`.
 
 Sync submits (a CPU read of newer sprites, a save): refused (`NotIssued`, nothing recorded) unless the gate
-(`SetSyncSubmitGate`) allows GPU work and our context is current; else issued and waited for: `Completed`, or
-`IssuedIncomplete` with its fence when the wait fails (the work is never replayed). `GlOutput` sets the gate from its
-"GPU work allowed" flag (`GlOutput`, above). A wait that fails leaves `FenceWaitFailed()` set until the next attach.
+(`SetSyncSubmitGate`) allows GPU work, our context is current and no fence wait has failed since the attach; else
+issued and waited for: `Completed`, or `IssuedIncomplete` with its fence (the sync context's until the detach) when
+the wait fails (the work is never replayed). `GlOutput` sets the gate from its "GPU work allowed" flag (`GlOutput`,
+above). A wait that fails leaves `FenceWaitFailed()` set until the next attach.
 
 The context rule: "our context" is the one current at the attach that created the VDP1 back half, by its identity
 (`GlContextId`, "The probe", above): its handle or, when the probe found none, the thread that ran the attach. The
@@ -438,7 +448,9 @@ each submit: the waits left are the maps of the composite and FBRAM reads and th
 The scenes read FBRAM after every frame, so little work overlaps in them; the case "GPU VDP1 scene: pipelined frames
 with VDP1 work in flight equal software at the end" compares only at the end and, on a GPU, requires records issued
 while another context's VDP1 work runs (about 515 of 640 on an AMD RX 9060 XT). llvmpipe executes work at issue, so
-there it only reports the count. That is the evidence for the barriers across frames.
+there it only reports the count. That is the evidence for the barriers across frames. The barrier use and that case's
+assumption of work in flight (a count above 0) are verified on AMD only (Windows, and WSLg's d3d12, AMD silicon too),
+not on NVIDIA or Intel: parked to stage 4 or the first run on such hardware.
 
 `gl-llvmpipe` runs the set in both of its steps, after the VDP2 scenes, each failing unless the summary shows exactly 9
 skipped cases (the 7 above and two cases whose N 2 section SKIPs). The host checks there use the stand-in BIOS, which
