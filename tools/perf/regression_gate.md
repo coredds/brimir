@@ -1810,6 +1810,159 @@ The merge `0f1c571` and `875ac8c`, before the gate, non-LTO builds:
 
 CI run 50110558765 on `875ac8c` was green (the macOS job re-run once: no runner).
 
+### 2026-12-19, `feature/opengl-renderer` stage 3b (`b4d68c3`) against `master` (`2832f88`)
+
+Stage 3b of the OpenGL renderer: with `brimir_renderer = opengl` VDP1 runs on the GPU in a frontend. The branch's
+diff against `master` is the OpenGL renderer (stages 2 and 3); its changes since the entry "after the GPU code
+sections" are in `src/gpu/gl`, `src/libretro`, `src/gpu/common` (the VDP1 statistics lines, now formatted by one
+function for both APIs) and `tools/vkhost`; nothing under `src/core`, `src/bridge`, `src/gpu/vdp*` or the Vulkan back
+halves. `2832f88` is `master`, the same base as that entry. The GPU driver is 32.0.32031.5009, stage 3's reference
+(decision 19).
+
+Result: **`GATE: PASS`** at the default parameters, in the second of two runs. Run 1 ended `GATE: FAIL` only because
+the Vulkan timing was not measured (its self-check failed while Windows Update's installer service was active).
+
+- The output is identical on both renderers, in both runs.
+- **`sfz3` did not repeat** the slowdown of the 2026-12-17 reference (3.2 to 3.7 %, 6/6, in both checks through the
+  DLL): `sw-dll-speed` `noise` in both runs (0.08 and -0.01 %), Vulkan 1x `cpu` 0.33 % `SLOWER` (5/6) and `total`
+  `noise`, 4x `noise`. It was not profiled.
+- Below the limit, consistent slowdowns of 0.1 to 1.0 % in a few cells (listed under "What the result is").
+
+`tools\perf\regression_gate.ps1 -Base master` from `D:\projects\Brimir` with
+`BRIMIR_PERF_RECORDS=D:\projects\Brimir\docs\superpowers\records\2026-11-11-perf-recon`. The machine was quiet:
+InventorySvc and CompatTelRunner stopped; Spotify, Edge, WhatsApp, Task Manager, RetroArch and WSL closed (an idle
+SpotifyLauncher and WhatsApp.Root left, using no CPU); the maintainer not using the PC. Both runs compared the same
+two builds (SHA-256 in full):
+
+- base, commit `2832f88f2f9f995f11ab27d04e69c45b36b5e78c`, `git status --porcelain` at build: clean (the build of the
+  2026-12-17 entry, reused):
+  `brimir_bench.exe` `939CF69BE720E4793974B6B787775BEAADC2B46640508ADFB1B4F9D8EAFCF45D`,
+  `brimir_libretro.dll` `EBF3DECECBD33F3BDE304AC4A4BAF9D0CE605D6D9FD6C52B3C9B9BFD744E8862`,
+  `brimir_vkhost.exe` `EF3895FC7C3FF9296B72D76F282EE2D2C81421FBCC9C5725420A17E7B55539F3`
+- tree, commit `b4d68c3eee5e146e0b20b4788126ca5c8379d6ab`, `git status --porcelain` at build: `?? ocr_result.json`
+  (an untracked file outside the build; the build of "Stage 3 OpenGL speed" below, reused):
+  `brimir_bench.exe` `F00C6C4D45AE40892172DCBB8559A5891FB6919D379B319ED48CDEF598D54A7F`,
+  `brimir_libretro.dll` `4DD6FDBF7BC4DF4E87F699A2D558FFCCAEFBBB230BFCBFBE8D186CAAA6E79F66`,
+  `brimir_vkhost.exe` `371756B9085FB29034C5B4DC06A08E953EC73C4C3F48B226DD05D141BD786616`
+
+Machine: Ryzen 7 5700G (8 cores, 16 logical), Radeon RX 9060 XT (driver 32.0.32031.5009), Balanced power plan; every
+timed run pinned to CPUs 2,4,6,8,10,12,14 (`0x5554`) at High priority.
+
+#### Run 1: `GATE: FAIL`, the Vulkan timing not measured
+
+13:32 to 14:24 local time (52 min), exit 1, results in `%TEMP%\opencode\gate\20261219-133255`. From its `gate.md`:
+
+- sw-output: pass (18 window x mode pairs identical)
+- vk-output: pass (51 cases identical)
+- sw-speed: pass (6 cases, none SLOWER by 2 % or more in p50)
+- sw-dll-speed: pass (3 cases, none SLOWER by 2 % or more in total or cpu)
+- vk-speed: NOT MEASURED (the self-check failed; gpu_measure.ps1 exit 3: SELF-CHECK FAILED: A vs A paired spread
+  6.58 % > 3 % (total or cpu): the machine is too noisy to measure (logs\vk-speed.log))
+
+The self-check of `vk-speed` (the base against itself on `gh`, 4 rounds) had `gh` 1x `cpu` spread 6.58 % and `total`
+4.81 %, from one run (round 2, A at 5.393 ms `cpu` against 5.054 to 5.137 for the other seven), and `gh` 4x `cpu`
+3.33 %, with one run of round 2 that waited 39 s for a quiet machine. No run started above the 5 % load limit. In
+those minutes (14:21 to 14:22) the System log shows the Windows Modules Installer service (Windows Update) switched
+to automatic start and back twice. A check that was not measured is not a pass; no limit was changed, and the gate
+was run again. Its other timing checks: `sw-speed` `SLOWER` below 2 % in `gh` `thr` (p50 0.26 %, 6/6) and
+`vf2` `thr` (0.46 %, 6/6), the rest `noise` or `faster`; `sw-dll-speed` `noise` in all three games (`gh` -0.03 %,
+`vf2` 0.59 %, `sfz3` 0.08 %).
+
+#### Run 2: `GATE: PASS`
+
+14:25 to 16:09 (104 min), exit 0, results in `%TEMP%\opencode\gate\20261219-142524`. From its `gate.md`:
+
+- sw-output: pass (18 window x mode pairs identical)
+- vk-output: pass (51 cases identical)
+- sw-speed: pass (6 cases, none SLOWER by 2 % or more in p50)
+- sw-dll-speed: pass (3 cases, none SLOWER by 2 % or more in total or cpu)
+- vk-speed: pass (12 cases, none SLOWER by 2 % or more in total or cpu)
+
+`GATE: PASS`. Its `gate.md` names no parameter that is not at its default. The builds were reused (seconds),
+`sw-output` 2 min, `vk-output` 20 min, `sw-speed` 17 min, `sw-dll-speed` 7 min, `vk-speed` 58 min. No used run
+started above the 5 % load limit; the highest load sampled before a run was 3.8 %, the longest wait for a quiet
+machine 3 s.
+
+**Software renderer, the bench** (`sw-speed`; one run rejected and re-run, `vf2` `unthr` B round 5, 19.64 ms).
+Self-check (`gh`, 4 rounds): `thr` 0.04 % [-0.12..0.41], `unthr` 0.13 % [-0.18..1.21]. The A and B columns are the
+median p50 ms/frame.
+
+| window | mode | A p50 | B p50 | p50 change % [min..max] | p50 verdict | SH-2 change % [min..max] | other change % [min..max] |
+|---|---|---|---|---|---|---|---|
+| gh | thr | 5.15 | 5.17 | 0.40 [0.29..1.87] | SLOWER (6/6) | 0.15 [-0.09..2.95] SLOWER | 0.49 [0.12..5.29] SLOWER |
+| gh | unthr | 6.82 | 6.82 | -0.03 [-0.21..0.35] | noise (3/6) | -0.39 [-0.77..0.32] faster | 0.16 [0.00..0.41] SLOWER |
+| vf2 | thr | 6.86 | 6.88 | 0.20 [-0.49..0.57] | SLOWER (5/6) | 0.38 [0.00..1.19] SLOWER | -0.03 [-1.01..0.99] noise |
+| vf2 | unthr | 16.08 | 16.10 | 0.12 [-0.25..1.32] | noise (4/6) | 0.16 [-2.39..1.50] noise | 0.17 [-0.10..1.52] noise |
+| sfz3 | thr | 4.89 | 4.90 | 0.29 [-0.41..0.47] | SLOWER (5/6) | 0.41 [-0.29..0.70] SLOWER | -0.09 [-0.88..0.25] noise |
+| sfz3 | unthr | 7.45 | 7.46 | 0.10 [-0.73..0.31] | noise (3/6) | 0.18 [-1.44..0.33] noise | 0.20 [-1.48..0.38] noise |
+
+**Software renderer through the DLL** (`sw-dll-speed`; none rejected). Self-check (`gh` 1x, 4 rounds): 0.79 %
+[-1.33..1.11].
+
+| case | A | B | change % [min..max] | verdict |
+|---|---|---|---|---|
+| gh 1x | 4.91 | 4.95 | 1.00 [-0.55..1.91] | SLOWER (5/6) |
+| vf2 1x | 7.21 | 7.26 | 0.60 [-0.01..1.32] | SLOWER (5/6) |
+| sfz3 1x | 4.96 | 4.99 | -0.01 [-0.76..1.84] | noise (3/6) |
+
+**Vulkan** (`vk-speed`; none rejected). Self-check (`gh`, 4 rounds): 1x `total` 0.24 % [-0.43..0.55], `cpu` -0.13 %
+[-0.24..0.91]; 4x `total` 0.11 % [-0.32..1.08], `cpu` -0.11 % [-0.50..2.45]. The A and B columns are the median
+`total`.
+
+| case | A total | B total | total change % [min..max] | total verdict | cpu change % [min..max] | cpu verdict |
+|---|---|---|---|---|---|---|
+| rally 1x | 9.36 | 9.37 | 0.20 [-0.18..1.27] | SLOWER (5/6) | -0.12 [-0.48..1.23] | noise (4/6) |
+| rally 4x | 13.27 | 13.28 | 0.19 [-0.10..0.51] | SLOWER (5/6) | 0.21 [-0.24..0.90] | noise (4/6) |
+| vf2 1x | 11.18 | 11.25 | 0.55 [-0.65..1.54] | noise (4/6) | 0.49 [-0.52..1.61] | SLOWER (5/6) |
+| vf2 4x | 24.03 | 24.08 | 0.21 [0.02..0.60] | SLOWER (6/6) | 0.51 [0.20..1.39] | SLOWER (6/6) |
+| pdz 1x | 9.94 | 10.00 | 0.24 [-0.04..0.98] | SLOWER (5/6) | 0.15 [-0.50..1.45] | noise (4/6) |
+| pdz 4x | 12.61 | 12.64 | 0.32 [-0.89..0.79] | noise (3/6) | -0.11 [-2.64..0.80] | noise (4/6) |
+| burning 1x | 11.41 | 11.45 | 0.37 [-0.05..0.97] | SLOWER (5/6) | -0.01 [-0.09..0.85] | noise (3/6) |
+| burning 4x | 14.91 | 15.02 | 0.38 [-0.85..1.99] | noise (4/6) | 0.29 [-0.02..0.46] | SLOWER (5/6) |
+| gh 1x | 9.00 | 8.98 | 0.12 [-0.21..0.40] | noise (3/6) | -0.02 [-0.16..0.44] | noise (3/6) |
+| gh 4x | 11.45 | 11.46 | -0.00 [-1.41..0.79] | noise (3/6) | 0.05 [-1.10..0.96] | noise (3/6) |
+| sfz3 1x | 9.18 | 9.17 | 0.10 [-0.16..0.46] | noise (4/6) | 0.33 [-0.15..1.08] | SLOWER (5/6) |
+| sfz3 4x | 12.12 | 12.12 | -0.11 [-0.93..0.59] | noise (4/6) | 0.17 [-0.44..0.69] | noise (4/6) |
+
+The base binary's Vulkan `total` is 1.5 to 1.7 ms (1x) and 0.2 to 0.9 ms (4x) above the 2026-12-17 entry's (`gh` 1x
+A 9.00 against 7.46 ms): the drift of the Vulkan host's wait for the GPU also seen in "Stage 3 OpenGL speed" below,
+where `cpu` held. A and B are compared within one table only.
+
+#### What the result is
+
+- **`sfz3`: not repeated.** Against the 2026-12-17 reference, both checks through the DLL are within the noise or
+  below 0.4 % in both runs (above). The watch of that entry is answered for this gate; nothing was profiled.
+- **`SLOWER` below 2 %** (plan 2a ruling R9: listed and explained):
+  - Vulkan: `vf2` `cpu` +0.49 % (1x) and +0.51 % (4x), and `burning` 4x `cpu` +0.29 %, as in the 2026-12-17 entry
+    (`vf2` +0.74 and +0.51 %, `burning` +0.79 and +0.51 %); `sfz3` 1x `cpu` +0.33 %; `total` +0.19 to +0.37 % in
+    `rally`, `vf2` 4x, `pdz` 1x and `burning` 1x, with `cpu` `noise` in all of those but `vf2` 4x.
+  - Software through the DLL: `gh` +1.00 % and `vf2` +0.60 % (5/6 each); in run 1 the same binaries gave `noise`
+    (-0.03 and 0.59 %), so only `vf2`'s size repeats. The 2026-12-17 entry had `gh` +0.66 and `vf2` +0.38 %.
+  - The bench: p50 `gh` `thr` +0.40 %, `vf2` `thr` +0.20 %, `sfz3` `thr` +0.29 %; in run 1 `gh` `thr` +0.26 % and
+    `vf2` `thr` +0.46 %, `sfz3` `thr` `noise`.
+  - What is known of their cause: the output is identical. Of the code a software or Vulkan frame runs, the branch
+    changes `libretro.cpp` (the renderer selection, beside the OpenGL paths), `libretro_vulkan.cpp` and
+    `vulkan_vdp_renderer.cpp`; stage 3b's own changes there are the shared VDP1 statistics formatter (called at a
+    detach, not per frame) and the moved `vdp1_mode_requested()`. The core's code sits at its fixed place; the code
+    after `.text$a1` (the C runtime, the frontend) sits at other addresses than `master`'s because the branch's DLL
+    carries the OpenGL renderer. The same cells (Vulkan `vf2` and `burning` `cpu`, DLL `gh` and `vf2`) leaned the
+    same way, by similar sizes, in the previous gate of this branch. A placement effect fits that; it is not shown,
+    and part of it could be real.
+
+#### Tests
+
+On `b4d68c3`, 2026-12-19, after the gate (the dev builds up to date before the timed runs):
+
+- `ctest --test-dir build --output-on-failure` with `BRIMIR_REQUIRE_VULKAN=1` and `BRIMIR_REQUIRE_GL=1`: `100% tests
+  passed out of 12` (`brimir_vkhost_vulkan` 392 s, `brimir_vkhost_opengl` 74 s; 1753 s in all).
+- `ctest --test-dir build-novk --output-on-failure` with `BRIMIR_REQUIRE_GL=1`: `100% tests passed out of 9`
+  (`brimir_vkhost_opengl` 63 s).
+- WSL GCC 14, OpenGL only (`~/brimir-gl-build`, Mesa 25.2.8 llvmpipe): `ctest -R "gl|vkhost_opengl"` with
+  `BRIMIR_REQUIRE_GL=1 LIBGL_ALWAYS_SOFTWARE=1`: `100% tests passed, 0 tests failed out of 4` (`brimir_vkhost_opengl`
+  115 s).
+
+CI run 50504234088 on `b4d68c3` was green (10 jobs, first try).
+
 ## Stage 2 OpenGL speed
 
 The speed measurement that ends stage 2 (design question 1 of the OpenGL renderer: full speed, 60/50 fps, on the
@@ -1836,7 +1989,9 @@ runs per session. Vulkan runs are `--vulkan --gpu-vdp1 --no-validation`, OpenGL 
 context without the debug flag, as a frontend's). Every used run was valid: exit 0, and its log showed the whole run
 on its GPU renderer (Vulkan: VDP1 on the GPU at 1x; OpenGL: the VDP2 renderer on the compute frame output, every frame
 a hardware frame at 1x). The frames themselves were checked separately: `--compare opengl` against software, every
-frame equal on these six games from boot and from these states.
+recorded frame equal on these six games from boot (1200 frames after a warmup of 600: from 10 s after power-on for
+20 s) and from these states (600 frames after the window's warmup of 120 frames, 1000 for `rally`: from 2 s after
+the state for 10 s, `rally` from 17 s after it); the warmup frames were run but not compared.
 
 Two sessions, the roles swapped:
 
@@ -1936,3 +2091,158 @@ figures may be low.
   - cold: 334, 309, 312 ms (frame output and blit 8 to 11 ms, VDP2 renderer 301 to 323 ms); cache disabled: 314,
     324, 308 ms.
   - warm: 32 to 38 ms over 9 runs (6 to 7 and 26 to 32 ms).
+
+## Stage 3 OpenGL speed
+
+The speed measurement of stage 3 (plan 3b Task 7): the OpenGL renderer now draws VDP1 on the GPU as well as VDP2, at
+1x, as the Vulkan renderer does (`--gpu-vdp1`, its default). Both sides run VDP1 and VDP2 on the GPU, so `cpu` is like
+for like. This is a record, not a gate: nothing here passes or fails.
+
+### 2026-12-19, `feature/opengl-renderer` stage 3b (`b4d68c3`)
+
+One Release+LTO build (`baseline.ps1 -Tree .` on `b4d68c3`, `git status --porcelain`: `?? ocr_result.json` only; the
+build the gate below reused), both APIs in the same binaries:
+`brimir_vkhost.exe` `371756B9085FB29034C5B4DC06A08E953EC73C4C3F48B226DD05D141BD786616`,
+`brimir_libretro.dll` `4DD6FDBF7BC4DF4E87F699A2D558FFCCAEFBBB230BFCBFBE8D186CAAA6E79F66`.
+
+Machine: Ryzen 7 5700G (8 cores, 16 logical), Radeon RX 9060 XT (Windows driver 32.0.32031.5009, stage 3 decision
+19; OpenGL `4.3.0 Core Profile Context 26.12.1.261207`), Balanced power plan; every timed run pinned to CPUs
+2,4,6,8,10,12,14 (`0x5554`) at High priority. The machine was quiet (plan 3b Global Constraints): InventorySvc and
+CompatTelRunner stopped; Spotify, Edge, WhatsApp, Task Manager, RetroArch and WSL closed (an idle SpotifyLauncher and
+WhatsApp.Root were left, using no CPU); the maintainer not using the PC. No used run started above the 5 % load
+limit; the longest wait for a quiet machine was 2 s.
+
+Method: as stage 2 below (`gpu_measure.ps1 -A <bin> -B <bin> -Api <A's>,<B's> -Scales 1`, the six games in game from
+the recon states, the window's warmup then 1200 frames, 6 paired rounds). Vulkan runs are `--vulkan --gpu-vdp1
+--no-validation`, OpenGL runs `--opengl --no-validation` (VDP1 on the GPU is the core's default on both). Every used
+run was valid: on OpenGL its log shows one `OpenGL VDP1 renderer active (VDP1 on the GPU)` and one VDP1 statistics
+line, every frame a hardware frame at 1x (`Get-PerfGlFallback`). The test host wraps every GL call the core makes
+(it counts them and checks the context: one `IsCurrent()` per call, about 5 to 10 microseconds per frame on this
+machine, plan 3b Task 4), so the OpenGL `cpu` holds that cost and a frontend's would not; no run without the wrapper
+was made.
+
+- Session 1, 12:29 to 12:51, `-Api vulkan,opengl -SelfCheck`: exit 0. Self-check (Vulkan against itself on `gh`, 4
+  rounds): `total` -0.22 % [-0.42..0.70], `cpu` -0.27 % [-0.44..0.26]. 16 Vulkan runs rejected and re-run, each more
+  than 8 % from its cell's median `total`: `rally` rounds 5 and 6, `vf2` and `pdz` round 6 (three re-runs each, all
+  again above 8 %, so the last try is used), `gh` rounds 3 and 5, `sfz3` rounds 1 and 3 (one re-run each); see the
+  drift below. An earlier try of this session
+  (12:27) stopped at its self-check: `total` spread 3.36 % (B 7.61 to 7.71 ms against A 7.37 to 7.42), `cpu` 1.31 %.
+- Session 2, 12:51 to 13:09, `-Api opengl,vulkan -SelfCheck`: exit 1, which only means the B side (Vulkan) is slower
+  than A (OpenGL) by the gate's rule. Self-check (OpenGL against itself on `gh`, 4 rounds): `total` 0.28 %
+  [0.07..1.66], `cpu` 0.31 % [0.18..0.63]: a spread of 1.59 and 0.45 %, against stage 2's 3.1 to 4.8 %. No run
+  rejected.
+
+Each cell is the median of the 6 runs with [min..max], in ms per frame:
+
+| game | session | Vulkan total | OpenGL total | Vulkan cpu | OpenGL cpu |
+|---|---|---|---|---|---|
+| rally | 1 | 8.19 [7.72..9.26] | 6.20 [6.17..6.30] | 5.38 [5.35..5.40] | 5.34 [5.33..5.38] |
+| rally | 2 | 9.28 [8.88..9.47] | 6.30 [6.29..6.33] | 5.39 [5.37..5.41] | 5.34 [5.33..5.37] |
+| vf2 | 1 | 10.28 [9.63..11.09] | 8.44 [8.34..8.67] | 6.77 [6.71..6.81] | 6.74 [6.71..6.78] |
+| vf2 | 2 | 11.25 [10.74..11.45] | 8.47 [8.44..8.55] | 6.79 [6.76..6.81] | 6.75 [6.70..6.81] |
+| pdz | 1 | 8.98 [8.32..9.86] | 6.68 [6.60..6.96] | 6.00 [5.99..6.01] | 5.94 [5.91..6.17] |
+| pdz | 2 | 9.89 [9.58..10.14] | 6.78 [6.72..6.80] | 6.04 [6.02..6.07] | 5.98 [5.92..6.00] |
+| burning | 1 | 10.24 [9.75..10.68] | 8.29 [8.15..8.35] | 7.45 [7.39..7.47] | 7.50 [7.43..7.52] |
+| burning | 2 | 11.00 [10.92..11.14] | 8.33 [8.31..8.53] | 7.44 [7.41..7.48] | 7.49 [7.47..7.69] |
+| gh | 1 | 8.79 [7.67..8.94] | 5.85 [5.76..5.92] | 5.06 [5.05..5.07] | 4.96 [4.92..4.97] |
+| gh | 2 | 8.94 [8.65..9.07] | 5.90 [5.90..5.94] | 5.08 [5.06..5.10] | 4.96 [4.95..4.99] |
+| sfz3 | 1 | 9.01 [8.30..9.31] | 6.08 [5.98..6.15] | 5.20 [5.19..5.24] | 5.11 [5.09..5.12] |
+| sfz3 | 2 | 9.11 [8.76..9.26] | 6.17 [6.15..6.19] | 5.24 [5.22..5.25] | 5.12 [5.10..5.15] |
+
+Paired, OpenGL against Vulkan (per round OpenGL/Vulkan - 1, the median over the 6 rounds with [min..max]; session 1
+is `gpu_measure.md`'s B/A, session 2's is computed from its `gpu_measure.csv`):
+
+| game | total, session 1 | total, session 2 | cpu, session 1 | cpu, session 2 |
+|---|---|---|---|---|
+| rally | -24.5 % [-31.9..-19.7] | -32.2 % [-33.5..-28.7] | -0.4 % [-1.0..-0.2] | -0.7 % [-1.2..-0.3] |
+| vf2 | -16.8 % [-24.4..-12.4] | -24.3 % [-26.0..-21.3] | -0.4 % [-0.8..+1.0] | -0.8 % [-1.3..+0.7] |
+| pdz | -24.2 % [-31.5..-20.6] | -31.4 % [-33.7..-29.2] | -1.0 % [-1.3..+2.7] | -1.0 % [-2.1..-0.7] |
+| burning | -19.4 % [-21.8..-15.5] | -24.2 % [-25.4..-22.6] | +0.5 % [+0.0..+1.3] | +0.8 % [-0.1..+3.3] |
+| gh | -33.0 % [-35.2..-24.1] | -34.0 % [-34.9..-31.8] | -1.9 % [-2.9..-1.6] | -2.3 % [-2.8..-1.7] |
+| sfz3 | -32.7 % [-33.9..-27.3] | -32.5 % [-33.1..-29.7] | -1.8 % [-2.5..-1.6] | -2.3 % [-2.7..-1.3] |
+
+What this says, and what it does not:
+
+- **Full speed.** At 60 Hz a frame has 16.7 ms (20 ms at 50 Hz). The slowest OpenGL run took 8.67 ms `total` (`vf2`),
+  about half the budget; the slowest used Vulkan run 11.45 ms (`vf2`). Both renderers run all six games at full speed
+  at 1x with VDP1 on the GPU on this machine (without run-ahead; with it, below).
+- **`cpu` is now like for like** and within 2.3 % between the APIs in the paired medians: OpenGL is -2.3 to +0.8 %
+  against Vulkan, the same sign and about the same size in both sessions. `gh` and `sfz3` are 1.8 to 2.3 % lower on
+  OpenGL, `burning` 0.5 to 0.8 % higher, the other three within 1 %. With both self-checks below 1.7 % spread, these
+  are small but consistent differences; their cause (the two back halves' recording and submit, the two hosts'
+  per-call work, among them the wrapper above) was not looked for. Against stage 2's record, OpenGL's `cpu` is 0 to
+  3.3 % lower in `rally`, `pdz`, `gh` and `sfz3` and 2.6 to 4.7 % higher in `burning` and `vf2`; Vulkan's, whose
+  work did not change, is 1 to 5 % lower in every game. The builds, the driver and the dates differ, so that
+  comparison says little.
+- **`total` is not a renderer comparison** (as in stage 2: the hosts' readbacks differ). `total` - `cpu` is 0.7 to
+  1.7 ms on OpenGL and 2.8 to 4.5 ms on Vulkan. Vulkan's `total` rose through the sessions while its `cpu` held
+  within 1 %: in session 1 from round 1 to round 6 by 9 to 21 % (`rally` 7.75 -> 9.40 ms; the re-runs of the last
+  rounds stayed high), and session 2 started at that level. OpenGL's `total` moved by at most 1.6 % between the
+  sessions. The cause is on the Vulkan host's wait for the GPU, as in stage 2, and was not looked for; a frontend does
+  not make that readback.
+- 4x was not measured: the OpenGL renderer has no internal resolution above 1x (stage 4).
+
+### Run-ahead (one frame, single instance)
+
+RetroArch's run-ahead of one frame without a second instance is, per shown frame, a hidden frame, `retro_serialize`,
+the shown frame and `retro_unserialize`: the host's `--rollback`. On OpenGL the save waits for the frame's VDP1
+readback fence and maps it (stage 3 decision 25), on Vulkan it waits for its fence; the software renderer has neither.
+In RetroArch on a busy machine (plan 3b Task 9) Rally's attract mode with run-ahead ran at 52.5 fps on OpenGL, 54.6 on
+Vulkan and 59.3 in software. Measured here on the quiet machine, 13:09 to 13:31, with the build above: `rally` and
+`burning` from the recon states, the arguments of `gpu_measure.ps1` (1200 frames after the window's warmup, which runs
+the same way) with and without `--rollback`, on OpenGL, Vulkan and software (no `--vulkan` or `--opengl`), 4 rounds,
+the order of the APIs rotated each round, one discarded run per API, the same pinning and quiet-machine wait (a scratch
+script, not in git). All 48 runs were valid (the checks of `gpu_measure.ps1`); none was rejected or re-run.
+
+Median ms per shown frame, [min..max] over the 4 runs; the last three columns are from the host's and the core's
+summary lines (medians over the runs: the mean `retro_serialize` time, the mean `retro_unserialize` time, and the
+core's mean fence wait per save with the largest single wait in all 4 runs):
+
+| game | API | total | cpu | with `--rollback`: total | cpu | save | load | fence wait per save |
+|---|---|---|---|---|---|---|---|---|
+| rally | OpenGL | 6.34 [6.30..6.38] | 5.38 [5.34..5.41] | 20.07 [19.96..20.14] | 18.93 [18.84..19.00] | 6.15 ms | 1.53 ms | 0.83 ms (max 14.3) |
+| rally | Vulkan | 9.08 [9.00..9.16] | 5.39 [5.37..5.43] | 22.63 [22.55..22.88] | 18.61 [18.57..18.66] | 5.76 ms | 1.56 ms | 0.55 ms (max 3.2) |
+| rally | software | 5.16 [5.05..5.22] | = total | 16.81 [16.77..16.88] | = total | 5.24 ms | 1.05 ms | - |
+| burning | OpenGL | 8.34 [8.30..8.54] | 7.50 [7.47..7.70] | 24.31 [24.27..24.48] | 23.33 [23.32..23.49] | 6.48 ms | 1.43 ms | 1.17 ms (max 2.9) |
+| burning | Vulkan | 11.35 [11.12..11.65] | 7.46 [7.45..7.49] | 27.13 [27.00..27.36] | 23.05 [23.00..23.20] | 6.30 ms | 1.49 ms | 0.91 ms (max 2.6) |
+| burning | software | 7.18 [7.12..7.32] | = total | 21.83 [21.79..21.86] | = total | 6.20 ms | 1.08 ms | - |
+
+- **Run-ahead costs every renderer three to three and a half plain frames** here: a second emulated frame, and a
+  save of 5.2 to 6.5 ms that the software renderer pays as well (the core's own state, not the GPU).
+- **OpenGL against Vulkan:** with `--rollback` OpenGL's `cpu` is 0.3 ms (1.2 to 1.7 %) above Vulkan's, against
+  equal `cpu` without it. The save is 0.2 to 0.4 ms longer on OpenGL (its fence wait 0.26 to 0.28 ms longer per save,
+  and the map); a load is no slower. So the per-frame save costs OpenGL a little more than Vulkan, by about 2 % of
+  the frame.
+- **Full speed with run-ahead:** not on this machine, for either GPU renderer. `rally` takes 18.9 ms (`cpu`) to
+  20.1 ms (`total`) per frame on OpenGL and 18.6 ms `cpu` on Vulkan, above 16.7 ms; software is at 16.8 ms. `burning`
+  is above 20 ms on all three. These figures match Task 9's RetroArch rates (OpenGL 52.5 fps is 19.0 ms, Vulkan 54.6
+  is 18.3, software 59.3 is 16.9). Without run-ahead every game has half its budget to spare (above).
+- Every OpenGL `rally` run had a save that waited 13.4 to 14.3 ms for its fence (the largest wait of the run; on
+  Vulkan 2.7 to 3.2 ms, and in `burning` 2.1 to 2.9 ms on both). Where in the run it falls was not looked up; it is
+  in the means above (once in 2200 saves).
+
+### Compile time of `context_reset` with VDP1 on the GPU
+
+With VDP1 on the GPU the line is `OpenGL programs compiled in T ms (frame output and blit F ms, VDP2 renderer V ms,
+VDP1 renderer W ms)` (plan 3b decision 8). Runs: `brimir_vkhost --bios mpr-17933.bin --opengl --no-validation
+--frames 5`, the build above copied to a new directory, 2026-12-19 13:32. The caveat of stage 2 holds: a program the
+driver finishes at its first use is not in this line.
+
+- **AMD RX 9060 XT** (driver above). The first run at the new path wrote a new cache file in
+  `%LOCALAPPDATA%\AMD\OglCache`; cold = that one file deleted before the run (the other applications' files left
+  alone), warm = the cache that cold run wrote. 3 cycles of one cold and three warm runs:
+  - cold: 1679, 1682, 1677 ms (frame output and blit 98 to 100 ms, VDP2 renderer 1041 to 1042 ms, VDP1 renderer 537
+    to 541 ms); the first run at the new path: 1682 ms.
+  - warm: 154 to 161 ms over 9 runs (frame output and blit 60 to 63 ms, VDP2 renderer 63 to 65 ms, VDP1 renderer 30
+    to 33 ms).
+  - Cold is above 1.5 s: the VDP1 renderer adds about 0.54 s to stage 2's 1.25 s (on the earlier driver). Reported for
+    stage 4's program-binary cache decision (stage 2c ruling R9). RetroArch's VDP1 figure (793 ms cold, 34 to 41 ms
+    warm, plan 3b Task 9) was taken there with another cache state.
+- **llvmpipe** (WSL Ubuntu 24.04, Mesa 25.2.8, LLVM 20.1.2, 256 bits; the OpenGL-only GCC 14 build of the same
+  commit, `~/brimir-gl-build`, not LTO; after the timed runs):
+  - without a cache: 3 cycles of one run with an empty private `MESA_SHADER_CACHE_DIR` and three more with the same
+    directory. That directory was on the Windows drive (`/mnt/c`), where Mesa wrote its index but no entry, so all 12
+    runs compiled every program: 498 to 551 ms (frame output and blit 11 to 15 ms, VDP2 renderer 368 to 413 ms, VDP1
+    renderer 120 to 139 ms); with `MESA_SHADER_CACHE_DISABLE=true`: 477, 507, 479 ms.
+  - warm, WSL's default cache (`~/.cache/mesa_shader_cache`, which earlier runs of this branch had filled): 146 and
+    145 ms, then 84, 90 and 88 ms (VDP2 renderer 69 to 126 ms, VDP1 renderer 9 to 17 ms).
