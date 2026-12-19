@@ -138,8 +138,8 @@ struct GlOutput::Impl {
     uint32_t nextContext = 0;
     uint64_t opsOnlyRecords = 0;
     uint64_t refusedSyncSubmits = 0;
-    // The renderer's issued sync submits at this run's last neutral reset: one since then left the core's bindings
-    uint64_t syncSubmitsAtReset = 0;
+    // The renderer's sync recordings at this run's last neutral reset: one since then left the core's bindings
+    uint64_t syncRecordsAtReset = 0;
     // The renderer was dropped after a failed fence wait (until the next ContextReset)
     bool rendererLost = false;
 
@@ -152,15 +152,14 @@ struct GlOutput::Impl {
         return context;
     }
 
-    // The renderer's sync submits that issued work (completed or not): each leaves the core's bindings behind.
-    uint64_t IssuedSyncSubmits() const {
-        return renderer ? renderer->Vdp1SyncSubmits() + renderer->Vdp1Sync().incompleteSyncs : 0;
-    }
+    // The renderer's sync submits in which the work was recorded (whatever they answered: completed, incomplete, or
+    // NotIssued after a recording that failed): each may leave the core's bindings behind.
+    uint64_t SyncRecords() const { return renderer ? renderer->SyncRecordCalls() : 0; }
 
-    // The bindings of the core's GL work reset (no framebuffer bound): what the renderer issued so far is covered.
+    // The bindings of the core's GL work reset (no framebuffer bound): what the renderer recorded so far is covered.
     void ResetBindings() {
         gpu::gl::ResetBindingsToNeutral(gl, true);
-        syncSubmitsAtReset = IssuedSyncSubmits();
+        syncRecordsAtReset = SyncRecords();
     }
 
     // Detaches the renderer (with VDP1 on the GPU its sync first, which needs the gate, then the statistics lines) and
@@ -170,7 +169,13 @@ struct GlOutput::Impl {
             return;
         }
         const bool gpuVdp1 = renderer->GpuVdp1();
+        // Only with VDP1 on the GPU does a detach record GPU work (its sync submit) or delete a program the core may
+        // have left current; and only on our context does it make GL calls (else it forgets)
+        const bool resetAfter = gpuVdp1 && renderer->OurContextCurrent();
         renderer->DetachContext(discardState);
+        if (resetAfter) {
+            gpu::gl::ResetBindingsToNeutral(gl, true);
+        }
         if (gpuVdp1) {
             // Diagnostics (brimir_vkhost checks, tools/perf): the VDP1 work since the renderer was created, with this
             // output's ops-only records and refusals since the attach (gpu/common/vdp1_sync_summary.hpp)
@@ -203,6 +208,12 @@ struct GlOutput::Impl {
         }
         Log(RETRO_LOG_ERROR, "OpenGL: a GPU fence wait failed or timed out; the OpenGL VDP renderer is dropped and the "
                              "software renderer continues (the context is treated as lost)");
+        // A sync submit since the last reset (a CPU read's, whose wait failed) left the core's bindings: reset now, as
+        // the record calls that would have reset them return early once the renderer is gone (the output's own call
+        // on the live context)
+        if (SyncRecords() != syncRecordsAtReset) {
+            ResetBindings();
+        }
         ForgetRenderer();
         rendererLost = true;
         return true;
@@ -473,7 +484,7 @@ bool GlOutput::AttachRenderer(gpu::gl::GlVDPRenderer &renderer, std::string &err
         return false;
     }
     m.renderer = &renderer;
-    m.syncSubmitsAtReset = m.IssuedSyncSubmits();
+    m.syncRecordsAtReset = m.SyncRecords();
     return true;
 }
 
@@ -533,7 +544,7 @@ bool GlOutput::PresentRenderer(uint32_t w, uint32_t h, const GlFrameSettings &se
     }
     const gpu::OutputSize size = gpu::ComputeOutputSize(w, h, output);
     const bool drawn = m.Draw(size.width, size.height, error);
-    m.syncSubmitsAtReset = m.IssuedSyncSubmits(); // Draw left the neutral state, drawn or not
+    m.syncRecordsAtReset = m.SyncRecords(); // Draw left the neutral state, drawn or not
     if (!drawn) {
         return false;
     }
@@ -645,7 +656,7 @@ void GlOutput::BeginRun() {
     }
     // A wait that failed between the runs (a save's) drops the renderer before this run's records wait again
     m.DropIfFenceFailed();
-    m.syncSubmitsAtReset = m.IssuedSyncSubmits();
+    m.syncRecordsAtReset = m.SyncRecords();
 }
 
 void GlOutput::SetGpuWorkAllowed(bool allowed) {
@@ -663,7 +674,7 @@ bool GlOutput::FinishRun(std::string &error) {
         m.compositeValid = true;
     }
     // Core GL work no present reset after: a sync submit since the last reset, or the ops-only record below
-    bool reset = m.IssuedSyncSubmits() != m.syncSubmitsAtReset;
+    bool reset = m.SyncRecords() != m.syncRecordsAtReset;
     bool ok = true;
     if (m.renderer->HasPendingVdp1Work()) {
         // Rule 5: nothing of this run waits for the next one (a save between the runs only waits for fences)

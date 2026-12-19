@@ -381,6 +381,7 @@ SyncSubmitOutcome GlVDPRenderer::SubmitSyncWork(const std::function<bool()> &rec
     // the sync without calling it), so it is given up now
     const uint32_t sync = FrameContexts();
     DeleteFence(sync);
+    ++m_syncRecordCalls;
     if (!record()) {
         return {SyncSubmitResult::NotIssued}; // nothing was issued
     }

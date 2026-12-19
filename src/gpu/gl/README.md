@@ -88,8 +88,10 @@ With VDP1 on the GPU `GlOutput` meets the duties the core puts on an owner (plan
   the same run. The renderer's sync context is the fourth.
 - `BeginRun` polls the readbacks (`PollVdp1Readbacks`, no wait). `FinishRun`, at the end of every `retro_run`, takes a
   frame a sync submit recorded (it is in the composite), records the VDP1 work no frame record took (the ops-only
-  record) and then leaves the neutral bindings, also after a sync submit no present reset after; a run with nothing to
-  do makes no GL call. A save between runs then only waits for fences.
+  record) and then leaves the neutral bindings, also after a sync submit no present reset after (any whose work was
+  recorded, `GlVDPRenderer::SyncRecordCalls`); a run with nothing to do makes no GL call. A save between runs then only
+  waits for fences. A detach with VDP1 on the GPU on our context, and a drop after such a sync submit, leave the
+  neutral bindings too.
 - The sync gate (`SetSyncSubmitGate`) answers `SetGpuWorkAllowed` (inside `retro_run` and the context callbacks) and
   counts each refusal as the output's. It is installed before the attach and cleared after every detach (whose sync
   needs it) and abandon.

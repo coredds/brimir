@@ -106,6 +106,12 @@ public:
     // timed out or answered GL_WAIT_FAILED since the last AttachContext: the GPU may be hung (decision 24 of the stage
     // 3 addendum). The owner treats the context as lost (AbandonContext), so no further wait stalls the emulation.
     bool FenceWaitFailed() const { return m_fenceWaitFailed; }
+    // The sync submits in which the work was recorded (`record` called: it may have made GL calls and bound state,
+    // whatever it answered), since the renderer was created: e.g. for an owner that resets the bindings after them.
+    uint64_t SyncRecordCalls() const { return m_syncRecordCalls; }
+    // Our context (the VDP1 back half's) is current: the only one the fences and the VDP1 objects belong to. False
+    // without a VDP1 back half.
+    bool OurContextCurrent() const;
 
     // The persistent composite (0 while detached): the frame size FrameReady reports, pitch HRes.
     GLuint CompositeBuffer() const;
@@ -171,8 +177,6 @@ private:
     void BackendLogChanged() override;
     void ReportPassProfile() override;
 
-    // Our context (the VDP1 back half's) is current: the only one the fences and the VDP1 objects belong to.
-    bool OurContextCurrent() const;
     // After a record call: reports it (Submitted), in Gpu VDP1 mode with a new fence when Vdp1BeginContext ran in it.
     void ReportSubmitted(uint32_t context);
     // A fence after the work issued so far, flushed (our context is current); null when the GL cannot create one.
@@ -201,6 +205,7 @@ private:
     std::function<bool()> m_syncSubmitGate;
     std::chrono::milliseconds m_fenceTimeout{10000};
     bool m_fenceWaitFailed = false; // sticky until the next AttachContext
+    uint64_t m_syncRecordCalls = 0;
     std::function<void(const SyncSubmitOutcome &)> m_syncSubmitObserver;
 };
 

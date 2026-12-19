@@ -1689,6 +1689,7 @@ TEST_CASE("GL output: a fence wait that times out drops the renderer once", "[gl
         CHECK_FALSE(output.PresentRenderer(r.width, r.height, {}, w, h, error));
         CHECK(output.RendererLost());
         CHECK(r.renderer->Vdp1Sync().reuseWaits == reuseWaits); // context 0's fence was not waited for
+        CheckCoreBindingsNeutral(gl); // what the sync submit bound is not left to the frontend
         CHECK(g_frontend.LinesWith(dropped) == 2);
         CHECK(output.FinishRun(error));
         g_clientWaitTimeout = false;
@@ -1696,6 +1697,33 @@ TEST_CASE("GL output: a fence wait that times out drops the renderer once", "[gl
         PrintLog();
     }
     g_clientWaitTimeout = false;
+    CloseAndCheckGlErrors(context);
+}
+
+// A detach with VDP1 on the GPU inside retro_run (sync_gl_vdp_renderer may make one) with sprites newer on the GPU: its
+// sync submit binds VDP1's programs and storage buffers and the detach deletes them, so the output resets the bindings
+// after it (a deleted program left current stays alive until another is used).
+TEST_CASE("GL output: a detach with VDP1 on the GPU leaves the neutral bindings", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 352, 240);
+        ConnectFrontend(*context, target.framebuffer);
+        GlOutput output;
+        std::string reason;
+        REQUIRE(output.ContextReset(reason));
+        Renderer r;
+        AttachGpu(output, r);
+        std::mt19937 rng{103};
+        REQUIRE(RunWithSprites(output, r, rng));
+        output.BeginRun();
+        DrawSprites(r.writer, rng, 8); // GpuNewer: the detach reads it back with a sync submit
+        output.DetachRenderer();
+        CHECK(g_frontend.LinesWith("detaches 1,") == 1);
+        CheckCoreBindingsNeutral(gl);
+        output.ContextDestroy();
+        PrintLog();
+    }
     CloseAndCheckGlErrors(context);
 }
 

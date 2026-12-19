@@ -102,7 +102,8 @@ enum class GlOutputMode {
 //   context callbacks), else refused and counted. The gate is installed at each attach and cleared whenever the
 //   renderer is let go, after its detach (whose sync needs it).
 // - A fence wait that fails (GlVDPRenderer::FenceWaitFailed: a hung GPU) drops the renderer as for a lost context
-//   (AbandonContext, logged once), checked in BeginRun, FinishRun and around every record call: RendererLost() (and
+//   (AbandonContext, logged once; the neutral bindings first when a sync submit since the last reset left the
+//   core's), checked in BeginRun, FinishRun and around every record call: RendererLost() (and
 //   AttachRenderer refused) until the next ContextReset, and the caller continues with the software renderer.
 // - At every detach of a renderer that had VDP1 on the GPU the two VDP1 statistics lines (gpu/common/
 //   vdp1_sync_summary.hpp) with this output's ops-only records and refusals since the attach; none at an abandon.
@@ -154,7 +155,8 @@ public:
     // renderer W ms)").
     bool AttachRenderer(gpu::gl::GlVDPRenderer &renderer, std::string &error);
     // Detaches the renderer (GlVDPRenderer::DetachContext; its pending frame dropped; with VDP1 on the GPU its
-    // framebuffers read back first unless `discardState`, and the statistics lines logged). No-op without one. Call
+    // framebuffers read back first unless `discardState`, the statistics lines logged, and, when its context is
+    // current, the neutral bindings left: gpu::gl::ResetBindingsToNeutral). No-op without one. Call
     // between frames with the context current. `discardState`: the emulation state is being thrown away (content
     // unloaded).
     void DetachRenderer(bool discardState = false);

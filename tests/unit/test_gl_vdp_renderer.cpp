@@ -1218,6 +1218,7 @@ TEST_CASE("GL renderer: sync submits answer Completed, NotIssued and IssuedIncom
         outcome = renderer.SubmitSyncForTest(record);
         CHECK(outcome.result == SyncSubmitResult::NotIssued);
         CHECK_FALSE(called);
+        CHECK(renderer.SyncRecordCalls() == 0); // refused: nothing recorded
 
         renderer.SetSyncSubmitGate([] { return true; });
         issues = false;
@@ -1225,10 +1226,14 @@ TEST_CASE("GL renderer: sync submits answer Completed, NotIssued and IssuedIncom
         CHECK(outcome.result == SyncSubmitResult::NotIssued);
         CHECK(called);
         CHECK(g_faults.syncs.empty());
+        // A recording that failed is counted too (it may have bound state), though the core counts it as neither a
+        // sync submit nor an incomplete one
+        CHECK(renderer.SyncRecordCalls() == 1);
 
         issues = true;
         outcome = renderer.SubmitSyncForTest(record);
         CHECK(outcome.result == SyncSubmitResult::Completed);
+        CHECK(renderer.SyncRecordCalls() == 2);
         CHECK(outcome.fence == GpuFence::None);
         REQUIRE(g_faults.syncs.size() == 1);
         CHECK(g_faults.deletedSyncs == g_faults.syncs);
@@ -1241,6 +1246,7 @@ TEST_CASE("GL renderer: sync submits answer Completed, NotIssued and IssuedIncom
         const auto waited = std::chrono::steady_clock::now() - start;
         g_faults.clientWaitTimeout = false;
         CHECK(outcome.result == SyncSubmitResult::IssuedIncomplete);
+        CHECK(renderer.SyncRecordCalls() == 3);
         REQUIRE(g_faults.syncs.size() == 2);
         CHECK(outcome.fence == ToFence(g_faults.syncs[1]));
         CHECK(waited >= std::chrono::milliseconds(50));
