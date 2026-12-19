@@ -41,7 +41,7 @@ GlVDPRenderer::~GlVDPRenderer() {
 // Context
 
 bool GlVDPRenderer::AttachContext(const GlFunctions &gl, uint32_t frameContexts, std::string &error) {
-    // VDP1 in the mode the caller set (the libretro core sets Software until plan 3b)
+    // VDP1 in the mode the caller set (the libretro core sets Gpu unless BRIMIR_VDP1_GPU=0: vdp1_mode_requested())
     m_fenceWaitFailed = false;
     m_attachGl = &gl;
     m_attachError.clear();

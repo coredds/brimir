@@ -1071,8 +1071,9 @@ static void RETRO_CALLCONV gl_context_destroy(void) {
 // the software renderer with the frame output, as one whose attach fails: true then, once per drop (until the next
 // context_reset). The output drops it at three points: in BeginRun (a wait that failed between the runs, a save's:
 // prepare_gpu_frame switches before the emulation), in the run's frame record (PresentRenderer or SubmitHidden: their
-// own waits, or a CPU read's sync submit during the emulation) and in FinishRun (the ops-only record's): finish_gl_run
-// switches after those two.
+// own waits, or a CPU read's sync submit during the emulation) and in FinishRun (on entry, a CPU read's failed sync
+// wait in a run where no frame record ran; after the ops-only record, its reuse wait): finish_gl_run switches after
+// those two.
 static bool switch_from_dropped_gl_renderer(void) {
     if (!g_glOutput->RendererLost() || g_glRendererFailed) {
         return false; // no drop, or handled at the drop

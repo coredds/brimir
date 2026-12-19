@@ -152,15 +152,18 @@ renderer with the GL frame output, as for an attach that fails (`switch_from_dro
    the run is emulated in software;
 2. in the run's frame record (`PresentRenderer` or `SubmitHidden`: their own reuse waits, or a CPU read's sync submit
    during the emulation): `finish_gl_run` switches after the run;
-3. in `FinishRun` (the ops-only record's reuse wait): `finish_gl_run` switches after the run.
+3. in `FinishRun`: on entry, a CPU read's failed sync wait in a run where no frame record ran (as a hidden run with
+   VDP1 work alone, which `SubmitHidden` leaves to `FinishRun`), and after the ops-only record, its reuse wait:
+   `finish_gl_run` switches after the run.
 
 The switch sets `g_glRendererFailed` and the device report's fallback reason (`OpenGL VDP renderer dropped: a GPU fence
 wait failed`), and `sync_vdp_renderer()` logs `OpenGL VDP2 renderer off (frame output compute); software renderer`.
 The run that dropped logs no error line of its own (`OpenGL frame output failed` is not logged for it), and the drop
 logs no statistics line (an abandon). Later frames go through the frame output (`Present`, `RunRaw`) until the next
 `context_reset`, which clears both `g_glRendererFailed` and `RendererLost()`. The host pins the first point
-(`gl_checks`' `fence_failed`: `--fail-serialize-waits` with a save after frame 100; every frame a hardware frame, none
-different from software's). `GlOutput`'s drop is pinned by the `[gl]` case "GL output: a fence wait that times out
+(`gl_checks`' `fence_failed`: `--fail-serialize-waits` with a save after frame 100; every frame a hardware frame, and
+at most 4 contiguous frames from the drop's may differ from software's, as after a context loss: 0 differed when
+measured). `GlOutput`'s drop is pinned by the `[gl]` case "GL output: a fence wait that times out
 drops the renderer once" (`tests/unit/test_libretro_gl.cpp`: a `glClientWaitSync` that times out after 50 ms, in the
 records' reuse waits and in a CPU read's sync submit before a present); no test drives the core's switch at the other
 two points.

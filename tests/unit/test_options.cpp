@@ -568,7 +568,9 @@ TEST_CASE("The renderer text says what OpenGL needs and draws (OpenGL builds)", 
     const retro_core_option_v2_definition* found = FindOption("brimir_renderer");
     REQUIRE(found != nullptr);
     REQUIRE(found->info != nullptr);
-    CHECK(std::strstr(found->info, "OpenGL draws VDP2 (backgrounds) on the GPU and VDP1 on the CPU") != nullptr);
+    CHECK(std::strstr(found->info, "OpenGL draws VDP1 (polygons and sprites) and VDP2 (backgrounds) on the GPU") !=
+          nullptr);
+    CHECK(std::strstr(found->info, "on the CPU, at 1x") == nullptr);
     CHECK(std::strstr(found->info, "at 1x (native resolution) for now") != nullptr);
     CHECK(std::strstr(found->info, "RetroArch's glcore video driver") != nullptr);
     // The core asks for its context on RetroArch's gl driver too (GET_PREFERRED_HW_RENDER answering OPENGL)

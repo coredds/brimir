@@ -222,7 +222,7 @@ jobs:
   # the mechanics and the counters (the renderer lines, the VDP1 statistics lines, serialize waits and refused saves,
   # reinits, context losses and the fence-failure drop), not the VDP1 pictures and paths, which are checked locally
   # with the BIOS (ctest brimir_vkhost_opengl). Measured with VDP1 on the GPU: the host checks step about 1.5 min (its
-  # limit 10), the job 17-21 min (its limit 60).
+  # limit 10), the job 17-23 min (its limit 60).
   # A context older than 4.3 (draw-only frame output for 3.3, no usable context below) is pinned by the [gl] cases
   # "GlOutput: GL 3.3, or no GL 4.x functions, is DrawOnly" and "GlOutput: GL 2.1 is None"
   # (tests/unit/test_libretro_gl.cpp, fake GL_VERSION strings), and through the host by brimir_vkhost --fake-gl-version
