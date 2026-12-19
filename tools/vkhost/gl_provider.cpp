@@ -105,6 +105,10 @@ struct Wrapped<R(BRIMIR_GL_APIENTRY*)(Args...), Index> {
                 const auto [target, framebuffer] = std::forward_as_tuple(args...);
                 g_provider->OnFramebufferBound(target, framebuffer);
             }
+            if constexpr (Index == k_glDeleteFramebuffers) {
+                const auto [count, framebuffers] = std::forward_as_tuple(args...);
+                g_provider->OnFramebuffersDeleted(count, framebuffers);
+            }
             if constexpr (Index == k_glGetIntegerv) {
                 const auto [pname, data] = std::forward_as_tuple(args...);
                 if (g_provider->FakeVersion() != nullptr && data != nullptr) {
@@ -435,6 +439,15 @@ bool GlProvider::OnCoreCall(const char* name, CallKind kind, bool computeTier) {
 void GlProvider::OnFramebufferBound(unsigned target, unsigned framebuffer) {
     if (target == GL_FRAMEBUFFER || target == GL_DRAW_FRAMEBUFFER) {
         m_drawFramebuffer = framebuffer;
+    }
+}
+
+void GlProvider::OnFramebuffersDeleted(int count, const unsigned* framebuffers) {
+    // Deleting the bound draw framebuffer binds the default one, as GL does
+    for (int i = 0; framebuffers != nullptr && i < count; ++i) {
+        if (framebuffers[i] != 0 && framebuffers[i] == m_drawFramebuffer) {
+            m_drawFramebuffer = 0;
+        }
     }
 }
 

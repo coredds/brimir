@@ -138,6 +138,8 @@ public:
     bool OnCoreCall(const char* name, CallKind kind, bool computeTier);
     // A glBindFramebuffer of the core that reached GL: follows the draw framebuffer (the hidden-draw check).
     void OnFramebufferBound(unsigned target, unsigned framebuffer);
+    // A glDeleteFramebuffers of the core that reached GL: deleting the tracked draw framebuffer leaves the default one.
+    void OnFramebuffersDeleted(int count, const unsigned* framebuffers);
     void OnDebugMessage(unsigned type, unsigned severity, unsigned id, const char* message);
     // --fake-gl-version: the version string the core sees (null without the option).
     const char* FakeVersion() const { return m_fakeVersion.empty() ? nullptr : m_fakeVersion.c_str(); }

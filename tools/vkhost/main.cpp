@@ -114,7 +114,8 @@ void PrintUsage(std::FILE* out) {
         "                frame output; 2.1: no usable context)\n"
         "  --serialize-context released|other  with --opengl: around every retro_serialize the host releases its\n"
         "                context, or makes a second context of its own current (a threaded frontend's shared context);\n"
-        "                a core GL call made then is a problem\n"
+        "                a core GL call made then is a problem. Refused with --refuse-hw; with --compare opengl it\n"
+        "                goes to the OpenGL run only\n"
         "  --reset-in-run F  the same reinit from inside frame F's retro_run (at the core's first environment\n"
         "                call), as RetroArch does inside a SET_SYSTEM_AV_INFO from retro_run; a SET_SYSTEM_AV_INFO\n"
         "                that changes the frame rate or maximum geometry also triggers one\n"
@@ -263,11 +264,20 @@ bool ParseInt(const char* text, int& out) {
     return true;
 }
 
-// "X.Y", two decimal numbers and nothing after them.
+// "X.Y": one or two digits, a dot, one or two digits, nothing else (no sign, no space).
 bool ParseVersion(const char* text, unsigned& major, unsigned& minor) {
-    int consumed = 0;
-    return text[0] >= '0' && text[0] <= '9' && std::sscanf(text, "%u.%u%n", &major, &minor, &consumed) == 2 &&
-           text[consumed] == '\0';
+    const auto digits = [&text](unsigned& value) {
+        value = 0;
+        int count = 0;
+        for (; *text >= '0' && *text <= '9' && count < 2; ++text, ++count) {
+            value = value * 10 + static_cast<unsigned>(*text - '0');
+        }
+        return count > 0;
+    };
+    if (!digits(major) || *text++ != '.' || !digits(minor)) {
+        return false;
+    }
+    return *text == '\0';
 }
 
 // Decimal or 0x-prefixed hexadecimal.
