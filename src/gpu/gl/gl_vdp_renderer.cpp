@@ -141,7 +141,11 @@ void GlVDPRenderer::DeleteFence(uint32_t context) {
 }
 
 bool GlVDPRenderer::WaitSync(GLsync fence) {
-    // A hung GPU means a driver reset and a lost context on GL: the wait gives up rather than block for ever
+    // A hung GPU means a driver reset and a lost context on GL: the wait gives up rather than block for ever. After
+    // one wait has given up, none waits again until the next attach: a hang costs one stall, not one per wait
+    if (m_fenceWaitFailed) {
+        return false;
+    }
     const auto start = std::chrono::steady_clock::now();
     for (;;) {
         const auto left = m_fenceTimeout - (std::chrono::steady_clock::now() - start);
@@ -373,12 +377,14 @@ SyncSubmitOutcome GlVDPRenderer::SubmitSync(const std::function<bool()> &record)
 
 SyncSubmitOutcome GlVDPRenderer::SubmitSyncWork(const std::function<bool()> &record) {
     // Refused, `record` not called, when GPU work is not allowed now or our context is not current (a save outside
-    // retro_run); only Gpu VDP1 mode makes sync submits.
-    if (m_vdp1Backend == nullptr || !m_syncSubmitGate || !m_syncSubmitGate() || !OurContextCurrent()) {
+    // retro_run), and after a failed fence wait (no new work for a GPU that may be hung, and no wait for it); only Gpu
+    // VDP1 mode makes sync submits.
+    if (m_fenceWaitFailed || m_vdp1Backend == nullptr || !m_syncSubmitGate || !m_syncSubmitGate() ||
+        !OurContextCurrent()) {
         return {SyncSubmitResult::NotIssued};
     }
-    // The sync context's fence of an earlier IssuedIncomplete: the core has waited for it before this call (or refused
-    // the sync without calling it), so it is given up now
+    // The sync context's fence, if any, is given up now (an earlier IssuedIncomplete's stays until the detach: its
+    // failed wait refuses every later sync submit above)
     const uint32_t sync = FrameContexts();
     DeleteFence(sync);
     ++m_syncRecordCalls;
@@ -396,8 +402,8 @@ SyncSubmitOutcome GlVDPRenderer::SubmitSyncWork(const std::function<bool()> &rec
         m_gl.glDeleteSync(fence);
         return {SyncSubmitResult::Completed};
     }
-    // The wait failed (a hung GPU, a driver reset): the fence stays the sync context's until the next sync submit
-    // (or its next Vdp1BeginContext, the detach, destruction)
+    // The wait failed (a hung GPU, a driver reset): the fence stays the sync context's until the detach or destruction
+    // (no sync submit is made before the next attach)
     assert(sync < m_fences.size());
     m_fences[sync] = fence;
     return {SyncSubmitResult::IssuedIncomplete, ToGpuFence(fence)};
@@ -412,7 +418,7 @@ bool GlVDPRenderer::FenceSignaled(GpuFence fence) {
 }
 
 bool GlVDPRenderer::WaitFence(GpuFence fence) {
-    return OurContextCurrent() && WaitSync(FromGpuFence(fence));
+    return !m_fenceWaitFailed && OurContextCurrent() && WaitSync(FromGpuFence(fence));
 }
 
 void GlVDPRenderer::BackendLogChanged() {

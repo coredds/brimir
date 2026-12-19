@@ -1194,9 +1194,11 @@ TEST_CASE("GL renderer: abandoning the context in Gpu VDP1 mode makes no GL call
 // Review Focus 4 of plan 3a: the sync submit's answers. Directly: refused without calling `record` (no gate, the gate
 // says no), NotIssued when `record` issues nothing, Completed (the fence waited for and deleted), and IssuedIncomplete
 // when the wait fails (glClientWaitSync answers GL_TIMEOUT_EXPIRED: the 50 ms limit) with its fence, kept until the
-// next sync submit. Through the core: a CPU read of a GpuNewer slice makes that sync submit; with the fault off the
-// next read waits for its fence and gets the GPU's framebuffer (equal to software's), with no second submit; the draw
-// batches the back half issued over the whole test equal one replay of the ops the core reports submitted.
+// detach. After that failure (Important 1 of plan 3b's final review: a hang costs one stall) the renderer waits no more
+// and makes no sync submit (NotIssued, `record` not called) until the next attach; polls still ask. Through the core: a
+// CPU read of a GpuNewer slice makes that sync submit; the next read does not wait for its fence (the older copy), a
+// poll once it has signaled merges it (equal to software's), and newer sprites get no second submit; the draw batches
+// the back half issued over the whole test equal one replay of the ops the core reports submitted.
 TEST_CASE("GL renderer: sync submits answer Completed, NotIssued and IssuedIncomplete", "[gl]") {
     auto context = OpenGlContext();
     const GlFunctions &gl = context->Gl();
@@ -1254,18 +1256,42 @@ TEST_CASE("GL renderer: sync submits answer Completed, NotIssued and IssuedIncom
         CHECK(g_faults.deletedSyncs.size() == 1);
         CHECK(renderer.LiveFencesForTest() == 1); // kept
 
-        // A fence that does not signal: the poll and the wait (at the time limit) answer false
+        // The wait failed: a poll still asks (and answers false while the fence does not signal), but a wait answers
+        // false without a glClientWaitSync, even once the fence has signaled
+        CHECK(renderer.FenceWaitFailed());
         g_faults.clientWaitTimeout = true;
+        size_t asked = g_faults.waitedSyncs.size();
         CHECK_FALSE(renderer.FenceSignaledForTest(outcome.fence));
+        CHECK(g_faults.waitedSyncs.size() == asked + 1);
         CHECK_FALSE(renderer.WaitFenceForTest(outcome.fence));
+        CHECK(g_faults.waitedSyncs.size() == asked + 1);
         g_faults.clientWaitTimeout = false;
         gl.glFinish();
         CHECK(renderer.FenceSignaledForTest(outcome.fence));
-        CHECK(renderer.WaitFenceForTest(outcome.fence));
+        asked = g_faults.waitedSyncs.size();
+        CHECK_FALSE(renderer.WaitFenceForTest(outcome.fence));
+        // ... and a sync submit is NotIssued without calling `record` (no GL call: no fence given up or created)
+        called = false;
+        g_glCalls = 0;
+        CHECK(renderer.SubmitSyncForTest(record).result == SyncSubmitResult::NotIssued);
+        CHECK_FALSE(called);
+        CHECK(g_glCalls == 0);
+        CHECK(renderer.SyncRecordCalls() == 3);
+        CHECK(g_faults.waitedSyncs.size() == asked);
+        CHECK(g_faults.syncs.size() == 2);
+        CHECK(renderer.LiveFencesForTest() == 1);
+
+        // The detach deletes the kept fence; the next attach clears the failure, and a sync submit completes again
         const GLsync kept = ToSync(outcome.fence);
+        renderer.DetachContext(false);
+        CHECK(Contains(g_faults.deletedSyncs, kept));
+        std::string error;
+        REQUIRE(renderer.AttachContext(faulting, 1, error));
+        CHECK_FALSE(renderer.FenceWaitFailed());
         outcome = renderer.SubmitSyncForTest(record);
         CHECK(outcome.result == SyncSubmitResult::Completed);
-        CHECK(Contains(g_faults.deletedSyncs, kept)); // given up by the next sync submit
+        CHECK(called);
+        CHECK(renderer.SyncRecordCalls() == 4);
         CHECK(renderer.LiveFencesForTest() == 0);
         CHECK(g_faults.deletedSyncs.size() == g_faults.syncs.size());
         renderer.DetachContext(false);
@@ -1290,13 +1316,15 @@ TEST_CASE("GL renderer: sync submits answer Completed, NotIssued and IssuedIncom
         renderer.SetSyncSubmitGate([] { return true; });
         renderer.SetFenceTimeoutForTest(std::chrono::milliseconds(50));
 
-        // The batches the back half issued in each sync submit (every one here calls `record`: none is refused, checked
-        // at the end), and those of the ops the core reports submitted
+        // The batches the back half issued in each sync submit that issued work, and those of the ops the core reports
+        // submitted
         std::vector<SyncSubmitOutcome> outcomes;
         uint64_t issuedBatches = 0, submittedBatches = 0;
         renderer.SetSyncSubmitObserverForTest([&](const SyncSubmitOutcome &o) {
             outcomes.push_back(o);
-            issuedBatches += renderer.Vdp1Backend()->StatsForTest().batches;
+            if (o.result != SyncSubmitResult::NotIssued) {
+                issuedBatches += renderer.Vdp1Backend()->StatsForTest().batches;
+            }
         });
         renderer.SetVdp1WorkObserverForTest([&](const GlVDPRenderer::Vdp1WorkEvent &event) {
             if (event.kind == GlVDPRenderer::Vdp1WorkEvent::Kind::Ops) {
@@ -1321,28 +1349,43 @@ TEST_CASE("GL renderer: sync submits answer Completed, NotIssued and IssuedIncom
         CHECK(issuedBatches == submittedBatches);
         CHECK(swState->mem1.FBRAM[draw] != r.state->mem1.FBRAM[draw]); // the read got the older copy
 
-        // The slice is Pending on the sync context: its fence is waited for, no second submit, nothing replayed
+        // The slice is Pending on the sync context. The failed wait was the hang's one stall: the read does not wait
+        // for its fence (no glClientWaitSync) and gets the older copy; no second submit, nothing replayed
+        REQUIRE(renderer.FenceWaitFailed());
+        size_t asked = g_faults.waitedSyncs.size();
         std::vector<uint16_t> values = writer.ReadFB16(0);
+        CHECK(g_faults.waitedSyncs.size() == asked);
         CHECK(outcomes.size() == 1);
-        CHECK(values[1] == values[0]);
-        CHECK(swState->mem1.FBRAM[draw] == r.state->mem1.FBRAM[draw]);
+        CHECK(swState->mem1.FBRAM[draw] != r.state->mem1.FBRAM[draw]);
         CHECK(issuedBatches == submittedBatches);
         CHECK(renderer.Vdp1Sync().incompleteSyncs == 1);
 
-        // More sprites: a sync submit that completes, and gives up the incomplete one's fence
-        const GLsync kept = ToSync(outcomes[0].fence);
-        DrawSprites(writer, rng, 8);
+        // Once the fence has signaled, a poll still merges the readback (equal to software's)
+        gl.glFinish();
+        renderer.PollVdp1Readbacks();
         values = writer.ReadFB16(0);
-        REQUIRE(outcomes.size() == 2);
-        CHECK(outcomes[1].result == SyncSubmitResult::Completed);
-        CHECK(Contains(g_faults.deletedSyncs, kept));
-        CHECK(renderer.LiveFencesForTest() == 0);
         CHECK(values[1] == values[0]);
         CHECK(swState->mem1.FBRAM[draw] == r.state->mem1.FBRAM[draw]);
+
+        // More sprites: no sync submit (NotIssued, `record` not called); the ops stay queued, and the read gets the
+        // older copy. The detach then deletes the incomplete one's fence.
+        const GLsync kept = ToSync(outcomes[0].fence);
+        const uint64_t records = renderer.SyncRecordCalls();
+        DrawSprites(writer, rng, 8);
+        asked = g_faults.waitedSyncs.size();
+        (void)writer.ReadFB16(0);
+        REQUIRE(outcomes.size() == 2);
+        CHECK(outcomes[1].result == SyncSubmitResult::NotIssued);
+        CHECK(renderer.SyncRecordCalls() == records);
+        CHECK(g_faults.waitedSyncs.size() == asked);
+        CHECK(renderer.HasPendingVdp1Work());
+        CHECK(swState->mem1.FBRAM[draw] != r.state->mem1.FBRAM[draw]);
         CHECK(issuedBatches == submittedBatches);
         CHECK(renderer.Vdp1Sync().incompleteSyncs == 1);
-        CHECK(renderer.Vdp1Sync().refusedSyncs == 0);
+        CHECK(renderer.Vdp1Sync().refusedSyncs == 1);
+        CHECK(renderer.LiveFencesForTest() == 1);
         renderer.DetachContext(false);
+        CHECK(Contains(g_faults.deletedSyncs, kept));
         for (const std::string &line : r.log) {
             UNSCOPED_INFO(line);
         }

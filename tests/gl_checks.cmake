@@ -85,8 +85,8 @@ endfunction()
 # NO_CONTEXT: the core never got one (refused, another video driver) and made no GL call. retro_serialize may only wait
 # for the VDP1 readbacks' fences and map them, on the host's context (decision 9 of plan 3b; anything else there is an
 # outside call): SAVES, a run whose saves succeed with VDP1 on the GPU, waited and mapped at least once (Review Focus
-# 1); FAILED_WAITS, a run whose fence waits there fail (--fail-serialize-waits), waited and mapped nothing; every other
-# run made no fence wait and no map in retro_serialize.
+# 1); FAILED_WAITS, a run whose fence waits there fail (--fail-serialize-waits), waited once (no wait after the failed
+# one: a hang costs one stall) and mapped nothing; every other run made no fence wait and no map in retro_serialize.
 function(check_gl_counters name)
     cmake_parse_arguments(PARSE_ARGV 1 arg "NO_CONTEXT;SAVES;FAILED_WAITS" "" "")
     foreach(field IN ITEMS "debug-output errors" "hidden-frame draws" "hidden-frame frontend framebuffer binds"
@@ -106,7 +106,7 @@ function(check_gl_counters name)
         require_log(${name}
                     "vkhost: opengl: [^\r\n]*, serialize waits [1-9][0-9]*, serialize maps [1-9][0-9]*([^0-9]|$)")
     elseif(arg_FAILED_WAITS)
-        require_log(${name} "vkhost: opengl: [^\r\n]*, serialize waits [1-9][0-9]*, serialize maps 0([^0-9]|$)")
+        require_log(${name} "vkhost: opengl: [^\r\n]*, serialize waits 1, serialize maps 0([^0-9]|$)")
     else()
         require_log(${name} "vkhost: opengl: [^\r\n]*, serialize waits 0, serialize maps 0([^0-9]|$)")
     endif()

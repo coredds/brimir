@@ -40,6 +40,7 @@
 #include <memory>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 using brimir::Crosshair;
@@ -97,7 +98,8 @@ struct FakeFrontend {
     // Every object the core creates is recorded in g_created
     bool recordObjects = false;
     // glClientWaitSync is handed out as FakeClientWaitSync (counted in g_generationCalls[0] while countingGeneration
-    // is 0), which answers GL_TIMEOUT_EXPIRED at once while g_clientWaitTimeout is set (a fence that never signals)
+    // is 0), which answers GL_TIMEOUT_EXPIRED after blocking for the call's timeout while g_clientWaitTimeout is set (a
+    // fence that never signals: one wait of the renderer is one call)
     bool faultClientWait = false;
     std::vector<std::string> log;
 
@@ -164,7 +166,11 @@ GLenum BRIMIR_GL_APIENTRY FakeClientWaitSync(GLsync sync, GLbitfield flags, GLui
     if (g_frontend.countingGeneration == 0) {
         ++g_generationCalls[0];
     }
-    return g_clientWaitTimeout ? GLenum{GL_TIMEOUT_EXPIRED} : g_realClientWaitSync(sync, flags, timeout);
+    if (g_clientWaitTimeout) {
+        std::this_thread::sleep_for(std::chrono::nanoseconds(static_cast<std::chrono::nanoseconds::rep>(timeout)));
+        return GL_TIMEOUT_EXPIRED;
+    }
+    return g_realClientWaitSync(sync, flags, timeout);
 }
 
 // The objects the core created and deleted through the frontend's functions (recordObjects), by kind.
@@ -1692,6 +1698,201 @@ TEST_CASE("GL output: a fence wait that times out drops the renderer once", "[gl
         CheckCoreBindingsNeutral(gl); // what the sync submit bound is not left to the frontend
         CHECK(g_frontend.LinesWith(dropped) == 2);
         CHECK(output.FinishRun(error));
+        g_clientWaitTimeout = false;
+        output.ContextDestroy();
+        PrintLog();
+    }
+    g_clientWaitTimeout = false;
+    CloseAndCheckGlErrors(context);
+}
+
+// Important 1 of plan 3b's final review: once a fence wait has failed, the renderer waits no more (a hang costs one
+// stall). A save between runs with two slices Pending on two frame contexts (the frame record's and the ops-only
+// record's, neither fence signaling) waits for the first in vain (the 50 ms limit; 10 s in use) and not for the
+// second: one faulted glClientWaitSync, the save's only GL call, in less than two limits. The next run drops the
+// renderer.
+TEST_CASE("GL output: after a failed fence wait, a save waits no more", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 352, 240);
+        ConnectFrontend(*context, target.framebuffer);
+        g_frontend.faultClientWait = true;
+        g_frontend.countingGeneration = 0;
+        GlOutput output;
+        std::string reason, error;
+        REQUIRE(output.ContextReset(reason));
+        Renderer r;
+        constexpr auto kTimeout = std::chrono::milliseconds(50);
+        r.renderer->SetFenceTimeoutForTest(kTimeout);
+        AttachGpu(output, r);
+        std::mt19937 rng{107};
+        g_clientWaitTimeout = true;
+
+        // Sprites in one draw framebuffer with the frame (context 0), then in the other after a swap (the ops-only
+        // record, context 1): both main slices Pending
+        output.BeginRun();
+        DrawSprites(r.writer, rng, 8);
+        r.writer.RunFrame();
+        unsigned w = 0, h = 0;
+        REQUIRE(output.PresentRenderer(r.width, r.height, {}, w, h, error));
+        r.writer.SwapFramebuffers();
+        DrawSprites(r.writer, rng, 8);
+        REQUIRE(output.FinishRun(error));
+        REQUIRE(r.renderer->FenceForTest(0) != nullptr);
+        REQUIRE(r.renderer->FenceForTest(1) != nullptr);
+        REQUIRE_FALSE(r.renderer->FenceWaitFailed());
+
+        // The save, between the runs (retro_serialize)
+        output.SetGpuWorkAllowed(false);
+        constexpr auto kSave = static_cast<uint32_t>(brimir::gpu::Vdp1SyncKind::Save);
+        g_generationCalls[0] = 0;
+        const auto start = std::chrono::steady_clock::now();
+        r.renderer->PreSaveStateSync();
+        const auto took = std::chrono::steady_clock::now() - start;
+        CHECK(r.renderer->SaveSyncFailed());
+        CHECK(r.renderer->Vdp1Sync().fenceWaits[kSave] >= 2); // one wait asked for per Pending slice
+        CHECK(g_generationCalls[0] == 1);                     // the first one's glClientWaitSync, and no other call
+        CHECK(took >= kTimeout);
+        CHECK(took < 2 * kTimeout);
+        CHECK(r.renderer->FenceWaitFailed());
+        output.SetGpuWorkAllowed(true);
+
+        output.BeginRun();
+        CHECK(output.RendererLost());
+        CHECK(g_frontend.LinesWith("OpenGL: a GPU fence wait failed or timed out") == 1);
+        CHECK(output.FinishRun(error));
+        g_clientWaitTimeout = false;
+        output.ContextDestroy();
+        PrintLog();
+    }
+    g_clientWaitTimeout = false;
+    CloseAndCheckGlErrors(context);
+}
+
+// Important 1 of plan 3b's final review, inside a run: after a CPU read's fence wait failed, the CPU reads before the
+// run's next check point wait no more: a read of the same Pending slice makes no glClientWaitSync, and a read of newer
+// sprites makes no sync submit (NotIssued, `record` not called: no GL call at all; the ops stay queued). The present
+// then drops the renderer.
+TEST_CASE("GL output: after a failed fence wait, CPU reads in the same run wait no more", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 352, 240);
+        ConnectFrontend(*context, target.framebuffer);
+        g_frontend.faultClientWait = true;
+        g_frontend.countingGeneration = 0;
+        GlOutput output;
+        std::string reason, error;
+        REQUIRE(output.ContextReset(reason));
+        Renderer r;
+        constexpr auto kTimeout = std::chrono::milliseconds(50);
+        r.renderer->SetFenceTimeoutForTest(kTimeout);
+        AttachGpu(output, r);
+        std::vector<brimir::gpu::SyncSubmitOutcome> outcomes;
+        r.renderer->SetSyncSubmitObserverForTest(
+            [&](const brimir::gpu::SyncSubmitOutcome &outcome) { outcomes.push_back(outcome); });
+        std::mt19937 rng{109};
+        g_clientWaitTimeout = true;
+        REQUIRE(RunWithSprites(output, r, rng)); // the ops-only record leaves the draw slice Pending on context 1
+        REQUIRE(r.renderer->FenceForTest(1) != nullptr);
+
+        constexpr auto kRead = static_cast<uint32_t>(brimir::gpu::Vdp1SyncKind::Read);
+        output.BeginRun(); // its polls see nothing signaled, and do not count as waits
+        REQUIRE_FALSE(r.renderer->FenceWaitFailed());
+        (void)r.writer.ReadFB16(0); // the wait for context 1, in vain
+        REQUIRE(r.renderer->FenceWaitFailed());
+        CHECK(r.renderer->Vdp1Sync().fenceWaits[kRead] == 1);
+        CHECK_FALSE(output.RendererLost()); // not before the run's next check point
+
+        {
+            INFO("the same Pending slice read again");
+            g_generationCalls[0] = 0;
+            const auto start = std::chrono::steady_clock::now();
+            (void)r.writer.ReadFB16(0);
+            CHECK(std::chrono::steady_clock::now() - start < kTimeout);
+            CHECK(r.renderer->Vdp1Sync().fenceWaits[kRead] == 2); // asked for, and failed at once
+            CHECK(g_generationCalls[0] == 0);
+        }
+        {
+            INFO("newer sprites read");
+            DrawSprites(r.writer, rng, 8);
+            const uint64_t records = r.renderer->SyncRecordCalls();
+            const uint64_t refused = r.renderer->Vdp1Sync().refusedSyncs;
+            g_generationCalls[0] = 0;
+            const auto start = std::chrono::steady_clock::now();
+            (void)r.writer.ReadFB16(0);
+            CHECK(std::chrono::steady_clock::now() - start < kTimeout);
+            REQUIRE(outcomes.size() == 1);
+            CHECK(outcomes[0].result == brimir::gpu::SyncSubmitResult::NotIssued);
+            CHECK(r.renderer->SyncRecordCalls() == records); // `record` not called
+            CHECK(r.renderer->Vdp1Sync().refusedSyncs == refused + 1);
+            CHECK(r.renderer->Vdp1Sync().incompleteSyncs == 0);
+            CHECK(r.renderer->HasPendingVdp1Work()); // the ops stay queued
+            CHECK(g_generationCalls[0] == 0);
+        }
+
+        r.writer.RunFrame();
+        unsigned w = 0, h = 0;
+        CHECK_FALSE(output.PresentRenderer(r.width, r.height, {}, w, h, error));
+        CHECK(output.RendererLost());
+        CHECK(g_frontend.LinesWith("OpenGL: a GPU fence wait failed or timed out") == 1);
+        CheckCoreBindingsNeutral(gl);
+        CHECK(output.FinishRun(error));
+        g_clientWaitTimeout = false;
+        output.ContextDestroy();
+        PrintLog();
+    }
+    g_clientWaitTimeout = false;
+    CloseAndCheckGlErrors(context);
+}
+
+// Minor 2 of plan 3b's final review: the third drop point "on entry". A run with no frame record whose only GPU work is
+// a CPU read's sync submit, whose wait fails: FinishRun drops the renderer first (RendererLost), resets the bindings
+// the sync submit left, and records nothing more through it (the sprites drawn after the read get no ops-only
+// record); later runs make no GL call through it.
+TEST_CASE("GL output: FinishRun drops the renderer on entry after a CPU read's failed sync wait", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 352, 240);
+        ConnectFrontend(*context, target.framebuffer);
+        g_frontend.faultClientWait = true;
+        g_frontend.countingGeneration = 0;
+        GlOutput output;
+        std::string reason, error;
+        REQUIRE(output.ContextReset(reason));
+        Renderer r;
+        r.renderer->SetFenceTimeoutForTest(std::chrono::milliseconds(50));
+        AttachGpu(output, r);
+        std::mt19937 rng{113};
+        g_clientWaitTimeout = true;
+
+        output.BeginRun();
+        DrawSprites(r.writer, rng, 8);
+        (void)r.writer.ReadFB16(0); // the sync submit: recorded and issued, its wait fails
+        REQUIRE(r.renderer->Vdp1Sync().incompleteSyncs == 1);
+        REQUIRE(r.renderer->FenceWaitFailed());
+        DrawSprites(r.writer, rng, 8); // left for FinishRun's ops-only record
+        REQUIRE(r.renderer->HasPendingVdp1Work());
+        REQUIRE_FALSE(r.renderer->HasPendingFrame());
+        const uint64_t readbacks = r.renderer->Vdp1Sync().readbackSlices;
+        CHECK(output.FinishRun(error));
+        CHECK(error.empty());
+        CHECK(output.RendererLost());
+        CHECK_FALSE(output.RendererAttached());
+        CHECK(g_frontend.LinesWith("OpenGL: a GPU fence wait failed or timed out") == 1);
+        CHECK(r.renderer->Vdp1Sync().readbackSlices == readbacks); // no ops-only record before the drop
+        CheckCoreBindingsNeutral(gl);
+
+        g_generationCalls[0] = 0;
+        output.BeginRun();
+        DrawSprites(r.writer, rng, 8);
+        (void)r.writer.ReadFB16(0);
+        r.writer.RunFrame();
+        CHECK(output.SubmitHidden(error));
+        CHECK(output.FinishRun(error));
+        CHECK(g_generationCalls[0] == 0);
         g_clientWaitTimeout = false;
         output.ContextDestroy();
         PrintLog();

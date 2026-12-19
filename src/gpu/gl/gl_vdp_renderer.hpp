@@ -18,14 +18,16 @@
 // - Fences (Gpu mode): one GLsync per context (the frame contexts and the sync context), created with glFenceSync and
 //   glFlush right after a record call in which the back half's BeginContext(context) succeeded, and passed to
 //   Submitted (never GpuFence::None, unless the GL cannot create a fence: then after glFinish); deleted in that
-//   context's next Vdp1BeginContext (the core has forgotten it by then), the sync context's also at the next sync
-//   submit (the core has waited for it first), and every one at the detach and at destruction. A fence wait polls
-//   glClientWaitSync in 100 ms steps, 10 s at most, then fails, and FenceWaitFailed() stays true until the next
-//   attach (the owner then abandons the context: GlOutput, src/libretro/libretro_gl.hpp).
+//   context's next Vdp1BeginContext (the core has forgotten it by then), and every one at the detach and at
+//   destruction. A fence wait polls glClientWaitSync in 100 ms steps, 10 s at most, then fails, and FenceWaitFailed()
+//   stays true until the next attach (the owner then abandons the context: GlOutput, src/libretro/libretro_gl.hpp).
+//   Until then every fence wait fails at once, with no glClientWaitSync (a hang costs one stall; polls still ask,
+//   without waiting).
 // - Sync submits (Gpu mode, SubmitSync): refused (NotIssued, the work not recorded) unless the gate (SetSyncSubmitGate)
-//   allows GPU work and our context is current; else the work is recorded and issued, and waited for: Completed, or
-//   IssuedIncomplete with its fence when the wait fails (the work cannot be taken back: it is never replayed). That
-//   fence is the sync context's until the next sync submit (the core waits for it first).
+//   allows GPU work, our context is current and no fence wait has failed since the attach; else the work is recorded
+//   and issued, and waited for: Completed, or IssuedIncomplete with its fence when the wait fails (the work cannot be
+//   taken back: it is never replayed). That fence is the sync context's until the detach (that failed wait refuses the
+//   later sync submits).
 // - 1x only: the attach caps the internal resolution at 1, and an internal resolution change to another one is
 //   refused (logged; the renderer stays at 1x, attached). There are no N x sprite images and no N x sprite surface.
 //
@@ -104,7 +106,8 @@ public:
     double Vdp1CompileSeconds() const;
     // A fence wait on our context (a sync submit's, or one the core asked for: a context's reuse, a CPU read, a save)
     // timed out or answered GL_WAIT_FAILED since the last AttachContext: the GPU may be hung (decision 24 of the stage
-    // 3 addendum). The owner treats the context as lost (AbandonContext), so no further wait stalls the emulation.
+    // 3 addendum). From then on the renderer waits no more (its fence waits fail at once, its sync submits are
+    // NotIssued without `record`), and the owner treats the context as lost (AbandonContext) at its next check point.
     bool FenceWaitFailed() const { return m_fenceWaitFailed; }
     // The sync submits in which the work was recorded (`record` called: it may have made GL calls and bound state,
     // whatever it answered), since the renderer was created: e.g. for an owner that resets the bindings after them.
@@ -184,7 +187,8 @@ private:
     // Deletes `context`'s fence, if any (our context is current).
     void DeleteFence(uint32_t context);
     // Waits for `fence` (our context is current): glClientWaitSync in steps of at most 100 ms, m_fenceTimeout in all.
-    // False on GL_WAIT_FAILED or at the time limit (FenceWaitFailed() from then on).
+    // False on GL_WAIT_FAILED or at the time limit (FenceWaitFailed() from then on), and at once, with no call, while
+    // FenceWaitFailed().
     bool WaitSync(GLsync fence);
     SyncSubmitOutcome SubmitSyncWork(const std::function<bool()> &record);
 
