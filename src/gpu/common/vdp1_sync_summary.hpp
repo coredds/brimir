@@ -1,8 +1,9 @@
 #pragma once
 
 // The VDP1 statistics lines a GPU output logs when it detaches a renderer that had VDP1 on the GPU, shared by every
-// graphics API. brimir_vkhost's checks (tests/vkhost_checks.cmake) and tools/perf parse the first one: the text stays
-// byte for byte what the Vulkan output printed. Nothing here includes a graphics API header.
+// graphics API. Both lines are parsed, so their text stays byte for byte what the Vulkan output printed:
+// brimir_vkhost's checks (tests/vkhost_checks.cmake) match both (the state loads line in the N x round trip check),
+// and tools/perf the first. Nothing here includes a graphics API header.
 
 #include "vdp1_shadow.hpp"
 

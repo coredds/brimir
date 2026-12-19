@@ -20,7 +20,8 @@
 //   Submitted (never GpuFence::None, unless the GL cannot create a fence: then after glFinish); deleted in that
 //   context's next Vdp1BeginContext (the core has forgotten it by then), the sync context's also at the next sync
 //   submit (the core has waited for it first), and every one at the detach and at destruction. A fence wait polls
-//   glClientWaitSync in 100 ms steps, 10 s at most, then fails.
+//   glClientWaitSync in 100 ms steps, 10 s at most, then fails, and FenceWaitFailed() stays true until the next
+//   attach (the owner then abandons the context: GlOutput, src/libretro/libretro_gl.hpp).
 // - Sync submits (Gpu mode, SubmitSync): refused (NotIssued, the work not recorded) unless the gate (SetSyncSubmitGate)
 //   allows GPU work and our context is current; else the work is recorded and issued, and waited for: Completed, or
 //   IssuedIncomplete with its fence when the wait fails (the work cannot be taken back: it is never replayed). That
@@ -99,6 +100,13 @@ public:
     // before any GL call: unset, or false, refuses it (the GPU API's output sets it).
     void SetSyncSubmitGate(std::function<bool()> allowed);
 
+    // The time the VDP1 back half's programs took to compile and link at the attach that created it (0 without one).
+    double Vdp1CompileSeconds() const;
+    // A fence wait on our context (a sync submit's, or one the core asked for: a context's reuse, a CPU read, a save)
+    // timed out or answered GL_WAIT_FAILED since the last AttachContext: the GPU may be hung (decision 24 of the stage
+    // 3 addendum). The owner treats the context as lost (AbandonContext), so no further wait stalls the emulation.
+    bool FenceWaitFailed() const { return m_fenceWaitFailed; }
+
     // The persistent composite (0 while detached): the frame size FrameReady reports, pitch HRes.
     GLuint CompositeBuffer() const;
 
@@ -172,7 +180,7 @@ private:
     // Deletes `context`'s fence, if any (our context is current).
     void DeleteFence(uint32_t context);
     // Waits for `fence` (our context is current): glClientWaitSync in steps of at most 100 ms, m_fenceTimeout in all.
-    // False on GL_WAIT_FAILED or at the time limit.
+    // False on GL_WAIT_FAILED or at the time limit (FenceWaitFailed() from then on).
     bool WaitSync(GLsync fence);
     SyncSubmitOutcome SubmitSyncWork(const std::function<bool()> &record);
 
@@ -192,6 +200,7 @@ private:
     bool m_contextUnknownLogged = false; // so is an identity without a handle (the creating thread's)
     std::function<bool()> m_syncSubmitGate;
     std::chrono::milliseconds m_fenceTimeout{10000};
+    bool m_fenceWaitFailed = false; // sticky until the next AttachContext
     std::function<void(const SyncSubmitOutcome &)> m_syncSubmitObserver;
 };
 

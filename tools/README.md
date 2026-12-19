@@ -586,7 +586,9 @@ the run (exit 3) on: a GL call outside `retro_run` and the context callbacks (`r
 `retro_load_game`, ...), from another thread, or with no context; a draw (`glDrawArrays`, `glBlitFramebuffer`,
 `glClearBufferuiv`) or a bind of the frontend's framebuffer in a frame with video disabled; a hardware frame in such a
 frame or one larger than the framebuffer; a debug-output error; a name `get_proc_address` was asked for that the host
-does not wrap; under a `--fake-gl-version` below 4.3, a call to a GL 4.x function (they are still handed out and work,
+does not wrap (except the current-context queries the core's context probe asks for, `eglGetCurrentContext`,
+`glXGetCurrentContext` and `wglGetCurrentContext`: not GL calls, handed out as the context's getter answers them);
+under a `--fake-gl-version` below 4.3, a call to a GL 4.x function (they are still handed out and work,
 as many older drivers do, but a core told the context is older must not use them). The host restores what its frame
 read changes (the read framebuffer, pack buffer and `GL_PACK_*` state). The summary is two lines; every counter of the
 second must be 0. The first says what ran, with the frames with video disabled in which the core made no GL call in

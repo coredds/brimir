@@ -5,7 +5,9 @@
 #include "libretro_gl.hpp"
 
 #include <gpu/common/output_policy.hpp>
+#include <gpu/common/vdp1_sync_summary.hpp>
 #include <gpu/gl/gl_blit.hpp>
+#include <gpu/gl/gl_context_probe.hpp>
 #include <gpu/gl/gl_frame_output.hpp>
 #include <gpu/gl/gl_functions.hpp>
 #include <gpu/gl/gl_state.hpp>
@@ -68,6 +70,9 @@ std::string FrameSizeText(uint32_t w, uint32_t h) {
     return "frame " + std::to_string(w) + "x" + std::to_string(h) + " cannot be presented";
 }
 
+// What a record call answers after the renderer was dropped for a failed fence wait.
+constexpr const char *kRendererDroppedText = "the OpenGL VDP renderer was dropped (a GPU fence wait failed)";
+
 } // namespace
 
 GlRequest RequestGlContext(retro_environment_t environment, retro_hw_context_reset_t contextReset,
@@ -128,16 +133,85 @@ struct GlOutput::Impl {
     // Program compilation at the last ContextReset (its own programs), logged with the renderer's attach after it
     double outputCompileMs = 0.0;
     bool compileLogPending = false;
+    // VDP1 on the GPU: the frame context the next record call takes (round robin), and since the attach the ops-only
+    // records and the sync submits the gate refused (the statistics line's)
+    uint32_t nextContext = 0;
+    uint64_t opsOnlyRecords = 0;
+    uint64_t refusedSyncSubmits = 0;
+    // The renderer's issued sync submits at this run's last neutral reset: one since then left the core's bindings
+    uint64_t syncSubmitsAtReset = 0;
+    // The renderer was dropped after a failed fence wait (until the next ContextReset)
+    bool rendererLost = false;
 
     bool HoldsAnything() const { return mode != GlOutputMode::None || renderer || frameOutput || blit; }
     bool Compute() const { return mode == GlOutputMode::Compute; }
 
+    uint32_t NextContext() {
+        const uint32_t context = nextContext;
+        nextContext = (nextContext + 1) % kFrameContexts;
+        return context;
+    }
+
+    // The renderer's sync submits that issued work (completed or not): each leaves the core's bindings behind.
+    uint64_t IssuedSyncSubmits() const {
+        return renderer ? renderer->Vdp1SyncSubmits() + renderer->Vdp1Sync().incompleteSyncs : 0;
+    }
+
+    // The bindings of the core's GL work reset (no framebuffer bound): what the renderer issued so far is covered.
+    void ResetBindings() {
+        gpu::gl::ResetBindingsToNeutral(gl, true);
+        syncSubmitsAtReset = IssuedSyncSubmits();
+    }
+
+    // Detaches the renderer (with VDP1 on the GPU its sync first, which needs the gate, then the statistics lines) and
+    // lets it go, its gate cleared.
+    void Detach(bool discardState) {
+        if (renderer == nullptr) {
+            return;
+        }
+        const bool gpuVdp1 = renderer->GpuVdp1();
+        renderer->DetachContext(discardState);
+        if (gpuVdp1) {
+            // Diagnostics (brimir_vkhost checks, tools/perf): the VDP1 work since the renderer was created, with this
+            // output's ops-only records and refusals since the attach (gpu/common/vdp1_sync_summary.hpp)
+            const gpu::Vdp1SyncStats &stats = renderer->Vdp1Sync();
+            Log(RETRO_LOG_INFO,
+                gpu::FormatVdp1SyncSummary(opsOnlyRecords, refusedSyncSubmits, renderer->Vdp1SyncSubmits(), stats));
+            Log(RETRO_LOG_INFO, gpu::FormatVdp1StateLoads(stats));
+        }
+        renderer->SetSyncSubmitGate(nullptr);
+        renderer = nullptr;
+        compositeValid = false;
+    }
+
+    // Forgets the renderer without a GL call, its gate cleared first.
+    void ForgetRenderer() {
+        if (renderer == nullptr) {
+            return;
+        }
+        renderer->SetSyncSubmitGate(nullptr);
+        renderer->AbandonContext();
+        renderer = nullptr;
+        compositeValid = false;
+    }
+
+    // Decision 6 of plan 3b: a fence wait of the renderer failed (a hung GPU), so its context is treated as lost: the
+    // renderer is forgotten (logged once), before another wait can stall the emulation. True when it was dropped now.
+    bool DropIfFenceFailed() {
+        if (renderer == nullptr || !renderer->FenceWaitFailed()) {
+            return false;
+        }
+        Log(RETRO_LOG_ERROR, "OpenGL: a GPU fence wait failed or timed out; the OpenGL VDP renderer is dropped and the "
+                             "software renderer continues (the context is treated as lost)");
+        ForgetRenderer();
+        rendererLost = true;
+        return true;
+    }
+
     // Forgets every object without a GL call: the renderer's back half first, then the output's own.
     void Forget() {
-        if (renderer) {
-            renderer->AbandonContext();
-            renderer = nullptr;
-        }
+        ForgetRenderer();
+        gpu::gl::SetGlContextProbeProcAddress(nullptr);
         if (frameOutput) {
             frameOutput->Abandon();
             frameOutput.reset();
@@ -171,14 +245,19 @@ struct GlOutput::Impl {
     }
 
     // "OpenGL programs compiled in N ms": the output's programs at the last ContextReset, with the renderer's attach
-    // when given (rendererMs >= 0).
-    void LogCompileTime(double rendererMs) {
+    // when given (rendererMs >= 0), of which VDP1's programs when given (vdp1Ms >= 0: VDP1 on the GPU).
+    void LogCompileTime(double rendererMs, double vdp1Ms = -1.0) {
         if (!compileLogPending) {
             return;
         }
         compileLogPending = false;
-        char text[160];
-        if (rendererMs >= 0.0) {
+        char text[200];
+        if (rendererMs >= 0.0 && vdp1Ms >= 0.0) {
+            std::snprintf(text, sizeof(text),
+                          "OpenGL programs compiled in %.0f ms (frame output and blit %.0f ms, VDP2 renderer %.0f ms, "
+                          "VDP1 renderer %.0f ms)",
+                          outputCompileMs + rendererMs, outputCompileMs, std::max(rendererMs - vdp1Ms, 0.0), vdp1Ms);
+        } else if (rendererMs >= 0.0) {
             std::snprintf(text, sizeof(text),
                           "OpenGL programs compiled in %.0f ms (frame output and blit %.0f ms, VDP2 renderer %.0f ms)",
                           outputCompileMs + rendererMs, outputCompileMs, rendererMs);
@@ -246,15 +325,20 @@ bool GlOutput::ContextReset(std::string &reason) {
     }
     m.info = {};
     m.frontendErrorsLogged = false;
+    m.rendererLost = false;
 
     if (g_hwRender.get_proc_address == nullptr) {
         m.gl = {};
         reason = "the frontend provided no get_proc_address";
         return false;
     }
+    // The context probe asks the frontend's get_proc_address too (decision 22 of the stage 3 addendum), from before
+    // anything is created on the context (the objects take its identity); cleared when no mode is possible
+    gpu::gl::SetGlContextProbeProcAddress(ProcAddress);
     std::string missing;
     std::string missing4x;
     if (!m.gl.Load(ProcAddress, missing, missing4x)) {
+        gpu::gl::SetGlContextProbeProcAddress(nullptr);
         reason = "the OpenGL context lacks " + missing;
         return false;
     }
@@ -284,11 +368,13 @@ bool GlOutput::ContextReset(std::string &reason) {
             reason = computeIssue + "; presenting needs OpenGL " + std::to_string(gpu::gl::kPresentGlMajor) + "." +
                      std::to_string(gpu::gl::kPresentGlMinor) + " (the context's: " + m.info.version + ")";
             m.info.computeIssue = computeIssue;
+            gpu::gl::SetGlContextProbeProcAddress(nullptr);
             return false;
         }
         if (std::string error = m.BuildOutput(false); !error.empty()) {
             reason = computeIssue + "; the frame output failed too: " + error;
             m.info.computeIssue = computeIssue;
+            gpu::gl::SetGlContextProbeProcAddress(nullptr);
             return false;
         }
         m.mode = GlOutputMode::DrawOnly;
@@ -312,19 +398,22 @@ void GlOutput::ContextDestroy() {
     if (m.gl.glFinish != nullptr) {
         m.gl.glFinish();
     }
-    if (m.renderer) {
-        m.renderer->DetachContext(false);
-        m.renderer = nullptr;
-    }
+    // With VDP1 on the GPU the detach reads the framebuffers back (a sync submit: context_destroy allows GPU work)
+    m.Detach(false);
     m.frameOutput.reset();
     m.blit.reset();
     m.compositeValid = false;
     m.compileLogPending = false;
     m.mode = GlOutputMode::None;
+    gpu::gl::SetGlContextProbeProcAddress(nullptr);
 }
 
 void GlOutput::Abandon() {
     m_impl->Forget();
+}
+
+void GlOutput::AbandonRenderer() {
+    m_impl->ForgetRenderer();
 }
 
 bool GlOutput::Live() const {
@@ -348,35 +437,48 @@ bool GlOutput::AttachRenderer(gpu::gl::GlVDPRenderer &renderer, std::string &err
     if (m.renderer == &renderer && RendererAttached()) {
         return true;
     }
-    if (m.renderer != nullptr && m.renderer != &renderer) {
-        m.renderer->DetachContext(false);
+    if (m.rendererLost) {
+        // The GPU may still be hung: the software renderer continues until the context is reset
+        error = std::string(kRendererDroppedText) + "; not attached again until the next context reset";
+        return false;
     }
-    m.renderer = nullptr;
+    // Another renderer, or this one with a lost back half: detached first (with VDP1 on the GPU, its sync)
+    m.Detach(false);
     m.compositeValid = false;
+    m.nextContext = 0;
+    m.opsOnlyRecords = 0;
+    m.refusedSyncSubmits = 0;
+    // Before the attach: an attach over an attached renderer leaves Gpu VDP1 mode with a sync submit
+    Impl *impl = &m;
+    renderer.SetSyncSubmitGate([impl] {
+        if (impl->gpuWorkAllowed) {
+            return true;
+        }
+        ++impl->refusedSyncSubmits;
+        return false;
+    });
     // The attach's creation binds textures on the active unit: one the neutral state covers, not the frontend's (which
     // may be past them)
     m.gl.glActiveTexture(GL_TEXTURE0);
     const auto start = std::chrono::steady_clock::now();
-    // One frame context: GL executes the frames' work in order (one arena serves them all)
-    const bool attached = renderer.AttachContext(m.gl, 1, error);
-    m.LogCompileTime(MillisecondsSince(start));
+    // kFrameContexts frame contexts (one arena serves them all; with VDP1 on the GPU each has its readback buffer and
+    // its fence)
+    const bool attached = renderer.AttachContext(m.gl, kFrameContexts, error);
+    const double attachMs = MillisecondsSince(start);
+    m.LogCompileTime(attachMs, attached && renderer.GpuVdp1() ? renderer.Vdp1CompileSeconds() * 1e3 : -1.0);
     // The attach's creation binds as it goes
     gpu::gl::ResetBindingsToNeutral(m.gl, true);
     if (!attached) {
+        renderer.SetSyncSubmitGate(nullptr);
         return false;
     }
     m.renderer = &renderer;
+    m.syncSubmitsAtReset = m.IssuedSyncSubmits();
     return true;
 }
 
 void GlOutput::DetachRenderer(bool discardState) {
-    Impl &m = *m_impl;
-    if (m.renderer == nullptr) {
-        return;
-    }
-    m.renderer->DetachContext(discardState);
-    m.renderer = nullptr;
-    m.compositeValid = false;
+    m_impl->Detach(discardState);
 }
 
 bool GlOutput::RendererAttached() const {
@@ -384,10 +486,16 @@ bool GlOutput::RendererAttached() const {
     return m.renderer != nullptr && m.renderer->Attached() && !m.renderer->BackHalfLost();
 }
 
+bool GlOutput::RendererLost() const {
+    return m_impl->rendererLost;
+}
+
 bool GlOutput::PresentRenderer(uint32_t w, uint32_t h, const GlFrameSettings &settings, unsigned &outW,
                                unsigned &outH, std::string &error) {
     Impl &m = *m_impl;
     error.clear();
+    // A fence wait that failed since the last record call (a CPU read's sync submit) must not be followed by another
+    m.DropIfFenceFailed();
     if (!m.Compute() || !RendererAttached()) {
         error = "the OpenGL VDP renderer is not attached";
         return false;
@@ -397,24 +505,36 @@ bool GlOutput::PresentRenderer(uint32_t w, uint32_t h, const GlFrameSettings &se
         return false;
     }
     m.TakeFrontendErrors();
-    // This retro_run's VDP2 frame, if one ended; else the composite as it is (the last frame). A failed record keeps
-    // the composite's earlier frame (the next record uploads everything again).
-    if (m.renderer->RecordPendingFrame(0)) {
+    // A frame a VDP1 sync submit recorded in this run is in the composite already
+    if (m.renderer->TakeFrameRecordedBySync()) {
         m.compositeValid = true;
+    }
+    // This retro_run's VDP2 frame, if one ended (with VDP1 on the GPU the pending VDP1 work around it, with or
+    // without a frame); else the composite as it is (the last frame). A failed record keeps the composite's earlier
+    // frame (the next record uploads everything again).
+    if (m.renderer->RecordPendingFrame(m.NextContext())) {
+        m.compositeValid = true;
+    }
+    if (m.DropIfFenceFailed()) {
+        m.ResetBindings();
+        error = kRendererDroppedText;
+        return false;
     }
     if (!m.compositeValid) {
         // A fresh back half: nothing to show until its first frame
-        gpu::gl::ResetBindingsToNeutral(m.gl, true);
+        m.ResetBindings();
         return false;
     }
     const gpu::OutputSettings output = OutputSettingsOf(settings);
     if (!m.frameOutput->Run(m.renderer->CompositeBuffer(), w, h, output)) {
-        gpu::gl::ResetBindingsToNeutral(m.gl, true);
+        m.ResetBindings();
         error = FrameSizeText(w, h);
         return false;
     }
     const gpu::OutputSize size = gpu::ComputeOutputSize(w, h, output);
-    if (!m.Draw(size.width, size.height, error)) {
+    const bool drawn = m.Draw(size.width, size.height, error);
+    m.syncSubmitsAtReset = m.IssuedSyncSubmits(); // Draw left the neutral state, drawn or not
+    if (!drawn) {
         return false;
     }
     outW = size.width;
@@ -489,13 +609,24 @@ bool GlOutput::PresentCopy(const void *xrgb, uint32_t w, uint32_t h, size_t pitc
 
 bool GlOutput::SubmitHidden(std::string &error) {
     Impl &m = *m_impl;
-    if (!m.Compute() || !RendererAttached() || !m.renderer->HasPendingFrame()) {
+    m.DropIfFenceFailed(); // as in PresentRenderer
+    if (!m.Compute() || !RendererAttached()) {
         return true;
     }
+    if (m.renderer->TakeFrameRecordedBySync()) {
+        m.compositeValid = true;
+    }
+    if (!m.renderer->HasPendingFrame()) {
+        return true; // VDP1 work alone: FinishRun's ops-only record
+    }
     m.TakeFrontendErrors();
-    const bool recorded = m.renderer->RecordPendingFrame(0);
+    const bool recorded = m.renderer->RecordPendingFrame(m.NextContext());
     // Bindings only: nothing was drawn, and the frontend's framebuffer stays as it is
-    gpu::gl::ResetBindingsToNeutral(m.gl, true);
+    m.ResetBindings();
+    if (m.DropIfFenceFailed()) {
+        error = kRendererDroppedText;
+        return false;
+    }
     if (!recorded) {
         error = "recording a hidden VDP2 frame failed";
         return false;
@@ -505,12 +636,53 @@ bool GlOutput::SubmitHidden(std::string &error) {
 }
 
 void GlOutput::BeginRun() {
+    Impl &m = *m_impl;
     // A Compute context whose renderer never attached: its own compile time alone
-    m_impl->LogCompileTime(-1.0);
+    m.LogCompileTime(-1.0);
+    // The readbacks whose work has completed are merged now (no wait): what a context loss would lose is bounded
+    if (m.Compute() && RendererAttached()) {
+        m.renderer->PollVdp1Readbacks();
+    }
+    // A wait that failed between the runs (a save's) drops the renderer before this run's records wait again
+    m.DropIfFenceFailed();
+    m.syncSubmitsAtReset = m.IssuedSyncSubmits();
 }
 
 void GlOutput::SetGpuWorkAllowed(bool allowed) {
     m_impl->gpuWorkAllowed = allowed;
+}
+
+bool GlOutput::FinishRun(std::string &error) {
+    Impl &m = *m_impl;
+    error.clear();
+    m.DropIfFenceFailed();
+    if (!m.Compute() || !RendererAttached()) {
+        return true;
+    }
+    if (m.renderer->TakeFrameRecordedBySync()) {
+        m.compositeValid = true;
+    }
+    // Core GL work no present reset after: a sync submit since the last reset, or the ops-only record below
+    bool reset = m.IssuedSyncSubmits() != m.syncSubmitsAtReset;
+    bool ok = true;
+    if (m.renderer->HasPendingVdp1Work()) {
+        // Rule 5: nothing of this run waits for the next one (a save between the runs only waits for fences)
+        m.TakeFrontendErrors();
+        const bool recorded = m.renderer->RecordPendingVdp1Work(m.NextContext());
+        if (recorded || m.renderer->RecordedVdp1Work()) {
+            ++m.opsOnlyRecords; // issued, so submitted (a partial failure too)
+        }
+        reset = true;
+        if (!recorded) {
+            error = "recording the pending VDP1 ops failed";
+            ok = false;
+        }
+    }
+    if (reset) {
+        m.ResetBindings();
+    }
+    m.DropIfFenceFailed();
+    return ok;
 }
 
 uint32_t GlOutput::PresentedScale() const {

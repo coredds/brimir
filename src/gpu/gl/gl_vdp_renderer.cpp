@@ -42,6 +42,7 @@ GlVDPRenderer::~GlVDPRenderer() {
 
 bool GlVDPRenderer::AttachContext(const GlFunctions &gl, uint32_t frameContexts, std::string &error) {
     // VDP1 in the mode the caller set (the libretro core sets Software until plan 3b)
+    m_fenceWaitFailed = false;
     m_attachGl = &gl;
     m_attachError.clear();
     const bool attached = AttachBackHalves(frameContexts, 1); // 1x only
@@ -112,6 +113,10 @@ void GlVDPRenderer::SetSyncSubmitGate(std::function<bool()> allowed) {
     m_syncSubmitGate = std::move(allowed);
 }
 
+double GlVDPRenderer::Vdp1CompileSeconds() const {
+    return m_vdp1Backend ? m_vdp1Backend->CompileSeconds() : 0.0;
+}
+
 uint32_t GlVDPRenderer::LiveFencesForTest() const {
     return static_cast<uint32_t>(
         std::count_if(m_fences.begin(), m_fences.end(), [](GLsync fence) { return fence != nullptr; }));
@@ -147,6 +152,7 @@ bool GlVDPRenderer::WaitSync(GLsync fence) {
             return true;
         }
         if (result != GL_TIMEOUT_EXPIRED || std::chrono::steady_clock::now() - start >= m_fenceTimeout) {
+            m_fenceWaitFailed = true;
             return false; // GL_WAIT_FAILED, or the time limit
         }
     }

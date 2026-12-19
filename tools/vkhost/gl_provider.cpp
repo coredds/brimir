@@ -253,6 +253,15 @@ retro_proc_address_t RETRO_CALLCONV GlProvider::ProcAddress(const char* name) {
             return g_real[i] != nullptr ? reinterpret_cast<retro_proc_address_t>(kWrappers[i]) : nullptr;
         }
     }
+    // The current-context queries the core's context probe takes from get_proc_address (gl_context_probe.hpp): not GL
+    // calls on the context, so handed out as the context's getter answers them, unwrapped
+    for (const char* query : {"eglGetCurrentContext", "glXGetCurrentContext", "wglGetCurrentContext"}) {
+        if (std::strcmp(name, query) == 0) {
+            return g_provider->m_context
+                       ? reinterpret_cast<retro_proc_address_t>(g_provider->m_context->ProcAddress()(name))
+                       : nullptr;
+        }
+    }
     return g_provider->UnwrappedFunction(name);
 }
 

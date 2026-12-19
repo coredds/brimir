@@ -89,24 +89,50 @@ enum class GlOutputMode {
 // attach it again. Error flags (decision 10): the GL error flags left set before the core's frame work (by the
 // frontend or anything else on the context) are taken then (and logged once per context), so the core's own
 // out-of-memory checks see only theirs.
+//
+// VDP1 on the GPU (the renderer in Gpu VDP1 mode; plan 3b, decisions 2-4 and 6-8), the duties GpuVdpRendererCore puts
+// on the owner (gpu/common/gpu_vdp_renderer_core.hpp):
+// - kFrameContexts frame contexts. One round-robin counter gives every record call (a shown frame, a hidden frame,
+//   the ops-only record) the next one, so a run's ops-only record never waits for the same run's frame record; the
+//   renderer's sync context is the one after them.
+// - BeginRun polls the VDP1 readbacks; FinishRun, at the end of every retro_run, records the VDP1 work no frame record
+//   took (the ops-only record): between runs every slice is then Valid or Pending, and a save only waits.
+// - A frame a VDP1 sync submit recorded (a CPU read inside the run) is in the composite: presented as recorded.
+// - The sync gate: the renderer's sync submits are allowed while SetGpuWorkAllowed(true) (inside retro_run and the
+//   context callbacks), else refused and counted. The gate is installed at each attach and cleared whenever the
+//   renderer is let go, after its detach (whose sync needs it).
+// - A fence wait that fails (GlVDPRenderer::FenceWaitFailed: a hung GPU) drops the renderer as for a lost context
+//   (AbandonContext, logged once), checked in BeginRun, FinishRun and around every record call: RendererLost() (and
+//   AttachRenderer refused) until the next ContextReset, and the caller continues with the software renderer.
+// - At every detach of a renderer that had VDP1 on the GPU the two VDP1 statistics lines (gpu/common/
+//   vdp1_sync_summary.hpp) with this output's ops-only records and refusals since the attach; none at an abandon.
 class GlOutput {
 public:
+    // The renderer's frame contexts (its sync context is one more).
+    static constexpr uint32_t kFrameContexts = 3;
+
     GlOutput();
     ~GlOutput();
     GlOutput(const GlOutput &) = delete;
     GlOutput &operator=(const GlOutput &) = delete;
 
-    // context_reset: loads the functions through the frontend's get_proc_address (RequestGlContext's struct), decides
-    // the mode and builds the frame output and the blit on the current context. A reset without a destroy first
-    // forgets the old context's objects (above). Returns false (Live() false) with reason when no mode is possible;
-    // true with reason set when the mode is DrawOnly (why not Compute). Logs the time its programs took to compile
-    // and link, with the renderer's from the first attach after it ("OpenGL programs compiled in N ms"), once.
+    // context_reset: loads the functions through the frontend's get_proc_address (RequestGlContext's struct), hands it
+    // to the context probe (SetGlContextProbeProcAddress, gpu/gl/gl_context_probe.hpp), decides the mode and builds
+    // the frame output and the blit on the current context. A reset without a destroy first forgets the old context's
+    // objects (above). Returns false (Live() false) with reason when no mode is possible; true with reason set when
+    // the mode is DrawOnly (why not Compute). Logs the time its programs took to compile and link, with the renderer's
+    // from the first attach after it ("OpenGL programs compiled in N ms"), once. Clears RendererLost().
     bool ContextReset(std::string &reason);
-    // context_destroy: glFinish, the renderer detached (its back half deleted; it stays installed and is attached
-    // again after the next context_reset), the output's objects deleted. Safe to call when not live.
+    // context_destroy: glFinish, the renderer detached (with VDP1 on the GPU its framebuffers read back first, which
+    // needs SetGpuWorkAllowed(true); its back half deleted; it stays installed and is attached again after the next
+    // context_reset), the output's objects deleted, the context probe's get_proc_address cleared. Safe to call when
+    // not live.
     void ContextDestroy();
     // Forgets the context's objects (and the renderer's back half) without any GL call: its context may be gone.
     void Abandon();
+    // Forgets the renderer without any GL call (GlVDPRenderer::AbandonContext; the gate cleared first), keeping the
+    // output's own objects: e.g. at an unload whose context_destroy did not come, when the context may be gone.
+    void AbandonRenderer();
 
     bool Live() const;
     GlOutputMode Mode() const;
@@ -120,21 +146,30 @@ public:
     };
     const ContextInfo &Context() const;
 
-    // Compute mode: attaches the OpenGL VDP renderer to the context (GlVDPRenderer::AttachContext: 1x, VDP1 in
-    // software, one frame context; its objects created with GL_TEXTURE0 active), detaching another one first. Call
-    // between frames. False (renderer not attached) with error otherwise.
+    // Compute mode: attaches the OpenGL VDP renderer to the context (GlVDPRenderer::AttachContext: 1x, VDP1 in the mode
+    // the caller set on it, kFrameContexts frame contexts; its objects created with GL_TEXTURE0 active), its sync gate
+    // installed first; detaches the renderer attached before (another one, or this one with a lost back half) first.
+    // Call between frames. False (renderer not attached) with error otherwise, and while RendererLost(). The compile
+    // line it completes names the VDP1 renderer's share when VDP1 is on the GPU ("..., VDP2 renderer V ms, VDP1
+    // renderer W ms)").
     bool AttachRenderer(gpu::gl::GlVDPRenderer &renderer, std::string &error);
-    // Detaches the renderer (GlVDPRenderer::DetachContext; its pending frame dropped). No-op without one. Call between
-    // frames with the context current. `discardState`: the emulation state is being thrown away (content unloaded).
+    // Detaches the renderer (GlVDPRenderer::DetachContext; its pending frame dropped; with VDP1 on the GPU its
+    // framebuffers read back first unless `discardState`, and the statistics lines logged). No-op without one. Call
+    // between frames with the context current. `discardState`: the emulation state is being thrown away (content
+    // unloaded).
     void DetachRenderer(bool discardState = false);
     // A renderer is attached and its back half not lost.
     bool RendererAttached() const;
+    // The renderer was dropped because a GPU fence wait failed (decision 6 of plan 3b; logged once): the caller uses
+    // the software renderer. Until the next ContextReset.
+    bool RendererLost() const;
 
-    // Renderer path: records the renderer's frame of this retro_run (RecordPendingFrame), or re-presents the composite
-    // (no VDP2 frame ended in this run), as the w x h native frame with the output transforms (the frame output pass),
-    // then the crosshairs and the blit into get_current_framebuffer(); the neutral state after. Sets outW/outH to the
-    // size to report to video_cb. False when nothing was drawn: error is empty when there was just nothing to show yet
-    // (a fresh composite), else says why.
+    // Renderer path: records the renderer's frame of this retro_run (RecordPendingFrame, on the next frame context),
+    // or re-presents the composite (no VDP2 frame ended in this run, or a VDP1 sync submit recorded it already), as
+    // the w x h native frame with the output transforms (the frame output pass), then the crosshairs and the blit
+    // into get_current_framebuffer(); the neutral state after. Sets outW/outH to the size to report to video_cb.
+    // False when nothing was drawn: error is empty when there was just nothing to show yet (a fresh composite), else
+    // says why.
     bool PresentRenderer(uint32_t w, uint32_t h, const GlFrameSettings &settings, unsigned &outW, unsigned &outH,
                          std::string &error);
     // Compute mode, the software renderer's frames: the raw native frame (CoreWrapper::RawFrame: XBGR8888, tightly
@@ -146,15 +181,23 @@ public:
     // to packed XBGR on the CPU, uploaded and drawn by the blit (no compute; research §3.4's PresentCopy). False with
     // error when nothing was drawn.
     bool PresentCopy(const void *xrgb, uint32_t w, uint32_t h, size_t pitch, std::string &error);
-    // Renderer path with video disabled (run-ahead, fast-forward without video): records the renderer's frame (its
-    // VRAM copy and composite stay current) and draws nothing: no framebuffer is bound or drawn into. True when there
-    // was nothing to record (no renderer, no frame).
+    // Renderer path with video disabled (run-ahead, fast-forward without video): records the renderer's frame on the
+    // next frame context (its VRAM copy and composite stay current) and draws nothing: no framebuffer is bound or
+    // drawn into. True when there was nothing to record (no renderer, no frame; the VDP1 work alone is FinishRun's).
     bool SubmitHidden(std::string &error);
 
-    // The start of a retro_run, before the emulation.
+    // The start of a retro_run, before the emulation: with VDP1 on the GPU, polls the readbacks
+    // (GlVDPRenderer::PollVdp1Readbacks, no wait).
     void BeginRun();
-    // Whether GPU work outside the frame's own is allowed now (inside retro_run and the context callbacks): kept for
-    // stage 3 (VDP1 sync work); nothing uses it yet. False until set.
+    // The end of a retro_run, on every exit of its video output while the output is live (after PresentRenderer,
+    // SubmitHidden, or neither): a frame a sync submit recorded is taken (the composite holds it); VDP1 work still
+    // pending goes in the ops-only record on the next frame context; the neutral bindings
+    // (gpu::gl::ResetBindingsToNeutral) follow when this run made core GL work no present reset after (that record, or
+    // a sync submit). No GL call when there was nothing to do. False with error when the ops-only record failed (the
+    // ops stay pending).
+    bool FinishRun(std::string &error);
+    // Whether GPU work outside the frame's own (VDP1 sync submits) is allowed now: inside retro_run and the context
+    // callbacks (GpuWorkScope). The renderer's sync gate answers it; a refusal is counted. False until set.
     void SetGpuWorkAllowed(bool allowed);
     // The internal resolution of the frames drawn: 1 (OpenGL renders at 1x for now).
     uint32_t PresentedScale() const;

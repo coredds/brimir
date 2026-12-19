@@ -20,6 +20,7 @@
 
 #include <brimir/peripheral_input.hpp>
 #include <gpu/common/output_policy.hpp>
+#include <gpu/common/vdp1_sync_summary.hpp>
 #include <gpu/gl/gl_functions.hpp>
 #include <gpu/gl/gl_state.hpp>
 #include <gpu/gl/gl_vdp_renderer.hpp>
@@ -30,6 +31,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdarg>
 #include <cstddef>
 #include <cstdint>
@@ -42,6 +44,7 @@
 
 using brimir::Crosshair;
 using brimir::CrosshairStyle;
+using brimir::gpu::Vdp1Mode;
 using brimir::gpu::gl::GlFunctions;
 using brimir::gpu::gl::GlVDPRenderer;
 using brimir::gpu::gl::HeadlessGlContext;
@@ -93,6 +96,9 @@ struct FakeFrontend {
     bool failComputeShaders = false;
     // Every object the core creates is recorded in g_created
     bool recordObjects = false;
+    // glClientWaitSync is handed out as FakeClientWaitSync (counted in g_generationCalls[0] while countingGeneration
+    // is 0), which answers GL_TIMEOUT_EXPIRED at once while g_clientWaitTimeout is set (a fence that never signals)
+    bool faultClientWait = false;
     std::vector<std::string> log;
 
     size_t LinesWith(const std::string &text) const {
@@ -149,6 +155,16 @@ PFNGLCREATESHADERPROC g_realCreateShader = nullptr;
 
 GLuint BRIMIR_GL_APIENTRY FakeCreateShader(GLenum type) {
     return type == GL_COMPUTE_SHADER ? 0 : g_realCreateShader(type);
+}
+
+std::atomic<bool> g_clientWaitTimeout{false};
+PFNGLCLIENTWAITSYNCPROC g_realClientWaitSync = nullptr;
+
+GLenum BRIMIR_GL_APIENTRY FakeClientWaitSync(GLsync sync, GLbitfield flags, GLuint64 timeout) {
+    if (g_frontend.countingGeneration == 0) {
+        ++g_generationCalls[0];
+    }
+    return g_clientWaitTimeout ? GLenum{GL_TIMEOUT_EXPIRED} : g_realClientWaitSync(sync, flags, timeout);
 }
 
 // The objects the core created and deleted through the frontend's functions (recordObjects), by kind.
@@ -225,7 +241,10 @@ void *RecordingAddress(const char *name, void *real) {
 
 retro_proc_address_t RETRO_CALLCONV FakeGetProcAddress(const char *name) {
     void *address = g_frontend.real(name);
-    if (g_frontend.failComputeShaders && std::strcmp(name, "glCreateShader") == 0) {
+    if (g_frontend.faultClientWait && std::strcmp(name, "glClientWaitSync") == 0) {
+        g_realClientWaitSync = reinterpret_cast<PFNGLCLIENTWAITSYNCPROC>(address);
+        address = reinterpret_cast<void *>(&FakeClientWaitSync);
+    } else if (g_frontend.failComputeShaders && std::strcmp(name, "glCreateShader") == 0) {
         g_realCreateShader = reinterpret_cast<PFNGLCREATESHADERPROC>(address);
         address = reinterpret_cast<void *>(&FakeCreateShader);
     } else if (g_frontend.recordObjects && address != nullptr) {
@@ -386,6 +405,84 @@ size_t DistinctColors(const std::vector<uint32_t> &pixels) {
         }
     }
     return colors.size();
+}
+
+// VDP1 command table at VRAM 0 (system clipping, local coordinates 0,0, `count` random RGB polygons, end), drawn into
+// the draw framebuffer (no swap), as test_gl_vdp_renderer.cpp's.
+void DrawSprites(Vdp2SceneWriter &w, std::mt19937 &rng, uint32_t count) {
+    uint32_t a = 0;
+    const auto cmd = [&](std::array<uint16_t, 16> words) {
+        for (uint32_t i = 0; i < 16; ++i) {
+            w.VDP1VRAM16(a + i * 2, words[i]);
+        }
+        a += 0x20;
+    };
+    cmd({0x0009, 0, 0, 0, 0, 0, 0, 0, 0, 0, 319, 223, 0, 0, 0, 0});
+    cmd({0x000A, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto x = static_cast<uint16_t>(rng() % 280), y = static_cast<uint16_t>(rng() % 190);
+        const auto x1 = static_cast<uint16_t>(x + 8 + rng() % 40), y1 = static_cast<uint16_t>(y + 8 + rng() % 30);
+        const auto color = static_cast<uint16_t>(0x8000 | (rng() & 0x7FFF));
+        cmd({0x0004, 0, 0, color, 0, 0, x, y, x1, y, x1, y1, x, y1, 0, 0});
+    }
+    cmd({0x8000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+    w.VDP1Reg(0x00, 0); // TVMR: 16 bpp
+    w.VDP1Reg(0x02, 0); // FBCR
+    w.DrawVDP1();
+}
+
+// `r`'s renderer, in Gpu VDP1 mode with the bitmap scene's VDP2 state, attached to `output` (live in Compute mode),
+// and GPU work allowed (as inside retro_run).
+void AttachGpu(GlOutput &output, Renderer &r) {
+    SetUpBitmapScene(r.writer);
+    r.renderer->SetVdp1Mode(Vdp1Mode::Gpu);
+    std::string error;
+    const bool attached = output.AttachRenderer(*r.renderer, error);
+    INFO(error);
+    REQUIRE(attached);
+    REQUIRE(r.renderer->GpuVdp1());
+    output.SetGpuWorkAllowed(true);
+}
+
+// One retro_run with VDP1 on the GPU: sprites, a VDP2 frame, the frame presented, more sprites (VDP1 work left after
+// the frame), the end of the run. Returns PresentRenderer's answer.
+bool RunWithSprites(GlOutput &output, Renderer &r, std::mt19937 &rng) {
+    output.BeginRun();
+    DrawSprites(r.writer, rng, 8);
+    r.writer.RunFrame();
+    unsigned w = 0, h = 0;
+    std::string error;
+    const bool presented = output.PresentRenderer(r.width, r.height, {}, w, h, error);
+    DrawSprites(r.writer, rng, 8);
+    (void)output.FinishRun(error);
+    return presented;
+}
+
+// What a record call of the renderer binds is unbound: no program, storage buffer bindings 0-7 (indexed and
+// generic), the dispatch indirect binding and the copy bindings empty.
+void CheckCoreBindingsNeutral(const GlFunctions &gl) {
+    auto get = [&](GLenum name) {
+        GLint value = -1;
+        gl.glGetIntegerv(name, &value);
+        return value;
+    };
+    CHECK(get(GL_CURRENT_PROGRAM) == 0);
+    CHECK(get(GL_SHADER_STORAGE_BUFFER_BINDING) == 0);
+    CHECK(get(GL_DISPATCH_INDIRECT_BUFFER_BINDING) == 0);
+    CHECK(get(GL_COPY_READ_BUFFER_BINDING) == 0);
+    CHECK(get(GL_COPY_WRITE_BUFFER_BINDING) == 0);
+    for (GLuint unit = 0; unit < brimir::gpu::gl::kNeutralUnits; ++unit) {
+        INFO("unit " << unit);
+        GLint value = -1;
+        gl.glGetIntegeri_v(GL_SHADER_STORAGE_BUFFER_BINDING, unit, &value);
+        CHECK(value == 0);
+    }
+}
+
+// The log lines (as the fake frontend got them: "[Brimir] <text>\n") equal to "[Brimir] " + text + "\n".
+size_t LinesEqual(const std::string &text) {
+    const std::string line = "[Brimir] " + text + "\n";
+    return static_cast<size_t>(std::count(g_frontend.log.begin(), g_frontend.log.end(), line));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1228,6 +1325,552 @@ TEST_CASE("GlOutput: an error flag the frontend left set is taken and logged onc
         CHECK(g_frontend.LinesWith("0x0500") == 1);
         // None reached the frame output's own check (it would log what it took)
         CHECK(g_frontend.LinesWith("other than GL_OUT_OF_MEMORY") == 0);
+        output.ContextDestroy();
+        PrintLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// VDP1 on the GPU (plan 3b): the renderer set to Gpu VDP1 mode before the attach, as the core will.
+
+// Decision 2 of plan 3b: three frame contexts, and every record call takes the next one, so the ops-only record at the
+// end of a run does not reuse (and wait for) the context of the same run's frame record.
+TEST_CASE("GL output: three frame contexts; the ops-only record takes a context of its own", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 352, 240);
+        ConnectFrontend(*context, target.framebuffer);
+        GlOutput output;
+        std::string reason, error;
+        REQUIRE(output.ContextReset(reason));
+        Renderer r;
+        AttachGpu(output, r);
+        CHECK(r.renderer->Vdp1Backend()->Contexts() == GlOutput::kFrameContexts + 1); // and the sync context
+
+        std::mt19937 rng{61};
+        unsigned w = 0, h = 0;
+        output.BeginRun();
+        DrawSprites(r.writer, rng, 8);
+        r.writer.RunFrame();
+        REQUIRE(output.PresentRenderer(r.width, r.height, {}, w, h, error));
+        const GLsync frameFence = r.renderer->FenceForTest(0);
+        CHECK(frameFence != nullptr);
+        CHECK(r.renderer->FenceForTest(1) == nullptr);
+        DrawSprites(r.writer, rng, 8); // left after the frame record
+        REQUIRE(r.renderer->HasPendingVdp1Work());
+        REQUIRE(output.FinishRun(error));
+        CHECK(error.empty());
+        CHECK_FALSE(r.renderer->HasPendingVdp1Work());
+        CHECK(r.renderer->FenceForTest(0) == frameFence); // the frame's context was not reused
+        CHECK(r.renderer->FenceForTest(1) != nullptr);
+        CHECK(r.renderer->FenceForTest(2) == nullptr);
+        CHECK(r.renderer->Vdp1Sync().reuseWaits == 0);
+
+        output.DetachRenderer();
+        CHECK(g_frontend.LinesWith("VDP1 on the GPU: 1 ops-only submits,") == 1);
+        output.ContextDestroy();
+        PrintLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// The core's duty at the start of each run: the readbacks whose work has completed are merged then (no wait).
+TEST_CASE("GL output: BeginRun polls the VDP1 readbacks", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 352, 240);
+        ConnectFrontend(*context, target.framebuffer);
+        GlOutput output;
+        std::string reason;
+        REQUIRE(output.ContextReset(reason));
+        Renderer r;
+        AttachGpu(output, r);
+        std::mt19937 rng{67};
+        REQUIRE(RunWithSprites(output, r, rng));
+        CHECK(r.renderer->Vdp1Sync().readbackSlices > 0);
+        gl.glFinish();
+        const uint64_t merged = r.renderer->Vdp1Sync().mergedSlices;
+        output.BeginRun();
+        CHECK(r.renderer->Vdp1Sync().mergedSlices > merged);
+        // A context destroy with sprites newer on the GPU: the detach reads them back with a sync submit, which the
+        // gate allows (context_destroy allows GPU work): the gate is cleared only after the detach
+        DrawSprites(r.writer, rng, 8);
+        output.ContextDestroy();
+        CHECK(g_frontend.LinesWith("detaches 1,") == 1);
+        CHECK(g_frontend.LinesWith("refused 0 (output 0)") == 1);
+        PrintLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// Decision 4 of plan 3b: the renderer's sync submits are allowed only while GPU work is (SetGpuWorkAllowed: inside
+// retro_run and the context callbacks); a CPU read of newer sprites outside is refused, and counted as the output's.
+TEST_CASE("GL output: sync submits outside retro_run are refused and counted", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 352, 240);
+        ConnectFrontend(*context, target.framebuffer);
+        GlOutput output;
+        std::string reason;
+        REQUIRE(output.ContextReset(reason));
+        Renderer r;
+        AttachGpu(output, r);
+        std::mt19937 rng{71};
+        output.SetGpuWorkAllowed(false);
+        DrawSprites(r.writer, rng, 8);
+        (void)r.writer.ReadFB16(0);
+        CHECK(r.renderer->Vdp1SyncSubmits() == 0);
+        CHECK(r.renderer->Vdp1Sync().refusedSyncs == 1);
+
+        // Inside a run the work goes; the run's end left nothing newer on the GPU, so the detach only waits
+        output.SetGpuWorkAllowed(true);
+        REQUIRE(RunWithSprites(output, r, rng));
+        output.DetachRenderer();
+        CHECK(g_frontend.LinesWith("refused 1 (output 1)") == 1);
+        CHECK(g_frontend.LinesWith("detaches 0,") == 1);
+        output.ContextDestroy();
+        PrintLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// Inherited risk 4 of plan 3a: a CPU read inside the run makes a sync submit that records the pending VDP2 frame with
+// the ops; the frame record then finds no frame, and the composite (which holds that frame) is presented all the same.
+TEST_CASE("GL output: a frame a sync submit recorded is presented", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 352, 240);
+        ConnectFrontend(*context, target.framebuffer);
+        GlOutput output;
+        std::string reason, error;
+        REQUIRE(output.ContextReset(reason));
+        Renderer r;
+        AttachGpu(output, r);
+        std::mt19937 rng{73};
+        output.BeginRun();
+        r.writer.RunFrame();
+        REQUIRE(r.renderer->HasPendingFrame());
+        DrawSprites(r.writer, rng, 8);
+        (void)r.writer.ReadFB16(0);
+        REQUIRE(r.renderer->Vdp1SyncSubmits() == 1);
+        REQUIRE_FALSE(r.renderer->HasPendingFrame()); // the sync submit recorded it
+
+        Fill(*context, target, 0.0f, 0.0f, 1.0f);
+        unsigned w = 0, h = 0;
+        REQUIRE(output.PresentRenderer(r.width, r.height, {}, w, h, error));
+        CHECK(error.empty());
+        const std::vector<uint32_t> composite = CompositeXrgb(gl, *r.renderer, w, h);
+        CHECK(DistinctColors(composite) >= 16);
+        CheckShown(target, composite, w, h);
+        CHECK(output.FinishRun(error));
+        output.ContextDestroy();
+        PrintLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// Decision 3 of plan 3b and inherited risk 6 of plan 3a: the end of a run records the VDP1 work no frame record took
+// (the ops-only record), and after it, or after a sync submit made since the present, leaves the bindings neutral
+// (VDP1's last program and storage buffers unbound); a run with nothing to do makes no GL call.
+TEST_CASE("GL output: FinishRun records the ops left and leaves the neutral bindings", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 352, 240);
+        ConnectFrontend(*context, target.framebuffer);
+        g_frontend.countingGeneration = 0;
+        GlOutput output;
+        std::string reason, error;
+        REQUIRE(output.ContextReset(reason));
+        Renderer r;
+        AttachGpu(output, r);
+        std::mt19937 rng{79};
+        unsigned w = 0, h = 0;
+        {
+            INFO("the ops-only record");
+            output.BeginRun();
+            r.writer.RunFrame();
+            REQUIRE(output.PresentRenderer(r.width, r.height, {}, w, h, error));
+            DrawSprites(r.writer, rng, 8);
+            REQUIRE(r.renderer->HasPendingVdp1Work());
+            REQUIRE(output.FinishRun(error));
+            CHECK_FALSE(r.renderer->HasPendingVdp1Work());
+            CheckCoreBindingsNeutral(gl);
+        }
+        {
+            INFO("a sync submit after the present");
+            output.BeginRun();
+            r.writer.RunFrame();
+            REQUIRE(output.PresentRenderer(r.width, r.height, {}, w, h, error));
+            DrawSprites(r.writer, rng, 8);
+            const uint64_t syncs = r.renderer->Vdp1SyncSubmits();
+            (void)r.writer.ReadFB16(0);
+            REQUIRE(r.renderer->Vdp1SyncSubmits() == syncs + 1);
+            REQUIRE_FALSE(r.renderer->HasPendingVdp1Work());
+            REQUIRE(output.FinishRun(error));
+            CheckCoreBindingsNeutral(gl);
+        }
+        {
+            INFO("nothing left after the present");
+            output.BeginRun();
+            r.writer.RunFrame();
+            REQUIRE(output.PresentRenderer(r.width, r.height, {}, w, h, error));
+            REQUIRE_FALSE(r.renderer->HasPendingVdp1Work());
+            g_generationCalls[0] = 0;
+            REQUIRE(output.FinishRun(error));
+            CHECK(g_generationCalls[0] == 0);
+        }
+        {
+            INFO("a run with nothing to do");
+            gl.glFinish();
+            output.BeginRun(); // the poll merges what completed
+            g_generationCalls[0] = 0;
+            output.BeginRun();
+            REQUIRE(output.FinishRun(error));
+            CHECK(g_generationCalls[0] == 0);
+        }
+        output.ContextDestroy();
+        PrintLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// Decision 7 of plan 3b: at every detach of a renderer that had VDP1 on the GPU, the two lines of gpu-common's
+// formatter (byte for byte the Vulkan output's), with the output's ops-only records and refusals since the attach;
+// none for a renderer with VDP1 in software, none at an abandon.
+TEST_CASE("GL output: the detach logs the VDP1 statistics lines", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 352, 240);
+        ConnectFrontend(*context, target.framebuffer);
+        GlOutput output;
+        std::string reason, error;
+        REQUIRE(output.ContextReset(reason));
+        Renderer r;
+        AttachGpu(output, r);
+        std::mt19937 rng{83};
+        REQUIRE(RunWithSprites(output, r, rng));
+        output.SetGpuWorkAllowed(false);
+        DrawSprites(r.writer, rng, 8);
+        (void)r.writer.ReadFB16(0); // refused
+        output.SetGpuWorkAllowed(true);
+        output.BeginRun();
+        (void)r.writer.ReadFB16(0); // a sync submit
+        r.writer.RunFrame();
+        unsigned w = 0, h = 0;
+        REQUIRE(output.PresentRenderer(r.width, r.height, {}, w, h, error));
+        DrawSprites(r.writer, rng, 8);
+        REQUIRE(output.FinishRun(error));
+
+        output.DetachRenderer();
+        const brimir::gpu::Vdp1SyncStats &stats = r.renderer->Vdp1Sync();
+        CHECK(stats.refusedSyncs == 1);
+        CHECK(stats.syncSubmits[static_cast<uint32_t>(brimir::gpu::Vdp1SyncKind::Read)] == 1);
+        // The run's end left every slice Pending: the detach waits, no sync submit
+        CHECK(stats.syncSubmits[static_cast<uint32_t>(brimir::gpu::Vdp1SyncKind::Detach)] == 0);
+        CHECK(LinesEqual(brimir::gpu::FormatVdp1SyncSummary(2, 1, r.renderer->Vdp1SyncSubmits(), stats)) == 1);
+        CHECK(LinesEqual(brimir::gpu::FormatVdp1StateLoads(stats)) == 1);
+        CHECK(g_frontend.LinesWith("VDP1 on the GPU:") == 1);
+        CHECK(g_frontend.LinesWith("VDP1 state loads") == 1);
+
+        // A new attach counts the output's figures again
+        AttachGpu(output, r);
+        output.DetachRenderer(true);
+        CHECK(g_frontend.LinesWith("VDP1 on the GPU: 0 ops-only submits,") == 1);
+        CHECK(g_frontend.LinesWith("(output 0)") == 1);
+        CHECK(g_frontend.LinesWith("VDP1 state loads") == 2);
+        // VDP1 in software, or an abandon: no line
+        r.renderer->SetVdp1Mode(Vdp1Mode::Software);
+        REQUIRE(output.AttachRenderer(*r.renderer, error));
+        output.DetachRenderer();
+        AttachGpu(output, r);
+        output.AbandonRenderer();
+        CHECK(g_frontend.LinesWith("VDP1 on the GPU:") == 2);
+        CHECK(g_frontend.LinesWith("VDP1 state loads") == 2);
+        output.ContextDestroy();
+        PrintLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// Decision 6 of plan 3b and Review Focus 4: a GPU hang, played by a glClientWaitSync that never answers signaled and
+// a 50 ms fence timeout (10 s in use). The first run that waits (the ops-only record reusing the first run's frame
+// context) stalls once; the renderer is then dropped as for a lost context (AbandonContext, logged once), and the
+// next runs make no GL call through it at all. ContextReset clears RendererLost(), and the renderer attaches again.
+// A sync submit's wait that fails inside a run (a CPU read) is the only stall too: the present after it drops the
+// renderer before its record could wait for a context.
+TEST_CASE("GL output: a fence wait that times out drops the renderer once", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 352, 240);
+        ConnectFrontend(*context, target.framebuffer);
+        g_frontend.faultClientWait = true;
+        g_frontend.countingGeneration = 0;
+        GlOutput output;
+        std::string reason, error;
+        REQUIRE(output.ContextReset(reason));
+        Renderer r;
+        r.renderer->SetFenceTimeoutForTest(std::chrono::milliseconds(50));
+        AttachGpu(output, r);
+        std::mt19937 rng{89};
+        const std::string dropped = "OpenGL: a GPU fence wait failed or timed out; the OpenGL VDP renderer is dropped "
+                                    "and the software renderer continues (the context is treated as lost)";
+
+        g_clientWaitTimeout = true;
+        CHECK(RunWithSprites(output, r, rng)); // contexts 0 and 1: no fence to wait for yet
+        CHECK_FALSE(output.RendererLost());
+        CHECK(output.RendererAttached());
+        const auto start = std::chrono::steady_clock::now();
+        (void)RunWithSprites(output, r, rng); // contexts 2 and 0: the reuse waits, in vain
+        const auto waited = std::chrono::steady_clock::now() - start;
+        CHECK(waited >= std::chrono::milliseconds(50));
+        CHECK(waited < std::chrono::seconds(5));
+        CHECK(output.RendererLost());
+        CHECK_FALSE(output.RendererAttached());
+        CHECK_FALSE(r.renderer->Attached());
+        CHECK(g_frontend.LinesWith(dropped) == 1);
+        CHECK(g_frontend.LinesWith("VDP1 on the GPU:") == 0); // an abandon, not a detach
+
+        g_generationCalls[0] = 0;
+        for (int run = 0; run < 3; ++run) {
+            output.BeginRun();
+            DrawSprites(r.writer, rng, 8);
+            r.writer.RunFrame();
+            unsigned w = 0, h = 0;
+            CHECK_FALSE(output.PresentRenderer(r.width, r.height, {}, w, h, error));
+            CHECK(output.SubmitHidden(error)); // no renderer: nothing to record
+            (void)r.writer.ReadFB16(0);
+            CHECK(output.FinishRun(error));
+        }
+        CHECK(g_generationCalls[0] == 0);
+        CHECK(g_frontend.LinesWith(dropped) == 1);
+        CHECK(output.RendererLost());
+        // Not attached again on this context (the GPU may still be hung)
+        CHECK_FALSE(output.AttachRenderer(*r.renderer, error));
+        CHECK(error.find("until the next context reset") != std::string::npos);
+        CHECK_FALSE(r.renderer->Attached());
+        CHECK(g_generationCalls[0] == 0);
+
+        g_clientWaitTimeout = false;
+        output.ContextDestroy();
+        REQUIRE(output.ContextReset(reason));
+        CHECK_FALSE(output.RendererLost());
+        AttachGpu(output, r);
+        CHECK(RunWithSprites(output, r, rng));
+        CHECK_FALSE(output.RendererLost());
+
+        // A CPU read's sync submit whose wait fails inside a run: the present after it records nothing (no second
+        // wait, though every frame context holds a fence the polls cannot see signaled)
+        output.ContextDestroy();
+        REQUIRE(output.ContextReset(reason));
+        AttachGpu(output, r);
+        g_clientWaitTimeout = true;
+        CHECK(RunWithSprites(output, r, rng)); // contexts 0 and 1
+        output.BeginRun();
+        r.writer.RunFrame();
+        CHECK(output.SubmitHidden(error)); // context 2
+        CHECK(output.FinishRun(error));
+        CHECK_FALSE(output.RendererLost());
+        output.BeginRun();
+        DrawSprites(r.writer, rng, 8);
+        const uint64_t incomplete = r.renderer->Vdp1Sync().incompleteSyncs;
+        const uint64_t reuseWaits = r.renderer->Vdp1Sync().reuseWaits;
+        (void)r.writer.ReadFB16(0);
+        CHECK(r.renderer->Vdp1Sync().incompleteSyncs == incomplete + 1);
+        r.writer.RunFrame();
+        unsigned w = 0, h = 0;
+        CHECK_FALSE(output.PresentRenderer(r.width, r.height, {}, w, h, error));
+        CHECK(output.RendererLost());
+        CHECK(r.renderer->Vdp1Sync().reuseWaits == reuseWaits); // context 0's fence was not waited for
+        CHECK(g_frontend.LinesWith(dropped) == 2);
+        CHECK(output.FinishRun(error));
+        g_clientWaitTimeout = false;
+        output.ContextDestroy();
+        PrintLog();
+    }
+    g_clientWaitTimeout = false;
+    CloseAndCheckGlErrors(context);
+}
+
+// Decision 8 of plan 3b: with VDP1 on the GPU the compile line names the VDP1 renderer's share; without, it is the
+// line of stage 2.
+TEST_CASE("GL output: the compile line counts VDP1's programs", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 352, 240);
+        ConnectFrontend(*context, target.framebuffer);
+        GlOutput output;
+        std::string reason, error;
+        REQUIRE(output.ContextReset(reason));
+        Renderer r;
+        SECTION("Gpu VDP1 mode") {
+            AttachGpu(output, r);
+            CHECK(r.renderer->Vdp1CompileSeconds() > 0.0);
+            CHECK(g_frontend.LinesWith("OpenGL programs compiled in") == 1);
+            CHECK(g_frontend.LinesWith(" ms (frame output and blit ") == 1);
+            CHECK(g_frontend.LinesWith(" ms, VDP2 renderer ") == 1);
+            CHECK(g_frontend.LinesWith(" ms, VDP1 renderer ") == 1);
+            CHECK(g_frontend.LinesWith(" ms)\n") == 1);
+        }
+        SECTION("Software VDP1 mode") {
+            REQUIRE(output.AttachRenderer(*r.renderer, error));
+            CHECK(r.renderer->Vdp1CompileSeconds() == 0.0);
+            CHECK(g_frontend.LinesWith("OpenGL programs compiled in") == 1);
+            CHECK(g_frontend.LinesWith(" ms, VDP2 renderer ") == 1);
+            CHECK(g_frontend.LinesWith(" ms)\n") == 1);
+            CHECK(g_frontend.LinesWith("VDP1 renderer") == 0);
+        }
+        output.ContextDestroy();
+        PrintLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// Extra of plan 3b (for libretro.cpp's unload without context_destroy): the renderer forgotten with no GL call, its
+// fences and back halves left to the context; the output keeps its own objects and presents software frames.
+TEST_CASE("GL output: AbandonRenderer forgets the renderer without a GL call", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 352, 240);
+        ConnectFrontend(*context, target.framebuffer);
+        g_frontend.countingGeneration = 0;
+        GlOutput output;
+        std::string reason, error;
+        REQUIRE(output.ContextReset(reason));
+        Renderer r;
+        AttachGpu(output, r);
+        std::mt19937 rng{97};
+        REQUIRE(RunWithSprites(output, r, rng));
+        DrawSprites(r.writer, rng, 8); // pending
+        REQUIRE(r.renderer->LiveFencesForTest() > 0);
+
+        g_generationCalls[0] = 0;
+        output.AbandonRenderer();
+        CHECK(g_generationCalls[0] == 0);
+        CHECK_FALSE(output.RendererAttached());
+        CHECK_FALSE(r.renderer->Attached());
+        CHECK(r.renderer->LiveFencesForTest() == 0);
+        CHECK(output.Live());
+        CHECK_FALSE(output.RendererLost());
+        output.BeginRun();
+        (void)r.writer.ReadFB16(0); // VDP1 in software now: no sync submit
+        CHECK(output.FinishRun(error));
+        r.renderer.reset();
+        CHECK(g_generationCalls[0] == 0);
+        CHECK(g_frontend.LinesWith("VDP1 on the GPU:") == 0);
+
+        const std::vector<uint32_t> raw = MakePatternFrame(64, 32);
+        unsigned w = 0, h = 0;
+        REQUIRE(output.Present(raw.data(), 64, 32, {}, w, h, error));
+        output.ContextDestroy();
+        PrintLog();
+    }
+    // The forgotten objects go with the context.
+    CloseAndCheckGlErrors(context);
+}
+
+// The 2c T3 extras (decision 12 of plan 3b).
+
+// retro_deinit with a live output (Abandon) while VDP1 work is outstanding (fences not signaled, ops pending): no GL
+// call, then or at the renderer's destruction.
+TEST_CASE("GL output: abandoned with VDP1 work outstanding, it makes no GL call", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 352, 240);
+        ConnectFrontend(*context, target.framebuffer);
+        g_frontend.countingGeneration = 0;
+        GlOutput output;
+        std::string reason;
+        REQUIRE(output.ContextReset(reason));
+        Renderer r;
+        AttachGpu(output, r);
+        std::mt19937 rng{101};
+        REQUIRE(RunWithSprites(output, r, rng));
+        DrawSprites(r.writer, rng, 8);
+        REQUIRE(r.renderer->HasPendingVdp1Work());
+        REQUIRE(r.renderer->LiveFencesForTest() > 0);
+
+        g_generationCalls[0] = 0;
+        output.Abandon();
+        CHECK(g_generationCalls[0] == 0);
+        CHECK_FALSE(output.Live());
+        CHECK_FALSE(r.renderer->Attached());
+        r.renderer.reset();
+        output.ContextDestroy(); // nothing left
+        CHECK(g_generationCalls[0] == 0);
+        CHECK(g_frontend.LinesWith("VDP1 on the GPU:") == 0);
+        PrintLog();
+    }
+    // The forgotten objects go with the context.
+    CloseAndCheckGlErrors(context);
+}
+
+// get_current_framebuffer is asked every frame: a frontend that hands out another framebuffer (a resize, a fullscreen
+// toggle) gets the next frame there, and the old one is not drawn into again.
+TEST_CASE("GL output: a framebuffer changed between frames is followed", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer first(gl, 352, 240), second(gl, 352, 240);
+        ConnectFrontend(*context, first.framebuffer);
+        GlOutput output;
+        std::string reason, error;
+        REQUIRE(output.ContextReset(reason));
+        Renderer r;
+        REQUIRE(output.AttachRenderer(*r.renderer, error));
+        SetUpBitmapScene(r.writer);
+        unsigned w = 0, h = 0;
+        output.BeginRun();
+        r.writer.RunFrame();
+        REQUIRE(output.PresentRenderer(r.width, r.height, {}, w, h, error));
+        CheckShown(first, CompositeXrgb(gl, *r.renderer, w, h), w, h);
+
+        Fill(*context, first, 0.25f, 0.5f, 0.75f);
+        const std::vector<uint32_t> sentinel = first.ReadRows(352, 240);
+        g_frontend.framebuffer = second.framebuffer;
+        output.BeginRun();
+        ChangeScene(r.writer, 3);
+        r.writer.RunFrame();
+        REQUIRE(output.PresentRenderer(r.width, r.height, {}, w, h, error));
+        CheckNeutral(gl, second.framebuffer, w, h, true);
+        CheckShown(second, CompositeXrgb(gl, *r.renderer, w, h), w, h);
+        CHECK(first.ReadRows(352, 240) == sentinel);
+        output.ContextDestroy();
+        PrintLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// A GL_VERSION the core cannot parse: no compute mode (nor any other: presenting needs the version too), and the
+// reason names the string.
+TEST_CASE("GL output: an unparsable GL_VERSION gives no compute mode", "[gl]") {
+    auto context = OpenGlContext();
+    {
+        TestFramebuffer target(context->Gl(), 64, 64);
+        ConnectFrontend(*context, target.framebuffer);
+        g_frontend.version = "Fake GL";
+        GlOutput output;
+        std::string reason;
+        CHECK_FALSE(output.ContextReset(reason));
+        INFO(reason);
+        CHECK(reason.find("\"Fake GL\" not understood") != std::string::npos);
+        CHECK(output.Mode() != GlOutputMode::Compute);
+        CHECK(output.Mode() == GlOutputMode::None);
+        CHECK(output.Context().computeIssue.find("not understood") != std::string::npos);
+        Renderer r;
+        std::string error;
+        CHECK_FALSE(output.AttachRenderer(*r.renderer, error));
+        CHECK_FALSE(r.renderer->Attached());
         output.ContextDestroy();
         PrintLog();
     }

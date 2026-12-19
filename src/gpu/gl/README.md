@@ -77,7 +77,29 @@ Context loss (decision 6): a `context_reset` with no `context_destroy` before it
 new one may have its handle value, so nothing is deleted: the renderer's `AbandonContext()` first, then the output's
 objects (`GlFrameOutput::Abandon`, `GlBlit::Abandon`), before anything is made on the new context; then the renderer
 attaches again. `context_destroy` (`glFinish`, the renderer detached and its back halves deleted, the output's objects
-deleted) keeps the renderer installed for the next `context_reset`.
+deleted) keeps the renderer installed for the next `context_reset`. `GlOutput::AbandonRenderer` forgets the renderer
+alone, with no GL call, for an unload whose `context_destroy` did not come.
+
+With VDP1 on the GPU `GlOutput` meets the duties the core puts on an owner (plan 3b, decisions 2-4 and 6-8;
+`libretro_gl.hpp` has the details):
+
+- Three frame contexts (`GlOutput::kFrameContexts`) and a round-robin counter: every record call (a shown frame, a
+  hidden frame, the ops-only record) takes the next one, so the ops-only record never waits for the frame record of
+  the same run. The renderer's sync context is the fourth.
+- `BeginRun` polls the readbacks (`PollVdp1Readbacks`, no wait). `FinishRun`, at the end of every `retro_run`, takes a
+  frame a sync submit recorded (it is in the composite), records the VDP1 work no frame record took (the ops-only
+  record) and then leaves the neutral bindings, also after a sync submit no present reset after; a run with nothing to
+  do makes no GL call. A save between runs then only waits for fences.
+- The sync gate (`SetSyncSubmitGate`) answers `SetGpuWorkAllowed` (inside `retro_run` and the context callbacks) and
+  counts each refusal as the output's. It is installed before the attach and cleared after every detach (whose sync
+  needs it) and abandon.
+- A fence wait that fails (`GlVDPRenderer::FenceWaitFailed`: 10 s, or `GL_WAIT_FAILED`; a hung GPU) drops the renderer
+  as for a lost context (`AbandonContext`, no GL call), logged once at ERROR, checked in `BeginRun`, `FinishRun` and
+  before and after every record call; `RendererLost()` (and `AttachRenderer` refused) until the next `context_reset`.
+  So a hang costs one stall.
+- At every detach of a renderer with VDP1 on the GPU (not at an abandon) the two lines of
+  `gpu/common/vdp1_sync_summary.hpp`, byte for byte the Vulkan output's (`VDP1 on the GPU: N ops-only submits, ...`
+  and `VDP1 state loads ...`), with the output's ops-only records and refusals since the attach. GL has no N x line.
 
 ## The host checks
 
@@ -103,10 +125,10 @@ blit F ms, VDP2 renderer V ms)`. Measured at stage 2 (`tools/perf/regression_gat
 frontend's) and per set of programs, so a frontend pays the cold time on its first content load with the core, and
 again after a core update that changes the programs (that case was not measured). Accepted for stage 2. Open item
 for stage 4: a program-binary cache (`glGetProgramBinary`, keyed on the driver and the programs) in the frontend's
-save or system directory. The "VDP2 renderer" figure is the wall time of the whole attach
-(`GlOutput::AttachRenderer` times `GlVDPRenderer::AttachContext`): in Gpu VDP1 mode the VDP1 back half is created, and
-its programs compiled, inside that call, so the figure would include VDP1's compile time. The core sets VDP1 to
-software on OpenGL until stage 3b, so today it does not.
+save or system directory. `GlOutput::AttachRenderer` times `GlVDPRenderer::AttachContext`; in Gpu VDP1 mode the VDP1
+back half is created, and its programs compiled, inside that call, so the line then reads `OpenGL programs compiled
+in T ms (frame output and blit F ms, VDP2 renderer V ms, VDP1 renderer W ms)`, W being
+`GlVDPRenderer::Vdp1CompileSeconds()` and V the rest of the attach. With VDP1 in software the line is the one above.
 
 ## The loader rule
 
@@ -236,8 +258,8 @@ reports `GpuFence::None` (the work has completed); a sync submit then calls `glF
 
 Sync submits (a CPU read of newer sprites, a save): refused (`NotIssued`, nothing recorded) unless the gate
 (`SetSyncSubmitGate`) allows GPU work and our context is current; else issued and waited for: `Completed`, or
-`IssuedIncomplete` with its fence when the wait fails (the work is never replayed). Nothing outside the tests sets the
-gate yet, so every sync submit is refused until stage 3b's `GlOutput` sets it from its "GPU work allowed" flag.
+`IssuedIncomplete` with its fence when the wait fails (the work is never replayed). `GlOutput` sets the gate from its
+"GPU work allowed" flag (`GlOutput`, above). A wait that fails leaves `FenceWaitFailed()` set until the next attach.
 
 The context rule: "our context" is the one current at the attach that created the VDP1 back half, by its identity
 (`GlContextId`, "The probe", above): its handle or, when the probe found none, the thread that ran the attach. The

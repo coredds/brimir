@@ -1454,6 +1454,7 @@ TEST_CASE("GL renderer: a context identified by its thread only works on that th
         DrawSprites(writer, rng, 8);
         writer.RunFrame();
         REQUIRE(renderer.RecordPendingFrame(0));
+        CHECK(DistinctColors(CompositeFrame(context->Gl(), renderer), 0, 224) >= 16); // VDP2 still renders
         DrawSprites(writer, rng, 8);
         (void)writer.ReadFB16(0);
         REQUIRE(outcomes.size() == 1);
