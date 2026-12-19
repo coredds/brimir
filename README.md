@@ -518,9 +518,10 @@ RetroArch to switch drivers. Internal Resolution and VDP1 Upscaling are Vulkan o
 - The core links no OpenGL library; it takes every OpenGL function from RetroArch.
 - The first content load after installing the core compiles the renderer's shaders: without VDP1's about 1.3 s on
   the test GPU (a Radeon RX 9060 XT), about 0.15 s on later loads, once the GPU driver has cached them. VDP1's add
-  about 1.1 s to the first load (part of it at the first frame) and under 0.1 s to later ones (measured with the test
-  host, `brimir_vkhost`, not in RetroArch). The driver caches them per RetroArch executable and per set of shaders, so
-  a core update that changes the shaders compiles them again (not measured).
+  about 0.8 s to the first load and about 0.04 s to later ones (measured in RetroArch 1.22.2), plus at the first load
+  some more at the first frame, which the log does not show (about 0.5 s in a standalone test program for the stage 3
+  research). The driver caches them per RetroArch executable and per set of shaders, so a core update that changes the
+  shaders compiles them again (not measured).
 - VDP1 on the GPU needs a driver that allows 32 MiB shader storage blocks (`GL_MAX_SHADER_STORAGE_BLOCK_SIZE`); with
   less, VDP1 is drawn in software and VDP2 stays on the GPU (logged).
 - Save states, rewind and run-ahead work. A save waits for the GPU's VDP1 framebuffers; run-ahead and rewind save
@@ -531,6 +532,8 @@ RetroArch to switch drivers. Internal Resolution and VDP1 Upscaling are Vulkan o
   context: the renderer starts again on the new one, and a few frames of VDP1 drawing may differ from the software
   renderer's until the game draws them again.
 - Run-ahead's "Use Second Instance" is not available, as with Vulkan: RetroArch runs run-ahead on one instance.
+- Linux: tried in RetroArch 1.22.2 only under WSLg (Windows' Linux subsystem) with Mesa, on the GPU and in software
+  (llvmpipe): the picture, save states and loads were right. Not yet tried on a Linux desktop.
 
 ### Shader presets cost more on `glcore`
 

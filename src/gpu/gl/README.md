@@ -189,9 +189,11 @@ Where saves run (decision 25 of the stage 3 addendum, from a spike on RetroArch 
 current, about 13,000 calls in 30 runs, for saves, loads, rewind, run-ahead and preemptive frames, under `glcore` and
 `gl`, with `video_threaded` and `video_shared_context` each on and off, and after a fullscreen context rebuild.
 RetroArch turns threaded video off for every hardware-render core, and `glcore` gives the core its own context and
-switches back to it after each of its own video calls. So no save is refused in a usual setup. Run-ahead and preemptive
-frames serialize every frame (rewind every `rewind_granularity` frames), so the fence waits and maps are frame time
-there, as on Vulkan.
+switches back to it after each of its own video calls. So no save is refused in a usual setup. The stage 3b check
+with VDP1 on the GPU in RetroArch (on Windows saves and loads, rewind, run-ahead, preemptive frames, the two settings
+in all four combinations and fullscreen context rebuilds; on Linux under WSLg saves and loads) logged `refused 0
+(output 0)` in every statistics line and no failed readback wait. Run-ahead and preemptive frames serialize every frame
+(rewind every `rewind_granularity` frames), so the fence waits and maps are frame time there, as on Vulkan.
 
 The refusal: a save while our context is not current (none, or another: a threaded frontend, a shared context) makes
 no GL call. The renderer's fence hooks answer false off our context (decision 5), so the shared layer logs, for every
@@ -255,9 +257,13 @@ save or system directory. `GlOutput::AttachRenderer` times `GlVDPRenderer::Attac
 back half is created, and its programs compiled, inside that call, so the line then reads `OpenGL programs compiled
 in T ms (frame output and blit F ms, VDP2 renderer V ms, VDP1 renderer W ms)`, W being
 `GlVDPRenderer::Vdp1CompileSeconds()` and V the rest of the attach. With VDP1 in software the line is the one above.
-Measured for stage 3 (the stage 3 research, §3.3, decision 14): VDP1's programs add about 1.1 s cold on the AMD GPU
-(about 0.6 s at the link, inside W, and about 0.46 s at their first dispatch, which no line reports) and under 0.1 s
-warm. They are compiled at the attach with VDP2's, with no warm-up dispatch.
+Measured in RetroArch 1.22.2 at the stage 3b check (Windows, AMD RX 9060 XT, driver 26.12.1; the line in the core's
+log): W was 793 ms at the first load with VDP1's programs new to the driver's cache (the line 974 ms, the frame output
+and VDP2 cached already), 34-41 ms on later loads (the line 164-214 ms) and 28-30 ms at a context rebuild in the same
+process (the line 140-148 ms). Under WSLg with Mesa 25.2 (Linux, each run with an empty shader cache): W 88-94 ms on
+Mesa's d3d12 driver and 125-146 ms on llvmpipe. The stage 3 research (§3.3, decision 14) measured, in a standalone test
+program, another 0.46 s or so at the VDP1 programs' first dispatch on the AMD GPU when cold; no line reports that part
+and the RetroArch check did not measure it. They are compiled at the attach with VDP2's, with no warm-up dispatch.
 
 ## The loader rule
 
@@ -301,12 +307,18 @@ that has a lost one's handle value: after a context loss (a `context_reset` with
 abandoned first (`GlVDPRenderer::AbandonContext`, `GlOutput::ContextReset`). `GlOutput::ContextReset` sets the
 frontend's query before anything is made on the context, and `ContextDestroy`, `Forget` and a failed reset clear it.
 
-On Linux (decision 22) both fallbacks, the frontend's `get_proc_address` and the creating thread, are unverified on a
-real Linux frontend: the headless tests on llvmpipe hide the platform symbols and stand in for the frontend's
-`get_proc_address`, and the thread rule is tested with a probe that finds no handle. Until the stage 3b check in a
-Linux RetroArch, that is all the evidence. A thread-only identity trusts whatever is current on its thread, so an
-unload without `context_destroy` abandons the renderer rather than detach it ("The core with VDP1 on the GPU",
-above).
+On Linux (decision 22) the stage 3b check ran RetroArch 1.22.2 (the buildbot AppImage, extracted) under WSLg with
+Mesa 25.2, its `glcore` driver on a Wayland EGL context, on Mesa's d3d12 driver (`GALLIUM_DRIVER=d3d12`, the AMD GPU)
+and on llvmpipe (Mesa's default there): VDP1 on the GPU, saves and loads with `refused 0` and no readback failure,
+frames equal to software's. The handle came from the platform symbol: RetroArch links `libEGL` and `libGL`, so
+`dlsym(RTLD_DEFAULT, "eglGetCurrentContext")` finds it (`LD_DEBUG=bindings` shows every probe's lookup bound to
+`libEGL.so.1` and none of `glXGetCurrentContext`), and the thread rule's line was not logged. The core logs nothing
+that tells the platform symbol from the frontend's `get_proc_address` (both give the same `libEGL` function there);
+`LD_DEBUG=bindings` does. So both fallbacks, the frontend's `get_proc_address` and the creating thread, remain
+unverified on a real Linux frontend: the headless tests on llvmpipe hide the platform symbols and stand in for the
+frontend's `get_proc_address`, and the thread rule is tested with a probe that finds no handle. A thread-only identity
+trusts whatever is current on its thread, so an unload without `context_destroy` abandons the renderer rather than
+detach it ("The core with VDP1 on the GPU", above).
 
 ## Headless contexts (tests and tools only)
 
