@@ -6,7 +6,9 @@
 // generation). The modes (Compute on the 4.3 core context, DrawOnly at GL 3.3 or without the GL 4.x functions, None at
 // GL 2.1), the renderer's frame and software frames drawn into the framebuffer, hidden frames drawing nothing, a
 // context reset with no destroy before it (no call through the lost context's functions), the neutral GL state after
-// a frame (decision 5) and the error flags a frontend left set (decision 10).
+// a frame (decision 5) and the error flags a frontend left set (decision 10). Plan 4a: the internal resolution's live
+// changes (the texture first, one glFinish, fallbacks, the backoff and the restore, the storage block cap), with the
+// fake frontend's allocation faults.
 #include "catch_amalgamated.hpp"
 
 #include "frame_output_reference.hpp"
@@ -41,6 +43,8 @@
 #include <random>
 #include <string>
 #include <thread>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 using brimir::Crosshair;
@@ -101,6 +105,18 @@ struct FakeFrontend {
     // is 0), which answers GL_TIMEOUT_EXPIRED after blocking for the call's timeout while g_clientWaitTimeout is set (a
     // fence that never signals: one wait of the renderer is one call)
     bool faultClientWait = false;
+    // With none of the modes above (and the GL 4.x functions real), the allocations and the error flags as a driver
+    // short of memory would answer them: glGetInteger64v answers `storageBlockSize` for
+    // GL_MAX_SHADER_STORAGE_BLOCK_SIZE when not 0; a glBufferData, glTexStorage2D, glTexStorage3D or glTexImage2D of
+    // more bytes than `failAllocAbove` (when not 0; 4 a texel: every format the core allocates), or a glTexImage2D
+    // wider than `failTextureWiderThan` (when not 0), is not made and the next glGetError answers GL_OUT_OF_MEMORY;
+    // `lateOutOfMemory` makes the next glGetError answer GL_OUT_OF_MEMORY once (a driver that reports an allocation
+    // late); glFinish calls are counted in `finishCalls`
+    GLint64 storageBlockSize = 0;
+    int64_t failAllocAbove = 0;
+    GLsizei failTextureWiderThan = 0;
+    bool lateOutOfMemory = false;
+    uint32_t finishCalls = 0;
     std::vector<std::string> log;
 
     size_t LinesWith(const std::string &text) const {
@@ -171,6 +187,95 @@ GLenum BRIMIR_GL_APIENTRY FakeClientWaitSync(GLsync sync, GLbitfield flags, GLui
         return GL_TIMEOUT_EXPIRED;
     }
     return g_realClientWaitSync(sync, flags, timeout);
+}
+
+// The functions the fake frontend's faults wrap (FakeFrontend: storageBlockSize ... finishCalls), and an allocation
+// it refused (the next glGetError answers GL_OUT_OF_MEMORY).
+PFNGLGETINTEGER64VPROC g_realGetInteger64v = nullptr;
+PFNGLBUFFERDATAPROC g_realBufferData = nullptr;
+PFNGLTEXSTORAGE2DPROC g_realTexStorage2D = nullptr;
+PFNGLTEXSTORAGE3DPROC g_realTexStorage3D = nullptr;
+PFNGLTEXIMAGE2DPROC g_realTexImage2D = nullptr;
+PFNGLGETERRORPROC g_realGetError = nullptr;
+PFNGLFINISHPROC g_realFinish = nullptr;
+bool g_allocationRefused = false;
+
+// An allocation of `bytes` (`width` wide) the fake frontend refuses: not made, GL_OUT_OF_MEMORY raised.
+bool RefusedAllocation(int64_t bytes, GLsizei width = 0) {
+    const bool refused = (g_frontend.failAllocAbove != 0 && bytes > g_frontend.failAllocAbove) ||
+                         (g_frontend.failTextureWiderThan != 0 && width > g_frontend.failTextureWiderThan);
+    g_allocationRefused = g_allocationRefused || refused;
+    return refused;
+}
+
+void BRIMIR_GL_APIENTRY FaultGetInteger64v(GLenum pname, GLint64 *data) {
+    g_realGetInteger64v(pname, data);
+    if (g_frontend.storageBlockSize != 0 && pname == GL_MAX_SHADER_STORAGE_BLOCK_SIZE) {
+        *data = g_frontend.storageBlockSize;
+    }
+}
+
+void BRIMIR_GL_APIENTRY FaultBufferData(GLenum target, GLsizeiptr size, const void *data, GLenum usage) {
+    if (!RefusedAllocation(size)) {
+        g_realBufferData(target, size, data, usage);
+    }
+}
+
+void BRIMIR_GL_APIENTRY FaultTexStorage2D(GLenum target, GLsizei levels, GLenum format, GLsizei width,
+                                          GLsizei height) {
+    if (!RefusedAllocation(int64_t{width} * height * 4)) {
+        g_realTexStorage2D(target, levels, format, width, height);
+    }
+}
+
+void BRIMIR_GL_APIENTRY FaultTexStorage3D(GLenum target, GLsizei levels, GLenum format, GLsizei width, GLsizei height,
+                                          GLsizei depth) {
+    if (!RefusedAllocation(int64_t{width} * height * depth * 4)) {
+        g_realTexStorage3D(target, levels, format, width, height, depth);
+    }
+}
+
+void BRIMIR_GL_APIENTRY FaultTexImage2D(GLenum target, GLint level, GLint internalFormat, GLsizei width,
+                                        GLsizei height, GLint border, GLenum format, GLenum type, const void *pixels) {
+    // A width the GL itself refuses (GL_INVALID_VALUE) goes to it as it is
+    if (!RefusedAllocation(width > 0 && height > 0 ? int64_t{width} * height * 4 : 0, width)) {
+        g_realTexImage2D(target, level, internalFormat, width, height, border, format, type, pixels);
+    }
+}
+
+GLenum BRIMIR_GL_APIENTRY FaultGetError() {
+    if (std::exchange(g_allocationRefused, false) || std::exchange(g_frontend.lateOutOfMemory, false)) {
+        return GL_OUT_OF_MEMORY;
+    }
+    return g_realGetError();
+}
+
+void BRIMIR_GL_APIENTRY FaultFinish() {
+    ++g_frontend.finishCalls;
+    g_realFinish();
+}
+
+// The fault wrapper of `name` at `real` (`real` itself for a function the faults leave alone).
+void *FaultAddress(const char *name, void *real) {
+    const auto wrap = [&](const char *fn, auto &realPointer, auto wrapper) -> void * {
+        if (std::strcmp(name, fn) != 0) {
+            return nullptr;
+        }
+        realPointer = reinterpret_cast<std::remove_reference_t<decltype(realPointer)>>(real);
+        return reinterpret_cast<void *>(wrapper);
+    };
+    for (void *wrapped : {wrap("glGetInteger64v", g_realGetInteger64v, &FaultGetInteger64v),
+                          wrap("glBufferData", g_realBufferData, &FaultBufferData),
+                          wrap("glTexStorage2D", g_realTexStorage2D, &FaultTexStorage2D),
+                          wrap("glTexStorage3D", g_realTexStorage3D, &FaultTexStorage3D),
+                          wrap("glTexImage2D", g_realTexImage2D, &FaultTexImage2D),
+                          wrap("glGetError", g_realGetError, &FaultGetError),
+                          wrap("glFinish", g_realFinish, &FaultFinish)}) {
+        if (wrapped != nullptr) {
+            return wrapped;
+        }
+    }
+    return real;
 }
 
 // The objects the core created and deleted through the frontend's functions (recordObjects), by kind.
@@ -264,6 +369,8 @@ retro_proc_address_t RETRO_CALLCONV FakeGetProcAddress(const char *name) {
         address = CountingAddress<0>(name, address);
     } else if (address != nullptr && g_frontend.countingGeneration == 1) {
         address = CountingAddress<1>(name, address);
+    } else if (address != nullptr && g_frontend.countingGeneration < 0 && g_frontend.gl4x == Gl4x::Real) {
+        address = FaultAddress(name, address);
     }
     return reinterpret_cast<retro_proc_address_t>(address);
 }
@@ -310,6 +417,7 @@ void RETRO_CALLCONV NoContextCallback() {}
 // A new frontend on `context` handing out `framebuffer`, with the request accepted.
 void ConnectFrontend(const HeadlessGlContext &context, GLuint framebuffer) {
     g_frontend = {};
+    g_allocationRefused = false;
     g_frontend.real = context.ProcAddress();
     g_frontend.framebuffer = framebuffer;
     std::string reason;
@@ -2100,6 +2208,383 @@ TEST_CASE("GL output: an unparsable GL_VERSION gives no compute mode", "[gl]") {
         std::string error;
         CHECK_FALSE(output.AttachRenderer(*r.renderer, error));
         CHECK_FALSE(r.renderer->Attached());
+        output.ContextDestroy();
+        PrintLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Internal resolution (plan 4a, Task 5): GlOutput's live changes, as VulkanOutput's (D3-D5).
+
+namespace {
+
+// One shown run of the bitmap scene: BeginRun, a VDP2 frame when `newFrame` (else the composite is presented again),
+// PresentRenderer with `settings`. Its answer; the size it reported in w x h.
+bool ShowRun(GlOutput &output, Renderer &r, std::string &error, unsigned &w, unsigned &h, bool newFrame = true,
+             const GlFrameSettings &settings = {}) {
+    output.BeginRun();
+    if (newFrame) {
+        r.writer.RunFrame();
+    }
+    return output.PresentRenderer(r.width, r.height, settings, w, h, error);
+}
+
+// The renderer's log lines into the fake frontend's log (as libretro.cpp routes them to the frontend's).
+void LogRendererToFrontend(Renderer &r) {
+    r.renderer->SetLog([](const std::string &text) { g_frontend.log.push_back(text); });
+}
+
+// The log lines ending with `text` (a trailing newline aside).
+size_t LinesEndingWith(const std::string &text) {
+    return static_cast<size_t>(std::count_if(g_frontend.log.begin(), g_frontend.log.end(), [&](std::string line) {
+        if (!line.empty() && line.back() == '\n') {
+            line.pop_back();
+        }
+        return line.size() >= text.size() && line.compare(line.size() - text.size(), text.size(), text) == 0;
+    }));
+}
+
+} // namespace
+
+// Review Focus 1: a change waits for a shown frame with a VDP2 frame; hidden frames record at the old scale and never
+// wait; the shown frame applies it with one glFinish (D5) and presents N x frames.
+TEST_CASE("GL output: a scale change waits for a shown frame and applies it with one glFinish", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 704, 704);
+        ConnectFrontend(*context, target.framebuffer);
+        GlOutput output;
+        std::string reason, error;
+        REQUIRE(output.ContextReset(reason));
+        Renderer r;
+        REQUIRE(output.AttachRenderer(*r.renderer, error));
+        CHECK(output.InternalScale() == 1);
+        SetUpBitmapScene(r.writer);
+        unsigned w = 0, h = 0;
+        REQUIRE(ShowRun(output, r, error, w, h));
+        REQUIRE(r.width == 320);
+        REQUIRE(r.height == 224);
+        CHECK(output.PresentedScale() == 1);
+
+        output.SetInternalScale(2);
+        const uint32_t finishes = g_frontend.finishCalls;
+        for (uint32_t run = 0; run < 2; ++run) {
+            output.BeginRun();
+            r.writer.RunFrame();
+            REQUIRE(output.SubmitHidden(error));
+            CHECK(output.InternalScale() == 1);
+        }
+        CHECK(g_frontend.finishCalls == finishes);
+        const std::vector<uint32_t> native = CompositeXrgb(gl, *r.renderer, 320, 224);
+        CHECK(DistinctColors(native) >= 16);
+
+        output.BeginRun();
+        r.writer.RunFrame();
+        REQUIRE(output.PresentRenderer(320, 224, {}, w, h, error));
+        CHECK(w == 640);
+        CHECK(h == 448);
+        CHECK(output.InternalScale() == 2);
+        CHECK(output.PresentedScale() == 2);
+        CHECK(g_frontend.finishCalls == finishes + 1);
+        bool opaque = false;
+        const std::vector<uint32_t> shown = target.ReadShown(640, 448, opaque);
+        CHECK(opaque);
+        for (uint32_t i = 0; i < 16; ++i) {
+            const uint32_t x = (i * 83 + 5) % 320, y = (i * 59 + 3) % 224;
+            CAPTURE(x, y);
+            CHECK(shown[size_t{2 * y} * 640 + 2 * x] == native[size_t{y} * 320 + x]);
+        }
+        output.ContextDestroy();
+        CHECK(g_frontend.LinesWith("waits for option changes 1, fallbacks 0") == 1);
+        PrintLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// D2: VDP1 upscaling changes alone at 1x touch no N x resources (no wait); at 2x the back half refuses the N x sprite
+// surface and the core logs it once.
+TEST_CASE("GL output: an upscaling change at 1x does not wait; at 2x it is refused and logged", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 704, 704);
+        ConnectFrontend(*context, target.framebuffer);
+        GlOutput output;
+        std::string reason;
+        REQUIRE(output.ContextReset(reason));
+        Renderer r;
+        LogRendererToFrontend(r);
+        output.SetVdp1Upscaling(true);
+        AttachGpu(output, r);
+        CHECK(r.renderer->Vdp1UpscalingRequested());
+        std::mt19937 rng{109};
+        REQUIRE(RunWithSprites(output, r, rng));
+
+        const uint32_t finishes = g_frontend.finishCalls;
+        output.SetVdp1Upscaling(false);
+        REQUIRE(RunWithSprites(output, r, rng));
+        CHECK(g_frontend.finishCalls == finishes);
+        CHECK_FALSE(r.renderer->Vdp1UpscalingRequested());
+        CHECK(output.InternalScale() == 1);
+        CHECK(g_frontend.LinesWith("VDP1 upscaling off") == 0);
+
+        output.SetVdp1Upscaling(true);
+        output.SetInternalScale(2);
+        REQUIRE(RunWithSprites(output, r, rng));
+        CHECK(output.InternalScale() == 2);
+        CHECK(output.PresentedScale() == 2);
+        CHECK(r.renderer->Vdp1UpscalingRequested());
+        CHECK(r.renderer->Vdp1UpscaleScale() == 0);
+        CHECK(g_frontend.finishCalls == finishes + 1);
+        CHECK(LinesEndingWith("VDP1 upscaling off at this internal resolution") == 1);
+        output.ContextDestroy();
+        PrintLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// D3: a context whose storage blocks cannot hold the composite of the requested scale attaches at the largest that
+// fits; the line naming the cap is logged once per GlOutput.
+TEST_CASE("GL output: the attach takes the storage block cap, logged once", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 352, 240);
+        ConnectFrontend(*context, target.framebuffer);
+        g_frontend.storageBlockSize = 16 << 20;
+        GlOutput output;
+        output.SetInternalScale(4);
+        Renderer r;
+        SetUpBitmapScene(r.writer);
+        std::string reason, error;
+        for (uint32_t cycle = 0; cycle < 2; ++cycle) {
+            CAPTURE(cycle);
+            REQUIRE(output.ContextReset(reason));
+            REQUIRE(output.AttachRenderer(*r.renderer, error));
+            CHECK(output.InternalScale() == 3);
+            CHECK(r.renderer->InternalScale() == 3);
+            CHECK(r.renderer->RequestedInternalScale() == 4);
+            unsigned w = 0, h = 0;
+            REQUIRE(ShowRun(output, r, error, w, h));
+            CHECK(w == 960);
+            CHECK(h == 672);
+            CHECK(output.PresentedScale() == 3);
+            output.ContextDestroy();
+        }
+        CHECK(g_frontend.LinesWith("internal resolution at most 3x") == 1);
+        CHECK(LinesEqual("OpenGL: internal resolution at most 3x on this context (GL_MAX_SHADER_STORAGE_BLOCK_SIZE "
+                         "16777216 < 23068672 for 4x)") == 1);
+        PrintLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// D4: the output texture of the new scale is made before the renderer changes scale; when it cannot be, the renderer
+// stays where it is.
+TEST_CASE("GL output: the texture is fitted before the renderer changes scale; one that cannot be made keeps the scale",
+          "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 352, 240);
+        ConnectFrontend(*context, target.framebuffer);
+        GlOutput output;
+        std::string reason, error;
+        REQUIRE(output.ContextReset(reason));
+        Renderer r;
+        LogRendererToFrontend(r);
+        output.SetInternalScale(2);
+        REQUIRE(output.AttachRenderer(*r.renderer, error));
+        SetUpBitmapScene(r.writer);
+        unsigned w = 0, h = 0;
+        REQUIRE(ShowRun(output, r, error, w, h));
+        CHECK(w == 640);
+        CHECK(output.InternalScale() == 2);
+
+        g_frontend.failTextureWiderThan = 1056;
+        output.SetInternalScale(4);
+        REQUIRE(ShowRun(output, r, error, w, h));
+        CHECK(output.InternalScale() == 2);
+        CHECK(w == 640);
+        CHECK(h == 448);
+        CHECK(LinesEqual("Internal resolution 4x: creating the 1280x896 output texture failed: GL_OUT_OF_MEMORY; "
+                         "staying at 2x") == 1);
+
+        output.SetInternalScale(3);
+        REQUIRE(ShowRun(output, r, error, w, h));
+        CHECK(output.InternalScale() == 3);
+        CHECK(w == 960);
+        CHECK(h == 672);
+        output.ContextDestroy();
+        PrintLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// A frame size whose texture cannot be made at the renderer's scale: a lower scale (FallBackOutput: one glFinish), and
+// the request tried again on the restore schedule, applied with the next VDP2 frame.
+TEST_CASE("GL output: a texture the new frame size cannot get falls back to a lower scale, then the request is "
+          "restored",
+          "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 352, 240);
+        ConnectFrontend(*context, target.framebuffer);
+        GlOutput output;
+        std::string reason, error;
+        REQUIRE(output.ContextReset(reason));
+        Renderer r;
+        output.SetInternalScale(4);
+        REQUIRE(output.AttachRenderer(*r.renderer, error));
+        CHECK(output.InternalScale() == 4);
+        SetUpBitmapScene(r.writer);
+
+        g_frontend.failTextureWiderThan = 1056;
+        const GlFrameSettings cropped{32, 32, 0};
+        unsigned w = 0, h = 0;
+        REQUIRE(ShowRun(output, r, error, w, h, true, cropped));
+        CHECK(output.InternalScale() == 3);
+        CHECK(output.PresentedScale() == 3);
+        CHECK(w == 864);
+        CHECK(h == 576);
+        CHECK(LinesEqual("Internal resolution 4x: creating the 1152x768 output texture failed: GL_OUT_OF_MEMORY; "
+                         "using 3x") == 1);
+
+        // The limit lifted: the first attempt after the schedule's delay, applied with the next VDP2 frame only
+        g_frontend.failTextureWiderThan = 0;
+        for (uint32_t run = 0; run <= brimir::gpu::ScaleRestoreSchedule::kFirstDelay; ++run) {
+            REQUIRE(ShowRun(output, r, error, w, h, false, cropped));
+        }
+        CHECK(LinesEqual("Internal resolution: trying 4x again (attempt 1 of 3)") == 1);
+        CHECK(output.InternalScale() == 3);
+        REQUIRE(ShowRun(output, r, error, w, h, true, cropped));
+        CHECK(output.InternalScale() == 4);
+        CHECK(w == 1152);
+        CHECK(h == 768);
+        CHECK(LinesEqual("Internal resolution: restored 4x") == 1);
+        output.ContextDestroy();
+        CHECK(g_frontend.LinesWith("internal resolution restores tried 1, succeeded 1") == 1);
+        CHECK(g_frontend.LinesWith("fallbacks 1") == 1);
+        PrintLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// A change that loses the back half (not even the previous scale's layers again): nothing is presented, the renderer
+// counts as detached, and libretro.cpp's re-attach brings it back.
+TEST_CASE("GL output: a back half lost at a scale change leaves the renderer detached for a re-attach", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 352, 240);
+        ConnectFrontend(*context, target.framebuffer);
+        GlOutput output;
+        std::string reason, error;
+        REQUIRE(output.ContextReset(reason));
+        Renderer r;
+        output.SetInternalScale(2);
+        REQUIRE(output.AttachRenderer(*r.renderer, error));
+        SetUpBitmapScene(r.writer);
+        unsigned w = 0, h = 0;
+        REQUIRE(ShowRun(output, r, error, w, h));
+        CHECK(output.InternalScale() == 2);
+
+        // 4x's layers, then 2x's again (6 layers of 1408 x 1024), are above the limit
+        g_frontend.failAllocAbove = 30 << 20;
+        output.SetInternalScale(4);
+        CHECK_FALSE(ShowRun(output, r, error, w, h));
+        CHECK(error == "the OpenGL VDP2 renderer lost its resources at an internal resolution change");
+        CHECK_FALSE(output.RendererAttached());
+        CHECK(output.InternalScale() == 1);
+
+        REQUIRE(output.AttachRenderer(*r.renderer, error));
+        CHECK(output.RendererAttached());
+        CHECK(output.InternalScale() == 1);
+        REQUIRE(ShowRun(output, r, error, w, h));
+        CHECK(w == 320);
+        CHECK(h == 224);
+        CHECK(output.PresentedScale() == 1);
+        output.ContextDestroy();
+        PrintLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// Review Focus 2: a change made before a context reset (a fullscreen toggle right after the Quick Menu change) is
+// taken by the attach, with no wait.
+TEST_CASE("GL output: a scale change before a context reset applies at the attach, without a wait", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 704, 704);
+        ConnectFrontend(*context, target.framebuffer);
+        GlOutput output;
+        std::string reason, error;
+        REQUIRE(output.ContextReset(reason));
+        Renderer r;
+        REQUIRE(output.AttachRenderer(*r.renderer, error));
+        SetUpBitmapScene(r.writer);
+        unsigned w = 0, h = 0;
+        REQUIRE(ShowRun(output, r, error, w, h));
+
+        output.SetInternalScale(2);
+        output.ContextDestroy();
+        REQUIRE(output.ContextReset(reason));
+        REQUIRE(output.AttachRenderer(*r.renderer, error));
+        CHECK(output.InternalScale() == 2);
+        const uint32_t finishes = g_frontend.finishCalls;
+        REQUIRE(ShowRun(output, r, error, w, h));
+        CHECK(w == 640);
+        CHECK(h == 448);
+        CHECK(g_frontend.finishCalls == finishes);
+        output.ContextDestroy();
+        CHECK(g_frontend.LinesWith("waits for option changes 0") == 2);
+        CHECK(g_frontend.LinesWith("waits for option changes 1") == 0);
+        PrintLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// Review Focus 5: a GL_OUT_OF_MEMORY a driver reports after the change, not at the allocation, is taken before the next
+// frame's work (logged once) and fails nothing: neither the frames nor a change applied in the same frame.
+TEST_CASE("GL output: an out-of-memory flag raised after a live change is taken and logged once", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 352, 240);
+        ConnectFrontend(*context, target.framebuffer);
+        GlOutput output;
+        std::string reason, error;
+        REQUIRE(output.ContextReset(reason));
+        Renderer r;
+        REQUIRE(output.AttachRenderer(*r.renderer, error));
+        SetUpBitmapScene(r.writer);
+        unsigned w = 0, h = 0;
+        REQUIRE(ShowRun(output, r, error, w, h));
+        output.SetInternalScale(2);
+        REQUIRE(ShowRun(output, r, error, w, h));
+        CHECK(output.InternalScale() == 2);
+
+        g_frontend.lateOutOfMemory = true;
+        for (uint32_t frame = 0; frame < 2; ++frame) {
+            CAPTURE(frame);
+            REQUIRE(ShowRun(output, r, error, w, h));
+            CHECK(output.InternalScale() == 2);
+            CHECK(w == 640);
+        }
+        CHECK(g_frontend.LinesWith("OpenGL: error flags the frontend left set (0x0505)") == 1);
+
+        // A late flag before the frame that applies a change: taken before the change's allocations
+        g_frontend.lateOutOfMemory = true;
+        output.SetInternalScale(3);
+        REQUIRE(ShowRun(output, r, error, w, h));
+        CHECK(output.InternalScale() == 3);
+        CHECK(w == 960);
+        CHECK(g_frontend.LinesWith("left set") == 1);
+        CHECK(g_frontend.LinesWith("staying at") == 0);
         output.ContextDestroy();
         PrintLog();
     }

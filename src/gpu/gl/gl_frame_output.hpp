@@ -71,7 +71,8 @@ public:
     // a null frame, a size of 0 or above the largest output, an abandoned output, or a failed allocation.
     bool Upload(const uint32_t *xbgr, uint32_t w, uint32_t h);
     // The texture at `size` (a new one when the size differs, the old one deleted first; Run and Upload call it). False
-    // on GL_OUT_OF_MEMORY (no texture then).
+    // on GL_OUT_OF_MEMORY (no texture then). The size must be one ComputeOutputSize gives (at most kMaxScale): no bound
+    // is checked.
     bool Fit(OutputSize size);
 
     // The texture holding the last frame (0 before one, after a failed allocation or Abandon) and its size.

@@ -14,6 +14,7 @@
 #include <gpu/gl/gl_state.hpp>
 #include <gpu/gl/gl_vdp_renderer.hpp>
 #include <gpu/gl/gl_version.hpp>
+#include <gpu/vdp2/vdp2_bindings.hpp>
 
 #include <algorithm>
 #include <array>
@@ -141,6 +142,31 @@ struct GlOutput::Impl {
     // The renderer was dropped after a failed fence wait (until the next ContextReset)
     bool rendererLost = false;
 
+    // Internal resolution: requested (brimir_internal_resolution), whether a change waits for the next shown frame with
+    // a VDP2 frame, VDP1 upscaling requested (applied with the internal resolution's changes), the highest scale the
+    // context's storage blocks allow (D3; its line logged once per output) and the scale of the last frame drawn.
+    uint32_t requestedScale = 1;
+    bool vdp1Upscaling = false;
+    bool scaleChangePending = false;
+    uint32_t scaleCap = GlFrameOutput::kMaxScale;
+    bool scaleCapLogged = false;
+    uint32_t presentedScale = 1;
+    // retro_run calls (BeginRun): the clock of the backoff and of the restore schedule.
+    uint64_t runs = 0;
+    // The native output size of the last renderer frame (ComputeOutputSize at 1x): the texture is made for it.
+    gpu::OutputSize nativeOutput{320, 224};
+    // Restoring the requested internal resolution after the output ran below it (attempts counted per request), the
+    // native output size of the previous renderer frame (a change triggers an attempt), the texture retry backoff and
+    // the counts (logged at context_destroy): restores that succeeded, glFinish calls of option changes
+    // (ApplyInternalScale) and fallbacks (FallBackOutput), textures made by earlier contexts' frame outputs.
+    gpu::ScaleRestoreSchedule restore;
+    gpu::OutputSize restoreNative{};
+    gpu::OutputRetryBackoff backoff;
+    uint64_t restoresSucceeded = 0;
+    uint64_t optionChangeWaits = 0;
+    uint64_t fallBackWaits = 0;
+    uint64_t texturesCreatedBefore = 0;
+
     bool HoldsAnything() const { return mode != GlOutputMode::None || renderer || frameOutput || blit; }
     bool Compute() const { return mode == GlOutputMode::Compute; }
 
@@ -223,6 +249,7 @@ struct GlOutput::Impl {
         gpu::gl::SetGlContextProbeProcAddress(nullptr);
         if (frameOutput) {
             frameOutput->Abandon();
+            texturesCreatedBefore += frameOutput->TexturesCreated();
             frameOutput.reset();
         }
         if (blit) {
@@ -307,6 +334,166 @@ struct GlOutput::Impl {
         }
         return drawn;
     }
+
+    // The internal resolution targeted: the requested one, at most the context's cap (D3).
+    uint32_t TargetScale() const { return std::min(requestedScale, scaleCap); }
+
+    // nativeOutput at internal resolution `scale` (ComputeOutputSize's size of the frame at `scale`).
+    gpu::OutputSize ScaledOutput(uint32_t scale) const {
+        return {nativeOutput.width * scale, nativeOutput.height * scale};
+    }
+
+    // The frame output's texture is that of a frame of ScaledOutput(scale).
+    bool TextureFits(uint32_t scale) const {
+        return frameOutput && frameOutput->Texture() != 0 && frameOutput->Size() == ScaledOutput(scale);
+    }
+
+    // Makes the texture fit (TextureFits) unless the retry backoff refuses the request; false with error when it could
+    // not be made (no texture then: GlFrameOutput::Fit deletes the old one first). A new failure is logged. No wait.
+    bool FitTexture(uint32_t scale, std::string &error) {
+        if (TextureFits(scale)) {
+            return true;
+        }
+        const gpu::OutputSize size = ScaledOutput(scale);
+        const std::string what = "creating the " + std::to_string(size.width) + "x" + std::to_string(size.height) +
+                                 " output texture failed";
+        if (!backoff.MayTry(size, scale, runs)) {
+            error = what + " (retried later)";
+            return false;
+        }
+        if (!frameOutput->Fit(size)) {
+            error = what + ": GL_OUT_OF_MEMORY";
+            if (backoff.Failed(size, scale, runs)) {
+                Log(RETRO_LOG_WARN, "OpenGL frame output: " + error + " at " + std::to_string(scale) +
+                                        "x; the same request is retried after a backoff");
+            }
+            return false;
+        }
+        backoff.Succeeded();
+        return true;
+    }
+
+    // VulkanOutput::Impl::ApplyInternalScale's steps, with a pending VDP2 frame and nothing of this run recorded yet
+    // (SetInternalScale's contract): the change of internal resolution and VDP1 upscaling requested, all or nothing,
+    // logged when it cannot be made. The texture of a larger scale comes first (D4).
+    void ApplyInternalScale() {
+        const uint32_t target = TargetScale();
+        const uint32_t before = renderer->InternalScale();
+        const bool upscalingChanges = renderer->Vdp1UpscalingRequested() != vdp1Upscaling;
+        scaleChangePending = false;
+        if (before == target && !upscalingChanges) {
+            return;
+        }
+        if (before == 1 && target == 1 && renderer->Vdp1UpscaleScale() == 0) {
+            // Only VDP1 upscaling changes, at 1x: no N x resources either way, so nothing to wait for
+            renderer->SetVdp1Upscaling(vdp1Upscaling);
+            return;
+        }
+        // D5: the core's work on the resources a change frees is done first (the GL defers deleting objects that
+        // queued work uses; this bounds the memory both scales hold to one frame's)
+        ++optionChangeWaits;
+        gl.glFinish();
+        // 0. VDP1 upscaling turned off: its N x resources go first
+        if (upscalingChanges && !vdp1Upscaling) {
+            renderer->SetVdp1Upscaling(false);
+        }
+        // 1. The texture of a larger scale, before anything changes: without it the renderer stays where it is
+        if (target > before) {
+            std::string textureError;
+            if (!FitTexture(target, textureError)) {
+                Log(RETRO_LOG_WARN, "Internal resolution " + std::to_string(target) + "x: " + textureError +
+                                        "; staying at " + std::to_string(before) + "x");
+                if (upscalingChanges && vdp1Upscaling) {
+                    renderer->SetVdp1Upscaling(true);
+                }
+                return;
+            }
+        }
+        // 2. The renderer (its new resources before its old ones go; a failure keeps the previous scale, logged)
+        if (before != target && !renderer->SetInternalScale(target)) {
+            Log(RETRO_LOG_WARN, "Internal resolution " + std::to_string(target) +
+                                    "x could not be allocated; staying at " + std::to_string(before) + "x");
+        }
+        // ... and VDP1 upscaling turned on: at the new scale only
+        if (upscalingChanges && vdp1Upscaling) {
+            renderer->SetVdp1Upscaling(true);
+        }
+        if (renderer->BackHalfLost()) {
+            return; // the caller detaches it
+        }
+        // 3. The texture follows the renderer (a failure is retried by the frame's fit)
+        const uint32_t effective = renderer->InternalScale();
+        std::string followError;
+        (void)FitTexture(effective, followError);
+        if (effective != before) {
+            compositeValid = false; // rescaled by this run's record
+        }
+    }
+
+    // VulkanOutput::Impl::FallBackOutput's steps, when the texture of `scale` (above 1) could not be made for a frame
+    // to record: waits for the core's work (glFinish), then VDP1 upscaling's memory goes first (this scale tried
+    // again), then the first lower scale whose texture and renderer resources can be made is used (the renderer's
+    // FallBackInternalScale; the pending frame is recorded at it). False (nothing changed) when none can, and with no
+    // wait while every lower scale's texture is backed off.
+    bool FallBackOutput(uint32_t scale, const std::string &reason) {
+        bool anyTry = renderer->Vdp1UpscaleScale() != 0;
+        for (uint32_t n = scale - 1; n >= 1 && !anyTry; --n) {
+            anyTry = backoff.WouldTry(ScaledOutput(n), n, runs);
+        }
+        if (!anyTry) {
+            return false;
+        }
+        ++fallBackWaits;
+        gl.glFinish();
+        if (renderer->SuspendVdp1Upscaling()) {
+            backoff.Forget(scale); // memory was freed: this scale's texture is tried again at once
+            std::string textureError;
+            if (FitTexture(scale, textureError)) {
+                Log(RETRO_LOG_WARN, "Internal resolution " + std::to_string(scale) + "x: " + reason + "; using " +
+                                        std::to_string(scale) + "x without VDP1 upscaling");
+                return true;
+            }
+        }
+        for (uint32_t n = scale - 1; n >= 1; --n) {
+            std::string textureError;
+            if (!FitTexture(n, textureError) || !renderer->FallBackInternalScale(n)) {
+                continue; // the renderer keeps its scale when its resources cannot be allocated
+            }
+            compositeValid = false; // rescaled by this run's record
+            Log(RETRO_LOG_WARN, "Internal resolution " + std::to_string(scale) + "x: " + reason + "; using " +
+                                    std::to_string(n) + "x");
+            return true;
+        }
+        return false;
+    }
+
+    // The texture and restore counts (decision 6 of plan 4a: Vulkan's line's tail, one regex for both), at
+    // context_destroy of a Compute output.
+    void LogOutputCounts() const {
+        const auto count = [](uint64_t n) { return std::to_string(n); };
+        const uint64_t created = texturesCreatedBefore + (frameOutput ? frameOutput->TexturesCreated() : 0);
+        Log(RETRO_LOG_INFO, "OpenGL frame output: output textures created " + count(created) + ", failed " +
+                                count(backoff.Failures()) + ", retries backed off " + count(backoff.BackedOff()) +
+                                "; internal resolution restores tried " + count(restore.Attempts()) + ", succeeded " +
+                                count(restoresSucceeded) + "; waits for option changes " + count(optionChangeWaits) +
+                                ", fallbacks " + count(fallBackWaits));
+    }
+
+    // D3: the internal resolution the context's storage blocks allow (the composite is one storage block), read at
+    // each Compute context; below the largest, logged once per output.
+    void ReadScaleCap() {
+        scaleCap = gpu::gl::GlMaxInternalScale(gl);
+        if (scaleCap >= GlFrameOutput::kMaxScale || scaleCapLogged) {
+            return;
+        }
+        scaleCapLogged = true;
+        GLint64 bytes = 0;
+        gl.glGetInteger64v(GL_MAX_SHADER_STORAGE_BLOCK_SIZE, &bytes);
+        Log(RETRO_LOG_WARN, "OpenGL: internal resolution at most " + std::to_string(scaleCap) +
+                                "x on this context (GL_MAX_SHADER_STORAGE_BLOCK_SIZE " + std::to_string(bytes) + " < " +
+                                std::to_string(gpu::vdp2::CompositeBufferSize(scaleCap + 1)) + " for " +
+                                std::to_string(scaleCap + 1) + "x)");
+    }
 };
 
 GlOutput::GlOutput() : m_impl(std::make_unique<Impl>()) {}
@@ -356,6 +543,7 @@ bool GlOutput::ContextReset(std::string &reason) {
     if (computeIssue.empty()) {
         if (std::string error = m.BuildOutput(true); error.empty()) {
             m.mode = GlOutputMode::Compute;
+            m.ReadScaleCap();
         } else {
             computeIssue = "creating the compute frame output failed: " + error;
         }
@@ -401,6 +589,12 @@ void GlOutput::ContextDestroy() {
     }
     // With VDP1 on the GPU the detach reads the framebuffers back (a sync submit: context_destroy allows GPU work)
     m.Detach(false);
+    if (m.Compute()) {
+        m.LogOutputCounts();
+    }
+    if (m.frameOutput) {
+        m.texturesCreatedBefore += m.frameOutput->TexturesCreated();
+    }
     m.frameOutput.reset();
     m.blit.reset();
     m.compositeValid = false;
@@ -458,22 +652,55 @@ bool GlOutput::AttachRenderer(gpu::gl::GlVDPRenderer &renderer, std::string &err
         ++impl->refusedSyncSubmits;
         return false;
     });
+    // The output texture first, at the internal resolution targeted or the highest one below it that can be made: the
+    // renderer is then attached at most at its scale, so it never renders more than can be presented. The renderer
+    // tries that scale, then its previous effective scale, then 1, each allocated directly (fallbacks logged by it).
+    renderer.SetInternalScale(m.requestedScale);
+    renderer.SetVdp1Upscaling(m.vdp1Upscaling);
+    const uint32_t target = m.TargetScale();
+    uint32_t fitted = 1;
+    std::string textureError;
+    for (uint32_t n = target; n >= 1; --n) {
+        std::string attemptError;
+        if (m.FitTexture(n, attemptError)) {
+            fitted = n;
+            break;
+        }
+        if (textureError.empty()) {
+            textureError = attemptError;
+        }
+    }
+    if (fitted < target && !textureError.empty()) {
+        Log(RETRO_LOG_WARN, "Internal resolution " + std::to_string(target) + "x: " + textureError + "; at most " +
+                                std::to_string(fitted) + "x");
+    }
     // The attach's creation binds textures on the active unit: one the neutral state covers, not the frontend's (which
     // may be past them)
     m.gl.glActiveTexture(GL_TEXTURE0);
     const auto start = std::chrono::steady_clock::now();
     // kFrameContexts frame contexts (one arena serves them all; with VDP1 on the GPU each has its readback buffer and
     // its fence)
-    const bool attached = renderer.AttachContext(m.gl, kFrameContexts, error);
+    const bool attached = renderer.AttachContext(m.gl, kFrameContexts, error, fitted);
     const double attachMs = MillisecondsSince(start);
     m.LogCompileTime(attachMs, attached && renderer.GpuVdp1() ? renderer.Vdp1CompileSeconds() * 1e3 : -1.0);
-    // The attach's creation binds as it goes
-    gpu::gl::ResetBindingsToNeutral(m.gl, true);
     if (!attached) {
         renderer.SetSyncSubmitGate(nullptr);
+        if (fitted > 1) {
+            // The software renderer's frames are native: no N x texture for them (none if 1x cannot be made: the
+            // first frame makes one)
+            std::string nativeError;
+            (void)m.FitTexture(1, nativeError);
+        }
+        gpu::gl::ResetBindingsToNeutral(m.gl, true);
         return false;
     }
     m.renderer = &renderer;
+    m.scaleChangePending = false;
+    // The renderer fell back lower: the texture follows (if it cannot be made now, the first frame tries again)
+    std::string followError;
+    (void)m.FitTexture(renderer.InternalScale(), followError);
+    // The attach's creation (and the texture's) binds as it goes
+    gpu::gl::ResetBindingsToNeutral(m.gl, true);
     m.syncRecordsAtReset = m.SyncRecords();
     return true;
 }
@@ -505,14 +732,60 @@ bool GlOutput::PresentRenderer(uint32_t w, uint32_t h, const GlFrameSettings &se
         error = FrameSizeText(w, h);
         return false;
     }
+    // Before anything of the frame's: a flag left set (a driver's late GL_OUT_OF_MEMORY too) fails no allocation below
     m.TakeFrontendErrors();
+    // The texture is made for this frame's size from here on (ApplyInternalScale, FitTexture)
+    m.nativeOutput = gpu::ComputeOutputSize(w, h, OutputSettingsOf(settings));
+    // Below the internal resolution targeted (a fallback): it is tried again as a change (ApplyInternalScale, all or
+    // nothing) at the next native size change or after the schedule's delay, a few times per request.
+    const bool sizeChanged = m.nativeOutput != m.restoreNative;
+    m.restoreNative = m.nativeOutput;
+    if (m.restore.Update(m.renderer->InternalScale() < m.TargetScale(), sizeChanged, m.runs)) {
+        Log(RETRO_LOG_INFO, "Internal resolution: trying " + std::to_string(m.TargetScale()) + "x again (attempt " +
+                                std::to_string(m.restore.AttemptsThisRequest()) + " of " +
+                                std::to_string(gpu::ScaleRestoreSchedule::kMaxAttempts) + ")");
+        m.scaleChangePending = true;
+    }
+    // A change applies with a frame to record: that record writes the new composite (a re-present without one would
+    // show a composite nothing was written to yet). Nothing of this run is recorded yet.
+    if (m.scaleChangePending && m.renderer->HasPendingFrame()) {
+        const bool degraded = m.restore.Degraded();
+        m.ApplyInternalScale();
+        if (m.renderer->BackHalfLost()) {
+            // Nothing of this run is recorded: the caller sees the renderer detached and attaches it again
+            m.ResetBindings();
+            error = "the OpenGL VDP2 renderer lost its resources at an internal resolution change";
+            return false;
+        }
+        if (degraded && m.renderer->InternalScale() == m.TargetScale()) {
+            ++m.restoresSucceeded;
+            Log(RETRO_LOG_INFO, "Internal resolution: restored " + std::to_string(m.TargetScale()) + "x");
+        }
+    }
+    // The texture of this frame's size at the renderer's internal resolution, before anything is recorded. When it
+    // cannot be made above 1x and there is a frame to record, a lower internal resolution is used (FallBackOutput);
+    // otherwise nothing is drawn (the frontend repeats its frame).
+    if (const uint32_t scale = m.renderer->InternalScale(); !m.TextureFits(scale)) {
+        std::string fitError;
+        if (!m.FitTexture(scale, fitError) &&
+            (scale <= 1 || !m.renderer->HasPendingFrame() || !m.FallBackOutput(scale, fitError))) {
+            m.ResetBindings();
+            error = fitError;
+            return false;
+        }
+        if (m.renderer->BackHalfLost()) {
+            m.ResetBindings();
+            error = "the OpenGL VDP2 renderer lost its resources at an internal resolution change";
+            return false;
+        }
+    }
     // A frame a VDP1 sync submit recorded in this run is in the composite already
     if (m.renderer->TakeFrameRecordedBySync()) {
         m.compositeValid = true;
     }
     // This retro_run's VDP2 frame, if one ended (with VDP1 on the GPU the pending VDP1 work around it, with or
     // without a frame); else the composite as it is (the last frame). A failed record keeps the composite's earlier
-    // frame (the next record uploads everything again).
+    // frame (the next record uploads everything again); after a scale change there is none (compositeValid false).
     if (m.renderer->RecordPendingFrame(m.NextContext())) {
         m.compositeValid = true;
     }
@@ -522,11 +795,13 @@ bool GlOutput::PresentRenderer(uint32_t w, uint32_t h, const GlFrameSettings &se
         return false;
     }
     if (!m.compositeValid) {
-        // A fresh back half: nothing to show until its first frame
+        // A fresh back half, or a rescaled one: nothing to show until its first frame
         m.ResetBindings();
         return false;
     }
-    const gpu::OutputSettings output = OutputSettingsOf(settings);
+    // The composite is at the renderer's internal resolution (a change is applied only together with a record)
+    gpu::OutputSettings output = OutputSettingsOf(settings);
+    output.scale = m.renderer->InternalScale();
     if (!m.frameOutput->Run(m.renderer->CompositeBuffer(), w, h, output)) {
         m.ResetBindings();
         error = FrameSizeText(w, h);
@@ -538,6 +813,7 @@ bool GlOutput::PresentRenderer(uint32_t w, uint32_t h, const GlFrameSettings &se
     if (!drawn) {
         return false;
     }
+    m.presentedScale = output.scale;
     outW = size.width;
     outH = size.height;
     return true;
@@ -567,6 +843,7 @@ bool GlOutput::Present(const uint32_t *xbgr, uint32_t w, uint32_t h, const GlFra
     if (!m.Draw(size.width, size.height, error)) {
         return false;
     }
+    m.presentedScale = 1;
     outW = size.width;
     outH = size.height;
     return true;
@@ -605,7 +882,11 @@ bool GlOutput::PresentCopy(const void *xrgb, uint32_t w, uint32_t h, size_t pitc
         error = "uploading the " + std::to_string(w) + "x" + std::to_string(h) + " frame failed";
         return false;
     }
-    return m.Draw(w, h, error);
+    if (!m.Draw(w, h, error)) {
+        return false;
+    }
+    m.presentedScale = 1;
+    return true;
 }
 
 bool GlOutput::SubmitHidden(std::string &error) {
@@ -638,6 +919,7 @@ bool GlOutput::SubmitHidden(std::string &error) {
 
 void GlOutput::BeginRun() {
     Impl &m = *m_impl;
+    ++m.runs;
     // A Compute context whose renderer never attached: its own compile time alone
     m.LogCompileTime(-1.0);
     // The readbacks whose work has completed are merged now (no wait): what a context loss would lose is bounded
@@ -686,8 +968,30 @@ bool GlOutput::FinishRun(std::string &error) {
     return ok;
 }
 
+void GlOutput::SetInternalScale(uint32_t n) {
+    Impl &m = *m_impl;
+    n = std::clamp<uint32_t>(n, 1, GlFrameOutput::kMaxScale);
+    if (n != m.requestedScale) {
+        m.requestedScale = n;
+        m.scaleChangePending = true;
+        m.restore.Reset(); // a new request: its own restore attempts
+    }
+}
+
+void GlOutput::SetVdp1Upscaling(bool enabled) {
+    Impl &m = *m_impl;
+    if (enabled != m.vdp1Upscaling) {
+        m.vdp1Upscaling = enabled;
+        m.scaleChangePending = true; // applied by ApplyInternalScale with the next recorded frame
+    }
+}
+
+uint32_t GlOutput::InternalScale() const {
+    return RendererAttached() ? m_impl->renderer->InternalScale() : 1;
+}
+
 uint32_t GlOutput::PresentedScale() const {
-    return 1;
+    return m_impl->presentedScale;
 }
 
 void GlOutput::SetCrosshairs(std::span<const brimir::Crosshair> crosshairs) {

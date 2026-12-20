@@ -107,6 +107,14 @@ enum class GlOutputMode {
 //   AttachRenderer refused) until the next ContextReset, and the caller continues with the software renderer.
 // - At every detach of a renderer that had VDP1 on the GPU the two VDP1 statistics lines (gpu/common/
 //   vdp1_sync_summary.hpp) with this output's ops-only records and refusals since the attach; none at an abandon.
+//
+// Internal resolution (plan 4a, decisions D3-D5; VulkanOutput's live changes with the frame output texture for the
+// output images): the renderer renders at N and the frame output presents N x frames. The texture of the new scale is
+// made before the renderer changes scale (D4; without it the renderer stays where it is); a change that frees
+// resources waits for the core's work with one glFinish (D5); a texture the frame size cannot get above 1x falls back
+// to a lower scale, with the request tried again on gpu::ScaleRestoreSchedule; failed texture requests are backed off
+// (gpu::OutputRetryBackoff, clocked by BeginRun). A scale change is applied only with a VDP2 frame to record in the
+// same call, so a composite nothing was written to is never presented.
 class GlOutput {
 public:
     // The renderer's frame contexts (its sync context is one more).
@@ -122,12 +130,14 @@ public:
     // the frame output and the blit on the current context. A reset without a destroy first forgets the old context's
     // objects (above). Returns false (Live() false) with reason when no mode is possible; true with reason set when
     // the mode is DrawOnly (why not Compute). Logs the time its programs took to compile and link, with the renderer's
-    // from the first attach after it ("OpenGL programs compiled in N ms"), once. Clears RendererLost().
+    // from the first attach after it ("OpenGL programs compiled in N ms"), once. Clears RendererLost(). In Compute mode
+    // reads the internal resolution the context's storage blocks allow (D3: GlMaxInternalScale); below 4 it is logged
+    // once per GlOutput ("OpenGL: internal resolution at most Nx on this context (...)").
     bool ContextReset(std::string &reason);
     // context_destroy: glFinish, the renderer detached (with VDP1 on the GPU its framebuffers read back first, which
     // needs SetGpuWorkAllowed(true); its back half deleted; it stays installed and is attached again after the next
-    // context_reset), the output's objects deleted, the context probe's get_proc_address cleared. Safe to call when
-    // not live.
+    // context_reset), in Compute mode the counts line ("OpenGL frame output: output textures created N, ..."), the
+    // output's objects deleted, the context probe's get_proc_address cleared. Safe to call when not live.
     void ContextDestroy();
     // Forgets the context's objects (and the renderer's back half) without any GL call: its context may be gone.
     void Abandon();
@@ -147,12 +157,15 @@ public:
     };
     const ContextInfo &Context() const;
 
-    // Compute mode: attaches the OpenGL VDP renderer to the context (GlVDPRenderer::AttachContext: 1x, VDP1 in the mode
-    // the caller set on it, kFrameContexts frame contexts; its objects created with GL_TEXTURE0 active), its sync gate
+    // Compute mode: attaches the OpenGL VDP renderer to the context (GlVDPRenderer::AttachContext: VDP1 in the mode the
+    // caller set on it, kFrameContexts frame contexts; its objects created with GL_TEXTURE0 active), its sync gate
     // installed first; detaches the renderer attached before (another one, or this one with a lost back half) first.
-    // Call between frames. False (renderer not attached) with error otherwise, and while RendererLost(). The compile
-    // line it completes names the VDP1 renderer's share when VDP1 is on the GPU ("..., VDP2 renderer V ms, VDP1
-    // renderer W ms)").
+    // The internal resolution requested (and VDP1 upscaling) is set on the renderer, whose scale is at most that of the
+    // output texture made first (the requested one capped, else the highest below it that can be made, the first
+    // failure logged); the texture follows a renderer that fell back lower, and a failed attach leaves a 1x texture. A
+    // pending change is taken (no wait). Call between frames. False (renderer not attached) with error otherwise, and
+    // while RendererLost(). The compile line it completes names the VDP1 renderer's share when VDP1 is on the GPU
+    // ("..., VDP2 renderer V ms, VDP1 renderer W ms)").
     bool AttachRenderer(gpu::gl::GlVDPRenderer &renderer, std::string &error);
     // Detaches the renderer (GlVDPRenderer::DetachContext; its pending frame dropped; with VDP1 on the GPU its
     // framebuffers read back first unless `discardState`, the statistics lines logged, and, when its context is
@@ -169,9 +182,12 @@ public:
     // Renderer path: records the renderer's frame of this retro_run (RecordPendingFrame, on the next frame context),
     // or re-presents the composite (no VDP2 frame ended in this run, or a VDP1 sync submit recorded it already), as
     // the w x h native frame with the output transforms (the frame output pass), then the crosshairs and the blit
-    // into get_current_framebuffer(); the neutral state after. Sets outW/outH to the size to report to video_cb.
-    // False when nothing was drawn: error is empty when there was just nothing to show yet (a fresh composite), else
-    // says why.
+    // into get_current_framebuffer(); the neutral state after. Sets outW/outH to the size to report to video_cb (N x
+    // the native output at the renderer's internal resolution N). Before the record: a pending internal resolution
+    // change (or a restore attempt) is applied when there is a VDP2 frame to record; the texture is fitted to the frame
+    // size at N, else a lower N is used (above 1x, with a frame to record). False when nothing was drawn: error is
+    // empty when there was just nothing to show yet (a fresh composite), else says why ("the OpenGL VDP2 renderer lost
+    // its resources at an internal resolution change": RendererAttached() is false, attach it again).
     bool PresentRenderer(uint32_t w, uint32_t h, const GlFrameSettings &settings, unsigned &outW, unsigned &outH,
                          std::string &error);
     // Compute mode, the software renderer's frames: the raw native frame (CoreWrapper::RawFrame: XBGR8888, tightly
@@ -188,8 +204,8 @@ public:
     // drawn into. True when there was nothing to record (no renderer, no frame; the VDP1 work alone is FinishRun's).
     bool SubmitHidden(std::string &error);
 
-    // The start of a retro_run, before the emulation: with VDP1 on the GPU, polls the readbacks
-    // (GlVDPRenderer::PollVdp1Readbacks, no wait).
+    // The start of a retro_run, before the emulation: counts it (the clock of the texture backoff and of the restore
+    // schedule); with VDP1 on the GPU, polls the readbacks (GlVDPRenderer::PollVdp1Readbacks, no wait).
     void BeginRun();
     // The end of a retro_run, on every exit of its video output while the output is live (after PresentRenderer,
     // SubmitHidden, or neither): a frame a sync submit recorded is taken (the composite holds it); VDP1 work still
@@ -201,7 +217,17 @@ public:
     // Whether GPU work outside the frame's own (VDP1 sync submits) is allowed now: inside retro_run and the context
     // callbacks (GpuWorkScope). The renderer's sync gate answers it; a refusal is counted. False until set.
     void SetGpuWorkAllowed(bool allowed);
-    // The internal resolution of the frames drawn: 1 (OpenGL renders at 1x for now).
+    // Requests internal resolution n (brimir_internal_resolution; clamped to 1-GlFrameOutput::kMaxScale, at most the
+    // context's storage block cap, ContextReset). A change waits for the next PresentRenderer with a VDP2 frame to
+    // record (hidden frames never apply one) and the restore attempts start over; an attach takes it at once.
+    void SetInternalScale(uint32_t n);
+    // VDP1 upscaling (brimir_vdp1_upscaling), applied as an internal resolution change (refused by the OpenGL back
+    // half: no N x sprite surface yet, logged by the renderer).
+    void SetVdp1Upscaling(bool enabled);
+    // The attached renderer's internal resolution, else 1.
+    uint32_t InternalScale() const;
+    // The internal resolution of the last frame drawn: PresentRenderer's renderer scale; 1 after Present and
+    // PresentCopy.
     uint32_t PresentedScale() const;
     // Light gun crosshairs (brimir/peripheral_input.hpp) drawn on the frames from now on, in every mode: written into
     // the frame's texture before the blit (never into the emulated frame or the composite). At most two; an empty span
