@@ -163,9 +163,9 @@ public:
     // The internal resolution requested (and VDP1 upscaling) is set on the renderer, whose scale is at most that of the
     // output texture made first, after the error flags left set are taken (the requested one capped, else the highest
     // below it that can be made, the first failure logged); the texture follows a renderer that fell back lower, and a
-    // failed attach leaves a 1x texture. A pending change is taken (no wait). Call between frames. False (renderer not attached) with error otherwise, and
-    // while RendererLost(). The compile line it completes names the VDP1 renderer's share when VDP1 is on the GPU
-    // ("..., VDP2 renderer V ms, VDP1 renderer W ms)").
+    // failed attach leaves a 1x texture. A pending change is taken (no wait). Call between frames. False (renderer not
+    // attached) with error otherwise, and while RendererLost(). The compile line it completes names the VDP1 renderer's
+    // share when VDP1 is on the GPU ("..., VDP2 renderer V ms, VDP1 renderer W ms)").
     bool AttachRenderer(gpu::gl::GlVDPRenderer &renderer, std::string &error);
     // Detaches the renderer (GlVDPRenderer::DetachContext; its pending frame dropped; with VDP1 on the GPU its
     // framebuffers read back first unless `discardState`, the statistics lines logged, and, when its context is

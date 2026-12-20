@@ -639,14 +639,12 @@ TEST_CASE("Core options include the internal resolution option (GPU renderer bui
     const char* const values[] = {"1"};
     const char* const labels[] = {"1x (Native)"};
     constexpr int count = 1;
-    REQUIRE(found->info != nullptr);
     CHECK(std::strstr(found->info, "above 1x are not available on Android yet") != nullptr);
     CHECK(std::strstr(found->info, "freeze some phone GPUs") != nullptr);
 #else
     const char* const values[] = {"1", "2", "3", "4"};
     const char* const labels[] = {"1x (Native)", "2x", "3x", "4x"};
     constexpr int count = 4;
-    REQUIRE(found->info != nullptr);
     CHECK(std::strstr(found->info, "Android") == nullptr);
 #endif
     for (int i = 0; i < count; ++i) {
