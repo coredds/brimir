@@ -147,6 +147,8 @@ add_executable(brimir_tests
     unit/test_vkhost_compare_child.cpp
     # brimir_vkhost's hidden frames without GPU work (tools/vkhost/provider_common.hpp, header-only)
     unit/test_vkhost_hidden_work.cpp
+    # brimir_vkhost --opengl's allocation faults and GL memory (tools/vkhost/gl_allocations.hpp, header-only)
+    unit/test_vkhost_gl_allocations.cpp
     # brimir_bench's --audio-hash and --save-state-every hashes (tools/stream_hash.hpp, header-only)
     unit/test_bench_stream_hash.cpp
     # brimir_bench's compatibility sweep options (tools/bench_sweep.hpp, header-only)

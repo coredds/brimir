@@ -723,8 +723,9 @@ N` or `--option brimir_internal_resolution=N` on the command line, 1 without one
 frames at Mx` lines must say N, and there must be one: otherwise the comparison fails with `no "Internal resolution:
 frames at Nx" in the vulkan run's log` or `the vulkan run presented frames at Mx, expected only Nx` (a run that fell
 back to a lower scale would only compare the sample points at that scale). The check is off when a `--set-option-at`
-changes `brimir_internal_resolution` live, or `--compare-vulkan-option` sets it for the GPU run alone; the test hooks'
-arguments below do not count.
+changes `brimir_internal_resolution` live, `--compare-vulkan-option` sets it for the GPU run alone, or an allocation
+fault (`--fail-alloc-above`, `--fail-alloc-total-above`, `--fail-output-images-above`) may make the GPU run fall back;
+the test hooks' arguments below do not count.
 
 `--compare opengl` runs the second child with `--opengl` instead, with the same rules read from the OpenGL log
 (`OpenGL frame output ready`, `OpenGL VDP2 renderer active`, no fallback or draw-only line, as many hardware frames as

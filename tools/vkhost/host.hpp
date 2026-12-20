@@ -139,7 +139,8 @@ struct HostConfig {
     // every run).
     int failAllocFirst = -1;
     int failAllocEnd = -1;
-    // --fail-alloc-total-above MiB: ... for allocations that would take the core's live device memory above this.
+    // --fail-alloc-total-above MiB: with --vulkan or --opengl, the same for allocations that would take the core's live
+    // device memory (with --opengl its GL memory: gl_provider.hpp) above this.
     uint64_t failAllocTotalAboveMiB = 0;
     // --fail-output-images-above N: with --vulkan, the core's output images (set_image) wider than 352 * N fail; with
     // --opengl, its glTexImage2D (the frame output's texture) of a texture wider than that.

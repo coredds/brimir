@@ -301,8 +301,9 @@ inline std::vector<std::string> GpuFactsFailures(const GpuFacts& facts, CompareA
 }
 
 // The internal resolution both children of a compare must present every frame at: the last --internal-resolution N or
-// --option brimir_internal_resolution=N (1 without one); 0 (no check) when --set-option-at changes it live, or
-// --compare-vulkan-option sets it for the GPU child alone.
+// --option brimir_internal_resolution=N (1 without one); 0 (no check) when --set-option-at changes it live,
+// --compare-vulkan-option sets it for the GPU child alone, or an allocation fault (--fail-alloc-above,
+// --fail-alloc-total-above, --fail-output-images-above) may make the GPU child fall back to a lower scale.
 inline uint32_t ExpectedCompareScale(const std::vector<std::string>& args) {
     static const std::string kKey = "brimir_internal_resolution=";
     const auto scale = [](const std::string& value) {
@@ -312,6 +313,9 @@ inline uint32_t ExpectedCompareScale(const std::vector<std::string>& args) {
     uint32_t expected = 1;
     for (size_t i = 0; i < args.size(); ++i) {
         const std::string& arg = args[i];
+        if (arg == "--fail-alloc-above" || arg == "--fail-alloc-total-above" || arg == "--fail-output-images-above") {
+            return 0;
+        }
         if (arg == "--set-option-at" && i + 2 < args.size()) {
             if (args[i + 2].rfind(kKey, 0) == 0) {
                 return 0;

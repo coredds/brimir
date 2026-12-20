@@ -263,6 +263,13 @@ TEST_CASE("compare child: the expected scale from the command line", "[vkhost]")
     // The GPU child's own internal resolution (the reference keeps the command line's): no check
     CHECK(ExpectedCompareScale(Args{"--compare", "--compare-vulkan-option", "brimir_internal_resolution=2"}) == 0);
     CHECK(ExpectedCompareScale(Args{"--compare", "--compare-vulkan-option", "brimir_rotation=180"}) == 1);
+    // An allocation fault may make the GPU child fall back to a lower scale: no check
+    CHECK(ExpectedCompareScale(Args{"--compare", "--internal-resolution", "4", "--fail-alloc-above", "64"}) == 0);
+    CHECK(ExpectedCompareScale(Args{"--compare", "opengl", "--internal-resolution", "4", "--fail-alloc-total-above",
+                                    "200"}) == 0);
+    CHECK(ExpectedCompareScale(Args{"--compare", "--fail-output-images-above", "2", "--internal-resolution",
+                                    "4"}) == 0);
+    CHECK(ExpectedCompareScale(Args{"--compare", "--internal-resolution", "4", "--fail-serialize-waits"}) == 4);
 }
 
 TEST_CASE("--compare refuses the flags that leave the compute output, worded per API", "[vkhost]") {
