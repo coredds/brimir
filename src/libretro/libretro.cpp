@@ -140,9 +140,10 @@ static bool g_glPresentErrorLogged = false;
 // The OpenGL VDP renderer could not be installed or attached on the current context, or was dropped there (a failed
 // fence wait): software renderer until the next context_reset.
 static bool g_glRendererFailed = false;
-// Declared at content load whenever OpenGL is requested: 704 (the native maximum, OpenGL renders at 1x for now),
-// square so a 90/270 rotation (512 x 704) fits.
-static constexpr unsigned kGlMaxSize = 704;
+// Declared at content load whenever OpenGL is requested, whatever brimir_internal_resolution is: 704 x 4 (the largest
+// frame at 4x), square so a 90/270 rotation fits. A later change of the option is then a base-size change only
+// (SET_GEOMETRY); a larger maximum would need SET_SYSTEM_AV_INFO, which reinits the frontend's video driver.
+static constexpr unsigned kGlMaxSize = 704 * 4;
 #endif
 
 #ifdef BRIMIR_GPU_RENDERER
@@ -155,7 +156,7 @@ static struct HwContextReleaseAtUnload {
 } g_hwContextReleaseAtUnload;
 // Internal resolution of the last frame handed over (0: none yet), for the log line vkhost --hash-sample follows.
 static unsigned g_presentedScale = 0;
-// brimir_internal_resolution above 1 without the Vulkan VDP2 renderer has no effect: said once per content.
+// brimir_internal_resolution above 1 without a GPU VDP2 renderer has no effect: said once per content.
 static bool g_internalResolutionNoopLogged = false;
 // brimir_internal_resolution above 1 on Android is capped to 1x: said once per content.
 static bool g_internalResolutionCapLogged = false;
@@ -362,9 +363,10 @@ struct OptionCache {
     std::string cdblock_lle = "disabled";
     // Live: SCSP step granularity.
     std::string scsp_granularity = "0";
-    // Live (Vulkan VDP2 renderer only): applied at the next shown frame.
+    // Live (the Vulkan or OpenGL VDP2 renderer only): applied at the next shown frame.
     std::string internal_resolution = "1";
-    // Live (Vulkan renderer with VDP1 on the GPU, internal resolution above 1): applied at the next shown frame.
+    // Live (a GPU renderer with VDP1 on the GPU, internal resolution above 1; none on OpenGL yet): applied at the next
+    // shown frame.
     std::string vdp1_upscaling = "enabled";
     // Live: the next shown frame.
     std::string gun_crosshair = "cross";
@@ -432,10 +434,8 @@ static unsigned requested_internal_resolution(void) {
 }
 
 static void note_internal_resolution(void);
-#endif
 
-#ifdef BRIMIR_VULKAN
-// brimir_vdp1_upscaling (VDP1 upscaling: VDP1 drawn at the internal resolution, GPU stage 3)
+// brimir_vdp1_upscaling (VDP1 upscaling: VDP1 drawn at the internal resolution, GPU stage 3; refused on OpenGL, D2)
 static bool vdp1_upscaling_requested(void) {
     return g_options.vdp1_upscaling != "disabled";
 }
@@ -555,14 +555,24 @@ static void apply_core_options(bool force) {
             g_vulkanOutput->SetInternalScale(requested_internal_resolution());
         }
 #endif
+#ifdef BRIMIR_OPENGL
+        if (g_glOutput) {
+            g_glOutput->SetInternalScale(requested_internal_resolution());
+        }
+#endif
         note_internal_resolution();
     });
-#endif
-#ifdef BRIMIR_VULKAN
     apply("brimir_vdp1_upscaling", g_options.vdp1_upscaling, [](const char*) {
+#ifdef BRIMIR_VULKAN
         if (g_vulkanOutput) {
             g_vulkanOutput->SetVdp1Upscaling(vdp1_upscaling_requested());
         }
+#endif
+#ifdef BRIMIR_OPENGL
+        if (g_glOutput) {
+            g_glOutput->SetVdp1Upscaling(vdp1_upscaling_requested());
+        }
+#endif
     });
 #endif
 }
@@ -734,8 +744,8 @@ static void sync_vulkan_vdp_renderer(void) {
 #endif
 
 #ifdef BRIMIR_OPENGL
-// sync_vdp_renderer's OpenGL half: the OpenGL VDP renderer (VDP2 and, unless BRIMIR_VDP1_GPU=0, VDP1 on the GPU, 1x)
-// while the compute output is live.
+// sync_vdp_renderer's OpenGL half: the OpenGL VDP renderer (VDP2 at the internal resolution and, unless
+// BRIMIR_VDP1_GPU=0, VDP1 on the GPU at 1x) while the compute output is live.
 static void sync_gl_vdp_renderer(void) {
     using brimir::libretro::GlOutputMode;
     const bool compute = g_glRequested && g_glOutput && g_glOutput->Mode() == GlOutputMode::Compute;
@@ -806,8 +816,15 @@ static void sync_vdp_renderer(void) {
 // Why brimir_internal_resolution above 1 has no effect now, or nullptr when it may have one.
 static const char* internal_resolution_noop_reason(void) {
 #ifdef BRIMIR_OPENGL
+    using brimir::libretro::GlOutputMode;
     if (g_glRequested) {
-        return "the OpenGL renderer (it renders at 1x for now)";
+        if (g_glOutput && g_glOutput->Live() && g_glOutput->Mode() != GlOutputMode::Compute) {
+            return "the draw-only frame output";
+        }
+        if (g_glRendererFailed) {
+            return "the software renderer (the OpenGL VDP2 renderer is unavailable)";
+        }
+        return nullptr;
     }
 #endif
 #ifdef BRIMIR_VULKAN
@@ -825,9 +842,10 @@ static const char* internal_resolution_noop_reason(void) {
     return "the software renderer";
 }
 
-// brimir_internal_resolution above 1 only applies with the Vulkan VDP2 renderer on the compute output: with the
-// software renderer, the copy-only output, a renderer that could not be installed or OpenGL the frames stay native
-// (said once per content). Unknown (and silent) between the Vulkan request and the first context_reset.
+// brimir_internal_resolution above 1 only applies with a GPU VDP2 renderer (Vulkan's or OpenGL's) on its compute
+// output: with the software renderer, the copy-only or draw-only output or a renderer that could not be installed the
+// frames stay native (said once per content, naming the renderer requested: OpenGL's when OpenGL is, else Vulkan's).
+// Unknown (and silent) between the GPU request and the first context_reset.
 static void note_internal_resolution(void) {
     const unsigned n = requested_internal_resolution();
     if (n <= 1 || g_internalResolutionNoopLogged || g_loadingContent) {
@@ -835,6 +853,13 @@ static void note_internal_resolution(void) {
     }
     if (const char* reason = internal_resolution_noop_reason(); reason != nullptr) {
         g_internalResolutionNoopLogged = true;
+#ifdef BRIMIR_OPENGL
+        if (g_glRequested) {
+            brimir_log(RETRO_LOG_INFO,
+                       "Internal resolution %ux needs the OpenGL VDP2 renderer; frames stay native with %s", n, reason);
+            return;
+        }
+#endif
         brimir_log(RETRO_LOG_INFO, "Internal resolution %ux needs the Vulkan VDP2 renderer; frames stay native with %s",
                    n, reason);
     }
@@ -1018,6 +1043,8 @@ static void RETRO_CALLCONV gl_context_reset(void) {
         g_glOutput = std::make_unique<brimir::libretro::GlOutput>();
         GpuWorkScope::Apply();
     }
+    g_glOutput->SetInternalScale(requested_internal_resolution());
+    g_glOutput->SetVdp1Upscaling(vdp1_upscaling_requested());
     // A reset without a destroy (context loss) forgets the old context's objects, the renderer's back half included.
     std::string reason;
     const bool live = g_glOutput->ContextReset(reason);
@@ -1171,12 +1198,14 @@ static void present_gl_frame(void) {
         return;
     }
 
-    // The scale of the frames handed over (brimir_vkhost follows this line, as with Vulkan): native for now.
+    // The scale of the frames handed over (brimir_vkhost follows this line, as with Vulkan), logged when it changes:
+    // N x the native size with the OpenGL VDP2 renderer, native otherwise.
     if (const unsigned scale = g_glOutput->PresentedScale(); scale != g_presentedScale) {
         g_presentedScale = scale;
         brimir_log(RETRO_LOG_INFO, "Internal resolution: frames at %ux (requested %ux)", scale,
                    requested_internal_resolution());
     }
+    // A change of the internal resolution is a base-size change, within the maximum declared at load (kGlMaxSize)
     update_geometry(width, height);
     video_cb(RETRO_HW_FRAME_BUFFER_VALID, width, height, 0);
 }
@@ -2443,7 +2472,7 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game) {
     }
 #endif
 #ifdef BRIMIR_GPU_RENDERER
-    note_internal_resolution(); // the software or the OpenGL renderer: native frames
+    note_internal_resolution(); // the software renderer: native frames (a GPU request waits for its context_reset)
 #endif
 
     g_core->SetRenderer("software");

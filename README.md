@@ -429,8 +429,8 @@ With any other video driver the core uses the software renderer; it never asks R
 | Option | Values | Notes |
 |---|---|---|
 | Renderer (restart required) | Software (default), Vulkan | Applies on content load |
-| Internal Resolution (Vulkan) | 1x (Native, default), 2x, 3x, 4x | Live. 3x and 4x of the high-resolution modes are above 1080p. Android: 1x only (see [Android](#android)) |
-| VDP1 Upscaling (Vulkan) | Enabled (default), Disabled | Live. Disabled keeps polygons and sprites at native resolution (backgrounds still upscale); use it if a game shows gaps, seams or misplaced lines at 2x-4x |
+| Internal Resolution | 1x (Native, default), 2x, 3x, 4x | Live. Vulkan and OpenGL renderers. 3x and 4x of the high-resolution modes are above 1080p. Android: 1x only (see [Android](#android)) |
+| VDP1 Upscaling | Enabled (default), Disabled | Live. Vulkan renderer; not available on the OpenGL renderer yet. Disabled keeps polygons and sprites at native resolution (backgrounds still upscale); use it if a game shows gaps, seams or misplaced lines at 2x-4x |
 
 ### GPU memory (the core's device memory, measured)
 
@@ -495,9 +495,10 @@ Developer notes: [src/gpu/shaders/vdp2/README.md](src/gpu/shaders/vdp2/README.md
 ## OpenGL renderer (in development)
 
 The OpenGL renderer is for RetroArch's `glcore` video driver (Windows x64 and Linux builds). At this stage it draws VDP2
-(backgrounds) and VDP1 (polygons and sprites) on the GPU, at native resolution (1x) only. In tests of the BIOS menu and
-six games (each game for 20 s from 10 s after boot, and for 10 s from 2 s after a saved state, one game from 17 s after
-it), every frame was identical to the software renderer's and to the Vulkan renderer's.
+(backgrounds) and VDP1 (polygons and sprites) on the GPU, VDP2 at Internal Resolution 1x-4x and VDP1 at native
+resolution (1x). In tests of the BIOS menu and six games at 1x (each game for 20 s from 10 s after boot, and for 10 s
+from 2 s after a saved state, one game from 17 s after it), every frame was identical to the software renderer's and to
+the Vulkan renderer's.
 
 ### Turning it on (RetroArch)
 
@@ -507,7 +508,8 @@ it), every frame was identical to the software renderer's and to the Vulkan rend
 
 RetroArch's `gl` video driver is accepted too (the core asks it for the same OpenGL 4.3 core context), but RetroArch
 1.22 then switches to `glcore` by itself ("glcore driver forced" in its log); `glcore` is the one to use. With any other video driver (`vulkan`, `d3d11`, ...) the core uses the software renderer; it never asks
-RetroArch to switch drivers. Internal Resolution and VDP1 Upscaling are Vulkan options: OpenGL ignores them.
+RetroArch to switch drivers. Internal Resolution applies on OpenGL; VDP1 Upscaling is not available on OpenGL yet (it
+is logged as off).
 
 ### Requirements and fallbacks
 
@@ -709,8 +711,8 @@ The deployment helper uses its own `build` directory, not `build-release`. For t
 | System | SH-2 JIT Compile Thread (Experimental) | Auto/Off (default Auto; only used while the JIT is on, on x86-64 with at least 4 CPU threads) |
 | System | Performance Profiling | On/Off |
 | Video | Renderer (restart required) | Software, Vulkan (64-bit desktop and Android builds; see [Vulkan renderer](#vulkan-renderer)), OpenGL (in development; Windows x64 and Linux builds; see [OpenGL renderer](#opengl-renderer-in-development)) |
-| Video | Internal Resolution (Vulkan) | 1x (Native), 2x, 3x, 4x (Android: 1x only) |
-| Video | VDP1 Upscaling (Vulkan) | Enabled/Disabled |
+| Video | Internal Resolution | 1x (Native), 2x, 3x, 4x (Android: 1x only); Vulkan and OpenGL renderers |
+| Video | VDP1 Upscaling | Enabled/Disabled; Vulkan renderer (not available on the OpenGL renderer yet) |
 | Video | Deinterlacing | On/Off |
 | Video | Deinterlacing Mode | Bob, Weave, Blend, Current, None |
 | Video | Threaded VDP1 Rendering | On/Off |

@@ -360,8 +360,6 @@ TEST_CASE("Core options default values match OptionCache defaults", "[options][l
         { "brimir_scsp_granularity",     "0"        },
 #ifdef BRIMIR_GPU_RENDERER
         { "brimir_renderer",             "software" },
-#endif
-#ifdef BRIMIR_VULKAN
         { "brimir_internal_resolution",  "1"        },
         { "brimir_vdp1_upscaling",       "enabled"  },
 #endif
@@ -571,7 +569,10 @@ TEST_CASE("The renderer text says what OpenGL needs and draws (OpenGL builds)", 
     CHECK(std::strstr(found->info, "OpenGL draws VDP1 (polygons and sprites) and VDP2 (backgrounds) on the GPU") !=
           nullptr);
     CHECK(std::strstr(found->info, "on the CPU, at 1x") == nullptr);
-    CHECK(std::strstr(found->info, "at 1x (native resolution) for now") != nullptr);
+    // Internal resolution applies on OpenGL (plan 4a)
+    CHECK(std::strstr(found->info, "OpenGL draws VDP1 (polygons and sprites) and VDP2 (backgrounds) on the GPU and "
+                                   "enables Internal Resolution. Needs RetroArch's glcore video driver") != nullptr);
+    CHECK(std::strstr(found->info, "for now") == nullptr);
     CHECK(std::strstr(found->info, "RetroArch's glcore video driver") != nullptr);
     // The core asks for its context on RetroArch's gl driver too (GET_PREFERRED_HW_RENDER answering OPENGL)
     CHECK(std::strstr(found->info, "(the gl driver is accepted too)") != nullptr);
@@ -609,8 +610,8 @@ TEST_CASE("Core options have no renderer option without a GPU renderer", "[optio
 }
 #endif
 
-#ifdef BRIMIR_VULKAN
-TEST_CASE("Core options include the internal resolution option (Vulkan builds)", "[options][libretro]") {
+#ifdef BRIMIR_GPU_RENDERER
+TEST_CASE("Core options include the internal resolution option (GPU renderer builds)", "[options][libretro]") {
     const struct retro_core_options_v2* options = brimir_get_core_options_v2();
     REQUIRE(options != nullptr);
 
@@ -623,7 +624,12 @@ TEST_CASE("Core options include the internal resolution option (Vulkan builds)",
     }
 
     REQUIRE(found != nullptr);
-    CHECK(std::strcmp(found->desc, "Internal Resolution (Vulkan)") == 0);
+    // Both GPU renderers use it (D12): the label names neither
+    CHECK(std::strcmp(found->desc, "Internal Resolution") == 0);
+    REQUIRE(found->info != nullptr);
+    CHECK(std::strstr(found->info, "Renderer = Vulkan or OpenGL") != nullptr);
+    CHECK(std::strstr(found->info, "Used by the GPU renderers (Renderer = Vulkan or OpenGL); ignored by the software "
+                                   "renderer and by the copy-only and draw-only outputs.") != nullptr);
     REQUIRE(found->category_key != nullptr);
     CHECK(std::strcmp(found->category_key, "video") == 0);
     REQUIRE(found->default_value != nullptr);
@@ -694,8 +700,8 @@ TEST_CASE("The internal resolution cap log line says what was capped and why", "
     CHECK(brimir_internal_resolution_cap_note(4).find("4x") != std::string::npos);
 }
 
-#ifdef BRIMIR_VULKAN
-TEST_CASE("Core options include the VDP1 upscaling option (Vulkan builds)", "[options][libretro]") {
+#ifdef BRIMIR_GPU_RENDERER
+TEST_CASE("Core options include the VDP1 upscaling option (GPU renderer builds)", "[options][libretro]") {
     const struct retro_core_options_v2* options = brimir_get_core_options_v2();
     REQUIRE(options != nullptr);
 
@@ -708,9 +714,11 @@ TEST_CASE("Core options include the VDP1 upscaling option (Vulkan builds)", "[op
     }
 
     REQUIRE(found != nullptr);
-    CHECK(std::strcmp(found->desc, "VDP1 Upscaling (Vulkan)") == 0);
+    CHECK(std::strcmp(found->desc, "VDP1 Upscaling") == 0);
     REQUIRE(found->info != nullptr);
     CHECK(std::strstr(found->info, "polygons and sprites (VDP1) at the internal resolution") != nullptr);
+    CHECK(std::strstr(found->info, "Only used with Renderer = Vulkan or OpenGL at Internal Resolution 2x or more.") !=
+          nullptr);
     CHECK(std::strstr(found->info, "artefacts") != nullptr);
     REQUIRE(found->category_key != nullptr);
     CHECK(std::strcmp(found->category_key, "video") == 0);
@@ -727,7 +735,18 @@ TEST_CASE("Core options include the VDP1 upscaling option (Vulkan builds)", "[op
     }
     CHECK(found->values[2].value == nullptr);
 }
+#else
+TEST_CASE("Core options have no internal resolution option without a GPU renderer", "[options][libretro]") {
+    const struct retro_core_options_v2* options = brimir_get_core_options_v2();
+    REQUIRE(options != nullptr);
+    for (int i = 0; options->definitions[i].key != nullptr; ++i) {
+        CHECK(std::strcmp(options->definitions[i].key, "brimir_internal_resolution") != 0);
+        CHECK(std::strcmp(options->definitions[i].key, "brimir_vdp1_upscaling") != 0);
+    }
+}
+#endif
 
+#ifdef BRIMIR_VULKAN
 TEST_CASE("The renderer and internal resolution texts describe VDP1 on the GPU (Vulkan builds)",
           "[options][libretro]") {
     const struct retro_core_options_v2* options = brimir_get_core_options_v2();
@@ -750,15 +769,6 @@ TEST_CASE("The renderer and internal resolution texts describe VDP1 on the GPU (
     CHECK(std::strstr(renderer, "unchanged for now") == nullptr);
     CHECK(std::strstr(resolution, "polygons and sprites (VDP1) when VDP1 Upscaling is on") != nullptr);
     CHECK(std::strstr(resolution, "native resolution for now") == nullptr);
-}
-#else
-TEST_CASE("Core options have no internal resolution option without Vulkan", "[options][libretro]") {
-    const struct retro_core_options_v2* options = brimir_get_core_options_v2();
-    REQUIRE(options != nullptr);
-    for (int i = 0; options->definitions[i].key != nullptr; ++i) {
-        CHECK(std::strcmp(options->definitions[i].key, "brimir_internal_resolution") != 0);
-        CHECK(std::strcmp(options->definitions[i].key, "brimir_vdp1_upscaling") != 0);
-    }
 }
 #endif
 
