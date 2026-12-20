@@ -7,11 +7,13 @@
 #include "gpu/shaders/generated_gl/vdp2_nbg_fetch.glsl.h"
 #include "gpu/shaders/generated_gl/vdp2_render_bgs.glsl.h"
 #include "gpu/shaders/generated_gl/vdp2_render_sprite.glsl.h"
+#include "gpu/shaders/generated_gl/vdp2_rescale.glsl.h"
 #include "gpu/vdp2/vdp2_bindings.hpp"
 
 #include <algorithm>
 #include <cassert>
 #include <string>
+#include <vector>
 
 namespace brimir::gpu::gl {
 
@@ -19,7 +21,7 @@ using namespace vdp2;
 
 namespace {
 
-// In Texture order: GL_TEXTURE_2D_ARRAY, or GL_TEXTURE_2D (one layer).
+// In Texture order: GL_TEXTURE_2D_ARRAY, or GL_TEXTURE_2D (one layer). The background layers at 1x (BGLayersSpec).
 constexpr std::array<GlTextureSpec, Vdp2GlBackend::kTextureCount> kTextures{{
     {GL_TEXTURE_2D_ARRAY, GL_RGBA8UI, kMaxResH, kMaxResV, kSpriteLayerImageLayers},
     {GL_TEXTURE_2D_ARRAY, GL_R32UI, kMaxResH, kMaxResV, kSpriteAttrImageLayers},
@@ -27,6 +29,14 @@ constexpr std::array<GlTextureSpec, Vdp2GlBackend::kTextureCount> kTextures{{
     {GL_TEXTURE_2D, GL_R32UI, kMaxResH, kMaxResV, 1},
     {GL_TEXTURE_2D_ARRAY, GL_RGBA8UI, ScaledResH(1), ScaledResV(1), kBGLayerImageLayers},
 }};
+
+// The background layer texture at internal resolution n.
+constexpr GlTextureSpec BGLayersSpec(uint32_t n) {
+    GlTextureSpec spec = kTextures.back();
+    spec.width = static_cast<GLsizei>(ScaledResH(n));
+    spec.height = static_cast<GLsizei>(ScaledResV(n));
+    return spec;
+}
 constexpr std::array<const char *, Vdp2GlBackend::kTextureCount> kTextureNames{
     "sprite layers", "sprite attributes", "RBG line colours", "colour calculation window", "background layers"};
 
@@ -47,9 +57,10 @@ constexpr GLintptr AlignUp(GLintptr value, GLintptr alignment) {
 
 } // namespace
 
-Vdp2GlBackend::Vdp2GlBackend(const GlFunctions &gl, std::function<void(const std::string &)> log)
+Vdp2GlBackend::Vdp2GlBackend(const GlFunctions &gl, std::function<void(const std::string &)> log, uint32_t scale,
+                             uint32_t fallbackScale)
     : m_gl(gl), m_log(std::move(log)), m_context(CurrentGlContextId()) {
-    m_error = Init();
+    m_error = Init(std::clamp<uint32_t>(scale, 1, kMaxRenderScale), fallbackScale);
     if (!m_error.empty()) {
         Log("OpenGL VDP2 back half: " + m_error);
         Destroy();
@@ -67,7 +78,7 @@ Vdp2GlBackend::~Vdp2GlBackend() {
     }
 }
 
-std::string Vdp2GlBackend::Init() {
+std::string Vdp2GlBackend::Init(uint32_t scale, uint32_t fallbackScale) {
     // Error flags left set before the creation are the caller's, not a failure of it: taken now, so the check after
     // the allocations sees only theirs.
     std::string stale;
@@ -84,7 +95,7 @@ std::string Vdp2GlBackend::Init() {
 
     const std::array<const shaders::GlProgramSource *, kProgramCount> sources{
         &shaders::kVdp2RenderSpriteGl, &shaders::kVdp2RenderBgsGl, &shaders::kVdp2ComposeGl,
-        &shaders::kVdp2NbgFetchGl};
+        &shaders::kVdp2NbgFetchGl, &shaders::kVdp2RescaleGl};
     for (uint32_t p = 0; p < kProgramCount; ++p) {
         std::string error;
         m_programs[p] = GlProgram::Create(m_gl, *sources[p], error);
@@ -93,8 +104,8 @@ std::string Vdp2GlBackend::Init() {
         }
     }
 
-    // Buffers (the arena gets its storage from Record) and textures
-    constexpr std::array<GlBufferSpec, kBufferCount> kBuffers{{
+    // The native buffers (the arena gets its storage from Record) and textures
+    constexpr std::array<GlBufferSpec, kComposite> kBuffers{{
         {kVRAMBufferSize, GL_DYNAMIC_COPY},
         {kVDP2CRAMColorBufferSize, GL_DYNAMIC_COPY},
         {kVDP2CRAMRotCoeffBufferSize, GL_DYNAMIC_COPY},
@@ -103,15 +114,43 @@ std::string Vdp2GlBackend::Init() {
         {sizeof(Vdp2FrameRecord::nbgLines), GL_DYNAMIC_COPY},
         {kSpriteFBBufferSize, GL_DYNAMIC_COPY},
         {kNBGCharBufferSize, GL_DYNAMIC_COPY},
-        {CompositeBufferSize(1), GL_DYNAMIC_COPY},
         {0, GL_DYNAMIC_COPY},
     }};
     static_assert(sizeof(Vdp2FrameRecord::rotBases) == kRotParamBaseCount * sizeof(VDP2RotParamBase));
     static_assert(sizeof(Vdp2FrameRecord::lnclBack) == kLnclBackCount * sizeof(uint32_t));
     static_assert(sizeof(Vdp2FrameRecord::nbgLines) == kNBGLineCount * sizeof(VDP2NBGLine));
     bool outOfMemory = false;
-    const std::string error = AllocateGlStorage(m_gl, kBuffers, m_buffers, kTextures, m_textures, &outOfMemory);
-    return outOfMemory ? "allocating the VDP2 buffers and textures failed (GL_OUT_OF_MEMORY)" : error;
+    const std::string error =
+        AllocateGlStorage(m_gl, kBuffers, std::span(m_buffers).first(kComposite), std::span(kTextures).first(kBGLayers),
+                          std::span(m_textures).first(kBGLayers), &outOfMemory);
+    if (outOfMemory) {
+        return "allocating the VDP2 buffers and textures failed (GL_OUT_OF_MEMORY)";
+    }
+    if (!error.empty()) {
+        return error;
+    }
+
+    // The background layers and the composite at the requested internal resolution, else the fallback, else 1: each
+    // candidate allocated directly.
+    std::vector<uint32_t> candidates{scale};
+    if (fallbackScale > 1 && fallbackScale < scale) {
+        candidates.push_back(fallbackScale);
+    }
+    if (scale > 1) {
+        candidates.push_back(1);
+    }
+    for (size_t i = 0; i < candidates.size(); ++i) {
+        if (CreateScaledResources(candidates[i], m_textures[kBGLayers], m_buffers[kComposite])) {
+            m_scale = candidates[i];
+            return {};
+        }
+        if (i + 1 < candidates.size()) {
+            Log("VDP2 internal resolution " + std::to_string(candidates[i]) + "x: allocating " +
+                std::to_string(ScaledResourceBytes(candidates[i]) >> 20) + " MiB failed (GL_OUT_OF_MEMORY); trying " +
+                std::to_string(candidates[i + 1]) + "x");
+        }
+    }
+    return "allocating the VDP2 buffers and textures failed (GL_OUT_OF_MEMORY)";
 }
 
 void Vdp2GlBackend::Destroy() {
@@ -122,6 +161,9 @@ void Vdp2GlBackend::Destroy() {
     m_buffers.fill(0);
     m_gl.glDeleteTextures(kTextureCount, m_textures.data());
     m_textures.fill(0);
+    m_gl.glDeleteBuffers(1, &m_rescaleSource.composite);
+    m_rescaleSource = {};
+    m_pending.rescale = false;
 }
 
 void Vdp2GlBackend::Abandon() {
@@ -133,13 +175,85 @@ void Vdp2GlBackend::Abandon() {
     }
     m_buffers.fill(0);
     m_textures.fill(0);
+    m_rescaleSource = {};
+    m_pending.rescale = false;
     m_error = "abandoned (its GL context was lost)";
 }
 
 bool Vdp2GlBackend::HoldsObjects() const {
     return std::any_of(m_programs.begin(), m_programs.end(), [](const auto &program) { return program != nullptr; }) ||
            std::any_of(m_buffers.begin(), m_buffers.end(), [](GLuint buffer) { return buffer != 0; }) ||
-           std::any_of(m_textures.begin(), m_textures.end(), [](GLuint texture) { return texture != 0; });
+           std::any_of(m_textures.begin(), m_textures.end(), [](GLuint texture) { return texture != 0; }) ||
+           m_rescaleSource.composite != 0;
+}
+
+uint64_t Vdp2GlBackend::ScaledResourceBytes(uint32_t n) {
+    const uint64_t layerBytes = uint64_t{ScaledResH(n)} * ScaledResV(n) * 4 * kBGLayerImageLayers;
+    return layerBytes + CompositeBufferSize(n);
+}
+
+bool Vdp2GlBackend::CreateScaledResources(uint32_t n, GLuint &layers, GLuint &composite) {
+    const std::array<GlBufferSpec, 1> buffer{{{static_cast<GLsizeiptr>(CompositeBufferSize(n)), GL_DYNAMIC_COPY}}};
+    const std::array<GlTextureSpec, 1> texture{BGLayersSpec(n)};
+    std::array<GLuint, 1> bufferName{}, textureName{};
+    if (!AllocateGlStorage(m_gl, buffer, bufferName, texture, textureName).empty()) {
+        m_gl.glDeleteBuffers(1, bufferName.data()); // names 0 are ignored
+        m_gl.glDeleteTextures(1, textureName.data());
+        layers = composite = 0;
+        return false;
+    }
+    layers = textureName[0];
+    composite = bufferName[0];
+    return true;
+}
+
+bool Vdp2GlBackend::SetScale(uint32_t n) {
+    if (!Ok() || n < 1 || n > kMaxRenderScale) {
+        return false;
+    }
+    if (n == m_scale) {
+        return true;
+    }
+    // Nothing uses the old resources any more but work already issued, which keeps them (the GL deletes an object once
+    // no work uses it). The old layers go first (the largest allocation; a GPU short of memory can then still take a
+    // lower scale); the old composite stays for the rescale.
+    m_gl.glDeleteTextures(1, &m_textures[kBGLayers]);
+    m_textures[kBGLayers] = 0;
+    GLuint layers = 0, composite = 0;
+    if (!CreateScaledResources(n, layers, composite)) {
+        Log("VDP2 internal resolution " + std::to_string(n) + "x: allocating " +
+            std::to_string(ScaledResourceBytes(n) >> 20) + " MiB failed (GL_OUT_OF_MEMORY); staying at " +
+            std::to_string(m_scale) + "x");
+        // The previous scale's layers again (they fitted before the attempt)
+        const std::array<GlTextureSpec, 1> previous{BGLayersSpec(m_scale)};
+        if (!AllocateGlStorage(m_gl, {}, {}, previous, std::span(m_textures).subspan(kBGLayers, 1)).empty()) {
+            m_gl.glDeleteTextures(1, &m_textures[kBGLayers]);
+            m_textures[kBGLayers] = 0;
+            m_error = "VDP2 internal resolution " + std::to_string(m_scale) +
+                      "x: its layers could not be allocated again (GL_OUT_OF_MEMORY)";
+            Log(m_error + "; the back half is unusable");
+        }
+        return false;
+    }
+    m_textures[kBGLayers] = layers;
+    if (m_pending.rescale) {
+        // The current composite was never written: keep rescaling from the composite of the last Record.
+        m_gl.glDeleteBuffers(1, &m_buffers[kComposite]);
+    } else if (!m_pending.clearComposite && m_compositeWidth != 0 && m_compositeHeight != 0) {
+        // The composite holds a frame (the other field when weaving): the next Record rescales it into the new one.
+        m_rescaleSource = {m_buffers[kComposite], m_scale, m_compositeWidth, m_compositeHeight};
+        m_pending.rescale = true;
+    } else {
+        // Nothing to keep: the new composite starts black, as a new back half's (a pending clear keeps its colour).
+        m_gl.glDeleteBuffers(1, &m_buffers[kComposite]);
+        if (!m_pending.clearComposite) {
+            m_pending.clearComposite = true;
+            m_pending.clearColor = 0xFF000000u;
+        }
+    }
+    m_buffers[kComposite] = composite;
+    m_scale = n;
+    return true;
 }
 
 void Vdp2GlBackend::Info(const std::string &text) const {
@@ -175,9 +289,10 @@ void Vdp2GlBackend::BindPass(Program program, GLintptr paramsOffset) const {
             case kBindingNBGLines: buffer = m_buffers[kNBGLines]; break;
             case kBindingLnclBack: buffer = m_buffers[kLnclBack]; break;
             case kBindingCompositeOut: buffer = m_buffers[kComposite]; break;
+            case kBindingRescaleSource: buffer = m_rescaleSource.composite; break;
             case kBindingNBGChars:
             case kBindingNBGCharsOut: buffer = m_buffers[kNBGChars]; break;
-            // 23: the sprite framebuffer, as in Vulkan's sets without N x sprites (the shader never reads it at 1x)
+            // 23: the sprite framebuffer, as in Vulkan's sets without N x sprites (the shader never reads it then)
             case kBindingSpriteFB:
             case kBindingSpriteFBNx: buffer = m_buffers[kSpriteFB]; break;
             default: assert(false && "a storage buffer the VDP2 back half does not have"); continue;
@@ -346,10 +461,30 @@ bool Vdp2GlBackend::Record(const Vdp2FrameRecord &frame) {
     // Earlier frames' shader writes (the composite) come before this frame's fills and copies overwrite them.
     m_gl.glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
 
-    // Pending one-time work: the composite clear, and zeroing the sprite framebuffer of a new back half so slots that
-    // are never uploaded read zeros. (No rescale at 1x; no recorded-work bookkeeping: GL work issued is never dropped.)
+    // Pending one-time work: the rescale, the composite clear, and zeroing the sprite framebuffer of a new back half so
+    // slots that are never uploaded read zeros. (No recorded-work bookkeeping: GL work issued is never dropped.)
+    RecordStatsForTest stats{.scale = m_scale, .pendingClear = m_pending.clearComposite};
+    if (m_pending.rescale) {
+        // First the previous composite into the new one (a woven field survives a scale change), so the clears below
+        // (pending, or the frame's own) and the frame's compose writes come after it. The earlier frames' compose
+        // writes it reads are visible to storage buffer reads (the barrier at the end of every Record).
+        const RescaleSource &source = m_rescaleSource;
+        const VDP2RescalePushConstants push{source.width, source.height, source.scale, m_scale};
+        BindPass(kRescale, 0);
+        m_programs[kRescale]->SetPush(&push, sizeof(push));
+        m_gl.glDispatchCompute((source.width * m_scale + kWorkgroupWidth - 1) / kWorkgroupWidth,
+                               source.height * m_scale, 1);
+        stats.rescaled = true;
+        // The composite it stored, then the pending clear's glClearBufferSubData and the frame's compose stores
+        m_gl.glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
+        m_compositeWidth = source.width;
+        m_compositeHeight = source.height;
+        // Deleted now: the GL keeps it until the rescale is done (no frame context retires it, unlike Vulkan's)
+        m_gl.glDeleteBuffers(1, &m_rescaleSource.composite);
+        m_rescaleSource = {};
+    }
     if (m_pending.clearComposite) {
-        fill(kComposite, CompositeBufferSize(1), m_pending.clearColor);
+        fill(kComposite, CompositeBufferSize(m_scale), m_pending.clearColor);
     }
     if (m_pending.zeroSpriteFB) {
         fill(kSpriteFB, kSpriteFBBufferSize, 0);
@@ -378,8 +513,9 @@ bool Vdp2GlBackend::Record(const Vdp2FrameRecord &frame) {
 
     // Composite clears inside the frame, in order between the batches: the compose writes of earlier batches come
     // first (the barrier); later compose writes and the frame's readers come after (the GL orders a clear before a
-    // shader's access). A clear of `words` native words clears whole native rows (pitch HRes); 1x only.
-    constexpr uint32_t scale = 1;
+    // shader's access). A clear of `words` native words (whole native rows, pitch HRes) is N^2 times that at internal
+    // resolution N (the same rows, pitch N * HRes).
+    const uint32_t scale = m_scale;
     size_t nextClear = 0;
     const auto clearsBefore = [&](size_t batchIndex) {
         for (; nextClear < frame.clears.size() && frame.clears[nextClear].beforeBatch <= batchIndex; ++nextClear) {
@@ -401,6 +537,7 @@ bool Vdp2GlBackend::Record(const Vdp2FrameRecord &frame) {
         clearsBefore(batchIndex);
         const uint32_t hres = std::min(batch.hres, kMaxResH);
         const uint32_t vres = std::min(batch.vres, kMaxResV);
+        // outputSize is native at every internal resolution; bgs and compose cover N x N threads per native pixel.
         const uint32_t outputSize = MakeOutputSize(hres, vres);
         const uint32_t groupsX = (hres + kWorkgroupWidth - 1) / kWorkgroupWidth;
         const uint32_t scaledGroupsX = (hres * scale + kWorkgroupWidth - 1) / kWorkgroupWidth;
@@ -464,6 +601,7 @@ bool Vdp2GlBackend::Record(const Vdp2FrameRecord &frame) {
     // The composite is complete: readable by later shaders (the presenter's storage buffer reads) and by buffer
     // commands (copies, maps: readbacks).
     m_gl.glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
+    m_lastStats = stats;
     return true;
 }
 

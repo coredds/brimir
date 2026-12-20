@@ -1,7 +1,7 @@
 // The GL helpers the back halves, the frame output and the libretro output share (gpu/gl/gl_resources.hpp) on a
 // headless context ([gl]: SKIP without one, FAIL with BRIMIR_REQUIRE_GL=1; any GL error fails): the error flags taken
 // (through gl_counting_table.hpp's faulting table, and a table whose glGetError never answers GL_NO_ERROR), the
-// allocations and their out-of-memory check, and the end on the own context.
+// allocations (one call each), their out-of-memory check and the name spans' check, and the end on the own context.
 #include "catch_amalgamated.hpp"
 
 #include "gl_counting_table.hpp"
@@ -12,6 +12,7 @@
 #include <gpu/gl/gl_resources.hpp>
 
 #include <array>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -129,7 +130,9 @@ TEST_CASE("GL resources: AllocateGlStorage allocates every name, checks once and
         bool outOfMemory = true;
         CHECK(AllocateGlStorage(faulting, buffers, bufferNames, textures, textureNames, &outOfMemory).empty());
         CHECK_FALSE(outOfMemory);
-        // One call each
+        // One call each, for every name
+        CHECK(g_faults.genBuffersCalls == 1);
+        CHECK(g_faults.genTexturesCalls == 1);
         CHECK(g_faults.buffers.size() == 2);
         CHECK(g_faults.textures.size() == 2);
         for (const GLuint buffer : bufferNames) {
@@ -186,6 +189,20 @@ TEST_CASE("GL resources: AllocateGlStorage allocates every name, checks once and
         for (const GLuint name : textureNames) {
             CHECK_FALSE(isTexture(name));
         }
+    }
+    // A caller's mistake a release build would otherwise read past: refused before any GL call
+    SECTION("name spans shorter than the specs") {
+        std::array<GLuint, 2> names{};
+        const GlFunctions counting = CountingTable(gl);
+        bool outOfMemory = true;
+        g_glCalls = 0;
+        CHECK(AllocateGlStorage(counting, buffers, std::span(names).first(1), {}, {}, &outOfMemory) ==
+              "name spans shorter than the specs");
+        CHECK_FALSE(outOfMemory);
+        CHECK(AllocateGlStorage(counting, {}, {}, textures, std::span(names).first(1)) ==
+              "name spans shorter than the specs");
+        CHECK(g_glCalls == 0);
+        CHECK(names == std::array<GLuint, 2>{});
     }
     CloseAndCheckGlErrors(context);
 }

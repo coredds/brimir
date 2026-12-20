@@ -57,11 +57,16 @@ struct Faults {
     bool dynamicCopyOutOfMemory = false;
     // GL_OUT_OF_MEMORY after every glBufferData with GL_STREAM_READ (the VDP1 back half's readback buffers)
     bool streamReadOutOfMemory = false;
+    // When not 0, a glBufferData, glTexStorage2D or glTexStorage3D of more bytes than this (4 a texel: every format the
+    // core allocates) is not made and raises GL_OUT_OF_MEMORY (a GPU short of memory)
+    GLsizeiptr allocationLimit = 0;
     // When not 0, what glGetInteger64v answers for GL_MAX_SHADER_STORAGE_BLOCK_SIZE
     GLint64 storageBlockSize = 0;
     // glClientWaitSync answers GL_TIMEOUT_EXPIRED at once (a fence that never signals: a hung GPU), without the call
     bool clientWaitTimeout = false;
     std::vector<GLuint> buffers, textures, programs;
+    // The glGenBuffers and glGenTextures calls
+    uint32_t genBuffersCalls = 0, genTexturesCalls = 0;
     // The fences created (glFenceSync), deleted (glDeleteSync) and asked about (glClientWaitSync), in call order
     std::vector<GLsync> syncs, deletedSyncs, waitedSyncs;
 };
@@ -73,15 +78,39 @@ inline GLenum BRIMIR_GL_APIENTRY FaultingGetError() {
     return fault != GL_NO_ERROR ? fault : Counted<PFNGLGETERRORPROC, glGetErrorTag>::real();
 }
 
+// An allocation of `bytes` above Faults::allocationLimit: counted as a call, not made, and GL_OUT_OF_MEMORY raised.
+inline bool RefusedAllocation(int64_t bytes) {
+    if (g_faults.allocationLimit == 0 || bytes <= g_faults.allocationLimit) {
+        return false;
+    }
+    ++g_glCalls;
+    g_faults.error = GL_OUT_OF_MEMORY;
+    return true;
+}
+
 inline void BRIMIR_GL_APIENTRY FaultingTexStorage2D(GLenum target, GLsizei levels, GLenum format, GLsizei width,
                                                     GLsizei height) {
+    if (RefusedAllocation(int64_t{width} * height * 4)) {
+        return;
+    }
     Counted<PFNGLTEXSTORAGE2DPROC, glTexStorage2DTag>::Call(target, levels, format, width, height);
     if (g_faults.texStorage2DOutOfMemory) {
         g_faults.error = GL_OUT_OF_MEMORY;
     }
 }
 
+inline void BRIMIR_GL_APIENTRY FaultingTexStorage3D(GLenum target, GLsizei levels, GLenum format, GLsizei width,
+                                                    GLsizei height, GLsizei depth) {
+    if (RefusedAllocation(int64_t{width} * height * depth * 4)) {
+        return;
+    }
+    Counted<PFNGLTEXSTORAGE3DPROC, glTexStorage3DTag>::Call(target, levels, format, width, height, depth);
+}
+
 inline void BRIMIR_GL_APIENTRY FaultingBufferData(GLenum target, GLsizeiptr size, const void *data, GLenum usage) {
+    if (RefusedAllocation(size)) {
+        return;
+    }
     Counted<PFNGLBUFFERDATAPROC, glBufferDataTag>::Call(target, size, data, usage);
     if ((g_faults.arenaOutOfMemory && usage == GL_STREAM_DRAW) ||
         (g_faults.dynamicCopyOutOfMemory && usage == GL_DYNAMIC_COPY) ||
@@ -99,11 +128,13 @@ inline void BRIMIR_GL_APIENTRY FaultingGetInteger64v(GLenum pname, GLint64 *data
 
 inline void BRIMIR_GL_APIENTRY FaultingGenBuffers(GLsizei n, GLuint *buffers) {
     Counted<PFNGLGENBUFFERSPROC, glGenBuffersTag>::Call(n, buffers);
+    ++g_faults.genBuffersCalls;
     g_faults.buffers.insert(g_faults.buffers.end(), buffers, buffers + n);
 }
 
 inline void BRIMIR_GL_APIENTRY FaultingGenTextures(GLsizei n, GLuint *textures) {
     Counted<PFNGLGENTEXTURESPROC, glGenTexturesTag>::Call(n, textures);
+    ++g_faults.genTexturesCalls;
     g_faults.textures.insert(g_faults.textures.end(), textures, textures + n);
 }
 
@@ -139,6 +170,7 @@ inline gpu::gl::GlFunctions FaultingTable(const gpu::gl::GlFunctions &real) {
     gpu::gl::GlFunctions faulting = CountingTable(real);
     faulting.glGetError = FaultingGetError;
     faulting.glTexStorage2D = FaultingTexStorage2D;
+    faulting.glTexStorage3D = FaultingTexStorage3D;
     faulting.glBufferData = FaultingBufferData;
     faulting.glGetInteger64v = FaultingGetInteger64v;
     faulting.glGenBuffers = FaultingGenBuffers;

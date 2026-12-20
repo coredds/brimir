@@ -1,10 +1,10 @@
 #pragma once
 
-// The OpenGL VDP renderer (stages 2b and 3a): VDP2 on the GPU through the GL back half (Vdp2GlBackend), VDP1 in
-// software or on the GPU (Vdp1GlBackend), internal resolution 1x. An External renderer (VDP::UseExternalRenderer) as
-// VulkanVDPRenderer is: the libretro core installs it (CoreWrapper::InstallGlRenderer) and attaches it to the
-// frontend's context through GlOutput (src/libretro/libretro_gl.hpp) while that context's compute frame output is live
-// (stage 2c).
+// The OpenGL VDP renderer (stages 2b, 3a and 4a): VDP2 on the GPU through the GL back half (Vdp2GlBackend) at
+// internal resolution 1x-4x, VDP1 in software or on the GPU (Vdp1GlBackend) at native resolution. An External renderer
+// (VDP::UseExternalRenderer) as VulkanVDPRenderer is: the libretro core installs it (CoreWrapper::InstallGlRenderer)
+// and attaches it to the frontend's context through GlOutput (src/libretro/libretro_gl.hpp) while that context's
+// compute frame output is live (stage 2c).
 //
 // The API-neutral part (the front halves, the work queue, the CPU shadow, save states, scales, the order of the attach
 // and of the detach) is GpuVdpRendererCore; this class implements its back-half hooks for GL, an API that executes
@@ -28,8 +28,10 @@
 //   and issued, and waited for: Completed, or IssuedIncomplete with its fence when the wait fails (the work cannot be
 //   taken back: it is never replayed). That fence is the sync context's until the detach (that failed wait refuses the
 //   later sync submits).
-// - 1x only: the attach caps the internal resolution at 1, and an internal resolution change to another one is
-//   refused (logged; the renderer stays at 1x, attached). There are no N x sprite images and no N x sprite surface.
+// - Internal resolution (the core's scales): the attach creates the VDP2 back half at the requested scale, capped by
+//   AttachContext's maxScale, else at the previous effective one, else 1x (Vdp2GlBackend's candidates); a change while
+//   attached is the back half's SetScale (a failure keeps the scale, or loses the back half: BackHalfLost). No VDP1
+//   upscaling: there are no N x sprite images and no N x sprite surface (the core logs the refusal).
 //
 // The GL table: the back halves keep their own copies of AttachContext's `gl`, and so does the renderer for its fences
 // (Gpu mode), so the caller's table need not outlive the call. GL is called by AttachContext, DetachContext and the
@@ -41,7 +43,7 @@
 // the stage 3 addendum). The hooks the core can call outside retro_run and the context callbacks (FenceSignaled,
 // WaitFence, Vdp1ReadbackData, SubmitSync, Vdp1DestroyBackend; a save, a destructor) make no GL call unless it is
 // current (IsCurrentGlContext), and answer false, false, nullptr, NotIssued, and forget. AbandonContext makes no GL
-// call; neither does SetInternalScale (1x only).
+// call; neither does SetInternalScale while detached (while attached it allocates: the context is current).
 // rules and duties: gpu/common/gpu_vdp_renderer_core.hpp
 
 #include "gl_context_probe.hpp"
@@ -71,7 +73,8 @@ public:
     // Context
 
     // The core's attach (GpuVdpRendererCore::AttachBackHalves) with the back halves on the current context (`gl`'s):
-    // VDP1 in the requested mode (RequestedVdp1Mode; see the top of this file), internal resolution 1x.
+    // VDP1 in the requested mode (RequestedVdp1Mode; see the top of this file), the requested internal resolution at
+    // most `maxScale` (what the caller can present; see the top of this file).
     // `frameContexts` as the core takes it (one arena serves them all; in Gpu VDP1 mode each has its readback buffer
     // and its fence, and the sync context is added). The next frame uploads all of VRAM and CRAM and starts from a
     // cleared composite. When already attached the old back halves are destroyed first (Gpu VDP1 mode left with a
@@ -81,7 +84,8 @@ public:
     // names on it, which are the new context's objects (GlOutput::ContextReset, src/libretro/libretro_gl.cpp, abandons
     // first). False, with the back half's failure in `error` (logged too), when the back half cannot be created:
     // Attached() is false then.
-    bool AttachContext(const GlFunctions &gl, uint32_t frameContexts, std::string &error);
+    bool AttachContext(const GlFunctions &gl, uint32_t frameContexts, std::string &error,
+                       uint32_t maxScale = vdp2::kMaxRenderScale);
     // The core's detach (GpuVdpRendererCore::DetachBackHalves): drops the pending frame and deletes the GL objects (the
     // context is current).
     void DetachContext(bool discardState = false);

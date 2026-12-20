@@ -4,7 +4,9 @@
 // context current or abandoned (counted through a table of counting wrappers around the context's functions), the
 // out-of-memory paths (faults injected through that table), and frames recorded by the back half against the software
 // renderer's (the scene writer of vdp2_scene.hpp driving both renderers), also with GL state left behind by a frontend,
-// with a composite clear inside a frame and back to back. Then VDP1 on the GPU at the renderer level (stage 3a): the
+// with a composite clear inside a frame and back to back. Internal resolution 2x-4x (stage 4a): the resources per N,
+// the scales a creation and an attach try, a live change (rescaled or cleared) and its failures (faults by allocation
+// size), and an abandon with a rescale pending. Then VDP1 on the GPU at the renderer level (stage 3a): the
 // FBRAM uploaded at the attach survives the first records, every record call that begins a context reports a fence of
 // its own, the hooks a save or a destructor can call make no GL call without our context, abandoning the context in
 // Gpu mode makes none and forgets it, sync submits answer Completed, NotIssued and IssuedIncomplete (a fence wait that
@@ -131,6 +133,25 @@ struct Frame {
     uint32_t width = 0, height = 0;
 };
 
+// The software renderer over its own VDP state, its last frame captured.
+struct Software {
+    std::unique_ptr<ymir::vdp::VDPState> state = std::make_unique<ymir::vdp::VDPState>();
+    ymir::vdp::config::VDP2DebugRender debug{};
+    ymir::vdp::config::VDP2AccessPatternsConfig access{};
+    std::unique_ptr<ymir::vdp::SoftwareVDPRenderer> renderer =
+        std::make_unique<ymir::vdp::SoftwareVDPRenderer>(*state, debug, access);
+    Frame frame;
+
+    Software() {
+        renderer->SwCallbacks.FrameComplete.Rebind(&frame, [](uint32 *fb, uint32 w, uint32 h, void *ctx) {
+            auto &out = *static_cast<Frame *>(ctx);
+            out.pixels.assign(fb, fb + static_cast<size_t>(w) * h);
+            out.width = w;
+            out.height = h;
+        });
+    }
+};
+
 // Runs `scene` through the software renderer and the GL renderer (attached at 1x on `context`) with the same writes,
 // records each GL frame (RecordPendingFrame; `beforeRecord(frame)` first, `afterRecord(frame, renderer)` after) and
 // checks every frame equal to software's in RGB; with `backToBack`, only the last frame is read back and compared, so
@@ -142,17 +163,8 @@ std::vector<Frame> CompareWithSoftware(HeadlessGlContext &context, const Vdp2Sce
     const GlFunctions &gl = context.Gl();
     std::vector<Frame> frames;
 
-    auto swState = std::make_unique<ymir::vdp::VDPState>();
-    ymir::vdp::config::VDP2DebugRender swDebug{};
-    ymir::vdp::config::VDP2AccessPatternsConfig access{};
-    auto software = std::make_unique<ymir::vdp::SoftwareVDPRenderer>(*swState, swDebug, access);
-    Frame capture;
-    software->SwCallbacks.FrameComplete.Rebind(&capture, [](uint32 *fb, uint32 w, uint32 h, void *ctx) {
-        auto &out = *static_cast<Frame *>(ctx);
-        out.pixels.assign(fb, fb + static_cast<size_t>(w) * h);
-        out.width = w;
-        out.height = h;
-    });
+    Software sw;
+    const Frame &capture = sw.frame;
 
     Renderer r;
     uint32_t gpuWidth = 0, gpuHeight = 0;
@@ -166,7 +178,7 @@ std::vector<Frame> CompareWithSoftware(HeadlessGlContext &context, const Vdp2Sce
     REQUIRE(attached);
 
     Vdp2SceneWriter writer{scene.enhancements};
-    writer.Attach(*swState, *software);
+    writer.Attach(*sw.state, *sw.renderer);
     writer.Attach(*r.state, *r.renderer);
     if (scene.setup) {
         scene.setup(writer);
@@ -247,6 +259,61 @@ Frame CompositeFrame(const GlFunctions &gl, GlVDPRenderer &renderer) {
     frame.height = renderer.Backend()->CompositeHeight();
     frame.pixels = ReadGlComposite(gl, renderer.CompositeBuffer(), frame.width * frame.height);
     return frame;
+}
+
+// The pixels of the composite at internal resolution n (pitch n * width, n * height rows) that differ in RGB from the
+// software pixel their n x n block covers (all of them when the composite cannot be read).
+uint32_t PixelsDifferingAt(const GlFunctions &gl, GlVDPRenderer &renderer, const Frame &software, uint32_t n) {
+    const uint32_t pitch = software.width * n, rows = software.height * n;
+    const std::vector<uint32_t> gpu = ReadGlComposite(gl, renderer.CompositeBuffer(), pitch * rows);
+    if (gpu.size() != size_t{pitch} * rows) {
+        return pitch * rows;
+    }
+    uint32_t diffs = 0;
+    for (uint32_t y = 0; y < rows; ++y) {
+        for (uint32_t x = 0; x < pitch; ++x) {
+            const uint32_t expected = software.pixels[size_t{y / n} * software.width + x / n];
+            diffs += (gpu[size_t{y} * pitch + x] & 0xFFFFFF) != (expected & 0xFFFFFF) ? 1 : 0;
+        }
+    }
+    return diffs;
+}
+
+// What a GL buffer and a texture array's level 0 are: the buffer's size, the texture's width, height and layers.
+struct GlObjectQueries {
+    PFNGLGETBUFFERPARAMETERI64VPROC bufferParameter;
+    PFNGLGETTEXLEVELPARAMETERIVPROC texLevelParameter;
+
+    explicit GlObjectQueries(HeadlessGlContext &context)
+        // Not in the loader's list (the renderer never asks)
+        : bufferParameter(reinterpret_cast<PFNGLGETBUFFERPARAMETERI64VPROC>(
+              context.ProcAddress()("glGetBufferParameteri64v"))),
+          texLevelParameter(
+              reinterpret_cast<PFNGLGETTEXLEVELPARAMETERIVPROC>(context.ProcAddress()("glGetTexLevelParameteriv"))) {
+        REQUIRE(bufferParameter != nullptr);
+        REQUIRE(texLevelParameter != nullptr);
+    }
+    GLint64 BufferSize(const GlFunctions &gl, GLuint buffer) const {
+        GLint64 size = -1;
+        gl.glBindBuffer(GL_COPY_READ_BUFFER, buffer);
+        bufferParameter(GL_COPY_READ_BUFFER, GL_BUFFER_SIZE, &size);
+        gl.glBindBuffer(GL_COPY_READ_BUFFER, 0);
+        return size;
+    }
+    std::array<GLint, 3> ArraySize(const GlFunctions &gl, GLuint texture) const {
+        std::array<GLint, 3> size{-1, -1, -1};
+        gl.glBindTexture(GL_TEXTURE_2D_ARRAY, texture);
+        texLevelParameter(GL_TEXTURE_2D_ARRAY, 0, GL_TEXTURE_WIDTH, &size[0]);
+        texLevelParameter(GL_TEXTURE_2D_ARRAY, 0, GL_TEXTURE_HEIGHT, &size[1]);
+        texLevelParameter(GL_TEXTURE_2D_ARRAY, 0, GL_TEXTURE_DEPTH, &size[2]);
+        gl.glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+        return size;
+    }
+};
+
+// The background layer texture of a back half (TexturesForTest's last).
+GLuint BGLayers(const brimir::gpu::gl::Vdp2GlBackend &backend) {
+    return backend.TexturesForTest().back().texture;
 }
 
 constexpr uint32_t kSlice = brimir::gpu::vdp1::kFbramSliceSize;
@@ -348,29 +415,306 @@ TEST_CASE("GL renderer: attach creates the VDP2 back half at 1x with VDP1 in sof
     CloseAndCheckGlErrors(context);
 }
 
-TEST_CASE("GL renderer: an internal resolution above 1x stays at 1x", "[gl]") {
+// -----------------------------------------------------------------------------
+// Internal resolution 2x-4x (stage 4a). A GPU short of memory is the faulting table's allocation limit: 33 MiB takes
+// the 2x background layers (1408 x 1024 x 6 x 4 bytes) and every composite, not the 3x or 4x layers; 16 MiB not even
+// the 2x layers.
+
+constexpr GLsizeiptr kMiB = 1 << 20;
+
+// Mirrors Vulkan's "Vdp2VulkanBackend: scale resources per N ..." (test_gpu_vdp2_scenes.cpp): the bytes per N, a live
+// SetScale to every N with the resources of that N, a creation at N, and the candidates a creation tries (N, then a
+// fallback below it, then 1x), each failure but the last logged.
+TEST_CASE("GL renderer: VDP2 scale resources per N, the candidates at creation, and SetScale", "[gl]") {
+    using brimir::gpu::gl::Vdp2GlBackend;
+    namespace vdp2 = brimir::gpu::vdp2;
+    // Background layers (6 x 4 bytes) and the composite (4 bytes) per N x pixel of 704 x 512, as on Vulkan.
+    for (uint32_t n = 1; n <= 4; ++n) {
+        CAPTURE(n);
+        CHECK(Vdp2GlBackend::ScaledResourceBytes(n) == uint64_t{704 * n} * (512 * n) * 28);
+    }
     auto context = OpenGlContext();
+    const GlObjectQueries queries(*context);
+    const GlFunctions &gl = context->Gl();
+    const GlFunctions faulting = FaultingTable(gl);
+    {
+        std::vector<std::string> logs;
+        const auto sink = [&](const std::string &text) { logs.push_back(text); };
+        const auto checkResources = [&](const Vdp2GlBackend &backend, uint32_t n) {
+            CAPTURE(n);
+            CHECK(queries.BufferSize(gl, backend.CompositeBuffer()) == vdp2::CompositeBufferSize(n));
+            CHECK(queries.ArraySize(gl, BGLayers(backend)) ==
+                  std::array<GLint, 3>{GLint(vdp2::ScaledResH(n)), GLint(vdp2::ScaledResV(n)), 6});
+        };
+        {
+            Vdp2GlBackend backend(faulting, sink);
+            REQUIRE(backend.Ok());
+            CHECK(backend.Scale() == 1);
+            checkResources(backend, 1);
+            for (uint32_t n : {4u, 2u, 3u, 1u}) {
+                CHECK(backend.SetScale(n));
+                CHECK(backend.Scale() == n);
+                checkResources(backend, n);
+            }
+            CHECK(backend.SetScale(1)); // the current one
+            CHECK_FALSE(backend.SetScale(0));
+            CHECK_FALSE(backend.SetScale(5));
+            CHECK(backend.Scale() == 1);
+            CHECK(backend.Ok());
+        }
+        CHECK(logs.empty());
+        {
+            // Created at N: N allocated directly
+            Vdp2GlBackend at3(faulting, sink, 3);
+            REQUIRE(at3.Ok());
+            CHECK(at3.Scale() == 3);
+            checkResources(at3, 3);
+        }
+        CHECK(logs.empty());
+
+        g_faults.allocationLimit = 33 * kMiB;
+        {
+            // N does not fit: 1x
+            Vdp2GlBackend tooBig(faulting, sink, 4);
+            REQUIRE(tooBig.Ok());
+            CHECK(tooBig.Scale() == 1);
+            checkResources(tooBig, 1);
+            REQUIRE(logs.size() == 1);
+            CHECK(logs[0] == "VDP2 internal resolution 4x: allocating 154 MiB failed (GL_OUT_OF_MEMORY); trying 1x");
+        }
+        logs.clear();
+        {
+            // ... or a fallback below it that fits, allocated directly (one failure logged, never 1x first)
+            Vdp2GlBackend fallback(faulting, sink, 4, 2);
+            REQUIRE(fallback.Ok());
+            CHECK(fallback.Scale() == 2);
+            checkResources(fallback, 2);
+            REQUIRE(logs.size() == 1);
+            CHECK(logs[0].find("4x") != std::string::npos);
+            CHECK(logs[0].find("trying 2x") != std::string::npos);
+        }
+        logs.clear();
+        {
+            // A fallback above the scale is ignored
+            Vdp2GlBackend ignored(faulting, sink, 2, 3);
+            REQUIRE(ignored.Ok());
+            CHECK(ignored.Scale() == 2);
+            CHECK(logs.empty());
+        }
+        g_faults.allocationLimit = 0;
+        for (const std::string &line : logs) {
+            UNSCOPED_INFO(line);
+        }
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// Mirrors Vulkan's renderer half of "Vdp2VulkanBackend: scale resources per N, and the renderer's requested N at
+// attach": the request made while detached is the attach's; short of memory the attach falls back to the previous
+// effective scale, else 1x, logged with the effective scale, and keeps the request; the caller's cap bounds it.
+TEST_CASE("GL renderer: the requested internal resolution at attach, its fallbacks and the cap", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions faulting = FaultingTable(context->Gl());
     {
         Renderer r;
         std::string error;
-        REQUIRE(r.renderer->AttachContext(context->Gl(), 1, error));
-        CHECK_FALSE(r.renderer->SetInternalScale(2));
-        CHECK(r.renderer->InternalScale() == 1);
-        CHECK(r.renderer->RequestedInternalScale() == 2);
-        CHECK(r.renderer->Attached());
-        CHECK_FALSE(r.renderer->BackHalfLost());
-        CHECK(r.renderer->Backend()->Scale() == 1);
-        CHECK(r.LinesWith("2x") == 1); // the refusal is logged
-        CHECK(r.renderer->SetInternalScale(1));
-        CHECK(r.renderer->InternalScale() == 1);
+        CHECK(r.renderer->SetInternalScale(4)); // detached: kept for the attach
+        CHECK(r.renderer->InternalScale() == 4);
+        CHECK(r.renderer->RequestedInternalScale() == 4);
+        REQUIRE(r.renderer->AttachContext(faulting, 1, error));
+        CHECK(r.renderer->Backend()->Scale() == 4);
+        CHECK(r.renderer->InternalScale() == 4);
+        CHECK(r.log.empty());
+        r.renderer->DetachContext(false);
+        CHECK(r.renderer->InternalScale() == 4);
 
-        // A request made while detached is kept for the attach, which makes 1x and says so.
-        r.renderer->DetachContext(false);
-        CHECK(r.renderer->SetInternalScale(3));
-        REQUIRE(r.renderer->AttachContext(context->Gl(), 1, error));
+        g_faults.allocationLimit = 33 * kMiB;
+        REQUIRE(r.renderer->AttachContext(faulting, 1, error));
+        CHECK(r.renderer->Backend()->Scale() == 1);
         CHECK(r.renderer->InternalScale() == 1);
-        CHECK(r.LinesWith("requested 3x, using 1x") == 1);
+        CHECK(r.renderer->RequestedInternalScale() == 4);
+        REQUIRE(r.log.size() == 2); // the back half's allocation failure, the renderer's effective scale
+        CHECK(r.log[0].find("trying 1x") != std::string::npos);
+        CHECK(r.log[1].find("requested 4x, using 1x") != std::string::npos);
+        // 2x fits: a live change to it works and is the request now; 4x does not, and 2x stays
+        CHECK(r.renderer->SetInternalScale(2));
+        CHECK(r.renderer->InternalScale() == 2);
+        CHECK(r.renderer->RequestedInternalScale() == 2);
+        CHECK_FALSE(r.renderer->SetInternalScale(4));
+        CHECK(r.renderer->InternalScale() == 2);
+        CHECK(r.renderer->RequestedInternalScale() == 4);
+        CHECK(r.renderer->Backend()->Scale() == 2);
+        CHECK_FALSE(r.renderer->BackHalfLost());
+
+        // A re-attach (a context reset) under the limit falls back to the previous effective 2x, not 1x
         r.renderer->DetachContext(false);
+        r.log.clear();
+        REQUIRE(r.renderer->AttachContext(faulting, 1, error));
+        CHECK(r.renderer->Backend()->Scale() == 2);
+        CHECK(r.renderer->InternalScale() == 2);
+        REQUIRE(r.log.size() == 2);
+        CHECK(r.log[0].find("trying 2x") != std::string::npos);
+        CHECK(r.log[1].find("requested 4x, using 2x") != std::string::npos);
+
+        // A cap (what the output can present) below the request: attached at the cap, the request kept
+        r.renderer->DetachContext(false);
+        g_faults.allocationLimit = 0;
+        REQUIRE(r.renderer->AttachContext(faulting, 1, error, 3));
+        CHECK(r.renderer->Backend()->Scale() == 3);
+        CHECK(r.renderer->InternalScale() == 3);
+        CHECK(r.renderer->RequestedInternalScale() == 4);
+        r.renderer->DetachContext(false);
+        REQUIRE(r.renderer->AttachContext(faulting, 1, error));
+        CHECK(r.renderer->Backend()->Scale() == 4);
+        CHECK(r.renderer->InternalScale() == 4);
+        r.renderer->DetachContext(false);
+        for (const std::string &line : r.log) {
+            UNSCOPED_INFO(line);
+        }
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// Mirrors Vulkan's "A scale change that cannot restore the previous scale loses the back half; a re-attach recovers":
+// the new scale does not fit and the previous scale's layers (deleted first) cannot be allocated again.
+TEST_CASE("GL renderer: a scale change that cannot restore the previous scale loses the back half; a re-attach "
+          "recovers",
+          "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions faulting = FaultingTable(context->Gl());
+    {
+        Renderer r;
+        std::string error;
+        CHECK(r.renderer->SetInternalScale(2));
+        REQUIRE(r.renderer->AttachContext(faulting, 1, error));
+        REQUIRE(r.renderer->Backend()->Scale() == 2);
+        CHECK_FALSE(r.renderer->BackHalfLost());
+
+        // Only the new scale fails: the previous one is kept (not lost)
+        g_faults.allocationLimit = 33 * kMiB;
+        CHECK_FALSE(r.renderer->SetInternalScale(4));
+        CHECK_FALSE(r.renderer->BackHalfLost());
+        CHECK(r.renderer->Backend()->Ok());
+        CHECK(r.renderer->Backend()->Scale() == 2);
+        CHECK(r.LinesWith("VDP2 internal resolution 4x: allocating 154 MiB failed (GL_OUT_OF_MEMORY); staying at 2x") ==
+              1);
+
+        // ... and then the previous one too: lost
+        r.log.clear();
+        g_faults.allocationLimit = 16 * kMiB;
+        CHECK_FALSE(r.renderer->SetInternalScale(3));
+        CHECK(r.renderer->Attached());
+        CHECK(r.renderer->BackHalfLost());
+        CHECK_FALSE(r.renderer->Backend()->Ok());
+        CHECK(r.renderer->InternalScale() == 2);
+        CHECK(r.renderer->RequestedInternalScale() == 3);
+        CHECK_FALSE(r.renderer->SetInternalScale(2)); // a lost back half changes nothing any more
+        REQUIRE(r.log.size() == 3);
+        CHECK(r.log[0].find("3x") != std::string::npos);
+        CHECK(r.log[1] == "VDP2 internal resolution 2x: its layers could not be allocated again (GL_OUT_OF_MEMORY); "
+                          "the back half is unusable");
+        CHECK(r.log[2].find("VDP2 back half lost") != std::string::npos);
+
+        // The re-attach: a new back half at the request
+        r.renderer->DetachContext(false);
+        CHECK_FALSE(r.renderer->BackHalfLost());
+        g_faults.allocationLimit = 0;
+        REQUIRE(r.renderer->AttachContext(faulting, 1, error));
+        CHECK_FALSE(r.renderer->BackHalfLost());
+        CHECK(r.renderer->Backend()->Scale() == 2);
+        CHECK(r.renderer->SetInternalScale(3));
+        CHECK(r.renderer->Backend()->Scale() == 3);
+        r.renderer->DetachContext(false);
+        for (const std::string &line : r.log) {
+            UNSCOPED_INFO(line);
+        }
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// A live change keeps what the composite shows: the next Record first rescales the composite of the last frame into
+// the new one (a woven field survives), before any clear; with nothing recorded yet (or a clear pending) the new
+// composite is cleared instead. A frame without batches, recorded straight into the back half, shows the rescale
+// alone; then a frame at the new scale.
+TEST_CASE("GL renderer: a live scale change rescales the composite that holds a frame, else clears the new one",
+          "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        Renderer r;
+        Software sw;
+        std::string error;
+        REQUIRE(r.renderer->AttachContext(gl, 1, error));
+        Vdp2SceneWriter writer;
+        writer.Attach(*sw.state, *sw.renderer);
+        writer.Attach(*r.state, *r.renderer);
+        BitmapNBGScene().setup(writer);
+        brimir::gpu::gl::Vdp2GlBackend &backend = *r.renderer->Backend();
+        using Stats = brimir::gpu::gl::Vdp2GlBackend::RecordStatsForTest;
+        const auto statsAre = [&](Stats expected) {
+            const Stats &stats = backend.LastRecordStatsForTest();
+            CHECK(stats.scale == expected.scale);
+            CHECK(stats.rescaled == expected.rescaled);
+            CHECK(stats.pendingClear == expected.pendingClear);
+        };
+
+        // Nothing recorded: the new composite is cleared
+        CHECK(r.renderer->SetInternalScale(3));
+        CHECK(backend.Scale() == 3);
+        CHECK(backend.CompositeClearPendingForTest());
+        CHECK_FALSE(backend.RescalePendingForTest());
+        REQUIRE(RecordFrame(r, writer));
+        statsAre({3, false, true});
+        REQUIRE(sw.frame.width == 320);
+        REQUIRE(sw.frame.height == 224);
+        CHECK(DistinctColors(sw.frame, 0, sw.frame.height) >= 16); // not a blank frame
+        CHECK(PixelsDifferingAt(gl, *r.renderer, sw.frame, 3) == 0);
+
+        // A frame recorded: rescaled into the new composite by the next Record
+        CHECK(r.renderer->SetInternalScale(2));
+        CHECK(backend.RescalePendingForTest());
+        CHECK_FALSE(backend.CompositeClearPendingForTest());
+        const auto empty = std::make_unique<brimir::gpu::vdp2::Vdp2FrameRecord>();
+        REQUIRE(backend.Record(*empty));
+        statsAre({2, true, false});
+        CHECK_FALSE(backend.RescalePendingForTest());
+        CHECK_FALSE(backend.CompositeClearPendingForTest());
+        CHECK(backend.CompositeWidth() == 320);
+        CHECK(backend.CompositeHeight() == 224);
+        CHECK(PixelsDifferingAt(gl, *r.renderer, sw.frame, 2) == 0);
+        REQUIRE(RecordFrame(r, writer));
+        statsAre({2, false, false});
+        CHECK(PixelsDifferingAt(gl, *r.renderer, sw.frame, 2) == 0);
+        r.renderer->DetachContext(false);
+        for (const std::string &line : r.log) {
+            UNSCOPED_INFO(line);
+        }
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// The previous composite a pending rescale keeps is forgotten with the rest: no GL call at the abandon or after it.
+TEST_CASE("GL renderer: abandoned with a rescale pending, it makes no GL call", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions counting = CountingTable(context->Gl());
+    {
+        Renderer r;
+        std::string error;
+        REQUIRE(r.renderer->AttachContext(counting, 1, error));
+        Vdp2SceneWriter writer;
+        writer.Attach(*r.state, *r.renderer);
+        BitmapNBGScene().setup(writer);
+        REQUIRE(RecordFrame(r, writer));
+        REQUIRE(r.renderer->SetInternalScale(2));
+        REQUIRE(r.renderer->Backend()->RescalePendingForTest());
+
+        g_glCalls = 0;
+        r.renderer->AbandonContext();
+        CHECK(g_glCalls == 0);
+        CHECK_FALSE(r.renderer->Attached());
+        r.renderer.reset();
+        CHECK(g_glCalls == 0);
+        CHECK(r.LinesWith("without a current GL context") == 0); // nothing was left to forget
         for (const std::string &line : r.log) {
             UNSCOPED_INFO(line);
         }
@@ -546,10 +890,11 @@ TEST_CASE("GL renderer: a creation that runs out of memory leaves nothing behind
         CHECK(r.renderer->Backend() == nullptr);
         CHECK(r.renderer->CompositeBuffer() == 0);
 
-        // The failure came after every allocation: everything was created, and is gone.
-        CHECK(g_faults.buffers.size() == 10);
-        CHECK(g_faults.textures.size() == 5);
-        CHECK(g_faults.programs.size() == 4);
+        // The failure came after the native allocations, before the scaled ones (the composite, the background
+        // layers): what was created is gone.
+        CHECK(g_faults.buffers.size() == 9);
+        CHECK(g_faults.textures.size() == 4);
+        CHECK(g_faults.programs.size() == 5);
         for (const GLuint buffer : g_faults.buffers) {
             CHECK_FALSE(isBuffer(buffer));
         }

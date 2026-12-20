@@ -1,7 +1,6 @@
 #include "gl_resources.hpp"
 
 #include <algorithm>
-#include <cassert>
 #include <cstdio>
 
 namespace brimir::gpu::gl {
@@ -51,10 +50,15 @@ bool DeleteOnOwnContext(const GlContextId &ours, const GlLogSink &log, const std
 std::string AllocateGlStorage(const GlFunctions &gl, std::span<const GlBufferSpec> buffers,
                               std::span<GLuint> bufferNames, std::span<const GlTextureSpec> textures,
                               std::span<GLuint> textureNames, bool *outOfMemory) {
-    assert(buffers.size() == bufferNames.size() && textures.size() == textureNames.size());
     if (outOfMemory != nullptr) {
         *outOfMemory = false;
     }
+    if (bufferNames.size() < buffers.size() || textureNames.size() < textures.size()) {
+        return "name spans shorter than the specs";
+    }
+    // Names beyond the specs are left alone
+    bufferNames = bufferNames.first(buffers.size());
+    textureNames = textureNames.first(textures.size());
     auto made = [](std::span<const GLuint> names) {
         return std::none_of(names.begin(), names.end(), [](GLuint name) { return name == 0; });
     };

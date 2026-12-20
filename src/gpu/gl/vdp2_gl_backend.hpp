@@ -2,9 +2,10 @@
 
 // The OpenGL back half of the GPU VDP2 renderer (stage 2b): owns the VDP2 resources on a GL 4.3 context, as
 // Vdp2VulkanBackend (gpu/vdp2/vdp2_vulkan_backend.hpp) does on a device, and replays a Vdp2FrameRecord from the front
-// half (vdp2_front.hpp) with the four VDP2 programs (sprite, NBG fetch, bgs, compose; GlProgram). The frame lands in
-// the persistent composite buffer (packed XBGR, pitch HRes). Internal resolution 1x only: the background layer
-// texture and the composite are native.
+// half (vdp2_front.hpp) with the four VDP2 programs (sprite, NBG fetch, bgs, compose; GlProgram) and the rescale
+// program. The frame lands in the persistent composite buffer (packed XBGR, pitch N * HRes). Internal resolution N
+// (1 to kMaxRenderScale, stage 4a): the background layer texture and the composite are N x (the scaled resources,
+// ScaledResourceBytes), the other resources native; no N x sprite layers (VDP1 upscaling).
 //
 // Every GL call goes through the back half's own copy of the GlFunctions table it was created with (the caller's
 // table need not outlive the constructor) and needs that table's context current, except at the end (below).
@@ -28,6 +29,9 @@
 // where the GL orders the work itself: a copy or clear before a shader reads); layout transitions are nothing. One
 // arena serves every frame context: the GL executes the frames' work in order. Every pass first sets the GL state it
 // reads (program, storage buffer ranges, image units, texture units with no sampler object), whatever a frontend left.
+// A scale change (SetScale) keeps the previous composite until the next Record, which rescales it into the new one
+// first; that composite is deleted right after the rescale is issued (the GL deletes it once the work is done), so no
+// frame context keeps it: a recorded frame is submitted, never dropped.
 //
 // The end: the destructor deletes the objects only while the context they were created on is current (its identity,
 // CurrentGlContextId at creation: the handle, or without one the creating thread; IsCurrentGlContext,
@@ -55,7 +59,11 @@ public:
     // Creates the programs and the resources on the current context (`gl`'s, copied). Check Ok(): on failure Error()
     // says what failed (logged too: to `log`, stderr when empty) and nothing is left of what was created. GL error
     // flags the caller left set are taken first (logged), so a GL_OUT_OF_MEMORY flag after the creation is its own.
-    Vdp2GlBackend(const GlFunctions &gl, std::function<void(const std::string &)> log);
+    // The scaled resources at internal resolution `scale` (clamped to 1-kMaxRenderScale), else `fallbackScale` when
+    // 1 < fallbackScale < scale, else 1: each candidate allocated directly, each failure but the last logged
+    // ("VDP2 internal resolution Nx: allocating M MiB failed (GL_OUT_OF_MEMORY); trying Kx").
+    Vdp2GlBackend(const GlFunctions &gl, std::function<void(const std::string &)> log, uint32_t scale = 1,
+                  uint32_t fallbackScale = 1);
     // See the top of this file.
     ~Vdp2GlBackend();
     // The programs refer to the back half's table: neither copied nor moved.
@@ -64,8 +72,24 @@ public:
 
     bool Ok() const { return m_error.empty(); }
     std::string Error() const { return m_error; }
-    // The internal resolution (1x only).
-    uint32_t Scale() const { return 1; }
+    // Internal resolution n (1 to kMaxRenderScale) from the next Record on (Vdp2VulkanBackend::SetScale, in its order):
+    // the old background layers are deleted first (the largest allocation: a GPU short of memory can then still take
+    // a lower scale), then the layers and the composite of n are allocated and checked (GL_OUT_OF_MEMORY). The old
+    // composite is kept until the next Record, which first rescales it into the new one (nearest: the sample points
+    // (n x, n y) keep the old (m x, m y)), so a woven field survives the change; that rescale replaces the clear a new
+    // composite would get, and the frame's own clears come after it. Without anything recorded yet, or with a clear
+    // already pending, there is nothing to keep and the new composite is cleared (to black, or the pending colour)
+    // instead. A second SetScale before that Record keeps rescaling from the composite of the last Record.
+    // When the new resources cannot be allocated, the previous scale is kept (its layers allocated again), the failure
+    // is logged ("... staying at Kx") and false is returned. Also false (nothing changes) for an n out of range or a
+    // back half that is not Ok; true for the current n. When even the previous scale's layers cannot be allocated
+    // again (logged), the back half is no longer Ok: it records nothing, and the owner must replace it
+    // (GpuVdpRendererCore::BackHalfLost). Needs the back half's context current; a GL_OUT_OF_MEMORY flag left set
+    // before the call counts as the allocation's (as with the arena's growth in Record).
+    bool SetScale(uint32_t n);
+    uint32_t Scale() const { return m_scale; }
+    // GPU memory the scaled resources take at internal resolution n (Vdp2VulkanBackend::ScaledResourceBytes).
+    static uint64_t ScaledResourceBytes(uint32_t n);
 
     // Replays the frame into the composite (see the top of this file); the work is issued, and later GL commands see
     // the composite complete (shader and buffer reads). False when nothing was issued (not Ok, a parameter snapshot at
@@ -79,7 +103,8 @@ public:
     // compose program is current. GL_COPY_READ_BUFFER and GL_COPY_WRITE_BUFFER end unbound.
     bool Record(const vdp2::Vdp2FrameRecord &frame);
 
-    // The persistent composite: uint[704 * 512] of packed XBGR (0xAABBGGRR), pitch HRes (0: none).
+    // The persistent composite: uint[704N * 512N] of packed XBGR (0xAABBGGRR), pitch N * HRes (0: none). A new one
+    // after each SetScale that changes the scale.
     GLuint CompositeBuffer() const { return m_buffers[kComposite]; }
     // The native frame size the composite holds (the last batch of the last successful Record; 0 before any).
     uint32_t CompositeWidth() const { return m_compositeWidth; }
@@ -113,9 +138,22 @@ public:
     std::array<TextureForTest, kTextureCount> TexturesForTest() const;
     // The upload arena's size, for tests: the largest Record's so far (0 before the first).
     GLsizeiptr ArenaSizeForTest() const { return m_arenaSize; }
+    // A composite clear will be issued by the next Record.
+    bool CompositeClearPendingForTest() const { return m_pending.clearComposite; }
+    // A rescale of the previous composite will be issued by the next Record.
+    bool RescalePendingForTest() const { return m_pending.rescale; }
+    // What the last successful Record did: its internal resolution, whether it rescaled the previous composite and
+    // whether it issued a pending composite clear.
+    struct RecordStatsForTest {
+        uint32_t scale = 0;
+        bool rescaled = false;
+        bool pendingClear = false;
+    };
+    const RecordStatsForTest &LastRecordStatsForTest() const { return m_lastStats; }
 
 private:
-    enum Program : uint32_t { kSprite, kBgs, kCompose, kNBGFetch, kProgramCount };
+    enum Program : uint32_t { kSprite, kBgs, kCompose, kNBGFetch, kRescale, kProgramCount };
+    // The native buffers first (AllocateGlStorage makes them in one call), then the scaled one.
     enum Buffer : uint32_t {
         kVRAM,
         kCRAMColors,
@@ -125,8 +163,8 @@ private:
         kNBGLines,
         kSpriteFB,
         kNBGChars,
-        kComposite, // uint[704 * 512]
         kArena,     // the frame's snapshots: no storage until the first Record
+        kComposite, // uint[704N * 512N]
         kBufferCount
     };
     enum Texture : uint32_t {
@@ -134,12 +172,15 @@ private:
         kSpriteAttrs,     // R32UI 704x512, 2 layers
         kRBGLineColor,    // RGBA8UI 352x512, 2 layers
         kColorCalcWindow, // R32UI 704x512 (2D)
-        kBGLayers,        // RGBA8UI 704x512, 6 layers (NBG0-3, RBG0-1)
+        kBGLayers,        // RGBA8UI 704Nx512N, 6 layers (NBG0-3, RBG0-1)
     };
-    static_assert(kBGLayers + 1 == kTextureCount);
+    static_assert(kBGLayers + 1 == kTextureCount && kComposite + 1 == kBufferCount);
 
     // Empty when everything was created, else what failed.
-    std::string Init();
+    std::string Init(uint32_t scale, uint32_t fallbackScale);
+    // The background layers and the composite of internal resolution n, allocated and checked (GL_OUT_OF_MEMORY):
+    // false, with neither left, when they cannot be.
+    bool CreateScaledResources(uint32_t n, GLuint &layers, GLuint &composite);
     // Sets what pass `program` reads and writes, from its binding table: the program, its storage buffers (the
     // parameter snapshot at `paramsOffset` in the arena), images and textures (no sampler object on their units).
     void BindPass(Program program, GLintptr paramsOffset) const;
@@ -169,15 +210,26 @@ private:
     std::array<std::unique_ptr<GlProgram>, kProgramCount> m_programs;
     std::array<GLuint, kBufferCount> m_buffers{};
     std::array<GLuint, kTextureCount> m_textures{};
+    uint32_t m_scale = 1;
 
     // One-time work for the next Record: a new back half clears its composite to black and zeroes the sprite
-    // framebuffer (not an external one: SetSpriteFBExternal).
+    // framebuffer (not an external one: SetSpriteFBExternal); after a scale change the previous composite is
+    // rescaled into the new one, before any clear.
     struct PendingWork {
         bool clearComposite = false;
         uint32_t clearColor = 0xFF000000u;
         bool zeroSpriteFB = false;
+        bool rescale = false;
     };
     PendingWork m_pending{.clearComposite = true, .zeroSpriteFB = true};
+    // The previous composite while a rescale is pending: its scale and the native frame size it holds.
+    struct RescaleSource {
+        GLuint composite = 0;
+        uint32_t scale = 1;
+        uint32_t width = 0, height = 0;
+    };
+    RescaleSource m_rescaleSource;
+    RecordStatsForTest m_lastStats{};
     // The arena's size: the largest frame's so far (never shrunk), 0 before the first Record
     GLsizeiptr m_arenaSize = 0;
     bool m_uploadPathLogged = false;

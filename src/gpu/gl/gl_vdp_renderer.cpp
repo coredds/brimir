@@ -40,12 +40,13 @@ GlVDPRenderer::~GlVDPRenderer() {
 // -----------------------------------------------------------------------------
 // Context
 
-bool GlVDPRenderer::AttachContext(const GlFunctions &gl, uint32_t frameContexts, std::string &error) {
+bool GlVDPRenderer::AttachContext(const GlFunctions &gl, uint32_t frameContexts, std::string &error,
+                                  uint32_t maxScale) {
     // VDP1 in the mode the caller set (the libretro core sets Gpu unless BRIMIR_VDP1_GPU=0: vdp1_mode_requested())
     m_fenceWaitFailed = false;
     m_attachGl = &gl;
     m_attachError.clear();
-    const bool attached = AttachBackHalves(frameContexts, 1); // 1x only
+    const bool attached = AttachBackHalves(frameContexts, maxScale);
     m_attachGl = nullptr;
     if (!attached) {
         error = m_attachError;
@@ -182,12 +183,9 @@ bool GlVDPRenderer::Vdp2Attached() const {
 
 bool GlVDPRenderer::Vdp2CreateBackend(uint32_t contexts, uint32_t scale, uint32_t fallbackScale) {
     assert(m_attachGl != nullptr);
-    assert(scale == 1); // AttachContext caps it
     // One arena serves every context: Record orphans it each frame, and GL orders the frames' work.
     (void)contexts;
-    (void)scale;
-    (void)fallbackScale;
-    auto backend = std::make_unique<Vdp2GlBackend>(*m_attachGl, LogSink());
+    auto backend = std::make_unique<Vdp2GlBackend>(*m_attachGl, LogSink(), scale, fallbackScale);
     if (!backend->Ok()) {
         m_attachError = backend->Error(); // logged by the back half
         return false;
@@ -215,19 +213,14 @@ bool GlVDPRenderer::Vdp2Record(const vdp2::Vdp2FrameRecord &frame, uint32_t cont
 }
 
 bool GlVDPRenderer::Vdp2SetScale(uint32_t n) {
-    if (n == m_backend->Scale()) {
-        return true;
-    }
-    // The back half stays as it is (Ok, 1x): the core keeps 1x
-    Log("VDP2 internal resolution " + std::to_string(n) + "x is not available on OpenGL yet; staying at 1x");
-    return false;
+    return m_backend->SetScale(n);
 }
 
-// No N x sprite images (1x only): nothing to release, nothing shown.
+// No N x sprite images (no VDP1 upscaling on OpenGL): nothing to release, nothing shown.
 void GlVDPRenderer::Vdp2ReleaseSpriteSurfaceNx() {}
 
 bool GlVDPRenderer::Vdp2ShowSpriteSurfaceNx(bool show) {
-    return !show; // only "none" (no N x surface at 1x: both VDP1 modes ask for it), which changes nothing
+    return !show; // only "none" (no N x surface on OpenGL: both VDP1 modes ask for it), which changes nothing
 }
 
 bool GlVDPRenderer::Vdp2ShowsNxSprites() const {

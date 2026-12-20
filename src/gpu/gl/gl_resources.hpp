@@ -47,12 +47,14 @@ struct GlTextureSpec {
     GLsizei width, height, layers;
 };
 
-// Makes `buffers` into `bufferNames` and `textures` into `textureNames` (as many names as specs): one glGenBuffers
-// and one glGenTextures call; each buffer's storage specified through GL_COPY_WRITE_BUFFER (unbound after); each
-// texture immutable (one level, NEAREST min and mag filters: integer formats read with texelFetch are complete only
-// with them; GL_TEXTURE_MAX_LEVEL 0; unbound after). Then the error flags are taken once. Answers "" when everything
-// was made, "glGenBuffers failed", "glGenTextures failed" or "GL_OUT_OF_MEMORY" (`*outOfMemory` true then, false
-// otherwise). The names made stay in the spans for the caller's delete, also on failure.
+// Makes `buffers` into `bufferNames` and `textures` into `textureNames` (the first name of each span per spec; names
+// beyond them are left alone): one glGenBuffers and one glGenTextures call; each buffer's storage specified through
+// GL_COPY_WRITE_BUFFER (unbound after); each texture immutable (one level, NEAREST min and mag filters: integer formats
+// read with texelFetch are complete only with them; GL_TEXTURE_MAX_LEVEL 0; unbound after). Then the error flags are
+// taken once. Answers "" when everything was made, "glGenBuffers failed", "glGenTextures failed" or
+// "GL_OUT_OF_MEMORY" (`*outOfMemory` true then, false otherwise). The names made stay in the spans for the caller's
+// delete, also on failure. A name span shorter than its specs is refused before any GL call ("name spans shorter than
+// the specs").
 std::string AllocateGlStorage(const GlFunctions &gl, std::span<const GlBufferSpec> buffers,
                               std::span<GLuint> bufferNames, std::span<const GlTextureSpec> textures,
                               std::span<GLuint> textureNames, bool *outOfMemory = nullptr);
