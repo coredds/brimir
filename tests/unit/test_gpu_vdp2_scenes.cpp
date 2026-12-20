@@ -29,14 +29,16 @@
 // The GPU renderer is the one of the API BRIMIR_SCENE_API selects (scene_gpu.hpp OpenSceneGpu: vulkan, or gl; Vulkan
 // by default when it is built). The scenes and checks that need Vulkan (the RenderBothOptions with Vulkan types, the
 // back half's test hooks, the device itself) are compiled with BRIMIR_VULKAN only and SKIP when another API is
-// selected. On OpenGL (ctest brimir_tests_gl_vdp2_scenes) the scenes run at 1x only: one above the API's internal
-// resolution SKIPs, and so does every scene with poisoned images (no glClearTexImage in GL 4.3).
+// selected. On OpenGL (ctest brimir_tests_gl_vdp2_scenes) the scenes run at every internal resolution, as on Vulkan;
+// every scene with poisoned images SKIPs there (no glClearTexImage in GL 4.3). The [gl] scenes pin the OpenGL back
+// half's barriers after a live scale change on a pipelined GlSceneGpu of their own.
 #include "catch_amalgamated.hpp"
 
 #include "scene_gpu.hpp"
 #include "vdp2_scene.hpp"
 #include "vdp2_subpixel_reference.hpp"
 
+#include <gpu/common/gpu_vdp_renderer_core.hpp>
 #include <gpu/vdp2/vdp2_hw_params.hpp>
 #include <ymir/hw/vdp/renderer/vdp_renderer_sw.hpp>
 
@@ -47,6 +49,12 @@
     #include <gpu/vdp/vulkan_vdp_renderer.hpp>
     #include <gpu/vdp1/vdp1_hw_params.hpp>
     #include <gpu/vk_util.hpp>
+#endif
+#if BRIMIR_OPENGL
+    #include "gl_test_context.hpp"
+
+    #include <gpu/gl/gl_vdp_renderer.hpp>
+    #include <gpu/gl/vdp2_gl_backend.hpp>
 #endif
 
 #include <algorithm>
@@ -4739,6 +4747,160 @@ TEST_CASE("Scene: single-density interlace with NBGs off on some lines", "[gpu][
     CHECK(result.comparedPixels == uint64_t{348} * result.width);
     sceneGpu->CloseAndCheck();
 }
+
+// Live scale changes between frames on either API (beforeFrameCore: GpuVdpRendererCore::SetInternalScale between the
+// harness's frames). The Vulkan-only cases below also check the back half's own state.
+
+TEST_CASE("Scene: live internal resolution changes between frames match software at each scale",
+          "[gpu][vdp2][scene][scale][lavapipe]") {
+    // 1x, then 3x, then 2x: every frame matches software at its own scale (the scene of Vulkan's "the internal
+    // resolution changes between frames").
+    constexpr uint32_t kScales[] = {1, 3, 2};
+    std::vector<uint32_t> recorded;
+    RenderBothOptions options;
+    options.scale = 1;
+    options.beforeFrameCore = [&](uint32_t frame, gpu::GpuVdpRendererCore &renderer) {
+        REQUIRE(renderer.SetInternalScale(kScales[frame]));
+        CHECK(renderer.InternalScale() == kScales[frame]);
+    };
+    options.afterFrameCore = [&](uint32_t, gpu::GpuVdpRendererCore &renderer) {
+        recorded.push_back(renderer.InternalScale());
+    };
+    options.compareFrame = [](uint32_t) { return true; };
+    Vdp2Scene scene = Make(
+        [](Vdp2SceneWriter &w, Shadow &s, std::mt19937 &rng) {
+            Base(w, s, rng);
+            TwoNBGs(w, s, rng);
+            SetupSprites(w, {.type = 1}, rng);
+        },
+        {}, 3);
+    scene.onLine = [frame = std::make_shared<uint32_t>(0)](Vdp2SceneWriter &w, uint32_t y) {
+        if (y == 0) {
+            w.Reg(SCXIN0, static_cast<uint16_t>(++*frame * 11));
+        }
+    };
+    auto sceneGpu = OpenSceneGpu();
+    const SceneResult result = Check(*sceneGpu, scene, options);
+    CHECK(result.comparedFrames == 3);
+    CHECK(result.scale == 2);
+    CHECK(recorded == std::vector<uint32_t>(std::begin(kScales), std::end(kScales)));
+    sceneGpu->CloseAndCheck();
+}
+
+TEST_CASE("Scene: a live internal resolution change keeps the woven field at the sample points",
+          "[gpu][vdp2][scene][scale][lavapipe]") {
+    // Deinterlacing off on an interlaced mode: each frame writes one field, the composite keeps the other. A change
+    // before frame 3 rescales the old composite into the new one, so that frame weaves against the previous field, not
+    // a black one: every frame matches software at the sample points. (Vulkan's "a live internal resolution change
+    // keeps the woven field (nearest rescale)" also checks the kept field against the previous composite.)
+    const uint16_t lsmd = GENERATE(kLSMDSingle, kLSMDDouble);
+    const auto [from, to] = GENERATE(std::pair{1u, 2u}, std::pair{2u, 4u}, std::pair{4u, 1u}, std::pair{3u, 2u});
+    CAPTURE(lsmd, from, to);
+    constexpr uint32_t kChange = 3;
+    const uint32_t target = to;
+    RenderBothOptions options;
+    options.scale = from;
+    options.beforeFrameCore = [target](uint32_t frame, gpu::GpuVdpRendererCore &renderer) {
+        if (frame == kChange) {
+            REQUIRE(renderer.SetInternalScale(target));
+        }
+    };
+    options.compareFrame = [](uint32_t) { return true; };
+    auto sceneGpu = OpenSceneGpu();
+    const SceneResult result = Check(*sceneGpu, WeaveScene(lsmd, 6), options);
+    CHECK(result.comparedFrames == 6);
+    CHECK(result.scale == to);
+    sceneGpu->CloseAndCheck();
+}
+
+#if BRIMIR_OPENGL
+// The rescale's barrier on OpenGL (Vdp2GlBackend::Record: glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT |
+// GL_BUFFER_UPDATE_BARRIER_BIT) after its dispatch), on a GlSceneGpu of its own in the pipelined mode (no glFinish
+// between frames, so a frame's work may still run when the next is issued). Evidence for the barrier, not proof: a
+// driver may order the work anyway (research §9.2).
+
+namespace {
+
+std::unique_ptr<brimir::test::GlSceneGpu> OpenPipelinedGlSceneGpu() {
+    auto sceneGpu = std::make_unique<brimir::test::GlSceneGpu>(brimir::test::OpenGlContext());
+    sceneGpu->SetPipelined(true);
+    return sceneGpu;
+}
+
+gpu::gl::Vdp2GlBackend::RecordStatsForTest GlRecordStats(gpu::GpuVdpRendererCore &renderer) {
+    return brimir::test::GlSceneGpu::Renderer(renderer).Backend()->LastRecordStatsForTest();
+}
+
+} // namespace
+
+TEST_CASE("Scene (GL, pipelined): the rescale's writes come before the frame's compose writes",
+          "[gpu][vdp2][scene][scale][gl]") {
+    // The woven field (double density): frame 3 rescales the previous composite, then composes its own field over it.
+    const auto [from, to] = GENERATE(std::pair{1u, 2u}, std::pair{2u, 4u});
+    CAPTURE(from, to);
+    constexpr uint32_t kChange = 3;
+    const uint32_t target = to;
+    bool rescaled = false;
+    RenderBothOptions options;
+    options.scale = from;
+    options.beforeFrameCore = [target](uint32_t frame, gpu::GpuVdpRendererCore &renderer) {
+        if (frame == kChange) {
+            REQUIRE(renderer.SetInternalScale(target));
+        }
+    };
+    options.afterFrameCore = [&](uint32_t frame, gpu::GpuVdpRendererCore &renderer) {
+        if (frame == kChange) {
+            rescaled = GlRecordStats(renderer).rescaled;
+        }
+    };
+    options.compareFrame = [](uint32_t) { return true; };
+    auto sceneGpu = OpenPipelinedGlSceneGpu();
+    const SceneResult result = Check(*sceneGpu, WeaveScene(kLSMDDouble, 6), options);
+    CHECK(rescaled);
+    CHECK(result.comparedFrames == 6);
+    CHECK(result.scale == to);
+    sceneGpu->CloseAndCheck();
+}
+
+TEST_CASE("Scene (GL, pipelined): the rescale comes before a pending composite clear",
+          "[gpu][vdp2][scene][scale][gl]") {
+    // The woven field (double density), whose blanking after frame 2 switches TVMD from 352 to 320 dots: the front
+    // half's resolution change between records clears the composite at the next record's start (Vdp2FrontEnd::
+    // SetResolution, StartRecord), as software clears its framebuffer. With the change to 2x before frame 3, that
+    // record rescales the previous composite, then clears it: the field frame 3 does not write is black, as in
+    // software.
+    constexpr uint32_t kChange = 3;
+    Vdp2Scene scene = WeaveScene(kLSMDDouble, 5);
+    scene.blanking = [frame = std::make_shared<uint32_t>(0)](Vdp2SceneWriter &w) {
+        if ((*frame)++ == kChange - 1) {
+            w.Reg(TVMD, static_cast<uint16_t>(kDisp | kLSMDDouble));
+        }
+    };
+    gpu::gl::Vdp2GlBackend::RecordStatsForTest stats{};
+    RenderBothOptions options;
+    options.scale = 1;
+    options.beforeFrameCore = [](uint32_t frame, gpu::GpuVdpRendererCore &renderer) {
+        if (frame == kChange) {
+            REQUIRE(renderer.SetInternalScale(2));
+        }
+    };
+    options.afterFrameCore = [&](uint32_t frame, gpu::GpuVdpRendererCore &renderer) {
+        if (frame == kChange) {
+            stats = GlRecordStats(renderer);
+        }
+    };
+    options.compareFrame = [](uint32_t) { return true; };
+    auto sceneGpu = OpenPipelinedGlSceneGpu();
+    const SceneResult result = Check(*sceneGpu, scene, options);
+    CHECK(stats.scale == 2);
+    CHECK(stats.rescaled);
+    CHECK(stats.pendingClear);
+    CHECK(result.comparedFrames == 5);
+    CHECK(result.width == 320);
+    CHECK(result.scale == 2);
+    sceneGpu->CloseAndCheck();
+}
+#endif // BRIMIR_OPENGL
 
 // Scale changes, upload blocks and the back half's scale resources (Vulkan-only: beforeFrame, afterFrame, dropFrame,
 // the back half's test hooks, the device).

@@ -330,8 +330,8 @@ if(BRIMIR_VULKAN)
         SKIP_REGULAR_EXPRESSION "test cases: +[0-9]+ [|] +0 passed [|] +[0-9]+ skipped")
 endif()
 
-# The GPU VDP2 scenes on OpenGL (scene_gpu.hpp GlSceneGpu: 1x, VDP1 in software); the Vulkan-only ones SKIP. Without a
-# GL 4.3 context every case SKIPs (exit 4), counted as skipped as above; BRIMIR_REQUIRE_GL=1 makes them FAIL instead.
+# The GPU VDP2 scenes on OpenGL (scene_gpu.hpp GlSceneGpu: 1x-4x, VDP1 in software); the Vulkan-only ones SKIP. Without
+# a GL 4.3 context every case SKIPs (exit 4), counted as skipped as above; BRIMIR_REQUIRE_GL=1 makes them FAIL instead.
 if(BRIMIR_OPENGL)
     add_test(NAME brimir_tests_gl_vdp2_scenes
         COMMAND brimir_tests "[gpu][vdp2][scene]"
@@ -357,6 +357,16 @@ if(BRIMIR_OPENGL)
     )
     set_tests_properties(brimir_tests_gl_vdp1_pipelined PROPERTIES
         ENVIRONMENT "BRIMIR_SCENE_API=gl;BRIMIR_VDP1_MODE=gpu;BRIMIR_SCENE_PIPELINED=1"
+        SKIP_REGULAR_EXPRESSION "test cases: +[0-9]+ [|] +0 passed [|] +[0-9]+ skipped")
+    # ... and every VDP2 scene at internal resolution 2x with VDP1 on the GPU, pipelined: VDP2 composes the native GPU
+    # FBRAM at 2x, compared at the sample points. Not in the CI gl-llvmpipe job (which runs brimir_tests directly): it
+    # costs several minutes there.
+    add_test(NAME brimir_tests_gl_vdp2_scaled
+        COMMAND brimir_tests "[gpu][vdp2][scene]"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+    )
+    set_tests_properties(brimir_tests_gl_vdp2_scaled PROPERTIES
+        ENVIRONMENT "BRIMIR_SCENE_API=gl;BRIMIR_VDP1_MODE=gpu;BRIMIR_VDP2_SCALE=2;BRIMIR_SCENE_PIPELINED=1"
         SKIP_REGULAR_EXPRESSION "test cases: +[0-9]+ [|] +0 passed [|] +[0-9]+ skipped")
 endif()
 

@@ -212,12 +212,12 @@ jobs:
   # has no Mesa on-disk shader cache, so its programs are compiled under 4.3, not taken from the first run's cache; its
   # VDP2 scene run has a fresh, empty cache of its own (each program compiled once under 4.3; the cache is checked to be
   # enabled: it holds files afterwards). Both runs also take every VDP2 scene on OpenGL (BRIMIR_SCENE_API=gl:
-  # GlVDPRenderer, 1x, VDP1 in software) against the software renderer, and check the summary for exactly 7 skipped
-  # cases: the scale > 1 ones (the job sets none of the variables behind the other skips). Then every VDP2 and VDP1
-  # scene again with VDP1 on the GPU (BRIMIR_VDP1_MODE=gpu: the GL VDP1 back half, stage 3a) against software's FBRAM
-  # and frames, the random tables on 10 seeds (llvmpipe counts as a CPU device), with exactly 9 skipped cases: those 7
-  # and two VDP1 state cases whose N 2 section SKIPs (N x: stage 4). Catch2 leaves zero columns out of the summary, so
-  # "skipped" may end the line.
+  # GlVDPRenderer at 1x-4x, VDP1 in software) against the software renderer, and check the summary for no skipped case
+  # (the job sets none of the variables behind the skips; the Vulkan-only scenes are not built). Then every VDP2 and
+  # VDP1 scene again with VDP1 on the GPU (BRIMIR_VDP1_MODE=gpu: the GL VDP1 back half, stage 3a) against software's
+  # FBRAM and frames, the random tables on 10 seeds (llvmpipe counts as a CPU device), with exactly 2 skipped cases: two
+  # VDP1 state cases whose N 2 section SKIPs (VDP1 upscaling, the N x VDP1 surface: stage 4b). Catch2 leaves zero
+  # columns out of the summary, so "skipped" may end the line, and a run with no skip has no "skipped" in it.
   # The host checks below run the core with VDP1 on the GPU (stage 3b), but the stand-in BIOS draws no VDP1: they check
   # the mechanics and the counters (the renderer lines, the VDP1 statistics lines, serialize waits and refused saves,
   # reinits, context losses and the fence-failure drop), not the VDP1 pictures and paths, which are checked locally
@@ -282,19 +282,18 @@ jobs:
           ./build/bin/brimir_tests "[gl],[gl-loader],[gpu-common]"
           set -o pipefail
           BRIMIR_SCENE_API=gl ./build/bin/brimir_tests "[gpu][vdp2][scene]" 2>&1 | tee scenes-gl.log
-          summary=$(grep -m 1 '^test cases:' scenes-gl.log || true)
+          summary=$(grep -m 1 -E '^(test cases:|All tests passed)' scenes-gl.log || true)
           echo "summary: $summary"
-          skips='[|] +7 skipped( [|]|$)'
-          if ! [[ $summary =~ $skips ]]; then
-            echo "the VDP2 scenes: expected exactly 7 skipped cases (scale > 1): ${summary:-no summary line}"; exit 1
+          if [[ -z $summary || $summary == *skipped* ]]; then
+            echo "the VDP2 scenes: expected no skipped case: ${summary:-no summary line}"; exit 1
           fi
           BRIMIR_SCENE_API=gl BRIMIR_VDP1_MODE=gpu \
             ./build/bin/brimir_tests "[gpu][vdp2][scene],[gpu][vdp1][scene]" 2>&1 | tee scenes-gl-vdp1.log
           summary=$(grep -m 1 '^test cases:' scenes-gl-vdp1.log || true)
           echo "summary: $summary"
-          skips='[|] +9 skipped( [|]|$)'
+          skips='[|] +2 skipped( [|]|$)'
           if ! [[ $summary =~ $skips ]]; then
-            echo "the scenes with VDP1 on the GPU: expected exactly 9 skipped cases: ${summary:-no summary line}"; exit 1
+            echo "the scenes with VDP1 on the GPU: expected exactly 2 skipped cases: ${summary:-no summary line}"; exit 1
           fi
 
       - name: Test plain OpenGL 4.3 (no GL_ARB_buffer_storage)
@@ -322,11 +321,10 @@ jobs:
           cache=$(mktemp -d)
           MESA_SHADER_CACHE_DISABLE=false MESA_SHADER_CACHE_DIR="$cache" BRIMIR_SCENE_API=gl \
             ./build/bin/brimir_tests "[gpu][vdp2][scene]" 2>&1 | tee scenes-gl43.log
-          summary=$(grep -m 1 '^test cases:' scenes-gl43.log || true)
+          summary=$(grep -m 1 -E '^(test cases:|All tests passed)' scenes-gl43.log || true)
           echo "summary: $summary"
-          skips='[|] +7 skipped( [|]|$)'
-          if ! [[ $summary =~ $skips ]]; then
-            echo "the VDP2 scenes: expected exactly 7 skipped cases (scale > 1): ${summary:-no summary line}"; exit 1
+          if [[ -z $summary || $summary == *skipped* ]]; then
+            echo "the VDP2 scenes: expected no skipped case: ${summary:-no summary line}"; exit 1
           fi
           uploads=$(grep -c 'OpenGL VDP2 uploads: buffer orphaning' scenes-gl43.log || true)
           echo "upload-path lines (buffer orphaning): $uploads"
@@ -342,9 +340,9 @@ jobs:
             ./build/bin/brimir_tests "[gpu][vdp2][scene],[gpu][vdp1][scene]" 2>&1 | tee scenes-gl43-vdp1.log
           summary=$(grep -m 1 '^test cases:' scenes-gl43-vdp1.log || true)
           echo "summary: $summary"
-          skips='[|] +9 skipped( [|]|$)'
+          skips='[|] +2 skipped( [|]|$)'
           if ! [[ $summary =~ $skips ]]; then
-            echo "the scenes with VDP1 on the GPU: expected exactly 9 skipped cases: ${summary:-no summary line}"; exit 1
+            echo "the scenes with VDP1 on the GPU: expected exactly 2 skipped cases: ${summary:-no summary line}"; exit 1
           fi
 
       # The stand-in BIOS, written once for the two steps below (tests/stub_ipl.py refuses an existing file and any path

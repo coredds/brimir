@@ -5,7 +5,7 @@
 // BRIMIR_SCENE_API selects (vulkan or gl; default vulkan when the Vulkan renderer is built, else gl). The Vulkan
 // implementation (VulkanSceneGpu, scene_gpu_vulkan.cpp) also carries the Vulkan-only RenderBoth options (the hooks
 // with Vulkan types, dropped frames, the N x part of FBRAM checkpoints, timestamps, poisoned images); the OpenGL one
-// (GlSceneGpu, scene_gpu_gl.cpp) runs the API-neutral scenes on a headless GL 4.3 context at 1x.
+// (GlSceneGpu, scene_gpu_gl.cpp) runs the API-neutral scenes on a headless GL 4.3 context, at 1x-4x.
 
 #include <ymir/hw/vdp/vdp_configs.hpp>
 #include <ymir/hw/vdp/vdp_state.hpp>
@@ -190,13 +190,14 @@ private:
 #if BRIMIR_OPENGL
 
 /// @brief SceneGpu on a headless GL 4.3 core context (gl_test_context.hpp OpenGlContext: debug output on, its errors
-/// counted): the GlVDPRenderer at 1x in the VDP1 mode RenderBoth set, its sync submits gated by the options'
-/// syncCounter (SetSyncSubmitGate) and counted through its observer. Each frame, or the VDP1 work alone, is recorded
-/// (RecordPendingFrame or RecordPendingVdp1Work, which issue it and report it with the renderer's fence) and finished
-/// (glFinish; not by SubmitUnwaited, which waits for the renderer's fence of the context it reuses instead); the
-/// composite and the FBRAM are read by mapping them. BRIMIR_SCENE_PIPELINED=1 or SetPipelined (the pipelined mode,
-/// evidence for the back halves' barriers) drops that glFinish: a frame's work may still run when the next one is
-/// issued, and the only waits left are ReadComposite's and ReadFbram's and the core's own fence polls and waits.
+/// counted): the GlVDPRenderer at RenderBoth's internal resolution (1x-4x; no VDP1 upscaling) in the VDP1 mode
+/// RenderBoth set, its sync submits gated by the options' syncCounter (SetSyncSubmitGate) and counted through its
+/// observer. Each frame, or the VDP1 work alone, is recorded (RecordPendingFrame or RecordPendingVdp1Work, which issue
+/// it and report it with the renderer's fence) and finished (glFinish; not by SubmitUnwaited, which waits for the
+/// renderer's fence of the context it reuses instead); the composite and the FBRAM are read by mapping them.
+/// BRIMIR_SCENE_PIPELINED=1 or SetPipelined (the pipelined mode, evidence for the back halves' barriers) drops that
+/// glFinish: a frame's work may still run when the next one is issued, and the only waits left are ReadComposite's and
+/// ReadFbram's and the core's own fence polls and waits.
 /// Every call needs the context current on the calling thread (the thread that opened it).
 class GlSceneGpu final : public SceneGpu {
 public:
@@ -211,7 +212,7 @@ public:
     }
     bool IsCpuDevice() const override;
     uint32_t MaxScale() const override {
-        return 1;
+        return 4;
     }
     std::unique_ptr<gpu::GpuVdpRendererCore> CreateRenderer(
         ymir::vdp::VDPState &state, ymir::vdp::config::VDP2DebugRender &debug,
