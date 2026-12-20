@@ -38,6 +38,7 @@
 #include "gl_context_probe.hpp"
 #include "gl_functions.hpp"
 #include "gl_program.hpp"
+#include "gl_resources.hpp"
 
 #include "gpu/vdp2/vdp2_front.hpp"
 
@@ -139,9 +140,6 @@ private:
 
     // Empty when everything was created, else what failed.
     std::string Init();
-    // Takes the GL error flags set (glGetError until GL_NO_ERROR, 16 at most: a lost context may keep answering one):
-    // whether one was GL_OUT_OF_MEMORY, and the flags taken, in hex, in `flags` when given.
-    bool TakeErrors(std::string *flags = nullptr) const;
     // Sets what pass `program` reads and writes, from its binding table: the program, its storage buffers (the
     // parameter snapshot at `paramsOffset` in the arena), images and textures (no sampler object on their units).
     void BindPass(Program program, GLintptr paramsOffset) const;
@@ -156,7 +154,7 @@ private:
     // Deletes every object (a context is current).
     void Destroy();
     bool HoldsObjects() const;
-    void Log(const std::string &text) const;
+    void Log(const std::string &text) const { LogGl(m_log, text); }
     void Info(const std::string &text) const;
 
     GlFunctions m_gl; // before the programs, which refer to it

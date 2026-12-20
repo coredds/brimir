@@ -10,6 +10,7 @@
 #include <gpu/gl/gl_context_probe.hpp>
 #include <gpu/gl/gl_frame_output.hpp>
 #include <gpu/gl/gl_functions.hpp>
+#include <gpu/gl/gl_resources.hpp>
 #include <gpu/gl/gl_state.hpp>
 #include <gpu/gl/gl_vdp_renderer.hpp>
 #include <gpu/gl/gl_version.hpp>
@@ -46,9 +47,6 @@ void *ProcAddress(const char *name) {
     const retro_hw_get_proc_address_t get = g_hwRender.get_proc_address;
     return get != nullptr ? reinterpret_cast<void *>(get(name)) : nullptr;
 }
-
-// glGetError flags to take at most (a lost context may keep answering one).
-constexpr int kMaxErrorFlags = 16;
 
 // The light gun crosshairs drawn at most (one per port).
 constexpr size_t kMaxCrosshairs = 2;
@@ -239,15 +237,7 @@ struct GlOutput::Impl {
     // Takes the error flags left set before the core's frame work (decision 10), logged once per context.
     void TakeFrontendErrors() {
         std::string flags;
-        for (int i = 0; i < kMaxErrorFlags; ++i) {
-            const GLenum error = gl.glGetError();
-            if (error == GL_NO_ERROR) {
-                break;
-            }
-            char hex[16];
-            std::snprintf(hex, sizeof(hex), "0x%04X", static_cast<unsigned>(error));
-            flags += (flags.empty() ? "" : " ") + std::string(hex);
-        }
+        gpu::gl::TakeGlErrors(gl, &flags);
         if (!flags.empty() && !frontendErrorsLogged) {
             frontendErrorsLogged = true;
             Log(RETRO_LOG_WARN, "OpenGL: error flags the frontend left set (" + flags +

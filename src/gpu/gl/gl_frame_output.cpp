@@ -1,12 +1,12 @@
 #include "gl_frame_output.hpp"
 
 #include "gl_context_probe.hpp"
+#include "gl_resources.hpp"
 #include "gl_state.hpp"
 
 #include "gpu/shaders/generated_gl/cs_frame_output.glsl.h"
 
 #include <algorithm>
-#include <cstdio>
 #include <vector>
 
 namespace brimir::gpu::gl {
@@ -16,41 +16,17 @@ namespace {
 constexpr uint32_t kSourceBinding = 0;  // t0 gSource
 constexpr uint32_t kOutputBinding = 16; // u0 gOutput
 
-// glGetError flags to take at most (a lost context may keep answering one).
-constexpr int kMaxErrorFlags = 16;
-
 } // namespace
 
 bool GlFrameOutput::TakeOutOfMemory() {
-    bool outOfMemory = false;
     std::string others;
-    for (int i = 0; i < kMaxErrorFlags; ++i) {
-        const GLenum error = m_gl.glGetError();
-        if (error == GL_NO_ERROR) {
-            break;
-        }
-        if (error == GL_OUT_OF_MEMORY) {
-            outOfMemory = true;
-        } else {
-            char hex[16];
-            std::snprintf(hex, sizeof(hex), "0x%04X", static_cast<unsigned>(error));
-            others += (others.empty() ? "" : " ") + std::string(hex);
-        }
-    }
+    const bool outOfMemory = TakeGlErrors(m_gl, &others, false);
     if (!others.empty() && !m_otherErrorsLogged) {
         m_otherErrorsLogged = true;
-        Log("OpenGL frame output: GL error flags other than GL_OUT_OF_MEMORY taken (" + others +
-            "); not logged again");
+        LogGl(m_log, "OpenGL frame output: GL error flags other than GL_OUT_OF_MEMORY taken (" + others +
+                         "); not logged again");
     }
     return outOfMemory;
-}
-
-void GlFrameOutput::Log(const std::string &text) const {
-    if (m_log) {
-        m_log(text);
-    } else {
-        std::fprintf(stderr, "[opengl] %s\n", text.c_str());
-    }
 }
 
 GlFrameOutput::GlFrameOutput(const GlFunctions &gl, bool compute) : m_gl(gl), m_context(GlCurrentContextHandle()) {

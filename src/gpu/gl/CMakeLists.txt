@@ -6,6 +6,7 @@ add_library(brimir-gl STATIC
     gl_context_probe.cpp
     gl_version.cpp
     gl_program.cpp
+    gl_resources.cpp
     vdp2_gl_backend.cpp
     vdp1_gl_backend.cpp
     gl_vdp_renderer.cpp

@@ -220,6 +220,8 @@ if(BRIMIR_OPENGL)
         # The generated GL programs: every one compiles and links ([gl]); binding tables, push arrays and the derived
         # limits ([gl-loader])
         unit/test_gl_programs.cpp
+        # The shared GL helpers: error flags, the end on the own context, allocations
+        unit/test_gl_resources.cpp
         # The frame output pass on GL against the software bridge and the N x reference
         unit/test_gl_frame_output.cpp
         # GlVDPRenderer and its VDP2 back half: the attach (1x, VDP1 in software), the textures, no GL call without a

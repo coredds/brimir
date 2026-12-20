@@ -87,7 +87,6 @@ private:
     // GL_OUT_OF_MEMORY. The others are not the allocation's (the caller should have taken a frontend's before its
     // frame work): logged, the first time only.
     bool TakeOutOfMemory();
-    void Log(const std::string &text) const;
 
     GlFunctions m_gl; // before the program, which refers to it
     void *m_context = nullptr;

@@ -1,6 +1,7 @@
 #include "vdp1_gl_backend.hpp"
 
 #include "gl_context_probe.hpp"
+#include "gl_resources.hpp"
 
 #include "gpu/shaders/generated_gl/vdp1_batch_range.glsl.h"
 #include "gpu/shaders/generated_gl/vdp1_bucket.glsl.h"
@@ -17,7 +18,6 @@
 #include <algorithm>
 #include <bit>
 #include <cassert>
-#include <cstdio>
 #include <cstring>
 #include <string>
 
@@ -56,9 +56,6 @@ constexpr GLsizeiptr LargestBuffer() {
 }
 static_assert(LargestBuffer() == Vdp1GlBackend::kRequiredStorageBlockSize,
               "the block size VDP1 needs is its largest buffer's, bound whole");
-
-// glGetError flags to take at most (a lost context may keep answering one).
-constexpr int kMaxErrorFlags = 16;
 
 // The Vulkan binding of each owned buffer, in Buffer order (FBRAM, not owned, is kBindingFbram).
 constexpr std::array<uint32_t, Vdp1GlBackend::kBufferCount> kBufferBindings{
@@ -104,21 +101,11 @@ Vdp1GlBackend::~Vdp1GlBackend() {
     if (!HoldsObjects()) {
         return;
     }
-    if (IsCurrentGlContext(m_context)) {
+    if (DeleteOnOwnContext(m_context, m_log, "OpenGL VDP1 back half")) {
         Destroy();
-        return;
+    } else {
+        Abandon();
     }
-    // Deleting needs their own context (unload after a context loss, a renderer destroyed at deinit, or a re-attach on
-    // a new context without abandoning the old one first, where the names are the new context's objects): left to its
-    // destruction, which frees them. The handle check cannot tell a new context that has the lost one's handle value:
-    // after a context loss, abandoning first (GlVDPRenderer::AbandonContext) is required.
-    // With a thread-only identity on another thread the probe finds no context there either: "without".
-    const bool none = CurrentGlContextId().handle == nullptr;
-    Log(none ? "OpenGL VDP1 back half destroyed without a current GL context; its objects are left to the context's "
-               "destruction"
-             : "OpenGL VDP1 back half destroyed while another GL context is current; its objects are left to their own "
-               "context's destruction");
-    Abandon();
 }
 
 double Vdp1GlBackend::CompileSeconds() const {
@@ -127,23 +114,6 @@ double Vdp1GlBackend::CompileSeconds() const {
         seconds += program ? program->CompileSeconds() : 0.0;
     }
     return seconds;
-}
-
-bool Vdp1GlBackend::TakeErrors(std::string *flags) const {
-    bool outOfMemory = false;
-    for (int i = 0; i < kMaxErrorFlags; ++i) {
-        const GLenum error = m_gl.glGetError();
-        if (error == GL_NO_ERROR) {
-            break;
-        }
-        outOfMemory = outOfMemory || error == GL_OUT_OF_MEMORY;
-        if (flags != nullptr) {
-            char hex[16];
-            std::snprintf(hex, sizeof(hex), "0x%04X", static_cast<unsigned>(error));
-            *flags += (flags->empty() ? "" : " ") + std::string(hex);
-        }
-    }
-    return outOfMemory;
 }
 
 std::string Vdp1GlBackend::Init() {
@@ -157,7 +127,7 @@ std::string Vdp1GlBackend::Init() {
     // Error flags left set before the creation are the caller's, not a failure of it: taken now, so the check after
     // the allocations sees only theirs.
     std::string stale;
-    TakeErrors(&stale);
+    TakeGlErrors(m_gl, &stale);
     if (!stale.empty()) {
         Log("OpenGL VDP1 back half: GL error flags left set before its creation (" + stale + "), taken");
     }
@@ -176,22 +146,17 @@ std::string Vdp1GlBackend::Init() {
         }
     }
 
-    m_gl.glGenBuffers(kBufferCount, m_buffers.data());
+    std::array<GlBufferSpec, kBufferCount> buffers{};
     for (uint32_t b = 0; b < kBufferCount; ++b) {
-        if (m_buffers[b] == 0) {
-            return "glGenBuffers failed";
-        }
-        // GL_COPY_WRITE_BUFFER: no binding a pass uses
-        m_gl.glBindBuffer(GL_COPY_WRITE_BUFFER, m_buffers[b]);
-        m_gl.glBufferData(GL_COPY_WRITE_BUFFER, kBuffers[b].size, nullptr, GL_DYNAMIC_COPY);
+        buffers[b] = {kBuffers[b].size, GL_DYNAMIC_COPY};
     }
-
-    // The GL reports a failed allocation as an error flag (the others are not this back half's concern here). Checked
-    // before the zero fills, which would fail on a buffer without storage.
-    if (TakeErrors()) {
-        m_gl.glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
-        m_outOfMemory = true;
+    // Out of memory is checked before the zero fills, which would fail on a buffer without storage.
+    const std::string error = AllocateGlStorage(m_gl, buffers, m_buffers, {}, {}, &m_outOfMemory);
+    if (m_outOfMemory) {
         return "allocating the VDP1 buffers failed (GL_OUT_OF_MEMORY)";
+    }
+    if (!error.empty()) {
+        return error;
     }
 
     // Every buffer starts zeroed (the bindings contract, vdp1_bindings.hpp): the sizes are multiples of 4, as
@@ -247,14 +212,6 @@ bool Vdp1GlBackend::HoldsObjects() const {
            m_arena != 0;
 }
 
-void Vdp1GlBackend::Log(const std::string &text) const {
-    if (m_log) {
-        m_log(text);
-    } else {
-        std::fprintf(stderr, "[opengl] %s\n", text.c_str());
-    }
-}
-
 bool Vdp1GlBackend::SpecifyArena(GLsizeiptr size) {
     if (m_arena == 0) {
         m_gl.glGenBuffers(1, &m_arena);
@@ -272,7 +229,7 @@ bool Vdp1GlBackend::SpecifyArena(GLsizeiptr size) {
     // glGetError every call would force a sync with the driver on drivers with threaded optimisation; a failure at the
     // same size goes unnoticed there too.
     if (grows) {
-        if (TakeErrors()) {
+        if (TakeGlErrors(m_gl)) {
             m_arenaSize = 0; // no storage: specified again by the next call
             UnbindCopyAndIndirect();
             if (!m_arenaFailureLogged) {
@@ -606,7 +563,7 @@ bool Vdp1GlBackend::RecordReadback(uint32_t context, uint32_t mask) {
         }
         m_gl.glBindBuffer(GL_COPY_WRITE_BUFFER, buffer);
         m_gl.glBufferData(GL_COPY_WRITE_BUFFER, kFbramBufferSize, nullptr, GL_STREAM_READ);
-        if (TakeErrors()) {
+        if (TakeGlErrors(m_gl)) {
             UnbindCopyAndIndirect();
             m_gl.glDeleteBuffers(1, &buffer);
             return false;

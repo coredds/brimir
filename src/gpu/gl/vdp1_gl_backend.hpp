@@ -42,6 +42,7 @@
 #include "gl_context_probe.hpp"
 #include "gl_functions.hpp"
 #include "gl_program.hpp"
+#include "gl_resources.hpp"
 
 #include "gpu/vdp1/vdp1_front.hpp"
 
@@ -170,13 +171,10 @@ private:
 
     // Empty when everything was created, else what failed.
     std::string Init();
-    // Takes the GL error flags set (glGetError until GL_NO_ERROR, 16 at most: a lost context may keep answering one):
-    // whether one was GL_OUT_OF_MEMORY, and the flags taken, in hex, in `flags` when given.
-    bool TakeErrors(std::string *flags = nullptr) const;
     // Deletes every object (a context is current).
     void Destroy();
     bool HoldsObjects() const;
-    void Log(const std::string &text) const;
+    void Log(const std::string &text) const { LogGl(m_log, text); }
 
     // Specifies the upload arena for `size` bytes (created at the first call) and leaves it bound on
     // GL_COPY_READ_BUFFER for the caller's glBufferSubData and copies. False, with the copy and indirect bindings

@@ -1,6 +1,7 @@
 #include "vdp2_gl_backend.hpp"
 
 #include "gl_context_probe.hpp"
+#include "gl_resources.hpp"
 
 #include "gpu/shaders/generated_gl/vdp2_compose.glsl.h"
 #include "gpu/shaders/generated_gl/vdp2_nbg_fetch.glsl.h"
@@ -10,7 +11,6 @@
 
 #include <algorithm>
 #include <cassert>
-#include <cstdio>
 #include <string>
 
 namespace brimir::gpu::gl {
@@ -19,24 +19,16 @@ using namespace vdp2;
 
 namespace {
 
-struct TextureDesc {
-    const char *name;
-    GLenum target; // GL_TEXTURE_2D_ARRAY, or GL_TEXTURE_2D (one layer)
-    GLenum format;
-    GLsizei width, height, layers;
-};
-
-// In Texture order.
-constexpr std::array<TextureDesc, Vdp2GlBackend::kTextureCount> kTextures{{
-    {"sprite layers", GL_TEXTURE_2D_ARRAY, GL_RGBA8UI, kMaxResH, kMaxResV, kSpriteLayerImageLayers},
-    {"sprite attributes", GL_TEXTURE_2D_ARRAY, GL_R32UI, kMaxResH, kMaxResV, kSpriteAttrImageLayers},
-    {"RBG line colours", GL_TEXTURE_2D_ARRAY, GL_RGBA8UI, kRBGLineColorWidth, kMaxResV, kRBGLineColorLayers},
-    {"colour calculation window", GL_TEXTURE_2D, GL_R32UI, kMaxResH, kMaxResV, 1},
-    {"background layers", GL_TEXTURE_2D_ARRAY, GL_RGBA8UI, ScaledResH(1), ScaledResV(1), kBGLayerImageLayers},
+// In Texture order: GL_TEXTURE_2D_ARRAY, or GL_TEXTURE_2D (one layer).
+constexpr std::array<GlTextureSpec, Vdp2GlBackend::kTextureCount> kTextures{{
+    {GL_TEXTURE_2D_ARRAY, GL_RGBA8UI, kMaxResH, kMaxResV, kSpriteLayerImageLayers},
+    {GL_TEXTURE_2D_ARRAY, GL_R32UI, kMaxResH, kMaxResV, kSpriteAttrImageLayers},
+    {GL_TEXTURE_2D_ARRAY, GL_RGBA8UI, kRBGLineColorWidth, kMaxResV, kRBGLineColorLayers},
+    {GL_TEXTURE_2D, GL_R32UI, kMaxResH, kMaxResV, 1},
+    {GL_TEXTURE_2D_ARRAY, GL_RGBA8UI, ScaledResH(1), ScaledResV(1), kBGLayerImageLayers},
 }};
-
-// glGetError flags to take at most (a lost context may keep answering one).
-constexpr int kMaxErrorFlags = 16;
+constexpr std::array<const char *, Vdp2GlBackend::kTextureCount> kTextureNames{
+    "sprite layers", "sprite attributes", "RBG line colours", "colour calculation window", "background layers"};
 
 // The per-line arrays, at the start of the arena (the lines block of Vdp2VulkanBackend::Record)
 constexpr GLsizeiptr kRotBasesBytes = sizeof(Vdp2FrameRecord::rotBases);
@@ -68,45 +60,18 @@ Vdp2GlBackend::~Vdp2GlBackend() {
     if (!HoldsObjects()) {
         return;
     }
-    if (IsCurrentGlContext(m_context)) {
+    if (DeleteOnOwnContext(m_context, m_log, "OpenGL VDP2 back half")) {
         Destroy();
-        return;
+    } else {
+        Abandon();
     }
-    // Deleting needs their own context (unload after a context loss, a renderer destroyed at deinit, or a re-attach on
-    // a new context without abandoning the old one first, where the names are the new context's objects): left to its
-    // destruction, which frees them. The handle check cannot tell a new context that has the lost one's handle value:
-    // after a context loss, abandoning first (GlVDPRenderer::AbandonContext) is required.
-    // With a thread-only identity on another thread the probe finds no context there either: "without".
-    const bool none = CurrentGlContextId().handle == nullptr;
-    Log(none ? "OpenGL VDP2 back half destroyed without a current GL context; its objects are left to the context's "
-               "destruction"
-             : "OpenGL VDP2 back half destroyed while another GL context is current; its objects are left to their own "
-               "context's destruction");
-    Abandon();
-}
-
-bool Vdp2GlBackend::TakeErrors(std::string *flags) const {
-    bool outOfMemory = false;
-    for (int i = 0; i < kMaxErrorFlags; ++i) {
-        const GLenum error = m_gl.glGetError();
-        if (error == GL_NO_ERROR) {
-            break;
-        }
-        outOfMemory = outOfMemory || error == GL_OUT_OF_MEMORY;
-        if (flags != nullptr) {
-            char hex[16];
-            std::snprintf(hex, sizeof(hex), "0x%04X", static_cast<unsigned>(error));
-            *flags += (flags->empty() ? "" : " ") + std::string(hex);
-        }
-    }
-    return outOfMemory;
 }
 
 std::string Vdp2GlBackend::Init() {
     // Error flags left set before the creation are the caller's, not a failure of it: taken now, so the check after
     // the allocations sees only theirs.
     std::string stale;
-    TakeErrors(&stale);
+    TakeGlErrors(m_gl, &stale);
     if (!stale.empty()) {
         Log("OpenGL VDP2 back half: GL error flags left set before its creation (" + stale + "), taken");
     }
@@ -128,59 +93,25 @@ std::string Vdp2GlBackend::Init() {
         }
     }
 
-    // Buffers (the arena gets its storage from Record)
-    constexpr std::array<GLsizeiptr, kBufferCount> kSizes{
-        kVRAMBufferSize,
-        kVDP2CRAMColorBufferSize,
-        kVDP2CRAMRotCoeffBufferSize,
-        sizeof(Vdp2FrameRecord::rotBases),
-        sizeof(Vdp2FrameRecord::lnclBack),
-        sizeof(Vdp2FrameRecord::nbgLines),
-        kSpriteFBBufferSize,
-        kNBGCharBufferSize,
-        CompositeBufferSize(1),
-        0,
-    };
+    // Buffers (the arena gets its storage from Record) and textures
+    constexpr std::array<GlBufferSpec, kBufferCount> kBuffers{{
+        {kVRAMBufferSize, GL_DYNAMIC_COPY},
+        {kVDP2CRAMColorBufferSize, GL_DYNAMIC_COPY},
+        {kVDP2CRAMRotCoeffBufferSize, GL_DYNAMIC_COPY},
+        {sizeof(Vdp2FrameRecord::rotBases), GL_DYNAMIC_COPY},
+        {sizeof(Vdp2FrameRecord::lnclBack), GL_DYNAMIC_COPY},
+        {sizeof(Vdp2FrameRecord::nbgLines), GL_DYNAMIC_COPY},
+        {kSpriteFBBufferSize, GL_DYNAMIC_COPY},
+        {kNBGCharBufferSize, GL_DYNAMIC_COPY},
+        {CompositeBufferSize(1), GL_DYNAMIC_COPY},
+        {0, GL_DYNAMIC_COPY},
+    }};
     static_assert(sizeof(Vdp2FrameRecord::rotBases) == kRotParamBaseCount * sizeof(VDP2RotParamBase));
     static_assert(sizeof(Vdp2FrameRecord::lnclBack) == kLnclBackCount * sizeof(uint32_t));
     static_assert(sizeof(Vdp2FrameRecord::nbgLines) == kNBGLineCount * sizeof(VDP2NBGLine));
-    m_gl.glGenBuffers(kBufferCount, m_buffers.data());
-    for (uint32_t b = 0; b < kBufferCount; ++b) {
-        if (m_buffers[b] == 0) {
-            return "glGenBuffers failed";
-        }
-        if (kSizes[b] != 0) {
-            // GL_COPY_WRITE_BUFFER: no binding a pass uses
-            m_gl.glBindBuffer(GL_COPY_WRITE_BUFFER, m_buffers[b]);
-            m_gl.glBufferData(GL_COPY_WRITE_BUFFER, kSizes[b], nullptr, GL_DYNAMIC_COPY);
-        }
-    }
-    m_gl.glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
-
-    // Textures: integer formats read with texelFetch are complete only with NEAREST filters
-    m_gl.glGenTextures(kTextureCount, m_textures.data());
-    for (uint32_t t = 0; t < kTextureCount; ++t) {
-        const TextureDesc &desc = kTextures[t];
-        if (m_textures[t] == 0) {
-            return "glGenTextures failed";
-        }
-        m_gl.glBindTexture(desc.target, m_textures[t]);
-        if (desc.target == GL_TEXTURE_2D) {
-            m_gl.glTexStorage2D(desc.target, 1, desc.format, desc.width, desc.height);
-        } else {
-            m_gl.glTexStorage3D(desc.target, 1, desc.format, desc.width, desc.height, desc.layers);
-        }
-        m_gl.glTexParameteri(desc.target, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        m_gl.glTexParameteri(desc.target, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        m_gl.glTexParameteri(desc.target, GL_TEXTURE_MAX_LEVEL, 0);
-        m_gl.glBindTexture(desc.target, 0);
-    }
-
-    // The GL reports a failed allocation as an error flag (the others are not this back half's concern here).
-    if (TakeErrors()) {
-        return "allocating the VDP2 buffers and textures failed (GL_OUT_OF_MEMORY)";
-    }
-    return {};
+    bool outOfMemory = false;
+    const std::string error = AllocateGlStorage(m_gl, kBuffers, m_buffers, kTextures, m_textures, &outOfMemory);
+    return outOfMemory ? "allocating the VDP2 buffers and textures failed (GL_OUT_OF_MEMORY)" : error;
 }
 
 void Vdp2GlBackend::Destroy() {
@@ -209,14 +140,6 @@ bool Vdp2GlBackend::HoldsObjects() const {
     return std::any_of(m_programs.begin(), m_programs.end(), [](const auto &program) { return program != nullptr; }) ||
            std::any_of(m_buffers.begin(), m_buffers.end(), [](GLuint buffer) { return buffer != 0; }) ||
            std::any_of(m_textures.begin(), m_textures.end(), [](GLuint texture) { return texture != 0; });
-}
-
-void Vdp2GlBackend::Log(const std::string &text) const {
-    if (m_log) {
-        m_log(text);
-    } else {
-        std::fprintf(stderr, "[opengl] %s\n", text.c_str());
-    }
 }
 
 void Vdp2GlBackend::Info(const std::string &text) const {
@@ -274,7 +197,7 @@ void Vdp2GlBackend::BindPass(Program program, GLintptr paramsOffset) const {
             case kBindingSpriteLayerOut: texture = kSpriteLayers; break;
             default: assert(false && "an image the VDP2 back half does not have"); continue;
             }
-            const TextureDesc &desc = kTextures[texture];
+            const GlTextureSpec &desc = kTextures[texture];
             glProgram.BindImage(b.vulkanBinding, m_textures[texture], 0,
                                 desc.target == GL_TEXTURE_2D_ARRAY ? GL_TRUE : GL_FALSE, access, desc.format);
             break;
@@ -384,7 +307,7 @@ bool Vdp2GlBackend::Record(const Vdp2FrameRecord &frame) {
     // garbage, Record still answers true and the caller does not upload everything again: the VRAM and CRAM ranges
     // that frame uploaded stay wrong on the GPU until the game writes them again.
     if (grows) {
-        if (TakeErrors()) {
+        if (TakeGlErrors(m_gl)) {
             m_arenaSize = 0; // no storage: specified again by the next Record
             m_gl.glBindBuffer(GL_COPY_READ_BUFFER, 0);
             if (!m_arenaFailureLogged) {
@@ -547,7 +470,7 @@ bool Vdp2GlBackend::Record(const Vdp2FrameRecord &frame) {
 std::array<Vdp2GlBackend::TextureForTest, Vdp2GlBackend::kTextureCount> Vdp2GlBackend::TexturesForTest() const {
     std::array<TextureForTest, kTextureCount> textures{};
     for (uint32_t t = 0; t < kTextureCount; ++t) {
-        textures[t] = {kTextures[t].name, kTextures[t].target, m_textures[t]};
+        textures[t] = {kTextureNames[t], kTextures[t].target, m_textures[t]};
     }
     return textures;
 }
