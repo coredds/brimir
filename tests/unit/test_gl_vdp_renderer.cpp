@@ -416,9 +416,9 @@ TEST_CASE("GL renderer: attach creates the VDP2 back half at 1x with VDP1 in sof
 }
 
 // -----------------------------------------------------------------------------
-// Internal resolution 2x-4x (stage 4a). A GPU short of memory is the faulting table's allocation limit: 33 MiB takes
-// the 2x background layers (1408 x 1024 x 6 x 4 bytes) and every composite, not the 3x or 4x layers; 16 MiB not even
-// the 2x layers.
+// Internal resolution 2x-4x (stage 4a). A GPU short of memory is the faulting table's allocation limit: 34 MiB takes
+// the 2x background layers (1408 x 1024 x 6 x 4 bytes, 33 MiB exactly) and every composite, not the 3x or 4x layers;
+// 16 MiB not even the 2x layers.
 
 constexpr GLsizeiptr kMiB = 1 << 20;
 
@@ -472,7 +472,7 @@ TEST_CASE("GL renderer: VDP2 scale resources per N, the candidates at creation, 
         }
         CHECK(logs.empty());
 
-        g_faults.allocationLimit = 33 * kMiB;
+        g_faults.allocationLimit = 34 * kMiB;
         {
             // N does not fit: 1x
             Vdp2GlBackend tooBig(faulting, sink, 4);
@@ -528,7 +528,7 @@ TEST_CASE("GL renderer: the requested internal resolution at attach, its fallbac
         r.renderer->DetachContext(false);
         CHECK(r.renderer->InternalScale() == 4);
 
-        g_faults.allocationLimit = 33 * kMiB;
+        g_faults.allocationLimit = 34 * kMiB;
         REQUIRE(r.renderer->AttachContext(faulting, 1, error));
         CHECK(r.renderer->Backend()->Scale() == 1);
         CHECK(r.renderer->InternalScale() == 1);
@@ -591,7 +591,7 @@ TEST_CASE("GL renderer: a scale change that cannot restore the previous scale lo
         CHECK_FALSE(r.renderer->BackHalfLost());
 
         // Only the new scale fails: the previous one is kept (not lost)
-        g_faults.allocationLimit = 33 * kMiB;
+        g_faults.allocationLimit = 34 * kMiB;
         CHECK_FALSE(r.renderer->SetInternalScale(4));
         CHECK_FALSE(r.renderer->BackHalfLost());
         CHECK(r.renderer->Backend()->Ok());
@@ -716,6 +716,142 @@ TEST_CASE("GL renderer: abandoned with a rescale pending, it makes no GL call", 
         CHECK(g_glCalls == 0);
         CHECK(r.LinesWith("without a current GL context") == 0); // nothing was left to forget
         for (const std::string &line : r.log) {
+            UNSCOPED_INFO(line);
+        }
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// A second change before the Record that rescales: the composite of the first change, never written, is deleted, and
+// the rescale still reads the composite of the last Record (at its own scale). A frame with no batches shows the
+// rescale alone.
+TEST_CASE("GL renderer: a second scale change before a Record keeps rescaling from the last Record's composite",
+          "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    // Not in the loader's list (the renderer never asks)
+    const auto isBuffer = reinterpret_cast<PFNGLISBUFFERPROC>(context->ProcAddress()("glIsBuffer"));
+    REQUIRE(isBuffer != nullptr);
+    {
+        Renderer r;
+        Software sw;
+        std::string error;
+        REQUIRE(r.renderer->AttachContext(gl, 1, error));
+        Vdp2SceneWriter writer;
+        writer.Attach(*sw.state, *sw.renderer);
+        writer.Attach(*r.state, *r.renderer);
+        BitmapNBGScene().setup(writer);
+        brimir::gpu::gl::Vdp2GlBackend &backend = *r.renderer->Backend();
+        REQUIRE(RecordFrame(r, writer));
+        CHECK(DistinctColors(sw.frame, 0, sw.frame.height) >= 16); // not a blank frame
+        const GLuint recorded = backend.CompositeBuffer();
+
+        REQUIRE(r.renderer->SetInternalScale(3));
+        REQUIRE(backend.RescalePendingForTest());
+        const GLuint unwritten = backend.CompositeBuffer();
+        REQUIRE(r.renderer->SetInternalScale(2));
+        CHECK(backend.RescalePendingForTest());
+        CHECK_FALSE(backend.CompositeClearPendingForTest());
+        CHECK_FALSE(isBuffer(unwritten));
+        CHECK(isBuffer(recorded));
+
+        const auto empty = std::make_unique<brimir::gpu::vdp2::Vdp2FrameRecord>();
+        REQUIRE(backend.Record(*empty));
+        const auto &stats = backend.LastRecordStatsForTest();
+        CHECK(stats.scale == 2);
+        CHECK(stats.rescaled);
+        CHECK_FALSE(stats.pendingClear);
+        CHECK_FALSE(isBuffer(recorded)); // deleted after the dispatch
+        CHECK(PixelsDifferingAt(gl, *r.renderer, sw.frame, 2) == 0);
+        r.renderer->DetachContext(false);
+        for (const std::string &line : r.log) {
+            UNSCOPED_INFO(line);
+        }
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// A change with a clear pending (here a frame's whose Record failed: its arena could not grow) clears the new composite
+// to that clear's colour, not black, and rescales nothing.
+TEST_CASE("GL renderer: a scale change with a coloured clear pending keeps its colour", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    const GlFunctions faulting = FaultingTable(gl);
+    {
+        Renderer r;
+        std::string error;
+        REQUIRE(r.renderer->AttachContext(faulting, 1, error));
+        Vdp2SceneWriter writer;
+        writer.Attach(*r.state, *r.renderer);
+        BitmapNBGScene().setup(writer);
+        REQUIRE(RecordFrame(r, writer));
+        brimir::gpu::gl::Vdp2GlBackend &backend = *r.renderer->Backend();
+        REQUIRE(backend.CompositeWidth() == 320); // the composite holds a frame
+
+        constexpr uint32_t kColor = 0xFF563412u;
+        const auto cleared = std::make_unique<brimir::gpu::vdp2::Vdp2FrameRecord>();
+        cleared->clearComposite = true;
+        cleared->clearColor = kColor;
+        cleared->arena.resize(size_t{4} << 20); // above the arena's size so far: it grows
+        g_faults.arenaOutOfMemory = true;
+        CHECK_FALSE(backend.Record(*cleared));
+        g_faults.arenaOutOfMemory = false;
+        REQUIRE(backend.CompositeClearPendingForTest());
+
+        REQUIRE(r.renderer->SetInternalScale(2));
+        CHECK_FALSE(backend.RescalePendingForTest());
+        CHECK(backend.CompositeClearPendingForTest());
+        const auto empty = std::make_unique<brimir::gpu::vdp2::Vdp2FrameRecord>();
+        REQUIRE(backend.Record(*empty));
+        const auto &stats = backend.LastRecordStatsForTest();
+        CHECK(stats.scale == 2);
+        CHECK_FALSE(stats.rescaled);
+        CHECK(stats.pendingClear);
+        const auto words = static_cast<uint32_t>(brimir::gpu::vdp2::CompositeBufferSize(2) / 4);
+        const std::vector<uint32_t> composite = ReadGlComposite(gl, backend.CompositeBuffer(), words);
+        REQUIRE(composite.size() == words);
+        CHECK(std::count(composite.begin(), composite.end(), kColor) == std::ssize(composite));
+        r.renderer->DetachContext(false);
+        for (const std::string &line : r.log) {
+            UNSCOPED_INFO(line);
+        }
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// SetScale takes the error flags left set before it (logged), as the creation does: a stale GL_OUT_OF_MEMORY fails no
+// valid change, and another flag is not swallowed by the allocation's check. A failure that is not out of memory (no
+// buffer name) is logged with its own text.
+TEST_CASE("GL renderer: a scale change takes the error flags left set before it; a failure names its cause", "[gl]") {
+    using brimir::gpu::gl::Vdp2GlBackend;
+    auto context = OpenGlContext();
+    const GlFunctions faulting = FaultingTable(context->Gl());
+    {
+        std::vector<std::string> logs;
+        Vdp2GlBackend backend(faulting, [&](const std::string &text) { logs.push_back(text); });
+        REQUIRE(backend.Ok());
+        g_faults.error = GL_OUT_OF_MEMORY;
+        CHECK(backend.SetScale(2));
+        CHECK(backend.Scale() == 2);
+        g_faults.error = GL_INVALID_ENUM;
+        CHECK(backend.SetScale(3));
+        CHECK(backend.Scale() == 3);
+        REQUIRE(logs.size() == 2);
+        const std::string left = "OpenGL VDP2 back half: GL error flags left set before an internal resolution change";
+        CHECK(logs[0] == left + " (0x0505), taken");
+        CHECK(logs[1] == left + " (0x0500), taken");
+
+        logs.clear();
+        g_faults.genBuffersFail = true;
+        CHECK_FALSE(backend.SetScale(2));
+        g_faults.genBuffersFail = false;
+        CHECK(backend.Ok());
+        CHECK(backend.Scale() == 3);
+        REQUIRE(logs.size() == 1);
+        CHECK(logs[0] == "VDP2 internal resolution 2x: allocating " +
+                             std::to_string(Vdp2GlBackend::ScaledResourceBytes(2) >> 20) +
+                             " MiB failed (glGenBuffers failed); staying at 3x");
+        for (const std::string &line : logs) {
             UNSCOPED_INFO(line);
         }
     }
@@ -894,6 +1030,56 @@ TEST_CASE("GL renderer: a creation that runs out of memory leaves nothing behind
         // layers): what was created is gone.
         CHECK(g_faults.buffers.size() == 9);
         CHECK(g_faults.textures.size() == 4);
+        CHECK(g_faults.programs.size() == 5);
+        for (const GLuint buffer : g_faults.buffers) {
+            CHECK_FALSE(isBuffer(buffer));
+        }
+        for (const GLuint texture : g_faults.textures) {
+            CHECK_FALSE(isTexture(texture));
+        }
+        for (const GLuint program : g_faults.programs) {
+            CHECK_FALSE(isProgram(program));
+        }
+
+        g_glCalls = 0;
+        r.renderer.reset();
+        CHECK(g_glCalls == 0);
+        for (const std::string &line : r.log) {
+            UNSCOPED_INFO(line);
+        }
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// The same when the native allocations fit and every scaled candidate does not: 6 MiB takes the native buffers and
+// textures (the largest, the NBG character table, 5.5 MiB) and the 1x and 2x composites, not the background layers
+// (8.25 MiB at 1x). Requested 2x: 2x, then 1x, both refused.
+TEST_CASE("GL renderer: a creation whose scaled resources fit at no scale leaves nothing behind", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions faulting = FaultingTable(context->Gl());
+    const auto isBuffer = reinterpret_cast<PFNGLISBUFFERPROC>(context->ProcAddress()("glIsBuffer"));
+    const auto isTexture = reinterpret_cast<PFNGLISTEXTUREPROC>(context->ProcAddress()("glIsTexture"));
+    const auto isProgram = reinterpret_cast<PFNGLISPROGRAMPROC>(context->ProcAddress()("glIsProgram"));
+    REQUIRE(isBuffer != nullptr);
+    REQUIRE(isTexture != nullptr);
+    REQUIRE(isProgram != nullptr);
+    {
+        Renderer r;
+        std::string error;
+        CHECK(r.renderer->SetInternalScale(2));
+        g_faults.allocationLimit = 6 * kMiB;
+        CHECK_FALSE(r.renderer->AttachContext(faulting, 1, error));
+        g_faults.allocationLimit = 0;
+        CHECK(error == "allocating the VDP2 buffers and textures failed (GL_OUT_OF_MEMORY)");
+        CHECK_FALSE(r.renderer->Attached());
+        CHECK(r.renderer->Backend() == nullptr);
+        CHECK(r.LinesWith("VDP2 internal resolution 2x: allocating " +
+                          std::to_string(brimir::gpu::gl::Vdp2GlBackend::ScaledResourceBytes(2) >> 20) +
+                          " MiB failed (GL_OUT_OF_MEMORY); trying 1x") == 1);
+
+        // The native 9 buffers and 4 textures, then a composite and a layer texture per candidate: none is left
+        CHECK(g_faults.buffers.size() == 9 + 2);
+        CHECK(g_faults.textures.size() == 4 + 2);
         CHECK(g_faults.programs.size() == 5);
         for (const GLuint buffer : g_faults.buffers) {
             CHECK_FALSE(isBuffer(buffer));

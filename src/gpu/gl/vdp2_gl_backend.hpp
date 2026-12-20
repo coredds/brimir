@@ -61,7 +61,8 @@ public:
     // flags the caller left set are taken first (logged), so a GL_OUT_OF_MEMORY flag after the creation is its own.
     // The scaled resources at internal resolution `scale` (clamped to 1-kMaxRenderScale), else `fallbackScale` when
     // 1 < fallbackScale < scale, else 1: each candidate allocated directly, each failure but the last logged
-    // ("VDP2 internal resolution Nx: allocating M MiB failed (GL_OUT_OF_MEMORY); trying Kx").
+    // ("VDP2 internal resolution Nx: allocating M MiB failed (GL_OUT_OF_MEMORY); trying Kx", or the failure's own text
+    // for one that is not out of memory).
     Vdp2GlBackend(const GlFunctions &gl, std::function<void(const std::string &)> log, uint32_t scale = 1,
                   uint32_t fallbackScale = 1);
     // See the top of this file.
@@ -84,8 +85,8 @@ public:
     // is logged ("... staying at Kx") and false is returned. Also false (nothing changes) for an n out of range or a
     // back half that is not Ok; true for the current n. When even the previous scale's layers cannot be allocated
     // again (logged), the back half is no longer Ok: it records nothing, and the owner must replace it
-    // (GpuVdpRendererCore::BackHalfLost). Needs the back half's context current; a GL_OUT_OF_MEMORY flag left set
-    // before the call counts as the allocation's (as with the arena's growth in Record).
+    // (GpuVdpRendererCore::BackHalfLost). Needs the back half's context current; error flags left set before the call
+    // are taken first (logged), as at the creation, so a stale GL_OUT_OF_MEMORY fails no change.
     bool SetScale(uint32_t n);
     uint32_t Scale() const { return m_scale; }
     // GPU memory the scaled resources take at internal resolution n (Vdp2VulkanBackend::ScaledResourceBytes).
@@ -179,8 +180,8 @@ private:
     // Empty when everything was created, else what failed.
     std::string Init(uint32_t scale, uint32_t fallbackScale);
     // The background layers and the composite of internal resolution n, allocated and checked (GL_OUT_OF_MEMORY):
-    // false, with neither left, when they cannot be.
-    bool CreateScaledResources(uint32_t n, GLuint &layers, GLuint &composite);
+    // empty, else what failed (AllocateGlStorage's answer), with neither left.
+    std::string CreateScaledResources(uint32_t n, GLuint &layers, GLuint &composite);
     // Sets what pass `program` reads and writes, from its binding table: the program, its storage buffers (the
     // parameter snapshot at `paramsOffset` in the arena), images and textures (no sampler object on their units).
     void BindPass(Program program, GLintptr paramsOffset) const;

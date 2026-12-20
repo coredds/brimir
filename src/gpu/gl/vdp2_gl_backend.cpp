@@ -139,18 +139,20 @@ std::string Vdp2GlBackend::Init(uint32_t scale, uint32_t fallbackScale) {
     if (scale > 1) {
         candidates.push_back(1);
     }
+    std::string scaledError;
     for (size_t i = 0; i < candidates.size(); ++i) {
-        if (CreateScaledResources(candidates[i], m_textures[kBGLayers], m_buffers[kComposite])) {
+        scaledError = CreateScaledResources(candidates[i], m_textures[kBGLayers], m_buffers[kComposite]);
+        if (scaledError.empty()) {
             m_scale = candidates[i];
             return {};
         }
         if (i + 1 < candidates.size()) {
             Log("VDP2 internal resolution " + std::to_string(candidates[i]) + "x: allocating " +
-                std::to_string(ScaledResourceBytes(candidates[i]) >> 20) + " MiB failed (GL_OUT_OF_MEMORY); trying " +
-                std::to_string(candidates[i + 1]) + "x");
+                std::to_string(ScaledResourceBytes(candidates[i]) >> 20) + " MiB failed (" + scaledError +
+                "); trying " + std::to_string(candidates[i + 1]) + "x");
         }
     }
-    return "allocating the VDP2 buffers and textures failed (GL_OUT_OF_MEMORY)";
+    return "allocating the VDP2 buffers and textures failed (" + scaledError + ")";
 }
 
 void Vdp2GlBackend::Destroy() {
@@ -192,19 +194,20 @@ uint64_t Vdp2GlBackend::ScaledResourceBytes(uint32_t n) {
     return layerBytes + CompositeBufferSize(n);
 }
 
-bool Vdp2GlBackend::CreateScaledResources(uint32_t n, GLuint &layers, GLuint &composite) {
+std::string Vdp2GlBackend::CreateScaledResources(uint32_t n, GLuint &layers, GLuint &composite) {
     const std::array<GlBufferSpec, 1> buffer{{{static_cast<GLsizeiptr>(CompositeBufferSize(n)), GL_DYNAMIC_COPY}}};
     const std::array<GlTextureSpec, 1> texture{BGLayersSpec(n)};
     std::array<GLuint, 1> bufferName{}, textureName{};
-    if (!AllocateGlStorage(m_gl, buffer, bufferName, texture, textureName).empty()) {
+    const std::string error = AllocateGlStorage(m_gl, buffer, bufferName, texture, textureName);
+    if (!error.empty()) {
         m_gl.glDeleteBuffers(1, bufferName.data()); // names 0 are ignored
         m_gl.glDeleteTextures(1, textureName.data());
         layers = composite = 0;
-        return false;
+        return error;
     }
     layers = textureName[0];
     composite = bufferName[0];
-    return true;
+    return {};
 }
 
 bool Vdp2GlBackend::SetScale(uint32_t n) {
@@ -214,23 +217,34 @@ bool Vdp2GlBackend::SetScale(uint32_t n) {
     if (n == m_scale) {
         return true;
     }
+    // Error flags left set before the change are the caller's, as at the creation (Init): taken now, so the check after
+    // the allocations sees only theirs.
+    std::string stale;
+    TakeGlErrors(m_gl, &stale);
+    if (!stale.empty()) {
+        Log("OpenGL VDP2 back half: GL error flags left set before an internal resolution change (" + stale +
+            "), taken");
+    }
     // Nothing uses the old resources any more but work already issued, which keeps them (the GL deletes an object once
     // no work uses it). The old layers go first (the largest allocation; a GPU short of memory can then still take a
     // lower scale); the old composite stays for the rescale.
     m_gl.glDeleteTextures(1, &m_textures[kBGLayers]);
     m_textures[kBGLayers] = 0;
     GLuint layers = 0, composite = 0;
-    if (!CreateScaledResources(n, layers, composite)) {
+    const std::string error = CreateScaledResources(n, layers, composite);
+    if (!error.empty()) {
         Log("VDP2 internal resolution " + std::to_string(n) + "x: allocating " +
-            std::to_string(ScaledResourceBytes(n) >> 20) + " MiB failed (GL_OUT_OF_MEMORY); staying at " +
+            std::to_string(ScaledResourceBytes(n) >> 20) + " MiB failed (" + error + "); staying at " +
             std::to_string(m_scale) + "x");
         // The previous scale's layers again (they fitted before the attempt)
         const std::array<GlTextureSpec, 1> previous{BGLayersSpec(m_scale)};
-        if (!AllocateGlStorage(m_gl, {}, {}, previous, std::span(m_textures).subspan(kBGLayers, 1)).empty()) {
+        const std::string restoreError =
+            AllocateGlStorage(m_gl, {}, {}, previous, std::span(m_textures).subspan(kBGLayers, 1));
+        if (!restoreError.empty()) {
             m_gl.glDeleteTextures(1, &m_textures[kBGLayers]);
             m_textures[kBGLayers] = 0;
-            m_error = "VDP2 internal resolution " + std::to_string(m_scale) +
-                      "x: its layers could not be allocated again (GL_OUT_OF_MEMORY)";
+            m_error = "VDP2 internal resolution " + std::to_string(m_scale) + "x: its layers could not be allocated " +
+                      "again (" + restoreError + ")";
             Log(m_error + "; the back half is unusable");
         }
         return false;

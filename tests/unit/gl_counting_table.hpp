@@ -6,6 +6,7 @@
 
 #include <gpu/gl/gl_functions.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <utility>
@@ -64,6 +65,8 @@ struct Faults {
     GLint64 storageBlockSize = 0;
     // glClientWaitSync answers GL_TIMEOUT_EXPIRED at once (a fence that never signals: a hung GPU), without the call
     bool clientWaitTimeout = false;
+    // glGenBuffers makes no name (answers 0s), without the call
+    bool genBuffersFail = false;
     std::vector<GLuint> buffers, textures, programs;
     // The glGenBuffers and glGenTextures calls
     uint32_t genBuffersCalls = 0, genTexturesCalls = 0;
@@ -127,8 +130,13 @@ inline void BRIMIR_GL_APIENTRY FaultingGetInteger64v(GLenum pname, GLint64 *data
 }
 
 inline void BRIMIR_GL_APIENTRY FaultingGenBuffers(GLsizei n, GLuint *buffers) {
-    Counted<PFNGLGENBUFFERSPROC, glGenBuffersTag>::Call(n, buffers);
     ++g_faults.genBuffersCalls;
+    if (g_faults.genBuffersFail) {
+        ++g_glCalls;
+        std::fill(buffers, buffers + n, GLuint{0});
+        return;
+    }
+    Counted<PFNGLGENBUFFERSPROC, glGenBuffersTag>::Call(n, buffers);
     g_faults.buffers.insert(g_faults.buffers.end(), buffers, buffers + n);
 }
 
