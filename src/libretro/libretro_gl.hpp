@@ -161,9 +161,9 @@ public:
     // caller set on it, kFrameContexts frame contexts; its objects created with GL_TEXTURE0 active), its sync gate
     // installed first; detaches the renderer attached before (another one, or this one with a lost back half) first.
     // The internal resolution requested (and VDP1 upscaling) is set on the renderer, whose scale is at most that of the
-    // output texture made first (the requested one capped, else the highest below it that can be made, the first
-    // failure logged); the texture follows a renderer that fell back lower, and a failed attach leaves a 1x texture. A
-    // pending change is taken (no wait). Call between frames. False (renderer not attached) with error otherwise, and
+    // output texture made first, after the error flags left set are taken (the requested one capped, else the highest
+    // below it that can be made, the first failure logged); the texture follows a renderer that fell back lower, and a
+    // failed attach leaves a 1x texture. A pending change is taken (no wait). Call between frames. False (renderer not attached) with error otherwise, and
     // while RendererLost(). The compile line it completes names the VDP1 renderer's share when VDP1 is on the GPU
     // ("..., VDP2 renderer V ms, VDP1 renderer W ms)").
     bool AttachRenderer(gpu::gl::GlVDPRenderer &renderer, std::string &error);

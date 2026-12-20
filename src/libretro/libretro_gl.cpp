@@ -72,6 +72,11 @@ std::string FrameSizeText(uint32_t w, uint32_t h) {
 // What a record call answers after the renderer was dropped for a failed fence wait.
 constexpr const char *kRendererDroppedText = "the OpenGL VDP renderer was dropped (a GPU fence wait failed)";
 
+// What PresentRenderer answers when an internal resolution change (ApplyInternalScale, FallBackOutput) lost the
+// renderer's back half.
+constexpr const char *kBackHalfLostText =
+    "the OpenGL VDP2 renderer lost its resources at an internal resolution change";
+
 } // namespace
 
 GlRequest RequestGlContext(retro_environment_t environment, retro_hw_context_reset_t contextReset,
@@ -243,6 +248,17 @@ struct GlOutput::Impl {
         return true;
     }
 
+    // An internal resolution change lost the renderer's back half: nothing of this run is recorded, the bindings are
+    // reset and the caller sees the renderer detached (it attaches it again). True, with error, when it was lost.
+    bool BackHalfLostAtChange(std::string &error) {
+        if (!renderer->BackHalfLost()) {
+            return false;
+        }
+        ResetBindings();
+        error = kBackHalfLostText;
+        return true;
+    }
+
     // Forgets every object without a GL call: the renderer's back half first, then the output's own.
     void Forget() {
         ForgetRenderer();
@@ -397,7 +413,10 @@ struct GlOutput::Impl {
         if (upscalingChanges && !vdp1Upscaling) {
             renderer->SetVdp1Upscaling(false);
         }
-        // 1. The texture of a larger scale, before anything changes: without it the renderer stays where it is
+        // 1. The texture of a larger scale, before anything changes: without it the renderer stays where it is.
+        // GlFrameOutput::Fit deletes the old texture first, so a failed grow needs one more allocation to get the old
+        // size back (the frame's fit, PresentRenderer): short of memory, GL can end one scale lower than Vulkan, which
+        // keeps its old images.
         if (target > before) {
             std::string textureError;
             if (!FitTexture(target, textureError)) {
@@ -489,7 +508,7 @@ struct GlOutput::Impl {
         scaleCapLogged = true;
         GLint64 bytes = 0;
         gl.glGetInteger64v(GL_MAX_SHADER_STORAGE_BLOCK_SIZE, &bytes);
-        Log(RETRO_LOG_WARN, "OpenGL: internal resolution at most " + std::to_string(scaleCap) +
+        Log(RETRO_LOG_INFO, "OpenGL: internal resolution at most " + std::to_string(scaleCap) +
                                 "x on this context (GL_MAX_SHADER_STORAGE_BLOCK_SIZE " + std::to_string(bytes) + " < " +
                                 std::to_string(gpu::vdp2::CompositeBufferSize(scaleCap + 1)) + " for " +
                                 std::to_string(scaleCap + 1) + "x)");
@@ -657,6 +676,8 @@ bool GlOutput::AttachRenderer(gpu::gl::GlVDPRenderer &renderer, std::string &err
     // tries that scale, then its previous effective scale, then 1, each allocated directly (fallbacks logged by it).
     renderer.SetInternalScale(m.requestedScale);
     renderer.SetVdp1Upscaling(m.vdp1Upscaling);
+    // A flag left set (the frontend's, a driver's late GL_OUT_OF_MEMORY) fails none of the fits below
+    m.TakeFrontendErrors();
     const uint32_t target = m.TargetScale();
     uint32_t fitted = 1;
     std::string textureError;
@@ -746,15 +767,19 @@ bool GlOutput::PresentRenderer(uint32_t w, uint32_t h, const GlFrameSettings &se
                                 std::to_string(gpu::ScaleRestoreSchedule::kMaxAttempts) + ")");
         m.scaleChangePending = true;
     }
+    // A frame a VDP1 sync submit recorded in this run is in the composite already. Taken before a change below, which
+    // makes the composite invalid again when the scale changes: a record that then fails presents nothing.
+    if (m.renderer->TakeFrameRecordedBySync()) {
+        m.compositeValid = true;
+    }
+    // Here Vulkan's PresentRenderer suspends VDP1 upscaling when VDP1 ops could not be recorded for upload space
+    // (TakeVdp1RecordFailed with Vdp1UpscaleScale above 0); plan 4b adds it on GL, with VDP1 upscaling (none yet, D2).
     // A change applies with a frame to record: that record writes the new composite (a re-present without one would
     // show a composite nothing was written to yet). Nothing of this run is recorded yet.
     if (m.scaleChangePending && m.renderer->HasPendingFrame()) {
         const bool degraded = m.restore.Degraded();
         m.ApplyInternalScale();
-        if (m.renderer->BackHalfLost()) {
-            // Nothing of this run is recorded: the caller sees the renderer detached and attaches it again
-            m.ResetBindings();
-            error = "the OpenGL VDP2 renderer lost its resources at an internal resolution change";
+        if (m.BackHalfLostAtChange(error)) {
             return false;
         }
         if (degraded && m.renderer->InternalScale() == m.TargetScale()) {
@@ -773,15 +798,9 @@ bool GlOutput::PresentRenderer(uint32_t w, uint32_t h, const GlFrameSettings &se
             error = fitError;
             return false;
         }
-        if (m.renderer->BackHalfLost()) {
-            m.ResetBindings();
-            error = "the OpenGL VDP2 renderer lost its resources at an internal resolution change";
+        if (m.BackHalfLostAtChange(error)) {
             return false;
         }
-    }
-    // A frame a VDP1 sync submit recorded in this run is in the composite already
-    if (m.renderer->TakeFrameRecordedBySync()) {
-        m.compositeValid = true;
     }
     // This retro_run's VDP2 frame, if one ended (with VDP1 on the GPU the pending VDP1 work around it, with or
     // without a frame); else the composite as it is (the last frame). A failed record keeps the composite's earlier

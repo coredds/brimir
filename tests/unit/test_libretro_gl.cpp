@@ -2590,3 +2590,128 @@ TEST_CASE("GL output: an out-of-memory flag raised after a live change is taken 
     }
     CloseAndCheckGlErrors(context);
 }
+
+// A GL_OUT_OF_MEMORY left set before the attach (the frontend's, or a driver's late one) is taken before its texture
+// fits: the attach is at the scale requested, not below it.
+TEST_CASE("GL output: an out-of-memory flag left set before the attach does not lower its scale", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 704, 704);
+        ConnectFrontend(*context, target.framebuffer);
+        GlOutput output;
+        std::string reason, error;
+        REQUIRE(output.ContextReset(reason));
+        Renderer r;
+        output.SetInternalScale(2);
+        g_frontend.lateOutOfMemory = true;
+        REQUIRE(output.AttachRenderer(*r.renderer, error));
+        CHECK(output.InternalScale() == 2);
+        CHECK(g_frontend.LinesWith("at most") == 0);
+        CHECK(g_frontend.LinesWith("OpenGL: error flags the frontend left set (0x0505)") == 1);
+        SetUpBitmapScene(r.writer);
+        unsigned w = 0, h = 0;
+        REQUIRE(ShowRun(output, r, error, w, h));
+        CHECK(w == 640);
+        CHECK(h == 448);
+        output.ContextDestroy();
+        CHECK(g_frontend.LinesWith("output textures created 1, failed 0,") == 1);
+        PrintLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// The attach's texture cannot be made at the scale requested: the highest below it that can be is used (logged, with
+// the failure's backoff line), and the renderer is attached at it.
+TEST_CASE("GL output: an attach whose texture cannot be made at the scale requested attaches lower, logged", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 352, 240);
+        ConnectFrontend(*context, target.framebuffer);
+        GlOutput output;
+        std::string reason, error;
+        REQUIRE(output.ContextReset(reason));
+        Renderer r;
+        g_frontend.failTextureWiderThan = 1056;
+        output.SetInternalScale(4);
+        REQUIRE(output.AttachRenderer(*r.renderer, error));
+        CHECK(output.InternalScale() == 3);
+        CHECK(r.renderer->InternalScale() == 3);
+        CHECK(LinesEqual("Internal resolution 4x: creating the 1280x896 output texture failed: GL_OUT_OF_MEMORY; at "
+                         "most 3x") == 1);
+        CHECK(LinesEqual("OpenGL frame output: creating the 1280x896 output texture failed: GL_OUT_OF_MEMORY at 4x; "
+                         "the same request is retried after a backoff") == 1);
+        SetUpBitmapScene(r.writer);
+        unsigned w = 0, h = 0;
+        REQUIRE(ShowRun(output, r, error, w, h));
+        CHECK(output.InternalScale() == 3);
+        CHECK(output.PresentedScale() == 3);
+        CHECK(w == 960);
+        CHECK(h == 672);
+        output.ContextDestroy();
+        PrintLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// An attach that fails above 1x (the renderer's resources cannot be made, at any scale) leaves the texture at 1x: the
+// software renderer's frames are native.
+TEST_CASE("GL output: an attach that fails above 1x fits the texture to 1x again", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 352, 240);
+        ConnectFrontend(*context, target.framebuffer);
+        GlOutput output;
+        std::string reason, error;
+        REQUIRE(output.ContextReset(reason));
+        Renderer r;
+        // The 2x texture (640 x 448) can be made; the renderer's layers, even at 1x, cannot
+        g_frontend.failAllocAbove = 1200000;
+        output.SetInternalScale(2);
+        CHECK_FALSE(output.AttachRenderer(*r.renderer, error));
+        CHECK_FALSE(output.RendererAttached());
+        CHECK(g_frontend.LinesWith("at most") == 0);
+        output.ContextDestroy();
+        // The 2x texture, then the 1x one
+        CHECK(g_frontend.LinesWith("output textures created 2, failed 0,") == 1);
+        PrintLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// The texture of the new scale can be made but the renderer's resources at it cannot: the renderer keeps its scale
+// (logged) and the texture follows it back.
+TEST_CASE("GL output: a scale the renderer cannot allocate keeps the previous one, logged", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 352, 240);
+        ConnectFrontend(*context, target.framebuffer);
+        GlOutput output;
+        std::string reason, error;
+        REQUIRE(output.ContextReset(reason));
+        Renderer r;
+        output.SetInternalScale(2);
+        REQUIRE(output.AttachRenderer(*r.renderer, error));
+        SetUpBitmapScene(r.writer);
+        unsigned w = 0, h = 0;
+        REQUIRE(ShowRun(output, r, error, w, h));
+        CHECK(output.InternalScale() == 2);
+
+        // 2x's layers (6 of 1408 x 1024) and the 4x texture can be made, 4x's layers (6 of 2816 x 2048) cannot
+        g_frontend.failAllocAbove = 64 << 20;
+        output.SetInternalScale(4);
+        REQUIRE(ShowRun(output, r, error, w, h));
+        CHECK(output.RendererAttached());
+        CHECK(output.InternalScale() == 2);
+        CHECK(output.PresentedScale() == 2);
+        CHECK(w == 640);
+        CHECK(h == 448);
+        CHECK(LinesEqual("Internal resolution 4x could not be allocated; staying at 2x") == 1);
+        output.ContextDestroy();
+        PrintLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
