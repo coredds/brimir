@@ -10,11 +10,10 @@
 # renderers (Vulkan's too with -DVULKAN=ON and a Vulkan device, which also compares the frames with the Vulkan
 # renderer's: --compare opengl-vulkan), and internal resolution 2x-4x (plan 4a: the mirrors of vkhost_checks.cmake's
 # internal resolution checks: live changes, allocation faults, fallbacks and restores). The OpenGL VDP renderer runs
-# VDP1 on the GPU (plan 3b;
-# one run keeps VDP1 in software, --software-vdp1), and its statistics lines give the sync submits of each run. Every
-# OpenGL run must end with the host's GL counters at 0 (debug-output errors, GL calls outside retro_run and the context
-# callbacks, draws into and binds of the frontend's framebuffer in hidden frames, unwrapped functions, GL 4.x calls
-# under an older fake version).
+# VDP1 on the GPU (plan 3b; one run keeps VDP1 in software, --software-vdp1), and its statistics lines give the sync
+# submits of each run. Every OpenGL run must end with the host's GL counters at 0 (debug-output errors, GL calls outside
+# retro_run and the context callbacks, draws into and binds of the frontend's framebuffer in hidden frames, unwrapped
+# functions, GL 4.x calls under an older fake version).
 # Prints GL_CHECKS_SKIPPED (ctest reports the test as skipped) when the BIOS or a GL 4.3 core context is missing (the
 # host exits 4); with BRIMIR_REQUIRE_GL=1 a missing context fails instead.
 
@@ -858,7 +857,8 @@ endif()
 
 # scale2 (Vulkan's scale2): 2x from the start, N x the native size reported with SET_GEOMETRY (the maximum, 2816
 # square, declared at load), every 2 x 2 block constant (--sharpness: the menu has no sub-pixel content). D2: the
-# VDP1 upscaling requested at 2x is refused and logged (plan 4b removes that line).
+# VDP1 upscaling requested at 2x is refused and logged (plan 4b removes that line). D12: no "needs the OpenGL VDP2
+# renderer" note with the renderer attached.
 run_vkhost(scale2 --opengl --internal-resolution 2 --hash-sample 2 --sharpness 2)
 check_run(scale2 300)
 check_gl_counters(scale2)
@@ -873,6 +873,7 @@ require_log(scale2
 set(refused "VDP1 upscaling: the 2x sprite surface could not be allocated \\(no VDP1 upscaling on OpenGL\\); ")
 string(APPEND refused "VDP1 upscaling off at this internal resolution")
 require_log(scale2 "${refused}")
+forbid_log(scale2 "Internal resolution [2-4]x needs the OpenGL VDP2 renderer")
 
 # scale2_transformed (Vulkan's): rotated 90 and cropped, the output's crop (decided natively, offsets N * (crop / 2))
 # and rotation at 2x, the sample points mapped through the rotation. scale4_transformed (no Vulkan check; Review Focus
@@ -965,9 +966,11 @@ check_reattached(reset_in_run_scale2 0)
 require_log(reset_in_run_scale2 "Internal resolution: frames at 2x")
 forbid_log(reset_in_run_scale2 "frames at 1x")
 
-# reset_in_run_live (no Vulkan check; Review Focus 2): a live 1x -> 4x change in the run of a driver reinit (the host
-# reinits inside the run's GET_VARIABLE_UPDATE, before the core reads the change): every frame equal at the sample
-# points, 4x from the change on.
+# reset_in_run_live (no Vulkan check; Review Focus 2): a live 1x -> 4x change in the run of a driver reinit: every
+# frame equal at the sample points, 4x from the change on. The host reinits inside the run's GET_VARIABLE_UPDATE, before
+# the core reads the change, so the new context attaches at 1x and the change is then applied live with its one wait;
+# the order of Review Focus 2 (the change read first, then the reset's attach at 4x with no wait) is pinned only by the
+# [gl] case "GL output: a scale change before a context reset applies at the attach, without a wait".
 run_vkhost(reset_in_run_live --opengl --hash-sample 1 --set-option-at 150 brimir_internal_resolution=4
            --reset-in-run 150)
 check_run(reset_in_run_live 300)
@@ -975,6 +978,7 @@ check_gl_counters(reset_in_run_live)
 check_gl_renderer(reset_in_run_live)
 check_reattached(reset_in_run_live 0)
 check_scales(reset_in_run_live 1x 4x)
+require_log(reset_in_run_live "waits for option changes 1, fallbacks 0([^0-9]|$)")
 
 # context_loss_scale2 (OpenGL only, as context_loss above: Vulkan's host loses no device): a context lost at 2x keeps
 # 2x on the new context; the frames from the loss's on may differ for a few (the VDP1 work forgotten with the context,
@@ -1044,7 +1048,8 @@ gl_memory_tenths(lowvram_base memory_scale4)
 gl_memory_tenths(opengl memory_scale1)
 math(EXPR memory_extra "${memory_scale4} - ${memory_scale1}")
 if(memory_extra LESS 1470 OR memory_extra GREATER 1500)
-    fail(lowvram_base "4x takes ${memory_extra} tenths of a MiB more than 1x (the opengl run), expected 1470-1500")
+    set(memory_scale4_err "${lowvram_base_err}") # fail() prints the 4x run's log
+    fail(memory_scale4 "4x takes ${memory_extra} tenths of a MiB more than 1x (the opengl run), expected 1470-1500")
 endif()
 message(STATUS "lowvram: M ${lowvram_m} MiB at 4x; M - 40: a lower scale, VDP1 still on the GPU; memory_scale4: 4x "
                "takes ${memory_extra} tenths of a MiB more than 1x")
@@ -1134,7 +1139,7 @@ require_log(output_images_backoff_4x "recorded 300 frames \\(237 hardware\\)")
 # Vulkan's created 3: its context reset makes 1x output images before the attach makes the 4x ones; OpenGL's frame
 # output makes its one texture only at the attach's fit, at 4x (then the 1152 x 768 one in run 163)
 require_log(output_images_backoff_4x "output textures created 2, failed 24, ")
-require_log(output_images_backoff_4x "waits for option changes [0-9]+, fallbacks 6")
+require_log(output_images_backoff_4x "waits for option changes [0-9]+, fallbacks 6([^0-9]|$)")
 if(NOT "${output_images_backoff_4x_code}" STREQUAL "0")
     fail(output_images_backoff_4x "brimir_vkhost exited with ${output_images_backoff_4x_code}")
 endif()
@@ -1157,7 +1162,7 @@ require_log(restore_after_fallback
     "Internal resolution 4x: creating the 1152x768 output texture failed: GL_OUT_OF_MEMORY; using 3x")
 require_log(restore_after_fallback "Internal resolution: trying 4x again \\(attempt 1 of 3\\)")
 require_log(restore_after_fallback "Internal resolution: restored 4x")
-require_log(restore_after_fallback "internal resolution restores tried 1, succeeded 1")
+require_log(restore_after_fallback "internal resolution restores tried 1, succeeded 1;")
 require_log(restore_after_fallback "SET_SYSTEM_AV_INFO calls 0,")
 check_scales(restore_after_fallback 4x 3x 4x)
 
@@ -1177,7 +1182,9 @@ forbid_log(attach_fail "creating the 640x448 output texture failed")
 run_vkhost(attach_fail_native --opengl --internal-resolution 1 --fail-alloc-above 8)
 check_run(attach_fail_native 300)
 check_gl_counters(attach_fail_native)
+check_software_renderer(attach_fail_native)
 require_log(attach_fail_native "OpenGL VDP2 renderer unavailable")
+forbid_log(attach_fail_native "needs the OpenGL VDP2 renderer") # 1x requested: nothing to note (D12)
 string(REGEX MATCH "core device memory: [0-9.]+ MiB after the last frame" attach_memory "${attach_fail_err}")
 string(REGEX MATCH "core device memory: [0-9.]+ MiB after the last frame" native_memory "${attach_fail_native_err}")
 if(attach_memory STREQUAL "" OR NOT attach_memory STREQUAL native_memory)

@@ -411,8 +411,8 @@ endif()
 # The libretro OpenGL context through brimir_vkhost --opengl (tests/gl_checks.cmake): BIOS menu frames, software vs
 # OpenGL, refused context, an older context, driver reinit and context loss, hidden frames, run-ahead, states across
 # renderers (Vulkan's too when built), internal resolution 2x-4x (live changes, allocation faults, fallbacks and
-# restores). Skipped without the US BIOS fixture or a GL 4.3 core context; BRIMIR_REQUIRE_GL=1
-# makes a missing context fail.
+# restores). Skipped without the US BIOS fixture or a GL 4.3 core context; BRIMIR_REQUIRE_GL=1 makes a missing context
+# fail.
 if(TARGET brimir_vkhost AND BRIMIR_OPENGL)
     if(BRIMIR_VULKAN)
         set(gl_checks_vulkan ON)
