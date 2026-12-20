@@ -1,32 +1,35 @@
 # src/gpu/gl - the OpenGL renderer's library (brimir-gl)
 
 The foundation of the OpenGL 4.3 renderer (design: `docs/superpowers/specs/2026-12-11-opengl-renderer-design.md`;
-stage 2's and stage 3's decisions: `2026-12-13-opengl-stage2-decisions.md` and `2026-12-17-opengl-stage3-decisions.md`
-beside it). Built when `BRIMIR_OPENGL` is on: the default on Windows x64 and Linux x64/arm64, off elsewhere (Android,
-macOS, 32-bit). It links no GL library; consumers get `BRIMIR_OPENGL=1` through it, as `brimir-gpu` gives
-`BRIMIR_VULKAN=1`. The two options are independent.
+stage 2's, stage 3's and stage 4's decisions: `2026-12-13-opengl-stage2-decisions.md`,
+`2026-12-17-opengl-stage3-decisions.md` and `2026-12-19-opengl-stage4-decisions.md` beside it). Built when
+`BRIMIR_OPENGL` is on: the default on Windows x64 and Linux x64/arm64, off elsewhere (Android, macOS, 32-bit). It links
+no GL library; consumers get `BRIMIR_OPENGL=1` through it, as `brimir-gpu` gives `BRIMIR_VULKAN=1`. The two options
+are independent.
 
-**Stage.** Stage 3b: VDP1 on the GPU in the core. `GlVDPRenderer` renders VDP2 on the GPU through the GL back half
-(`Vdp2GlBackend`) and, in Gpu mode, VDP1 on the GPU through the GL VDP1 back half (`Vdp1GlBackend`, below), at
-internal resolution 1x only. The core sets Gpu mode on OpenGL as on Vulkan (`sync_gl_vdp_renderer` in
+**Stage.** Stage 4a: VDP2 at internal resolution 2x-4x (plan 4a; "Internal resolution 2x-4x", below).
+`GlVDPRenderer` renders VDP2 on the GPU through the GL back half (`Vdp2GlBackend`) at internal resolution 1x-4x and, in
+Gpu mode, VDP1 on the GPU through the GL VDP1 back half (`Vdp1GlBackend`, below) at 1x: VDP1 upscaling is refused on
+OpenGL until plan 4b. The core sets Gpu mode on OpenGL as on Vulkan (`sync_gl_vdp_renderer` in
 `src/libretro/libretro.cpp`; "The core with VDP1 on the GPU", below); VDP1 stays in software with the debug override
-`BRIMIR_VDP1_GPU=0` or when the back half cannot be created. Since stage 2c the core runs the
-renderer in a libretro frontend: `brimir_renderer = opengl` asks for a GL 4.3 core context when the frontend's
-preferred context is `OPENGL_CORE` or `OPENGL` (RetroArch's `glcore` driver, the one to use, or its `gl` driver; never
-a driver switch), `CoreWrapper::InstallGlRenderer` installs the renderer (the same install path as Vulkan's), and
-`GlOutput` (`src/libretro/libretro_gl.*`) presents through the frontend's framebuffer. The core links `brimir-gl` but
-no GL library (CI checks the core's imports: `dumpbin /dependents` on Windows, `readelf -d` on Linux).
+`BRIMIR_VDP1_GPU=0` or when the back half cannot be created. Since stage 2c the core runs the renderer in a libretro
+frontend: `brimir_renderer = opengl` asks for a GL 4.3 core context when the frontend's preferred context is
+`OPENGL_CORE` or `OPENGL` (RetroArch's `glcore` driver, the one to use, or its `gl` driver; never a driver switch),
+`CoreWrapper::InstallGlRenderer` installs the renderer (the same install path as Vulkan's), and `GlOutput`
+(`src/libretro/libretro_gl.*`) presents through the frontend's framebuffer. The core links `brimir-gl` but no GL
+library (CI checks the core's imports: `dumpbin /dependents` on Windows, `readelf -d` on Linux).
 
 | File | Holds |
 |---|---|
 | `gl_functions.hpp/.cpp` | `GlFunctions`: every GL function the renderer uses (`BRIMIR_GL_FUNCTIONS`), loaded per context |
 | `gl_context_probe.hpp/.cpp` | `GlCurrentContextHandle()`, `GlContextId`: the current context, and whether it is ours |
-| `gl_version.hpp/.cpp` | the baseline: OpenGL 4.3 core and `kRequiredGlLimits`; `UnmetGlRequirement` names the first miss |
+| `gl_version.hpp/.cpp` | the baseline: OpenGL 4.3 core and `kRequiredGlLimits`; `UnmetGlRequirement` names the first miss; `GlMaxInternalScale` |
+| `gl_resources.hpp/.cpp` | the helpers the back halves, the frame output and `GlOutput` share (D11): `TakeGlErrors`, `LogGl`, `DeleteOnOwnContext`, `AllocateGlStorage` |
 | `gl_program.hpp/.cpp` | `GlProgram`: a compute program from a generated `GlProgramSource`, bound by Vulkan binding |
 | `gl_program_list.hpp` | every generated program the renderer runs (the set the limit minimums come from) |
 | `headless_gl_context.hpp/.cpp` | `brimir-gl-headless`: GL 4.3 core contexts with no window, for tests and tools |
-| `gl_vdp_renderer.hpp/.cpp` | `GlVDPRenderer`: `GpuVdpRendererCore`'s back-half hooks on GL; VDP1 software or GPU, 1x |
-| `vdp2_gl_backend.hpp/.cpp` | `Vdp2GlBackend`: the VDP2 back half (its GL resources; `Record` replays a frame) |
+| `gl_vdp_renderer.hpp/.cpp` | `GlVDPRenderer`: `GpuVdpRendererCore`'s back-half hooks on GL; VDP2 at 1x-4x, VDP1 software or GPU at 1x |
+| `vdp2_gl_backend.hpp/.cpp` | `Vdp2GlBackend`: the VDP2 back half (its GL resources, at N x the scaled ones; `Record` replays a frame) |
 | `vdp1_gl_backend.hpp/.cpp` | `Vdp1GlBackend`: the VDP1 back half (its GL resources; `Record` issues an op list) |
 | `gl_frame_output.hpp/.cpp` | `GlFrameOutput`: the presented frame, an `r32ui` texture; `DrawCrosshairs` |
 | `gl_blit.hpp/.cpp` | `GlBlit`: the hand-written GLSL 330 draw of that texture into the frontend's framebuffer, flipped |
@@ -42,10 +45,13 @@ at the top; reallocated when the size changes). Three ways in: `Run`, the genera
 rotation, `MakeFrameOutputParams`' push block) on the renderer's composite; `RunRaw`, a software frame
 (`CoreWrapper::RawFrame`) put into the output's own storage buffer and run through the same pass, as Vulkan's
 `FramePresenter` does; `Upload`, a frame the bridge has already cropped and rotated on the CPU, with `glTexSubImage2D`
-(no compute: the GL 3.3 path). `DrawCrosshairs` writes the light gun crosshairs into the texture. `GlBlit` then draws
-it into `get_current_framebuffer()`: a full-screen triangle whose fragment shader `texelFetch`es the texel and unpacks
-XBGR to RGBA. Its GLSL (`#version 330 core`) is the one GLSL not generated from the HLSL: it holds no emulation logic.
-The core sets `bottom_left_origin`, so the blit flips (framebuffer row y gets the frame's row h - 1 - y).
+(no compute: the GL 3.3 path). At internal resolution N (`OutputSettings::scale`, at most `kMaxScale` 4) `Run` reads
+the N x composite (pitch N * w) and the texture is N x the native output, up to 2816 px a side (a rotated 704 x 512
+frame at 4x: 2048 x 2816); `RunRaw` takes native frames only. `DrawCrosshairs` writes the light gun crosshairs into
+the texture. `GlBlit` then draws it into `get_current_framebuffer()`: a full-screen triangle whose fragment shader
+`texelFetch`es the texel and unpacks XBGR to RGBA. Its GLSL (`#version 330 core`) is the one GLSL not generated from
+the HLSL: it holds no emulation logic. The core sets `bottom_left_origin`, so the blit flips (framebuffer row y gets
+the frame's row h - 1 - y).
 
 ## `GlOutput`: modes, the state contract, context loss
 
@@ -115,7 +121,8 @@ With VDP1 on the GPU `GlOutput` meets the duties the core puts on an owner (plan
 - At every detach of a renderer with VDP1 on the GPU (not at an abandon or a drop) the two lines of
   `gpu/common/vdp1_sync_summary.hpp`, byte for byte the Vulkan output's (`VDP1 on the GPU: N ops-only submits, ...`
   and `VDP1 state loads ...`), with the output's ops-only records and refusals since the attach; the renderer's counts
-  are its own since it was installed (it stays installed across context resets), as Vulkan's. GL has no N x line.
+  are its own since it was installed (it stays installed across context resets), as Vulkan's. GL has no N x line (no
+  VDP1 upscaling until plan 4b).
 
 Context loss and destroy with VDP1 on the GPU (decision 18 of the stage 3 addendum): a loss loses the VDP1 work of the
 runs whose readbacks were not merged yet (the shared layer's rule 8). VDP1 continues from the CPU copy as of the last
@@ -218,6 +225,117 @@ failed run-ahead save turns run-ahead off (`runahead_err` clears `RUNLOOP_FLAG_R
 save state" message) until the content is closed, and a failed preemptive-frames save frees the preemptive frames
 (`preempt_deinit`) until they are set up again (RetroArch 1.22.2, `runahead.c`).
 
+## Internal resolution 2x-4x (stage 4a)
+
+`brimir_internal_resolution` 2x, 3x and 4x render VDP2 at N x on OpenGL as on Vulkan, and a change of the option
+applies live. The option and `brimir_vdp1_upscaling` exist in every build with a GPU renderer, an OpenGL-only one too
+(`BRIMIR_GPU_RENDERER` in `src/libretro/options.cpp`). With `brimir_vdp1_upscaling=disabled`, OpenGL's N x frames
+equal Vulkan's bit for bit: whole frames at 2x, 3x and 4x on the six games of `tools/perf`, 600 frames each from their
+saved states (AMD, `brimir_vkhost --compare opengl-vulkan`, which also requires every frame of both children at N x),
+and Virtua Fighter 2's states at 4x every 100 frames (`--compare-state 100`; plan 4a, Task 9).
+
+**The back half at N** (`Vdp2GlBackend`). Two resources scale, everything else stays native: the background layers, a
+`GL_TEXTURE_2D_ARRAY` of 6 `GL_RGBA8UI` layers of 704N x 512N texels, and the composite, a storage buffer of 704N x
+512N `uint`s (`vdp2::ScaledResH`, `ScaledResV`, `CompositeBufferSize`). Together (`ScaledResourceBytes`) they take
+9.6 MiB at 1x, 38.5 MiB at 2x, 86.6 MiB at 3x and 154 MiB at 4x (132 MiB of layers, 22 MiB of composite). The
+creation tries the scale it is given, then the renderer's previous effective scale when that lies between 1 and it,
+then 1, each allocated directly; a failure logs `VDP2 internal resolution Nx: allocating M MiB failed
+(GL_OUT_OF_MEMORY); trying Kx`, and when no candidate fits nothing is left behind. The shared layer gives it the
+requested scale, at most `AttachContext`'s trailing `maxScale` (`GlOutput` passes the scale its texture could be made
+at), logs `VDP2 internal resolution: requested Nx, using Kx` when it ends lower, and tries one scale lower when the VDP1
+back half then does not fit (`VDP1 on the GPU unavailable at Nx; trying Kx`), as on Vulkan.
+
+`SetScale(n)`, a live change (the caller has waited for the core's work): takes the error flags left set before it
+(logged), deletes the old layers first (the largest allocation, so a GPU short of memory can still take a lower scale),
+then makes the new layers and composite. A failure logs `VDP2 internal resolution Nx: allocating M MiB failed (...);
+staying at Kx` and makes the old scale's layers again; when even those cannot be made, the back half is unusable (`...
+its layers could not be allocated again (...); the back half is unusable`, then the shared layer's `VDP2 back half lost
+at the internal resolution change; the renderer has to be attached again`): `GlOutput` detaches the renderer and the
+core attaches it again in the same run, whose frame repeats. After a change, a composite that holds a frame is the
+source of a rescale (a woven field survives the change); with nothing to keep, the new composite starts black (a
+pending coloured clear keeps its colour); a second change before a `Record` keeps the last `Record`'s composite as the
+source.
+
+The rescale: the next `Record`, after its first barrier (`GL_BUFFER_UPDATE_BARRIER_BIT`, earlier frames' composite
+writes before this frame's fills and copies) and before the pending clear, dispatches the generated `vdp2_rescale`
+program, `glDispatchCompute(ceil(w * N / 32), h * N, 1)` with `VDP2RescalePushConstants{w, h, srcScale, N}`, then
+`glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT)`: the rescale's writes come before the
+pending clear's `glClearBufferSubData` and the frame's compose writes. The source composite is deleted right after the
+dispatch (the GL keeps it until the rescale is done): no retirement per frame context as on Vulkan, and no dropped
+frame (recording a frame submits it). Two pipelined scene pins, "Scene (GL, pipelined): the rescale's writes come
+before the frame's compose writes" and "... the rescale comes before a pending composite clear", check the order with
+no `glFinish` between frames. They are evidence, not proof: without `GL_BUFFER_UPDATE_BARRIER_BIT` the second still
+passed 20 of 20 runs on AMD and on llvmpipe (plan 4a, Task 3), while skipping the pending clear fails it.
+
+**The storage-block cap** (D3). The composite is bound whole as one storage block, so the context's
+`GL_MAX_SHADER_STORAGE_BLOCK_SIZE` caps the scale (`MaxInternalScaleForBlockSize`, `GlMaxInternalScale` in
+`gl_version.hpp`): the composite takes 5.5 MiB at 2x (the baseline's `kRequiredGlStorageBlockSize`, so every context
+the renderer runs on allows 2x), 12.4 MiB at 3x and 22 MiB at 4x, so a context with GL 4.3's guaranteed 16 MiB stops at
+3x (VDP1 on the GPU needs 32 MiB, below, which allows 4x). `GlOutput` reads it at every `context_reset` that gives the
+compute output and targets the requested scale capped by it everywhere (the attach, a live change, a restore); below
+4x it logs, once per output, at INFO, `OpenGL: internal resolution at most Nx on this context
+(GL_MAX_SHADER_STORAGE_BLOCK_SIZE B < C for (N+1)x)`.
+
+**`GlOutput`'s changes** mirror `VulkanOutput`'s, with the frame output's one texture for the output images (no image
+cache, retirement or sync index bookkeeping). `SetInternalScale` and `SetVdp1Upscaling` (the core's options, also
+before the attach at `context_reset`) mark a change; it waits for the next shown frame with a VDP2 frame pending
+(`PresentRenderer`: hidden frames record at the old scale and never apply it), so the record right after it writes the
+new composite. Before that frame's work the error flags left set (the frontend's, or a driver's late
+`GL_OUT_OF_MEMORY` after an earlier change) are taken, so they fail no allocation of the change. The apply step
+(`ApplyInternalScale`):
+
+1. one `glFinish` (D5: the GL deletes an object only once no queued work uses it, so this bounds what the two scales
+   hold to one frame's), counted as a wait for an option change; a change at 1x of VDP1 upscaling alone needs none;
+2. the texture of a larger scale, before anything changes: when it cannot be made the renderer stays (`Internal
+   resolution Nx: creating the WxH output texture failed: GL_OUT_OF_MEMORY; staying at Kx`);
+3. the renderer's `SetInternalScale` (`Internal resolution Nx could not be allocated; staying at Kx` when it fails);
+4. the texture follows the renderer's scale (a failure is retried by the frame's fit).
+
+`GlFrameOutput::Fit` deletes the old texture before it makes the new one, so a failed grow needs one more allocation
+to get the old size back: short of memory, OpenGL can end one scale lower than Vulkan, which keeps its old images. At
+the attach the texture comes first too, at the target or the highest scale below it that can be made (`Internal
+resolution Nx: creating the WxH output texture failed: GL_OUT_OF_MEMORY; at most Kx`), and the renderer is attached at
+most at that scale; a failed attach above 1x fits the texture back to 1x for the software renderer's frames.
+
+When a frame's texture cannot be made at the renderer's scale (a new native size), the output falls back
+(`FallBackOutput`): one `glFinish`, counted as a fallback, then the first lower scale whose texture and renderer
+resources can be made (`Internal resolution Nx: creating the WxH output texture failed: GL_OUT_OF_MEMORY; using Kx`).
+At 1x, or while every lower scale's texture is backed off, nothing is drawn and the frontend repeats its frame. A
+texture request that failed is tried again only after 1, 2, 4 ... at most 120 runs, each scale on its own
+(`OutputRetryBackoff`; `OpenGL frame output: creating the WxH output texture failed: GL_OUT_OF_MEMORY at Nx; the same
+request is retried after a backoff`). Below the requested scale the restore (`ScaleRestoreSchedule`) tries it again as
+a change at the next native size change or 600 runs after the drop (twice that after each try), 3 times per request
+(`Internal resolution: trying Nx again (attempt i of 3)`, then `Internal resolution: restored Nx`; a live increase
+that succeeds is counted as a restore too, as on Vulkan).
+
+The counts line, at INFO at every `context_destroy` of a compute output (its counts since the output was made), has
+Vulkan's tail byte for byte, so one regex reads both: `OpenGL frame output: output textures created N, failed N,
+retries backed off N; internal resolution restores tried N, succeeded N; waits for option changes N, fallbacks N`.
+`Internal resolution: frames at Nx (requested Mx)` is logged when the scale of the frames handed over changes
+(`brimir_vkhost --hash-sample` follows it). The core declares a 2816 x 2816 maximum geometry at load whenever OpenGL
+is requested, at every scale (D16: `kGlMaxSize` in `libretro.cpp`, square so a 90/270 rotation fits): a change of the
+option is then a `SET_GEOMETRY`, never a `SET_SYSTEM_AV_INFO` (which reinits the frontend's video driver), at the cost
+of a frontend framebuffer of about 30 MiB (2816 x 2816 RGBA8) even at 1x.
+
+The option has no effect without the renderer, said once per content (D12): `Internal resolution Nx needs the OpenGL
+VDP2 renderer; frames stay native with the draw-only frame output`, or `... with the software renderer (the OpenGL
+VDP2 renderer is unavailable)`; nothing while the renderer is attached. With Vulkan requested, Vulkan's line is
+unchanged.
+
+VDP1 upscaling is refused on OpenGL until plan 4b (D2): `GlVDPRenderer::Vdp1SetNxScale` answers false above 0, so with
+VDP1 on the GPU the shared layer logs, at each attach or live change that asks for it, `VDP1 upscaling: the Nx sprite
+surface could not be allocated (no VDP1 upscaling on OpenGL); VDP1 upscaling off at this internal resolution`, and
+VDP1 stays at 1x. Vulkan's suspension of VDP1 upscaling when VDP1 ops could not be recorded (`TakeVdp1RecordFailed`)
+has no GL counterpart yet; `PresentRenderer` marks where 4b adds it.
+
+The tests: the `[gl]` cases of `test_gl_vdp_renderer.cpp` (the candidates, `SetScale`, the rescale, the clears),
+`test_gl_frame_output.cpp` ("Run at internal resolution N against the N x reference", the rotated 704 x 512 frame at
+4x among them) and `test_libretro_gl.cpp` (the apply step, the fallback, the restore, the late out-of-memory flag, a
+change before a context reset); the `[gl-loader]` case "GL limits: the internal resolution the storage block size
+allows" (`test_gl_context.cpp`); the VDP2 scenes at 1x-4x ("The VDP2 scenes on GL", below), with two API-neutral
+scenes of live changes and ctest's `brimir_tests_gl_vdp2_scaled` (every scene at 2x, VDP1 on the GPU, pipelined; not
+in CI); and the host checks (next section).
+
 ## The host checks
 
 `brimir_vkhost --opengl` plays RetroArch's `glcore` driver with a headless context of its own and counts what the core
@@ -242,6 +360,17 @@ above, `reset_in_present`'s first line carrying `detaches 1`) and forbids the dr
 Vulkan), the loss window (`check_loss_window`), the refused saves (`serialize_released`, `serialize_other`) and the
 fence-failure drop (`fence_failed`). The stand-in BIOS draws no VDP1, so CI checks these mechanics and counters, and
 the VDP1 pictures are checked locally with the BIOS (decision 17 of the stage 3 addendum).
+
+Stage 4a adds the internal resolution checks, the mirrors of `vkhost_checks.cmake`'s, each named after the Vulkan
+check it mirrors (`tools/README.md` lists them), with the host's GL faults: with `--opengl`, `--fail-alloc-above`,
+`--fail-alloc-total-above`, `--fail-alloc-runs`, `--fail-output-images-above` and `--fail-output-images-runs` refuse
+the core's `glBufferData`, `glTexStorage2D`, `glTexStorage3D` and `glTexImage2D` as the Vulkan host refuses its
+allocations: the call does not reach GL and the core's next `glGetError` answers `GL_OUT_OF_MEMORY`
+(`tools/vkhost/gl_provider.cpp`). The host's `vkhost: opengl: core device memory: X MiB after the last frame, peak Y
+MiB, N allocations` line gives the core's live GL memory: 4x takes 147-150 MiB more than 1x (`memory_scale4`: the
+scaled VDP2 resources' extra 144.4 MiB and the 4x texture's extra 4.1 MiB). Every fault run requires 0 debug-output
+errors. These checks need no VDP2 picture, so CI's `gl-llvmpipe` runs them with the stand-in BIOS as well (its
+host-check step took 409 s, CI run 50684868739).
 
 The host's serialize rules (plan 3b, decision 9): in `retro_serialize` (and `retro_serialize_size`) the host allows,
 on its context, `glClientWaitSync`, `glGetSynciv`, `glMapBufferRange`, `glUnmapBuffer`, `glBindBuffer` and
@@ -358,20 +487,21 @@ them so, and counts as skipped when every case SKIPs for want of a 4.3 context (
 BRIMIR_SCENE_API=gl BRIMIR_REQUIRE_GL=1 ./build/bin/brimir_tests "[gpu][vdp2][scene]"
 ```
 
-Two differences from Vulkan: no poisoned layer images (`BRIMIR_VDP2_POISON=1` SKIPs the scenes on GL; the "with poisoned
-images" cases SKIP in a build with Vulkan and are not built without it: GL 4.3 has no `glClearTexImage`), and 1x only
-(a scene at a higher internal resolution SKIPs). The scenes with a Vulkan-only option (`SkipVulkanOnlyOptions`:
-`dropFrame`, the Vulkan frame hooks `beforeFrame`/`afterFrame`, `gpuMilliseconds`, `vdp1Upscaling`,
-`nativeSpriteLayers`, `nxInspect`) SKIP too, or are not built without Vulkan. The scenes also run on GL with VDP1 on
-the GPU ("VDP1 on the GPU", below).
+One difference from Vulkan: no poisoned layer images (`BRIMIR_VDP2_POISON=1` SKIPs the scenes on GL; the "with
+poisoned images" cases SKIP in a build with Vulkan and are not built without it: GL 4.3 has no `glClearTexImage`).
+Since stage 4a the scenes run on GL at 1x-4x (`GlSceneGpu::MaxScale` 4; "Internal resolution 2x-4x", above). The
+scenes with a Vulkan-only option (`SkipVulkanOnlyOptions`: `dropFrame`, the Vulkan frame hooks
+`beforeFrame`/`afterFrame`, `gpuMilliseconds`, `vdp1Upscaling`, `nativeSpriteLayers`, `nxInspect`) SKIP, or are not
+built without Vulkan. The scenes also run on GL with VDP1 on the GPU ("VDP1 on the GPU", below).
 
 The uploads: each `Record` re-specifies one arena buffer (`glBufferData(nullptr)`, buffer orphaning: the commands
 issued before keep its old storage), fills it with `glBufferSubData` and copies from it with `glCopyBufferSubData`.
 The back half logs `OpenGL VDP2 uploads: buffer orphaning` with its first `Record`, as information (`SetInfoLog`: the
 core logs it at INFO; the failures' sink without one, stderr without either).
-`gl-llvmpipe` runs the scenes in both of its steps, each failing unless the summary shows exactly 7 skipped cases (the
-2x, 3x and 4x ones); the plain 4.3 one also fails if that line is missing from the output or its shader cache holds no
-file (the cache is checked to be enabled, not that a program was read back from it).
+`gl-llvmpipe` runs the scenes in both of its steps, each failing when the summary shows a skipped case (the job sets
+none of the variables behind the skips, and a build without Vulkan builds no Vulkan-only scene); the plain 4.3 one also
+fails if that line is missing from the output or its shader cache holds no file (the cache is checked to be enabled,
+not that a program was read back from it).
 
 ## VDP1 on the GPU
 
@@ -434,7 +564,8 @@ details.
 
 The scenes: with `BRIMIR_VDP1_MODE=gpu`, every native VDP1 and VDP2 scene compares the GL renderer's FBRAM (read back
 from the sprite framebuffer) and frames with software's. The cases that stay Vulkan-only SKIP naming the reason, or are
-not built without Vulkan: N x (stage 4), a dropped command buffer (GL never drops one), Vulkan memory types. The random
+not built without Vulkan: N x VDP1 (VDP1 upscaling, plan 4b), a dropped command buffer (GL never drops one), Vulkan
+memory types. The random
 tables run 10 seeds on llvmpipe (a CPU device, as lavapipe), 40 elsewhere. ctest's `brimir_tests_gl_vdp1` runs them,
 counted as skipped without a 4.3 context as above. By hand:
 
@@ -452,9 +583,10 @@ there it only reports the count. That is the evidence for the barriers across fr
 assumption of work in flight (a count above 0) are verified on AMD only (Windows, and WSLg's d3d12, AMD silicon too),
 not on NVIDIA or Intel: parked to stage 4 or the first run on such hardware.
 
-`gl-llvmpipe` runs the set in both of its steps, after the VDP2 scenes, each failing unless the summary shows exactly 9
-skipped cases (the 7 above and two cases whose N 2 section SKIPs). The host checks there use the stand-in BIOS, which
-draws no VDP1, so the VDP1 pictures through the core are checked locally.
+`gl-llvmpipe` runs the set in both of its steps, after the VDP2 scenes, each failing unless the summary shows exactly 2
+skipped cases: two VDP1 state cases whose N 2 section SKIPs (`N x: stage 4`, the N x VDP1 surface of plan 4b). The
+host checks there use the stand-in BIOS, which draws no VDP1, so the VDP1 pictures through the core are checked
+locally.
 
 ## The GLSL
 

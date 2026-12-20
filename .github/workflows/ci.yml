@@ -206,12 +206,12 @@ jobs:
           echo "VK_DRIVER_FILES=$VK_DRIVER_FILES"
           ./build/bin/brimir_tests "[gpu][vdp2][scene]"
 
-  # The [gl] tests on Mesa's llvmpipe (software OpenGL) through EGL surfaceless, in a build with Vulkan off and OpenGL on
-  # (the two are independent). BRIMIR_REQUIRE_GL=1 makes a missing GL 4.3 core debug context fail instead of SKIP. The
-  # second run hides GL_ARB_buffer_storage and caps the version at 4.3: the plain GL 4.3 path stays tested. Its [gl] run
-  # has no Mesa on-disk shader cache, so its programs are compiled under 4.3, not taken from the first run's cache; its
-  # VDP2 scene run has a fresh, empty cache of its own (each program compiled once under 4.3; the cache is checked to be
-  # enabled: it holds files afterwards). Both runs also take every VDP2 scene on OpenGL (BRIMIR_SCENE_API=gl:
+  # The [gl] tests on Mesa's llvmpipe (software OpenGL) through EGL surfaceless, in a build with Vulkan off and OpenGL
+  # on (the two are independent). BRIMIR_REQUIRE_GL=1 makes a missing GL 4.3 core debug context fail instead of SKIP.
+  # The second run hides GL_ARB_buffer_storage and caps the version at 4.3: the plain GL 4.3 path stays tested. Its [gl]
+  # run has no Mesa on-disk shader cache, so its programs are compiled under 4.3, not taken from the first run's cache;
+  # its VDP2 scene run has a fresh, empty cache of its own (each program compiled once under 4.3; the cache is checked
+  # to be enabled: it holds files afterwards). Both runs also take every VDP2 scene on OpenGL (BRIMIR_SCENE_API=gl:
   # GlVDPRenderer at 1x-4x, VDP1 in software) against the software renderer, and check the summary for no skipped case
   # (the job sets none of the variables behind the skips; the Vulkan-only scenes are not built). Then every VDP2 and
   # VDP1 scene again with VDP1 on the GPU (BRIMIR_VDP1_MODE=gpu: the GL VDP1 back half, stage 3a) against software's
@@ -221,8 +221,8 @@ jobs:
   # The host checks below run the core with VDP1 on the GPU (stage 3b), but the stand-in BIOS draws no VDP1: they check
   # the mechanics and the counters (the renderer lines, the VDP1 statistics lines, serialize waits and refused saves,
   # reinits, context losses and the fence-failure drop), not the VDP1 pictures and paths, which are checked locally
-  # with the BIOS (ctest brimir_vkhost_opengl). Measured with VDP1 on the GPU: the host checks step about 1.5 min (its
-  # limit 10), the job 17-23 min (its limit 60).
+  # with the BIOS (ctest brimir_vkhost_opengl). Measured with internal resolution 2x-4x (plan 4a, CI run 50684868739):
+  # the host checks step 409 s (6 min 49 s; its limit 15 min), the job 35 min (its limit 60).
   # A context older than 4.3 (draw-only frame output for 3.3, no usable context below) is pinned by the [gl] cases
   # "GlOutput: GL 3.3, or no GL 4.x functions, is DrawOnly" and "GlOutput: GL 2.1 is None"
   # (tests/unit/test_libretro_gl.cpp, fake GL_VERSION strings), and through the host by brimir_vkhost --fake-gl-version
@@ -293,7 +293,7 @@ jobs:
           echo "summary: $summary"
           skips='[|] +2 skipped( [|]|$)'
           if ! [[ $summary =~ $skips ]]; then
-            echo "the scenes with VDP1 on the GPU: expected exactly 2 skipped cases: ${summary:-no summary line}"; exit 1
+            echo "the scenes with VDP1 on the GPU: expected exactly 2 skipped: ${summary:-no summary line}"; exit 1
           fi
 
       - name: Test plain OpenGL 4.3 (no GL_ARB_buffer_storage)
@@ -342,7 +342,7 @@ jobs:
           echo "summary: $summary"
           skips='[|] +2 skipped( [|]|$)'
           if ! [[ $summary =~ $skips ]]; then
-            echo "the scenes with VDP1 on the GPU: expected exactly 2 skipped cases: ${summary:-no summary line}"; exit 1
+            echo "the scenes with VDP1 on the GPU: expected exactly 2 skipped: ${summary:-no summary line}"; exit 1
           fi
 
       # The stand-in BIOS, written once for the two steps below (tests/stub_ipl.py refuses an existing file and any path
@@ -368,10 +368,12 @@ jobs:
       # tests/gl_checks.cmake as ctest's brimir_vkhost_opengl runs it, with the stand-in instead of the BIOS: the
       # frontend situations (refused context, other driver, older contexts, reinits, context loss, hidden frames,
       # run-ahead, rollback, states across renderers, saves refused off the core's context, a failed fence wait) with
-      # VDP1 on the GPU and the host's GL counters at 0. BRIMIR_REQUIRE_GL=1: no context fails; the stand-in is there,
-      # so the script must not report a skip.
+      # VDP1 on the GPU and the host's GL counters at 0, and internal resolution 2x-4x (plan 4a: live changes,
+      # allocation faults, fallbacks and restores; no BIOS picture needed). BRIMIR_REQUIRE_GL=1: no context fails; the
+      # stand-in is there, so the script must not report a skip. The limit is 15 min: the step took 409 s of the
+      # earlier 10 (CI run 50684868739, plan 4a's checks), and plan 4b adds the VDP1 upscaling checks.
       - name: The host checks, stand-in BIOS
-        timeout-minutes: 10
+        timeout-minutes: 15
         env:
           BRIMIR_REQUIRE_GL: 1
           LIBGL_ALWAYS_SOFTWARE: 1
