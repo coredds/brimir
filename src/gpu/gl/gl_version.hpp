@@ -8,6 +8,7 @@
 #include "gl_functions.hpp"
 
 #include <array>
+#include <cstdint>
 #include <string>
 
 namespace brimir::gpu::gl {
@@ -59,6 +60,13 @@ inline constexpr std::array<RequiredGlLimit, 9> kRequiredGlLimits{{
 // first unmet requirement: "OpenGL <major>.<minor> < 4.3", "not a core profile context" or "<GL_NAME> <value> <
 // <minimum>". Uses gl.glGetString, gl.glGetIntegerv and gl.glGetInteger64v only.
 std::string UnmetGlRequirement(const GlFunctions &gl);
+
+// The largest internal resolution (1 to vdp2::kMaxRenderScale) whose VDP2 composite (vdp2::CompositeBufferSize, bound
+// whole as one storage block) fits a GL_MAX_SHADER_STORAGE_BLOCK_SIZE of `bytes`; 1 below that (the baseline's
+// kRequiredGlStorageBlockSize covers 1x).
+uint32_t MaxInternalScaleForBlockSize(GLint64 bytes);
+// MaxInternalScaleForBlockSize of the current context's GL_MAX_SHADER_STORAGE_BLOCK_SIZE (gl.glGetInteger64v only).
+uint32_t GlMaxInternalScale(const GlFunctions &gl);
 
 // What presenting a frame alone needs (GlBlit, GlFrameOutput::Upload, the GL functions of tier 33): OpenGL 3.3, either
 // profile. A context below the renderer's baseline but at this one still shows the core's frames.

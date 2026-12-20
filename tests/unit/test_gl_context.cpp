@@ -21,11 +21,13 @@ using brimir::gpu::gl::GlContextCurrent;
 using brimir::gpu::gl::GlContextId;
 using brimir::gpu::gl::GlCurrentContextHandle;
 using brimir::gpu::gl::GlFunctions;
+using brimir::gpu::gl::GlMaxInternalScale;
 using brimir::gpu::gl::HeadlessGlContext;
 using brimir::gpu::gl::HidePlatformGlProbeForTest;
 using brimir::gpu::gl::IsCurrentGlContext;
 using brimir::gpu::gl::SetGlContextProbeProcAddress;
 using brimir::gpu::gl::kRequiredGlLimits;
+using brimir::gpu::gl::MaxInternalScaleForBlockSize;
 using brimir::gpu::gl::UnmetGlRequirement;
 using brimir::test::CloseAndCheckGlErrors;
 using brimir::test::OpenGlContext;
@@ -337,6 +339,25 @@ TEST_CASE("GL limits: an unmet minimum is named", "[gl-loader]") {
 
     g_version = "4.6.0";
     g_profileMask = GL_CONTEXT_CORE_PROFILE_BIT;
+    g_overrideLimit = 0;
+    g_overrideValue = 0;
+}
+
+TEST_CASE("GL limits: the internal resolution the storage block size allows", "[gl-loader]") {
+    // The VDP2 composite at N x: 704N * 512N uints (5.5, 12.375 and 22 MiB at 2x, 3x and 4x).
+    CHECK(MaxInternalScaleForBlockSize(5767167) == 1);
+    CHECK(MaxInternalScaleForBlockSize(5767168) == 2);
+    CHECK(MaxInternalScaleForBlockSize(12976127) == 2);
+    CHECK(MaxInternalScaleForBlockSize(12976128) == 3);
+    CHECK(MaxInternalScaleForBlockSize(23068671) == 3);
+    CHECK(MaxInternalScaleForBlockSize(23068672) == 4);
+    CHECK(MaxInternalScaleForBlockSize(GLint64{1} << 32) == 4);
+
+    // GL 4.3's guaranteed 16 MiB
+    const GlFunctions gl = FakeGl();
+    g_overrideLimit = GL_MAX_SHADER_STORAGE_BLOCK_SIZE;
+    g_overrideValue = 16 << 20;
+    CHECK(GlMaxInternalScale(gl) == 3);
     g_overrideLimit = 0;
     g_overrideValue = 0;
 }

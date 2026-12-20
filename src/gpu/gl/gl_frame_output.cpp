@@ -5,11 +5,14 @@
 #include "gl_state.hpp"
 
 #include "gpu/shaders/generated_gl/cs_frame_output.glsl.h"
+#include "gpu/vdp2/vdp2_bindings.hpp"
 
 #include <algorithm>
 #include <vector>
 
 namespace brimir::gpu::gl {
+
+static_assert(GlFrameOutput::kMaxScale == vdp2::kMaxRenderScale);
 
 namespace {
 
@@ -101,12 +104,13 @@ bool GlFrameOutput::Fit(OutputSize size) {
     }
     m_texture = texture;
     m_size = size;
+    ++m_texturesCreated;
     return true;
 }
 
 bool GlFrameOutput::Run(GLuint sourceBuffer, uint32_t w, uint32_t h, const OutputSettings &settings) {
     if (!m_program || sourceBuffer == 0 || w == 0 || h == 0 || w > kMaxSourceWidth || h > kMaxSourceHeight ||
-        settings.scale > 1) {
+        settings.scale > kMaxScale) {
         return false;
     }
     const OutputSize size = ComputeOutputSize(w, h, settings);

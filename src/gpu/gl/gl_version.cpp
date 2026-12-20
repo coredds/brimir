@@ -75,4 +75,21 @@ std::string UnmetGlRequirement(const GlFunctions &gl) {
     return {};
 }
 
+uint32_t MaxInternalScaleForBlockSize(GLint64 bytes) {
+    uint32_t scale = 1;
+    for (uint32_t n = 2; n <= vdp2::kMaxRenderScale; ++n) {
+        if (GLint64{vdp2::CompositeBufferSize(n)} <= bytes) {
+            scale = n;
+        }
+    }
+    return scale;
+}
+
+uint32_t GlMaxInternalScale(const GlFunctions &gl) {
+    // A 64-bit state: glGetIntegerv would clamp it to the largest GLint.
+    GLint64 bytes = 0;
+    gl.glGetInteger64v(GL_MAX_SHADER_STORAGE_BLOCK_SIZE, &bytes);
+    return MaxInternalScaleForBlockSize(bytes);
+}
+
 } // namespace brimir::gpu::gl

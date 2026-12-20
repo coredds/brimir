@@ -3573,6 +3573,24 @@ Vdp2Scene WeaveScene(uint16_t lsmd, uint32_t frames) {
     return scene;
 }
 
+// The live internal resolution scenes' three frames (either API's "changes between frames"): two NBGs over sprites,
+// NBG0 scrolled by a different amount every frame.
+Vdp2Scene LiveScaleScene() {
+    Vdp2Scene scene = Make(
+        [](Vdp2SceneWriter &w, Shadow &s, std::mt19937 &rng) {
+            Base(w, s, rng);
+            TwoNBGs(w, s, rng);
+            SetupSprites(w, {.type = 1}, rng);
+        },
+        {}, 3);
+    scene.onLine = [frame = std::make_shared<uint32_t>(0)](Vdp2SceneWriter &w, uint32_t y) {
+        if (y == 0) {
+            w.Reg(SCXIN0, static_cast<uint16_t>(++*frame * 11));
+        }
+    };
+    return scene;
+}
+
 } // namespace
 
 #if BRIMIR_VULKAN // beforeFrame
@@ -4767,20 +4785,8 @@ TEST_CASE("Scene: live internal resolution changes between frames match software
         recorded.push_back(renderer.InternalScale());
     };
     options.compareFrame = [](uint32_t) { return true; };
-    Vdp2Scene scene = Make(
-        [](Vdp2SceneWriter &w, Shadow &s, std::mt19937 &rng) {
-            Base(w, s, rng);
-            TwoNBGs(w, s, rng);
-            SetupSprites(w, {.type = 1}, rng);
-        },
-        {}, 3);
-    scene.onLine = [frame = std::make_shared<uint32_t>(0)](Vdp2SceneWriter &w, uint32_t y) {
-        if (y == 0) {
-            w.Reg(SCXIN0, static_cast<uint16_t>(++*frame * 11));
-        }
-    };
     auto sceneGpu = OpenSceneGpu();
-    const SceneResult result = Check(*sceneGpu, scene, options);
+    const SceneResult result = Check(*sceneGpu, LiveScaleScene(), options);
     CHECK(result.comparedFrames == 3);
     CHECK(result.scale == 2);
     CHECK(recorded == std::vector<uint32_t>(std::begin(kScales), std::end(kScales)));
@@ -4923,19 +4929,7 @@ TEST_CASE("Scene: the internal resolution changes between frames", "[gpu][vdp2][
         recorded.push_back(vulkan.Backend()->LastRecordStatsForTest().scale);
     };
     options.compareFrame = [](uint32_t) { return true; };
-    Vdp2Scene scene = Make(
-        [](Vdp2SceneWriter &w, Shadow &s, std::mt19937 &rng) {
-            Base(w, s, rng);
-            TwoNBGs(w, s, rng);
-            SetupSprites(w, {.type = 1}, rng);
-        },
-        {}, 3);
-    scene.onLine = [frame = std::make_shared<uint32_t>(0)](Vdp2SceneWriter &w, uint32_t y) {
-        if (y == 0) {
-            w.Reg(SCXIN0, static_cast<uint16_t>(++*frame * 11));
-        }
-    };
-    const SceneResult result = Check(*device, scene, options);
+    const SceneResult result = Check(*device, LiveScaleScene(), options);
     CHECK(result.comparedFrames == 3);
     CHECK(result.scale == 2);
     CHECK(recorded == std::vector<uint32_t>(std::begin(kScales), std::end(kScales)));
