@@ -239,17 +239,20 @@ void PrintUsage(std::FILE* out) {
         "                the sample points (tools/README.md), and a summary\n"
         "  --region x,y,w,h  with --sharpness: only these native output pixels\n"
         "  --fail-alloc-above MiB  with --vulkan: the core's vkAllocateMemory fails for larger allocations (fault\n"
-        "                injection: a GPU short of memory)\n"
-        "  --fail-alloc-total-above MiB  with --vulkan: ... fails when the core's live device memory would exceed this\n"
-        "                (a GPU with that much memory for the core)\n"
-        "  --fail-alloc-runs A B  with --vulkan and --fail-alloc-above: that limit applies only in runs A .. B-1\n"
-        "                (counting warmup frames from 0): memory pressure for a moment\n"
+        "                injection: a GPU short of memory); with --opengl its glBufferData, glTexStorage2D/3D and\n"
+        "                glTexImage2D are not made and its next glGetError answers GL_OUT_OF_MEMORY\n"
+        "  --fail-alloc-total-above MiB  with --vulkan or --opengl: ... fails when the core's live device memory\n"
+        "                would exceed this (a GPU with that much memory for the core)\n"
+        "  --fail-alloc-runs A B  with --vulkan or --opengl and --fail-alloc-above: that limit applies only in runs\n"
+        "                A .. B-1 (counting warmup frames from 0): memory pressure for a moment\n"
         "  --fail-output-images-above N  with --vulkan: the core's vkCreateImage fails for its output images\n"
-        "                (MUTABLE_FORMAT) wider than 352 x N (a low-res frame's maximum width at N x)\n"
+        "                (MUTABLE_FORMAT) wider than 352 x N (a low-res frame's maximum width at N x); with --opengl\n"
+        "                its glTexImage2D (the frame output's texture) of a texture that wide\n"
         "  --fail-output-images-on-grow  with --grow-mask and --fail-output-images-above: the limit applies only\n"
         "                once the mask has grown\n"
-        "  --fail-output-images-runs A B  with --vulkan: the output images fail only in runs A .. B-1 (counting\n"
-        "                warmup frames from 0): those above the --fail-output-images-above limit, or all of them\n"
+        "  --fail-output-images-runs A B  with --vulkan or --opengl: the output images fail only in runs A .. B-1\n"
+        "                (counting warmup frames from 0): those above the --fail-output-images-above limit, or all\n"
+        "                of them\n"
         "  --fail-submit-at F [--fail-submits N]  with --vulkan: the core's frame submit fails in runs F .. F+N-1\n"
         "                (counting warmup frames from 0; N defaults to 1): the core repeats the frontend's image\n"
         "  --defer-image-read N  with --vulkan: read each set_image image N (1-2) displayed frames later, as a\n"
@@ -820,19 +823,24 @@ ParseResult ParseArgs(int argc, char** argv, CliArgs& args) {
         return ParseResult::Error;
     }
     if ((args.config.failAllocAboveMiB != 0 || args.config.failAllocTotalAboveMiB != 0 ||
-         args.config.failOutputImagesAbove != 0 || args.config.deferImageRead != 0 || args.config.failSubmitAt >= 0) &&
-        !vulkanRun) {
-        std::fprintf(stderr, "--fail-alloc-above, --fail-alloc-total-above, --fail-output-images-above, "
-                             "--fail-submit-at and --defer-image-read need --vulkan or --compare\n");
+         args.config.failOutputImagesAbove != 0) &&
+        !vulkanRun && !openglRun) {
+        std::fprintf(stderr, "--fail-alloc-above, --fail-alloc-total-above and --fail-output-images-above need "
+                             "--vulkan, --opengl or --compare\n");
         return ParseResult::Error;
     }
-    if (args.config.failAllocFirst >= 0 && (!args.config.vulkan || args.compare || args.config.failAllocAboveMiB == 0)) {
-        std::fprintf(stderr, "--fail-alloc-runs needs --vulkan and --fail-alloc-above (not --compare)\n");
+    if ((args.config.deferImageRead != 0 || args.config.failSubmitAt >= 0) && !vulkanRun) {
+        std::fprintf(stderr, "--fail-submit-at and --defer-image-read need --vulkan or --compare\n");
         return ParseResult::Error;
     }
-    if (args.config.failOutputImagesFirst >= 0 &&
-        (!args.config.vulkan || args.compare || args.config.failOutputImagesOnGrow)) {
-        std::fprintf(stderr, "--fail-output-images-runs needs --vulkan (not --compare or --fail-output-images-on-grow)\n");
+    const bool gpuRun = args.config.vulkan || args.config.opengl;
+    if (args.config.failAllocFirst >= 0 && (!gpuRun || args.compare || args.config.failAllocAboveMiB == 0)) {
+        std::fprintf(stderr, "--fail-alloc-runs needs --vulkan or --opengl and --fail-alloc-above (not --compare)\n");
+        return ParseResult::Error;
+    }
+    if (args.config.failOutputImagesFirst >= 0 && (!gpuRun || args.compare || args.config.failOutputImagesOnGrow)) {
+        std::fprintf(stderr, "--fail-output-images-runs needs --vulkan or --opengl (not --compare or "
+                             "--fail-output-images-on-grow)\n");
         return ParseResult::Error;
     }
     if (args.config.failOutputImagesOnGrow &&
@@ -1331,6 +1339,7 @@ int main(int argc, char** argv) {
         compare.vulkanOptions = args.compareVulkanOptions;
         compare.stateEvery = args.compareState;
         compare.strictStates = !args.fixedDate.empty();
+        compare.expectedScale = vkhost::ExpectedCompareScale(compare.args);
         return vkhost::RunCompare(compare);
     }
 

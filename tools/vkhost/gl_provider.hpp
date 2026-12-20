@@ -14,7 +14,8 @@
 // framebuffer in a frame with video disabled; and no error from the context's debug output (synchronous;
 // GL_DEBUG_TYPE_ERROR and GL_DEBUG_TYPE_UNDEFINED_BEHAVIOR). The host's own GL calls use the context's functions
 // directly and are not counted. --serialize-context releases the host's context, or makes a second one current, around
-// every retro_serialize.
+// every retro_serialize. The core's allocations are counted (its GL memory) and, under the Vulkan host's fault options
+// (--fail-alloc-above and the like), refused as on a GPU short of memory.
 
 #pragma once
 
@@ -25,10 +26,12 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace brimir::gpu::gl {
@@ -114,6 +117,40 @@ public:
     void SetFailSerializeWaits(bool fail) { m_failSerializeWaits = fail; }
     bool FailSerializeWait() const { return m_failSerializeWaits && m_phase == CorePhase::Serialize; }
 
+    // Allocation faults under the Vulkan host's option names (fault injection: a GPU short of memory). The core's
+    // allocations are glBufferData, glTexStorage2D, glTexStorage3D and glTexImage2D (4 bytes a texel, one level, as
+    // every format the core allocates); a refused one does not reach GL, and the core's next glGetError answers
+    // GL_OUT_OF_MEMORY (TakeInjectedOutOfMemory). FailedAllocations() counts them.
+    // --fail-alloc-above: those larger than `bytes` (0: never).
+    void SetFailAllocAbove(uint64_t bytes) { m_failAllocAbove = bytes; }
+    // --fail-alloc-runs A B: --fail-alloc-above applies only in runs A .. B - 1 (armed by the host per run).
+    void SetFailAllocRuns(int first, int end) {
+        m_failAllocFirst = first;
+        m_failAllocEnd = end;
+    }
+    void ArmAllocFailure(int run) { m_failAllocArmed = run >= m_failAllocFirst && run < m_failAllocEnd; }
+    // --fail-alloc-total-above: those that would take the live bytes (CoreMemoryLive) above `bytes`.
+    void SetFailAllocTotalAbove(uint64_t bytes) { m_failAllocTotalAbove = bytes; }
+    // --fail-output-images-above N: glTexImage2D (the frame output's texture, the set_image images' counterpart) of a
+    // texture wider than 352 * N (0: never): the widest low-res frame at internal resolution N.
+    void SetFailOutputImagesAbove(uint32_t scale) { m_failOutputImagesAbove = scale; }
+    // --fail-output-images-runs A B: those textures fail only in runs A .. B - 1 (armed by the host per run): those
+    // wider than the --fail-output-images-above limit, or all of them without one.
+    void SetFailOutputImagesRuns(int first, int end) {
+        m_failOutputImagesFirst = first;
+        m_failOutputImagesEnd = end;
+    }
+    void ArmOutputImagesFailure(int run) {
+        m_failOutputImagesArmed = run >= m_failOutputImagesFirst && run < m_failOutputImagesEnd;
+    }
+    // The core's GL memory (the allocations above, each object's latest; deleted with glDeleteBuffers /
+    // glDeleteTextures, forgotten with the context): live bytes, the peak and the successful allocation calls (each
+    // re-specification of an upload arena counts), over every context of the run.
+    uint64_t CoreMemoryLive() const { return m_memoryBytes; }
+    uint64_t CoreMemoryPeak() const { return m_memoryPeak; }
+    uint64_t CoreMemoryAllocations() const { return m_memoryAllocations; }
+    uint64_t FailedAllocations() const { return m_failedAllocations; }
+
     // A hardware frame (video_cb with RETRO_HW_FRAME_BUFFER_VALID, w x h) must fit the framebuffer.
     void CheckFrameExtent(unsigned w, unsigned h);
     // Reads the framebuffer's w x h frame back as XRGB8888, top row first: the framebuffer's bottom row is the frame's
@@ -144,6 +181,15 @@ public:
     void OnFramebufferBound(unsigned target, unsigned framebuffer);
     // A glDeleteFramebuffers of the core that reached GL: deleting the tracked draw framebuffer leaves the default one.
     void OnFramebuffersDeleted(int count, const unsigned* framebuffers);
+    // An allocation of the core (`name`, the GL function) of `bytes` for `object` (the name bound to the call's target)
+    // about to reach GL; width x height: the texture's (0 x 0 for a buffer). False: refused (counted and logged; the
+    // wrapper skips the call and the next glGetError answers GL_OUT_OF_MEMORY); true: made, tracked.
+    enum class GlObject { Buffer, Texture };
+    bool OnAllocate(const char* name, GlObject kind, unsigned object, uint64_t bytes, uint32_t width, uint32_t height);
+    // A glDeleteBuffers / glDeleteTextures of the core that reached GL: their memory is no longer live.
+    void OnDelete(GlObject kind, int count, const unsigned* objects);
+    // Whether a refused allocation left GL_OUT_OF_MEMORY for the core's glGetError to answer (cleared).
+    bool TakeInjectedOutOfMemory();
     void OnDebugMessage(unsigned type, unsigned severity, unsigned id, const char* message);
     // --fake-gl-version: the version string the core sees (null without the option).
     const char* FakeVersion() const { return m_fakeVersion.empty() ? nullptr : m_fakeVersion.c_str(); }
@@ -183,6 +229,22 @@ private:
     std::array<bool, kCorePhaseCount> m_notCurrentReported = {}; // per CorePhase: no context current
     std::array<bool, kCorePhaseCount> m_otherCurrentReported = {}; // per CorePhase: another context current
     bool m_noContextReported = false;
+    // Allocation faults (SetFailAllocAbove ...) and the core's GL memory
+    uint64_t m_failAllocAbove = 0;
+    int m_failAllocFirst = -1;
+    int m_failAllocEnd = -1;
+    bool m_failAllocArmed = false;
+    uint64_t m_failAllocTotalAbove = 0;
+    uint32_t m_failOutputImagesAbove = 0;
+    int m_failOutputImagesFirst = -1;
+    int m_failOutputImagesEnd = -1;
+    bool m_failOutputImagesArmed = false;
+    uint64_t m_failedAllocations = 0;
+    bool m_injectedOutOfMemory = false;
+    std::map<std::pair<GlObject, unsigned>, uint64_t> m_memory; // live core objects of the context -> bytes
+    uint64_t m_memoryBytes = 0;
+    uint64_t m_memoryPeak = 0;
+    uint64_t m_memoryAllocations = 0;
     std::atomic<uint64_t> m_otherThreadCalls{0};
     std::atomic<bool> m_otherThreadReported{false};
     std::mutex m_problemMutex;

@@ -368,6 +368,11 @@ bool LibretroHost::Load(const HostConfig& config, const std::string& systemDir, 
             std::fprintf(stderr, "vkhost: opengl: --fail-serialize-waits: the core's glClientWaitSync in "
                                  "retro_serialize answers GL_WAIT_FAILED\n");
         }
+        m_gl->SetFailAllocAbove(config.failAllocAboveMiB << 20);
+        m_gl->SetFailAllocRuns(config.failAllocFirst, config.failAllocEnd);
+        m_gl->SetFailAllocTotalAbove(config.failAllocTotalAboveMiB << 20);
+        m_gl->SetFailOutputImagesAbove(config.failOutputImagesAbove);
+        m_gl->SetFailOutputImagesRuns(config.failOutputImagesFirst, config.failOutputImagesEnd);
     }
 #endif
 #ifdef BRIMIR_VULKAN
@@ -766,6 +771,9 @@ void LibretroHost::Unload() {
         m_glHiddenFramesWithoutWork = calls.hiddenFramesWithoutWork;
         m_glDebugOutput = m_gl->DebugOutput();
         m_glDebugErrors = m_gl->DebugErrors();
+        m_failedAllocations = m_gl->FailedAllocations();
+        m_coreMemoryPeak = m_gl->CoreMemoryPeak();
+        m_coreMemoryAllocations = m_gl->CoreMemoryAllocations();
         m_problems.insert(m_problems.end(), m_gl->Problems().begin(), m_gl->Problems().end());
         m_gl.reset();
     }
@@ -824,6 +832,8 @@ bool LibretroHost::RunFrame(FrameSink* sink) {
 #endif
 #ifdef BRIMIR_OPENGL
     if (m_gl) {
+        m_gl->ArmOutputImagesFailure(m_frameIndex);
+        m_gl->ArmAllocFailure(m_frameIndex);
         m_gl->SetVideoEnabled(video);
         m_gl->BeginRun();
     }
@@ -917,6 +927,11 @@ uint64_t LibretroHost::FailedAllocations() const {
         return m_vulkan->FailedAllocations();
     }
 #endif
+#ifdef BRIMIR_OPENGL
+    if (m_gl) {
+        return m_gl->FailedAllocations();
+    }
+#endif
     return m_failedAllocations;
 }
 
@@ -924,6 +939,11 @@ uint64_t LibretroHost::CoreMemoryPeak() const {
 #ifdef BRIMIR_VULKAN
     if (m_vulkan) {
         return m_vulkan->CoreMemoryPeak();
+    }
+#endif
+#ifdef BRIMIR_OPENGL
+    if (m_gl) {
+        return m_gl->CoreMemoryPeak();
     }
 #endif
     return m_coreMemoryPeak;
@@ -935,6 +955,11 @@ uint64_t LibretroHost::CoreMemoryLive() const {
         return m_vulkan->CoreMemoryLive();
     }
 #endif
+#ifdef BRIMIR_OPENGL
+    if (m_gl) {
+        return m_gl->CoreMemoryLive();
+    }
+#endif
     return 0;
 }
 
@@ -942,6 +967,11 @@ uint64_t LibretroHost::CoreMemoryAllocations() const {
 #ifdef BRIMIR_VULKAN
     if (m_vulkan) {
         return m_vulkan->CoreMemoryAllocations();
+    }
+#endif
+#ifdef BRIMIR_OPENGL
+    if (m_gl) {
+        return m_gl->CoreMemoryAllocations();
     }
 #endif
     return m_coreMemoryAllocations;

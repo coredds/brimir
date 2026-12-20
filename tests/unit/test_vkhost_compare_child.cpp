@@ -14,6 +14,7 @@ using vkhost::CompareApi;
 using vkhost::CompareLeavesComputeMessage;
 using vkhost::CompareReference;
 using vkhost::CompareReferenceName;
+using vkhost::ExpectedCompareScale;
 using vkhost::GpuFacts;
 using vkhost::GpuFactsFailures;
 using vkhost::ParseCompareApi;
@@ -208,6 +209,60 @@ TEST_CASE("An OpenGL compare needs the debug output on, or its error count prove
     facts.hardwareFrames = 59;
     CHECK(GpuFactsFailures(facts, CompareApi::OpenGl, 60) ==
           Args{"the opengl run read back 59 hardware frames, expected 60", "the opengl run made 0 core GL calls"});
+}
+
+TEST_CASE("compare child: the presented scales are read from the log", "[vkhost]") {
+    const std::string log = "[core info] [Brimir] Internal resolution: frames at 2x (requested 2x)\n"
+                            "vkhost: recorded 60 frames (60 hardware), warmup 120\n"
+                            "[core info] [Brimir] Internal resolution: frames at 2x (requested 2x)\r\n"
+                            "[core info] [Brimir] Internal resolution: frames at 4x (requested 4x)\n";
+    CHECK(ParseGpuFacts(log, CompareApi::OpenGl).presentedScales == std::vector<uint32_t>{2, 2, 4});
+    CHECK(ParseGpuFacts(log, CompareApi::Vulkan).presentedScales == std::vector<uint32_t>{2, 2, 4});
+    CHECK(ParseGpuFacts("vkhost: recorded 60 frames (60 hardware), warmup 120\n", CompareApi::OpenGl)
+              .presentedScales.empty());
+}
+
+TEST_CASE("compare child: a GPU run not at the expected scale fails the comparison", "[vkhost]") {
+    GpuFacts facts;
+    facts.outputReady = true;
+    facts.rendererActive = true;
+    facts.hardwareFrames = 60;
+    facts.work = 10;
+    facts.checksOn = true;
+    facts.checkErrors = 0;
+    CHECK(GpuFactsFailures(facts, CompareApi::OpenGl, 60, 2) ==
+          Args{"no \"Internal resolution: frames at 2x\" in the opengl run's log"});
+    CHECK(GpuFactsFailures(facts, CompareApi::Vulkan, 60, 2) ==
+          Args{"no \"Internal resolution: frames at 2x\" in the vulkan run's log"});
+    facts.presentedScales = {2, 1};
+    CHECK(GpuFactsFailures(facts, CompareApi::OpenGl, 60, 2) ==
+          Args{"the opengl run presented frames at 1x, expected only 2x"});
+    facts.presentedScales = {2};
+    CHECK(GpuFactsFailures(facts, CompareApi::OpenGl, 60, 2).empty());
+    // Expected scale 0: no check (a live change of the internal resolution), nor without one (the default)
+    facts.presentedScales = {2, 1};
+    CHECK(GpuFactsFailures(facts, CompareApi::OpenGl, 60, 0).empty());
+    CHECK(GpuFactsFailures(facts, CompareApi::OpenGl, 60).empty());
+    facts.presentedScales = {};
+    CHECK(GpuFactsFailures(facts, CompareApi::Vulkan, 60, 0).empty());
+}
+
+TEST_CASE("compare child: the expected scale from the command line", "[vkhost]") {
+    CHECK(ExpectedCompareScale(Args{"--compare", "--internal-resolution", "3"}) == 3);
+    CHECK(ExpectedCompareScale(Args{"--compare", "opengl", "--option", "brimir_internal_resolution=4"}) == 4);
+    CHECK(ExpectedCompareScale(Args{"--compare", "--bios", "b.bin"}) == 1);
+    CHECK(ExpectedCompareScale(Args{"--compare", "--internal-resolution", "2", "--set-option-at", "100",
+                                    "brimir_internal_resolution=2"}) == 0);
+    CHECK(ExpectedCompareScale(Args{"--compare", "--option", "brimir_vdp1_upscaling=disabled"}) == 1);
+    // The last one counts, either form
+    CHECK(ExpectedCompareScale(Args{"--internal-resolution", "3", "--option", "brimir_internal_resolution=2"}) == 2);
+    CHECK(ExpectedCompareScale(Args{"--option", "brimir_internal_resolution=2", "--internal-resolution", "4"}) == 4);
+    // Another option changed live keeps the check
+    CHECK(ExpectedCompareScale(Args{"--internal-resolution", "2", "--set-option-at", "100",
+                                    "brimir_vdp1_upscaling=disabled"}) == 2);
+    // The GPU child's own internal resolution (the reference keeps the command line's): no check
+    CHECK(ExpectedCompareScale(Args{"--compare", "--compare-vulkan-option", "brimir_internal_resolution=2"}) == 0);
+    CHECK(ExpectedCompareScale(Args{"--compare", "--compare-vulkan-option", "brimir_rotation=180"}) == 1);
 }
 
 TEST_CASE("--compare refuses the flags that leave the compute output, worded per API", "[vkhost]") {

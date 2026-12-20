@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <set>
@@ -161,6 +162,7 @@ struct GpuFacts {
     long long work = -1;               // Vulkan: "core submits S"; OpenGL: "core GL calls C"
     bool checksOn = false;             // Vulkan: validation on; OpenGL: debug output on
     long long checkErrors = -1;        // validation errors / debug-output errors
+    std::vector<uint32_t> presentedScales; // each "Internal resolution: frames at Nx", in order
 };
 
 inline GpuFacts ParseGpuFacts(const std::string& log, CompareApi api) {
@@ -211,6 +213,12 @@ inline GpuFacts ParseGpuFacts(const std::string& log, CompareApi api) {
         } else {
             degraded(kOpenGlDegraded);
         }
+        if (const size_t pos = line.find("Internal resolution: frames at "); pos != std::string::npos) {
+            unsigned scale = 0;
+            if (std::sscanf(line.c_str() + pos, "Internal resolution: frames at %ux", &scale) == 1) {
+                facts.presentedScales.push_back(scale);
+            }
+        }
         long long frames = 0;
         long long hardware = 0;
         if (std::sscanf(line.c_str(), "vkhost: recorded %lld frames (%lld hardware)", &frames, &hardware) == 2) {
@@ -246,8 +254,10 @@ inline GpuFacts ParseGpuFacts(const std::string& log, CompareApi api) {
 
 // Why the GPU run does not show it was on the compute output for every one of `expectedFrames` frames, or the
 // comparison proves nothing (one message per failed check; empty when it was). An OpenGL run also needs its debug
-// output on: without it a debug-output error count of 0 says nothing. Validation stays optional for Vulkan.
-inline std::vector<std::string> GpuFactsFailures(const GpuFacts& facts, CompareApi api, long long expectedFrames) {
+// output on: without it a debug-output error count of 0 says nothing. Validation stays optional for Vulkan. With
+// expectedScale (ExpectedCompareScale; 0: no check) every frame must have been presented at that internal resolution.
+inline std::vector<std::string> GpuFactsFailures(const GpuFacts& facts, CompareApi api, long long expectedFrames,
+                                                 uint32_t expectedScale = 0) {
     const std::string name = CompareApiName(api);
     const std::string title = CompareApiTitle(api);
     std::vector<std::string> failures;
@@ -274,7 +284,52 @@ inline std::vector<std::string> GpuFactsFailures(const GpuFacts& facts, CompareA
         failures.push_back("the opengl run's debug output was off (no debug context or no glDebugMessageCallback): its "
                            "debug-output errors were not counted");
     }
+    if (expectedScale != 0) {
+        const std::string expected = std::to_string(expectedScale) + "x";
+        if (facts.presentedScales.empty()) {
+            failures.push_back("no \"Internal resolution: frames at " + expected + "\" in the " + name + " run's log");
+        }
+        std::set<uint32_t> reported; // each other scale once
+        for (const uint32_t scale : facts.presentedScales) {
+            if (scale != expectedScale && reported.insert(scale).second) {
+                failures.push_back("the " + name + " run presented frames at " + std::to_string(scale) +
+                                   "x, expected only " + expected);
+            }
+        }
+    }
     return failures;
+}
+
+// The internal resolution both children of a compare must present every frame at: the last --internal-resolution N or
+// --option brimir_internal_resolution=N (1 without one); 0 (no check) when --set-option-at changes it live, or
+// --compare-vulkan-option sets it for the GPU child alone.
+inline uint32_t ExpectedCompareScale(const std::vector<std::string>& args) {
+    static const std::string kKey = "brimir_internal_resolution=";
+    const auto scale = [](const std::string& value) {
+        const int n = std::atoi(value.c_str()); // as the core reads the option (brimir_internal_resolution_scale)
+        return static_cast<uint32_t>(n < 1 ? 1 : (n > 4 ? 4 : n));
+    };
+    uint32_t expected = 1;
+    for (size_t i = 0; i < args.size(); ++i) {
+        const std::string& arg = args[i];
+        if (arg == "--set-option-at" && i + 2 < args.size()) {
+            if (args[i + 2].rfind(kKey, 0) == 0) {
+                return 0;
+            }
+            i += 2;
+        } else if (arg == "--compare-vulkan-option" && i + 1 < args.size()) {
+            if (args[++i].rfind(kKey, 0) == 0) {
+                return 0;
+            }
+        } else if (arg == "--internal-resolution" && i + 1 < args.size()) {
+            expected = scale(args[++i]);
+        } else if (arg == "--option" && i + 1 < args.size()) {
+            if (args[++i].rfind(kKey, 0) == 0) {
+                expected = scale(args[i].substr(kKey.size()));
+            }
+        }
+    }
+    return expected;
 }
 
 // The usage error for --compare with the flags that make the GPU run leave the compute output.

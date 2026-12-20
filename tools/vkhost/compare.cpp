@@ -455,17 +455,19 @@ int RunCompare(const CompareConfig& config) {
              std::to_string(sw.hashLines.size()) + ", " + gpuName + " " + std::to_string(gpu.hashLines.size()));
     }
 
-    // The GPU run must have used the compute output for every frame, or the comparison proves nothing; so must a Vulkan
-    // reference, or the OpenGL run would only have been compared with software.
+    // The GPU run must have used the compute output for every frame, at the internal resolution asked for, or the
+    // comparison proves nothing; so must a Vulkan reference, or the OpenGL run would only have been compared with
+    // software.
     const GpuFacts facts = ParseGpuFacts(ReadAll(gpu.stderrFile), config.api);
-    for (const std::string& failure : GpuFactsFailures(facts, config.api, static_cast<long long>(expected))) {
+    for (const std::string& failure :
+         GpuFactsFailures(facts, config.api, static_cast<long long>(expected), config.expectedScale)) {
         fail(failure);
     }
     GpuFacts refFacts;
     if (vulkanReference) {
         refFacts = ParseGpuFacts(ReadAll(sw.stderrFile), CompareApi::Vulkan);
         for (const std::string& failure :
-             GpuFactsFailures(refFacts, CompareApi::Vulkan, static_cast<long long>(expected))) {
+             GpuFactsFailures(refFacts, CompareApi::Vulkan, static_cast<long long>(expected), config.expectedScale)) {
             fail(failure);
         }
     }

@@ -10,6 +10,7 @@
 #include <gpu/gl/gl_functions.hpp>
 #include <gpu/gl/headless_gl_context.hpp>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <iterator>
@@ -56,6 +57,50 @@ void SetReal(const GlFunctions* gl) {
 #undef VKHOST_GL_REAL
 }
 
+// The name bound to an allocation's target (`binding`: the target's binding query; 0: none), read with the context's
+// own glGetIntegerv (not a call of the core's).
+GLuint BoundName(GLenum binding) {
+    GLint name = 0;
+    if (binding != 0) {
+        reinterpret_cast<PFNGLGETINTEGERVPROC>(g_real[k_glGetIntegerv])(binding, &name);
+    }
+    return static_cast<GLuint>(name);
+}
+
+GLenum BufferBinding(GLenum target) {
+    switch (target) {
+    case GL_ARRAY_BUFFER: return GL_ARRAY_BUFFER_BINDING;
+    case GL_ATOMIC_COUNTER_BUFFER: return GL_ATOMIC_COUNTER_BUFFER_BINDING;
+    case GL_COPY_READ_BUFFER: return GL_COPY_READ_BUFFER_BINDING;
+    case GL_COPY_WRITE_BUFFER: return GL_COPY_WRITE_BUFFER_BINDING;
+    case GL_DISPATCH_INDIRECT_BUFFER: return GL_DISPATCH_INDIRECT_BUFFER_BINDING;
+    case GL_DRAW_INDIRECT_BUFFER: return GL_DRAW_INDIRECT_BUFFER_BINDING;
+    case GL_ELEMENT_ARRAY_BUFFER: return GL_ELEMENT_ARRAY_BUFFER_BINDING;
+    case GL_PIXEL_PACK_BUFFER: return GL_PIXEL_PACK_BUFFER_BINDING;
+    case GL_PIXEL_UNPACK_BUFFER: return GL_PIXEL_UNPACK_BUFFER_BINDING;
+    case GL_SHADER_STORAGE_BUFFER: return GL_SHADER_STORAGE_BUFFER_BINDING;
+    case GL_TRANSFORM_FEEDBACK_BUFFER: return GL_TRANSFORM_FEEDBACK_BUFFER_BINDING;
+    case GL_UNIFORM_BUFFER: return GL_UNIFORM_BUFFER_BINDING;
+    default: return 0;
+    }
+}
+
+GLenum TextureBinding(GLenum target) {
+    switch (target) {
+    case GL_TEXTURE_2D: return GL_TEXTURE_BINDING_2D;
+    case GL_TEXTURE_2D_ARRAY: return GL_TEXTURE_BINDING_2D_ARRAY;
+    case GL_TEXTURE_3D: return GL_TEXTURE_BINDING_3D;
+    case GL_TEXTURE_RECTANGLE: return GL_TEXTURE_BINDING_RECTANGLE;
+    default: return 0;
+    }
+}
+
+// The bytes of a width x height (x depth) texture: 4 a texel, one level (every format the core allocates).
+uint64_t TextureBytes(GLsizei width, GLsizei height, GLsizei depth = 1) {
+    return uint64_t{4} * static_cast<uint64_t>(std::max(width, 0)) * static_cast<uint64_t>(std::max(height, 0)) *
+           static_cast<uint64_t>(std::max(depth, 0));
+}
+
 // The wrapper the core gets for function Index: counts and checks the call, then forwards it to the context's function.
 template <typename Fn, size_t Index>
 struct Wrapped;
@@ -97,6 +142,41 @@ struct Wrapped<R(BRIMIR_GL_APIENTRY*)(Args...), Index> {
                 return GL_WAIT_FAILED; // --fail-serialize-waits
             }
         }
+        if constexpr (Index == k_glGetError) {
+            if (g_provider->TakeInjectedOutOfMemory()) {
+                return GL_OUT_OF_MEMORY; // a refused allocation's, before the context's own flags
+            }
+        }
+        // --fail-alloc-above, --fail-alloc-total-above, --fail-output-images-above: a refused allocation is not made
+        using Object = GlProvider::GlObject;
+        if constexpr (Index == k_glBufferData) {
+            const GLenum target = std::get<0>(std::forward_as_tuple(args...));
+            const GLsizeiptr size = std::get<1>(std::forward_as_tuple(args...));
+            if (!g_provider->OnAllocate(kNames[Index], Object::Buffer, BoundName(BufferBinding(target)),
+                                        static_cast<uint64_t>(std::max<GLsizeiptr>(size, 0)), 0, 0)) {
+                return;
+            }
+        } else if constexpr (Index == k_glTexStorage2D || Index == k_glTexImage2D) {
+            // glTexStorage2D(target, levels, format, w, h); glTexImage2D(target, level, format, w, h, ...)
+            const GLenum target = std::get<0>(std::forward_as_tuple(args...));
+            const GLsizei width = std::get<3>(std::forward_as_tuple(args...));
+            const GLsizei height = std::get<4>(std::forward_as_tuple(args...));
+            if (!g_provider->OnAllocate(kNames[Index], Object::Texture, BoundName(TextureBinding(target)),
+                                        TextureBytes(width, height), static_cast<uint32_t>(std::max(width, 0)),
+                                        static_cast<uint32_t>(std::max(height, 0)))) {
+                return;
+            }
+        } else if constexpr (Index == k_glTexStorage3D) {
+            const GLenum target = std::get<0>(std::forward_as_tuple(args...));
+            const GLsizei width = std::get<3>(std::forward_as_tuple(args...));
+            const GLsizei height = std::get<4>(std::forward_as_tuple(args...));
+            const GLsizei depth = std::get<5>(std::forward_as_tuple(args...));
+            if (!g_provider->OnAllocate(kNames[Index], Object::Texture, BoundName(TextureBinding(target)),
+                                        TextureBytes(width, height, depth), static_cast<uint32_t>(std::max(width, 0)),
+                                        static_cast<uint32_t>(std::max(height, 0)))) {
+                return;
+            }
+        }
         const Fn real = reinterpret_cast<Fn>(g_real[Index]);
         if constexpr (Index == k_glGetString) {
             const GLenum name = std::get<0>(std::forward_as_tuple(args...));
@@ -113,6 +193,10 @@ struct Wrapped<R(BRIMIR_GL_APIENTRY*)(Args...), Index> {
             if constexpr (Index == k_glDeleteFramebuffers) {
                 const auto [count, framebuffers] = std::forward_as_tuple(args...);
                 g_provider->OnFramebuffersDeleted(count, framebuffers);
+            }
+            if constexpr (Index == k_glDeleteBuffers || Index == k_glDeleteTextures) {
+                const auto [count, objects] = std::forward_as_tuple(args...);
+                g_provider->OnDelete(Index == k_glDeleteBuffers ? Object::Buffer : Object::Texture, count, objects);
             }
             if constexpr (Index == k_glGetIntegerv) {
                 const auto [pname, data] = std::forward_as_tuple(args...);
@@ -277,6 +361,10 @@ void GlProvider::LoseContext() {
     m_texture = 0;
     m_drawFramebuffer = 0;
     m_live = false;
+    // The context's objects and error flags went with it
+    m_memory.clear();
+    m_memoryBytes = 0;
+    m_injectedOutOfMemory = false;
 }
 
 uintptr_t RETRO_CALLCONV GlProvider::CurrentFramebuffer() {
@@ -454,6 +542,57 @@ void GlProvider::OnFramebuffersDeleted(int count, const unsigned* framebuffers) 
             m_drawFramebuffer = 0;
         }
     }
+}
+
+bool GlProvider::OnAllocate(const char* name, GlObject kind, unsigned object, uint64_t bytes, uint32_t width,
+                            uint32_t height) {
+    const auto key = std::make_pair(kind, object);
+    const auto it = m_memory.find(key);
+    const uint64_t replaced = it != m_memory.end() ? it->second : 0; // a re-specification replaces the object's store
+    const uint64_t limit = m_failAllocFirst < 0 || m_failAllocArmed ? m_failAllocAbove : 0;
+    bool refuseOutput = false;
+    if (std::strcmp(name, "glTexImage2D") == 0) {
+        refuseOutput = m_failOutputImagesFirst >= 0
+                           ? m_failOutputImagesArmed &&
+                                 (m_failOutputImagesAbove == 0 || width > 352 * m_failOutputImagesAbove)
+                           : m_failOutputImagesAbove != 0 && width > 352 * m_failOutputImagesAbove;
+    }
+    if (refuseOutput) {
+        std::fprintf(stderr, "vkhost: opengl: glTexImage2D of a %ux%u texture refused (--fail-output-images-above)\n",
+                     width, height);
+    } else if (limit != 0 && bytes > limit) {
+        std::fprintf(stderr, "vkhost: opengl: %s of %llu MiB refused (--fail-alloc-above)\n", name,
+                     static_cast<unsigned long long>(bytes >> 20));
+    } else if (m_failAllocTotalAbove != 0 && m_memoryBytes - replaced + bytes > m_failAllocTotalAbove) {
+        std::fprintf(stderr, "vkhost: opengl: %s of %llu MiB refused at %llu MiB live (--fail-alloc-total-above)\n",
+                     name, static_cast<unsigned long long>(bytes >> 20),
+                     static_cast<unsigned long long>(m_memoryBytes >> 20));
+    } else {
+        m_memory[key] = bytes;
+        m_memoryBytes = m_memoryBytes - replaced + bytes;
+        m_memoryPeak = std::max(m_memoryPeak, m_memoryBytes);
+        ++m_memoryAllocations;
+        return true;
+    }
+    ++m_failedAllocations;
+    m_injectedOutOfMemory = true;
+    return false;
+}
+
+void GlProvider::OnDelete(GlObject kind, int count, const unsigned* objects) {
+    for (int i = 0; objects != nullptr && i < count; ++i) {
+        // Names 0 are ignored, as GL does
+        if (const auto it = m_memory.find(std::make_pair(kind, objects[i])); objects[i] != 0 && it != m_memory.end()) {
+            m_memoryBytes -= it->second;
+            m_memory.erase(it);
+        }
+    }
+}
+
+bool GlProvider::TakeInjectedOutOfMemory() {
+    const bool outOfMemory = m_injectedOutOfMemory;
+    m_injectedOutOfMemory = false;
+    return outOfMemory;
 }
 
 void GlProvider::OnDebugMessage(unsigned type, unsigned severity, unsigned id, const char* message) {

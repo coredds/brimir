@@ -417,9 +417,9 @@ RunReport RunCore(const HostConfig& config, FrameSink& sink) {
     }
     if (config.failAllocAboveMiB != 0 || config.failAllocTotalAboveMiB != 0 || config.failOutputImagesAbove != 0 ||
         config.failOutputImagesFirst >= 0) {
-        std::fprintf(stderr, "vkhost: vulkan: %llu allocations refused (--fail-alloc-above %llu, "
+        std::fprintf(stderr, "vkhost: %s: %llu allocations refused (--fail-alloc-above %llu, "
                              "--fail-output-images-above %u, --fail-alloc-total-above %llu)\n",
-                     static_cast<unsigned long long>(host.FailedAllocations()),
+                     config.opengl ? "opengl" : "vulkan", static_cast<unsigned long long>(host.FailedAllocations()),
                      static_cast<unsigned long long>(config.failAllocAboveMiB), config.failOutputImagesAbove,
                      static_cast<unsigned long long>(config.failAllocTotalAboveMiB));
     }
@@ -432,6 +432,15 @@ RunReport RunCore(const HostConfig& config, FrameSink& sink) {
                      static_cast<unsigned long long>(host.CoreMemoryAllocations()));
         std::fprintf(stderr, "vkhost: vulkan: core compute pipelines created %llu\n",
                      static_cast<unsigned long long>(host.ComputePipelines()));
+    }
+    if (config.opengl) {
+        // Vulkan's line for the core's GL allocations (gl_provider.hpp; 0 with --refuse-hw)
+        std::fprintf(stderr,
+                     "vkhost: opengl: core device memory: %.1f MiB after the last frame, peak %.1f MiB, "
+                     "%llu allocations\n",
+                     static_cast<double>(coreMemoryAtEnd) / (1024.0 * 1024.0),
+                     static_cast<double>(host.CoreMemoryPeak()) / (1024.0 * 1024.0),
+                     static_cast<unsigned long long>(host.CoreMemoryAllocations()));
     }
     report.problems.insert(report.problems.end(), stateProblems.begin(), stateProblems.end());
     report.recordSeconds = recordSeconds;

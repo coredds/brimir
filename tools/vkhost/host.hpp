@@ -132,7 +132,8 @@ struct HostConfig {
     };
     std::vector<OptionChange> optionChanges;
     // --fail-alloc-above MiB: with --vulkan, the core's vkAllocateMemory fails (VK_ERROR_OUT_OF_DEVICE_MEMORY) for
-    // allocations above this size (0: never).
+    // allocations above this size (0: never); with --opengl, its glBufferData, glTexStorage2D/3D and glTexImage2D are
+    // not made and its next glGetError answers GL_OUT_OF_MEMORY (gl_provider.hpp).
     uint64_t failAllocAboveMiB = 0;
     // --fail-alloc-runs A B: --fail-alloc-above applies only in runs A .. B - 1 (counting warmup frames from 0; -1: in
     // every run).
@@ -140,12 +141,14 @@ struct HostConfig {
     int failAllocEnd = -1;
     // --fail-alloc-total-above MiB: ... for allocations that would take the core's live device memory above this.
     uint64_t failAllocTotalAboveMiB = 0;
-    // --fail-output-images-above N: with --vulkan, the core's output images (set_image) wider than 704 * N fail.
+    // --fail-output-images-above N: with --vulkan, the core's output images (set_image) wider than 352 * N fail; with
+    // --opengl, its glTexImage2D (the frame output's texture) of a texture wider than that.
     uint32_t failOutputImagesAbove = 0;
     // --fail-output-images-on-grow: with --grow-mask, that limit applies only once the mask has grown.
     bool failOutputImagesOnGrow = false;
-    // --fail-output-images-runs A B: with --vulkan, the output images fail only in runs A .. B - 1 (counting warmup
-    // frames from 0): those above the --fail-output-images-above limit, or all of them without one (-1: no window).
+    // --fail-output-images-runs A B: with --vulkan or --opengl, the output images fail only in runs A .. B - 1
+    // (counting warmup frames from 0): those above the --fail-output-images-above limit, or all of them without one
+    // (-1: no window).
     int failOutputImagesFirst = -1;
     int failOutputImagesEnd = -1;
     // --defer-image-read N: with --vulkan, each set_image image is read N displayed frames later (1 or 2: before the
@@ -341,8 +344,8 @@ public:
     double ReadbackSeconds() const { return m_readbackSeconds; }
     // --fail-alloc-above: the core's allocations refused (complete after Unload).
     uint64_t FailedAllocations() const;
-    // With --vulkan: the peak of the core's live device memory and its successful allocations (complete after
-    // Unload).
+    // With --vulkan or --opengl: the peak of the core's live device memory and its successful allocations (complete
+    // after Unload).
     uint64_t CoreMemoryPeak() const;
     // The core's live device memory now (0 after Unload).
     uint64_t CoreMemoryLive() const;

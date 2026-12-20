@@ -27,6 +27,9 @@ struct CompareConfig {
     std::vector<std::pair<std::string, std::string>> vulkanOptions; // --compare-vulkan-option, GPU child only
     int stateEvery = 0; // --compare-state N: both children save a state after every Nth recorded frame (0: off)
     bool strictStates = false; // --fixed-date: brimir_state_diff --strict (every section of each pair identical)
+    // The internal resolution the GPU child and a Vulkan reference must present every frame at (ExpectedCompareScale;
+    // 0: no check)
+    uint32_t expectedScale = 1;
 };
 
 // Returns 0 when every frame (and with stateEvery every state pair) is identical, 3 on any difference or failed check

@@ -466,12 +466,13 @@ frame the core outputs.
 | `--hash-sample N` | with `--hash`: hash the sample points instead of the frame (below). With `--compare` the software run gets `--hash-sample 1` |
 | `--sharpness N` | print, per recorded frame and as a summary, how much the N x frame differs from a nearest upscale (below) |
 | `--region x,y,w,h` | with `--sharpness`: only these native output pixels (after crop and rotation; clamped to the frame) |
-| `--fail-alloc-above MiB` | with `--vulkan`: the core's `vkAllocateMemory` fails (`VK_ERROR_OUT_OF_DEVICE_MEMORY`) for allocations above MiB (fault injection: a GPU short of memory); the summary counts the refused allocations |
-| `--fail-alloc-runs A B` | with `--vulkan` and `--fail-alloc-above` (not `--compare`): that limit applies only in runs A .. B-1 (counting warmup frames from 0): memory pressure for a moment (vkhost check `scale_restore_lost`: a scale change that cannot restore the previous scale's resources) |
+| `--fail-alloc-above MiB` | with `--vulkan`: the core's `vkAllocateMemory` fails (`VK_ERROR_OUT_OF_DEVICE_MEMORY`) for allocations above MiB (fault injection: a GPU short of memory); the summary counts the refused allocations. With `--opengl` the core's `glBufferData`, `glTexStorage2D`, `glTexStorage3D` and `glTexImage2D` above MiB (below) |
+| `--fail-alloc-total-above MiB` | with `--vulkan` or `--opengl`: the same for the allocations that would take the core's live device memory above MiB (a GPU with that much memory for the core) |
+| `--fail-alloc-runs A B` | with `--vulkan` or `--opengl` and `--fail-alloc-above` (not `--compare`): that limit applies only in runs A .. B-1 (counting warmup frames from 0): memory pressure for a moment (vkhost check `scale_restore_lost`: a scale change that cannot restore the previous scale's resources) |
 | `--fail-submit-at F` / `--fail-submits N` | with `--vulkan`: the core's command-buffer submit (`vkQueueSubmit`) fails (`VK_ERROR_OUT_OF_DEVICE_MEMORY`, nothing reaches the queue) in runs F .. F+N-1 (frame numbers count warmup frames from 0; N defaults to 1): the core logs the failure and repeats the frontend's image (`video_refresh(NULL)`). With `--defer-image-read` the repeat reads the held image again at its own time |
-| `--fail-output-images-above N` | with `--vulkan`: the core's `vkCreateImage` fails (`VK_ERROR_OUT_OF_DEVICE_MEMORY`) for its output images (created `MUTABLE_FORMAT`, which `libretro_vulkan.h` requires for `set_image` images; its internal images do not use it; they are exactly the frame size) wider than 352 x N (N = 1-3; the widest low-res frame at N x): the output images of an internal resolution fail while the renderer's resources do not |
+| `--fail-output-images-above N` | with `--vulkan`: the core's `vkCreateImage` fails (`VK_ERROR_OUT_OF_DEVICE_MEMORY`) for its output images (created `MUTABLE_FORMAT`, which `libretro_vulkan.h` requires for `set_image` images; its internal images do not use it; they are exactly the frame size) wider than 352 x N (N = 1-3; the widest low-res frame at N x): the output images of an internal resolution fail while the renderer's resources do not. With `--opengl` the core's `glTexImage2D` (the frame output's texture) of a texture that wide |
 | `--fail-output-images-on-grow` | with `--grow-mask` and `--fail-output-images-above N`: the limit applies only once the sync index mask has grown (the output images re-created for the larger ring fail above N) |
-| `--fail-output-images-runs A B` | with `--vulkan` (not `--compare`): the output images fail only in runs A .. B-1 (counting warmup frames from 0): those above the `--fail-output-images-above` limit, or all of them without one (the core's retry backoff and scale restore) |
+| `--fail-output-images-runs A B` | with `--vulkan` or `--opengl` (not `--compare`): the output images (OpenGL: textures) fail only in runs A .. B-1 (counting warmup frames from 0): those above the `--fail-output-images-above` limit, or all of them without one (the core's retry backoff and scale restore) |
 | `--defer-image-read N` | with `--vulkan` (not with `--grow-mask`): read each `set_image` image N (1-2) displayed frames later, from the handles copied at `video_refresh` as RetroArch's threaded video path keeps them (the latest legal read: before the core's next `wait_sync_index` for that sync index on the 3-slot ring). The core destroying such an image or its view before the read (wrapped `vkDestroyImage` / `vkDestroyImageView`) fails the run; reads still pending are done before a reinit, a sync-mask change and at the end. Dupes repeat the frame before them, in order |
 
 Without `--save-dir` the save directory is a fresh temporary directory that is removed on exit. Core log messages go to stderr,
@@ -613,6 +614,21 @@ vkhost: opengl: context resets 1 (0 without context_destroy), core GL calls 8894
 vkhost: opengl: debug-output errors 0, hidden-frame draws 0, hidden-frame frontend framebuffer binds 0, hidden-frame presents 0, GL calls outside retro_run and the context callbacks 0, unwrapped functions 0, GL 4.x calls under an older fake version 0
 ```
 
+A third line, `vkhost: opengl: core device memory: X MiB after the last frame, peak Y MiB, N allocations`, is the
+Vulkan host's for the core's GL allocations: `glBufferData`, `glTexStorage2D`, `glTexStorage3D` and `glTexImage2D`,
+each of the object bound to the call's target (read with the context's own `glGetIntegerv`), 4 bytes a texel and one
+level as every format the core allocates; a re-specification replaces the object's bytes, `glDeleteBuffers` /
+`glDeleteTextures` and the end of the context (`DestroyContext`, a context loss) free them. X and Y as with Vulkan, N
+the successful allocation calls over the run (each re-specification of an upload arena counts). The Vulkan
+host's fault options work the same way: an allocation above `--fail-alloc-above` (or in its `--fail-alloc-runs`
+window), one that would take the live bytes above `--fail-alloc-total-above`, or a `glTexImage2D` wider than
+352 x `--fail-output-images-above` (or every one inside `--fail-output-images-runs`) does not reach GL, and the core's
+next `glGetError` answers `GL_OUT_OF_MEMORY` before the context's own flags. Each refusal is logged
+(`vkhost: opengl: glTexStorage3D of 132 MiB refused (--fail-alloc-above)`, `vkhost: opengl: <function> of N MiB
+refused at M MiB live (--fail-alloc-total-above)`, `vkhost: opengl: glTexImage2D of a WxH texture refused
+(--fail-output-images-above)`) and, with any of these options, the summary counts them: `vkhost: opengl: N
+allocations refused (--fail-alloc-above A, --fail-output-images-above B, --fail-alloc-total-above C)`.
+
 `--reset-at`, `--reset-in-run` and `--reset-in-present` reinit the driver as with Vulkan (`context_destroy`, a new
 context, `context_reset`); `--reset-context-at` loses the context instead (no `context_destroy`), and
 `--fake-gl-version` makes the core see an older context. With `--runahead` the second instance's
@@ -702,6 +718,14 @@ the vacuous cases fail). The hash covers the width, height and the
 XRGB8888 pixels exactly as `--hash` does; the output parity rule (RGB equal at 1x, alpha not compared) is satisfied by
 the host converting the Vulkan image to XRGB8888.
 
+The GPU run must also have presented every frame at the internal resolution asked for: the last `--internal-resolution
+N` or `--option brimir_internal_resolution=N` on the command line, 1 without one. Each of its `Internal resolution:
+frames at Mx` lines must say N, and there must be one: otherwise the comparison fails with `no "Internal resolution:
+frames at Nx" in the vulkan run's log` or `the vulkan run presented frames at Mx, expected only Nx` (a run that fell
+back to a lower scale would only compare the sample points at that scale). The check is off when a `--set-option-at`
+changes `brimir_internal_resolution` live, or `--compare-vulkan-option` sets it for the GPU run alone; the test hooks'
+arguments below do not count.
+
 `--compare opengl` runs the second child with `--opengl` instead, with the same rules read from the OpenGL log
 (`OpenGL frame output ready`, `OpenGL VDP2 renderer active`, no fallback or draw-only line, as many hardware frames as
 frames, more than 0 core GL calls, and the debug output on: without it the error count proves nothing); the GPU-only
@@ -721,7 +745,8 @@ GPU child's log says are header-only (`tools/vkhost/compare_child.hpp`) and unit
 run only; VDP1 runs on the GPU on both sides by default), and runs first. Everything else is as with `--compare opengl`
 (the exit codes, `--compare-state`, the `--save-state-at` files, now `<file>.vulkan` and `<file>.opengl`), and the
 Vulkan run must pass the same checks as a Vulkan GPU child (`Vulkan frame output ready`, `Vulkan VDP2 renderer active`,
-no fallback or copy-only line, as many hardware frames as frames, more than 0 core submits): otherwise the OpenGL run
+no fallback or copy-only line, as many hardware frames as frames, more than 0 core submits, every frame at the internal
+resolution asked for): otherwise the OpenGL run
 would only have been compared with software. Its own failed checks (exit 3) fail the comparison, exit 4 means no usable
 Vulkan device, the dumps go to `<dump-dir>/vulkan` and `BRIMIR_VKHOST_COMPARE_VULKAN_ARGS` adds arguments to it. The
 result line: `compare: OK, 300 frames identical (vulkan vs opengl VDP2 renderer: 300 hardware frames, 132015 core GL
