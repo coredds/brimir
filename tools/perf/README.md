@@ -163,8 +163,18 @@ tools\perf\gpu_measure.ps1 -A <bin dir> -B <bin dir> -Games 'vf2,burning' -Scale
   missing ROM, BIOS, state or `brimir_vkhost.exe` (all checked before the first run), or a case with too few valid
   pairs (2 wins over 1). 3: the self-check failed; nothing was measured.
 - Output (`-Out`, default `%TEMP%\opencode\perf-gpu-measure\<timestamp>`; the script's earlier outputs there are
-  deleted first): `gpu_measure.md`, `gpu_measure-summary.csv`, `gpu_measure.csv` (every run), `rejected.csv`,
+  deleted first): `gpu_measure.md`, `gpu_measure-summary.csv`, `gpu_measure.csv` (every run; its last column,
+  `coreBase`, is the core's module base the run logged, `vkhost: core module base 0x...`), `rejected.csv`,
   `selfcheck*.csv`, `logs\` (each run's stderr), `provenance.json` (host and core SHA-256, commit, GPU and driver).
+- **`-FreshCopies`** (the gate's re-measure below; refused with `-SelfCheck`, exit 2): before every run, the warm-up
+  and the re-runs included, its build's `brimir_vkhost.exe`, every DLL beside it, the core (beside it or in `..\lib`,
+  where `Get-PerfHostProvenance` finds it) and `provenance.json` are copied into a new `<Out>\copies\<tag>\`; the copy
+  runs and the directory is removed after the run (no `copies` directory is left). Every run so loads its own image
+  of the core: a new section on new physical pages. The verdicts are then the median's alone
+  (`Get-PerfMedianVerdict`): `SLOWER` for a median B/A above 1, `faster` below, `noise` at exactly 1, no 80 %
+  same-sign rule; the 2 % rule, the outputs and the exit codes are as above, and `gpu_measure.md` states the method.
+  The base is Windows' choice: in the smoke of 2026-12-21 (stage 4b, task 1) every copy of a sequence loaded at one
+  base (the copy before had been removed), and a copy started while another ran loaded at another.
 - Time: a gh run at 1x takes about 15 s; the default (6 rounds x 6 games x 2 scales x 2 builds, with the self-check:
   162 runs) took 56 min as the gate's `vk-speed` on 2026-12-13.
 - **OpenGL** (`-Api`, default `vulkan`): `-Api opengl` runs both sides on the OpenGL renderer, `-Api vulkan,opengl`
@@ -210,8 +220,8 @@ runs beside another check):
 | `sw-output` | `prove.ps1 -States` | frames, audio and states are identical on the 9 windows x 2 modes |
 | `vk-output` | `gpu_hash_runs.ps1 -Games` on each build | both runs exit 0 (no case failed or left the GPU renderer), each has a `<case>.txt` for every case of its `cases.txt` and no other (51 cases, the same list on both sides), and the files are the same on both sides |
 | `sw-speed` | `measure.ps1 -SelfCheck -SelfCheckWindows gh` on `-SwWindows`, `-Rounds` rounds | no window x mode is `SLOWER` by `-FailPercent` or more in p50 |
-| `sw-dll-speed` | `gpu_measure.ps1 -Api software -SelfCheck` on the windows of `-SwWindows` that load a game, at 1x, `-Rounds` rounds | no game is `SLOWER` by `-FailPercent` or more in total or cpu (the software renderer through `brimir_libretro.dll` and `brimir_vkhost`) |
-| `vk-speed` | `gpu_measure.ps1 -SelfCheck` on `-VkGames` x `-VkScales`, `-Rounds` rounds | no game x scale is `SLOWER` by `-FailPercent` or more in total or cpu |
+| `sw-dll-speed` | `gpu_measure.ps1 -Api software -SelfCheck` on the windows of `-SwWindows` that load a game, at 1x, `-Rounds` rounds | no game is `SLOWER` by `-FailPercent` or more in total or cpu (the software renderer through `brimir_libretro.dll` and `brimir_vkhost`); a slowdown of one game alone is re-measured (below) |
+| `vk-speed` | `gpu_measure.ps1 -SelfCheck` on `-VkGames` x `-VkScales`, `-Rounds` rounds | no game x scale is `SLOWER` by `-FailPercent` or more in total or cpu; a slowdown of one game alone is re-measured (below) |
 
 - **A check ends as** `pass`; `FAIL` (a difference or a slowdown, with the cases); `NOT MEASURED` (the self-check of a
   timing check failed, exit 3 of its script: one build against itself differed by more than the self-check's limit,
@@ -235,6 +245,25 @@ runs beside another check):
 - **The timing rule** is `Test-PerfSlowdownFails`: only a consistent slowdown fails, verdict `SLOWER` (the same sign in
   80 % of the rounds) with a median of `-FailPercent` (2 %) or more. `noise` passes, and so does a consistent slowdown
   below the limit (it is in `measure.md` or `gpu_measure.md`; explain it in the results).
+- **The re-measure of a lone game's slowdown** (added in stage 4b, R-4b-2). `sfz3`'s time through the DLL flips by
+  about +-3.5 to 3.9 % per session with identical builds: in the stage 4a gate every A run took 4.91-4.99 ms and every
+  B run 5.10-5.19 ms, and a later run with the same files had A 5.15 and B 4.98 (R-4a-3). The mode is fixed per
+  cached DLL image within a session, so 6 rounds read it as a consistent slowdown of one game. When `sw-dll-speed` or
+  `vk-speed` fails by the slowdown rule with every case measured and every failing row of one game
+  (`Get-GateRemeasureGame`), the gate runs `gpu_measure.ps1` once more for that game alone: the same `-Api`, `-Scales`
+  and `-FailPercent`, `-Rounds 11 -FreshCopies`, no self-check, into `<Out>\<check>-remeasure` with its output in
+  `logs\<check>-remeasure.log`. The check takes the re-measure's status (`Get-GateRemeasuredStatus`), and its line in
+  `gate.md` gives both results: `<first result>; re-measured: <game> on fresh copies of both builds, 11 rounds, by the
+  median: <status> (<result>)`. At most one re-measure per check; any other result (two games, a metric not measured,
+  an error, a self-check that failed) stands as before.
+- **Why the re-measure still fails a real 2 %.** On fresh copies every run loads a new image of the core, so the
+  flip is no longer fixed per build, and a code change shifts every round's B/A alike. The median of 11 rounds keeps
+  that shift: a real +2 % with the flip on fresh copies (`1.057, 1.02, 1.02, 0.983, 1.02, 1.057, 1.02, 0.983, 1.02,
+  1.02, 1.02`) reads +2 % and fails again, while the flip alone (`1.037, 1, 1, 0.963, 1, 1, 1.037, 1, 0.963, 1, 1`)
+  reads 0 % and passes (`Get-PerfMedianVerdict`'s cases in `tests\perf.Tests.ps1`). The 80 % same-sign rule is not
+  used there: with per-run noise of +-3.7 % it would read a real +2 % as `noise`. The gate's own runs keep the cached
+  builds and the same-sign rule (fresh copies in every gate would make that rule blind); a re-measure in a fresh
+  session was rejected (the cached image may keep its mode).
 - **`sw-dll-speed`** (added 2026-12-16) times the software renderer in the DLL, the path RetroArch users without
   Vulkan run: `sw-speed` times `brimir_bench.exe`, whose layout is not the DLL's, and in the 2026-12-16 investigation
   the two disagreed in sign for one build. It takes the games of `-SwWindows` (gh, vf2, sfz3 at the defaults; the BIOS
@@ -254,7 +283,8 @@ runs beside another check):
   at build, `DIRTY` with its lines for uncommitted changes, the SHA-256 of bench, core and host), the parameters that
   are not at their defaults, one line per check, and the verdict: `GATE: PASS`, `GATE: PASS (reduced: ...)`,
   `GATE: FAIL` or `GATE: INCOMPLETE (...)`. The scripts' output is in `logs\<name>.log`, their results in `sw-output`,
-  `hash-base`, `hash-new` (with `hash-base-logs` and `hash-new-logs`), `sw-speed`, `sw-dll-speed` and `vk-speed`. An
+  `hash-base`, `hash-new` (with `hash-base-logs` and `hash-new-logs`), `sw-speed`, `sw-dll-speed` and `vk-speed`
+  (and `sw-dll-speed-remeasure` or `vk-speed-remeasure` after a re-measure). An
   earlier `gate.md`
   in `-Out` is deleted as soon as the gate starts; the gate's other earlier results there are deleted once the
   parameters are checked, so a typo on a rerun costs only the old `gate.md`.

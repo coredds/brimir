@@ -364,6 +364,28 @@ function Get-PerfRatioVerdict([double[]]$Ratios) {
     }
 }
 
+# Get-PerfRatioVerdict's result judged by the median alone, for runs on fresh copies of the builds (gpu_measure.ps1
+# -FreshCopies): SLOWER for a median above 1, faster below 1, noise at exactly 1, n/a below two ratios. Each run there
+# has its own image of the core, so the sfz3 flip (about +-3.7 %, fixed per DLL image within a session: R-4a-3) is no
+# longer fixed per build; with it as per-run noise the 80 % same-sign rule would call even a real 2 % noise, while the
+# median of 11 rounds keeps the code's effect.
+function Get-PerfMedianVerdict([double[]]$Ratios) {
+    $v = Get-PerfRatioVerdict $Ratios
+    $med = Get-PerfMedian $Ratios
+    $v.verdict = if ($Ratios.Count -lt 2 -or [double]::IsNaN($med)) { 'n/a' }
+        elseif ($med -gt 1) { 'SLOWER' }
+        elseif ($med -lt 1) { 'faster' }
+        else { 'noise' }
+    return $v
+}
+
+# The core's module base a brimir_vkhost run logs ('vkhost: core module base 0x...'), as written; '' without the line.
+function Get-PerfCoreBase([string]$Log) {
+    $m = [regex]::Match($Log, 'vkhost: core module base (0x[0-9a-fA-F]+)')
+    if ($m.Success) { return $m.Groups[1].Value }
+    return ''
+}
+
 # The regression gate's rule: only a consistent slowdown (verdict SLOWER) of FailPercent or more fails.
 function Test-PerfSlowdownFails([string]$Verdict, [double]$ChangePercent, [double]$FailPercent = 2) {
     return $Verdict -ceq 'SLOWER' -and $ChangePercent -ge $FailPercent

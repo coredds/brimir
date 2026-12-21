@@ -37,6 +37,49 @@ Describe 'Get-PerfRatioVerdict' {
         $v.verdict | Should Be 'noise'; $v.change | Should Be 0; $v.sameSign | Should Be '0/3'
     }
 }
+Describe 'Get-PerfMedianVerdict' {
+    # The gate's re-measure on fresh copies (regression_gate.ps1): the sfz3 flip (about +-3.7 % per DLL image) becomes
+    # per-run noise about the code's effect, so the 80 % same-sign rule is blind and the median decides.
+    It 'is SLOWER for a real +2 % with the flip on fresh copies, and fails the gate' {
+        $v = Get-PerfMedianVerdict ([double[]]@(1.057, 1.02, 1.02, 0.983, 1.02, 1.057, 1.02, 0.983, 1.02, 1.02, 1.02))
+        $v.verdict | Should Be 'SLOWER'
+        $v.change | Should Be 2
+        Test-PerfSlowdownFails $v.verdict $v.change 2 | Should Be $true
+    }
+    It 'reads the flip alone as no change, which does not fail' {
+        $v = Get-PerfMedianVerdict ([double[]]@(1.037, 1, 1, 0.963, 1, 1, 1.037, 1, 0.963, 1, 1))
+        $v.change | Should Be 0
+        $v.verdict | Should Be 'noise'
+        Test-PerfSlowdownFails $v.verdict $v.change 2 | Should Be $false
+    }
+    It 'is faster for a median below 1, whatever the signs of the other rounds' {
+        $v = Get-PerfMedianVerdict ([double[]]@(1.03, 0.99, 0.98, 1.04, 0.99))
+        $v.verdict | Should Be 'faster'; $v.change | Should Be -1
+    }
+    It 'is SLOWER where the 80 % rule says noise' {
+        $r = [double[]]@(1.03, 1.04, 1.02, 1.05, 0.99, 0.98)
+        (Get-PerfRatioVerdict $r).verdict | Should Be 'noise'
+        (Get-PerfMedianVerdict $r).verdict | Should Be 'SLOWER'
+    }
+    It 'is n/a with fewer than two ratios' {
+        (Get-PerfMedianVerdict ([double[]]@(1.10))).verdict | Should Be 'n/a'
+        (Get-PerfMedianVerdict ([double[]]@())).verdict | Should Be 'n/a'
+    }
+    It 'keeps the range and the spread of Get-PerfRatioVerdict' {
+        $v = Get-PerfMedianVerdict ([double[]]@(1.01, 1.03))
+        $v.min | Should Be 1; $v.max | Should Be 3; $v.spread | Should Be 2; $v.sameSign | Should Be '2/2'
+    }
+}
+Describe 'Get-PerfCoreBase' {
+    It "reads the base of brimir_vkhost's core module" {
+        $log = "vkhost: core module base 0x7ffb12340000`r`nvkhost: core Brimir 0.1`r`n"
+        Get-PerfCoreBase $log | Should Be '0x7ffb12340000'
+    }
+    It 'is empty without the line' {
+        Get-PerfCoreBase "vkhost: core Brimir 0.1`n" | Should Be ''
+        Get-PerfCoreBase '' | Should Be ''
+    }
+}
 Describe 'The timing scripts refuse -SelfCheckRounds below 2' {
     # Each script in a child PowerShell, with bin directories that hold no build: it must stop at the parameter, before
     # it looks for its inputs.
@@ -381,6 +424,16 @@ Describe 'gpu_measure.ps1 -Api' {
         $out = & $pwsh -NoProfile -File $script -A $TestDrive -B $TestDrive -Api 'vulkan,opengl,vulkan' -Scales 1 2>&1 | Out-String
         $LASTEXITCODE | Should Be 2
         $out | Should Match 'one API'
+    }
+}
+Describe 'gpu_measure.ps1 -FreshCopies' {
+    # In a child PowerShell with bin directories that hold no build: it must stop at the parameter.
+    $pwsh = (Get-Process -Id $PID).Path
+    $script = Join-Path $PSScriptRoot '..\gpu_measure.ps1'
+    It 'refuses -SelfCheck, with the reason' {
+        $out = & $pwsh -NoProfile -File $script -A $TestDrive -B $TestDrive -FreshCopies -SelfCheck 2>&1 | Out-String
+        $LASTEXITCODE | Should Be 2
+        $out | Should Match '-FreshCopies cannot be combined with -SelfCheck'
     }
 }
 Describe 'Compare-GateHashDirs' {
@@ -789,6 +842,61 @@ Describe 'Get-GateSpeedFailures' {
             [pscustomobject]@{ window = 'sfz3'; mode = 'thr'; p50_verdict = 'slower'; p50_change = 2.5 })
         $f = @(Get-GateSpeedFailures $rows @('p50') 2)
         ($f -join '; ') | Should Be 'gh thr p50 not measured; vf2 thr p50 not measured; sfz3 thr p50 not measured'
+    }
+}
+Describe 'Get-GateRemeasureGame' {
+    $row = { param($game, $scale, $total = 'noise', $totalChange = 0.4, $cpu = 'noise', $cpuChange = -0.2)
+        [pscustomobject]@{ game = $game; scale = $scale; total_verdict = $total; total_change = $totalChange
+            cpu_verdict = $cpu; cpu_change = $cpuChange } }
+    $m = 'total', 'cpu'
+    It 'names the one game whose rows failed by the slowdown rule' {
+        $rows = @((& $row sfz3 1 SLOWER 3.9 SLOWER 3.9), (& $row gh 1))
+        Get-GateRemeasureGame $rows $m 2 | Should Be 'sfz3'
+        $rows = @((& $row sfz3 1 SLOWER 3.9), (& $row sfz3 4 noise 0.1 SLOWER 2.2), (& $row gh 1))
+        Get-GateRemeasureGame $rows $m 2 | Should Be 'sfz3'
+    }
+    It 'reads the rows of a summary CSV (every value a string)' {
+        $csv = Join-Path $TestDrive 'remeasure.csv'
+        @((& $row sfz3 1 SLOWER 3.9 SLOWER 3.9), (& $row gh 1)) | Export-Csv $csv -NoTypeInformation
+        Get-GateRemeasureGame @(Import-Csv $csv) $m 2 | Should Be 'sfz3'
+    }
+    It 'names none when two games failed' {
+        Get-GateRemeasureGame @((& $row sfz3 1 SLOWER 3.9), (& $row burning 1 SLOWER 2.1)) $m 2 | Should Be ''
+    }
+    It 'names none when a metric was not measured' {
+        Get-GateRemeasureGame @((& $row sfz3 1 SLOWER 3.9), (& $row gh 1 noise 0.4 'n/a' ([double]::NaN))) $m 2 |
+            Should Be ''
+        Get-GateRemeasureGame @((& $row sfz3 1 SLOWER 3.9 'n/a' ([double]::NaN))) $m 2 | Should Be ''
+    }
+    It 'names none without a failure' {
+        Get-GateRemeasureGame @((& $row sfz3 1 SLOWER 1.9), (& $row gh 1)) $m 2 | Should Be ''
+        Get-GateRemeasureGame @() $m 2 | Should Be ''
+    }
+}
+Describe 'Get-GateRemeasuredStatus' {
+    $first = [pscustomobject]@{ status = 'fail'; detail = 'sfz3 1 total 3.9 %' }
+    $how = 're-measured: sfz3 on fresh copies of both builds, 11 rounds, by the median'
+    It 'passes when the re-measure passes, with both results in the detail' {
+        $second = [pscustomobject]@{ status = 'pass'; detail = '1 case, none SLOWER by 2 % or more in total or cpu' }
+        $s = Get-GateRemeasuredStatus $first $second 'sfz3'
+        $s.status | Should Be 'pass'
+        $s.detail | Should Be "sfz3 1 total 3.9 %; ${how}: pass (1 case, none SLOWER by 2 % or more in total or cpu)"
+    }
+    It 'fails a real slowdown the re-measure confirms' {
+        $second = [pscustomobject]@{ status = 'fail'; detail = 'sfz3 1 total 2.3 %' }
+        $s = Get-GateRemeasuredStatus $first $second 'sfz3'
+        $s.status | Should Be 'fail'
+        $s.detail | Should Be "sfz3 1 total 3.9 %; ${how}: fail (sfz3 1 total 2.3 %)"
+    }
+    It 'takes a re-measure that was not measured or ended with an error as it is' {
+        $nm = [pscustomobject]@{ status = 'not-measured'; detail = 'sfz3 1 cpu not measured' }
+        (Get-GateRemeasuredStatus $first $nm 'sfz3').status | Should Be 'not-measured'
+        $s = Get-GateRemeasuredStatus $first ([pscustomobject]@{ status = 'error'; detail = 'no exit code' }) 'sfz3'
+        $s.status | Should Be 'error'
+        $s.detail | Should Be "sfz3 1 total 3.9 %; ${how}: error (no exit code)"
+        $s = Get-GateRemeasuredStatus $first ([pscustomobject]@{ status = 'error'; detail = '' }) 'sfz3'
+        $s.status | Should Be 'error'
+        $s.detail | Should Be "sfz3 1 total 3.9 %; ${how}: error"
     }
 }
 Describe 'Get-GateExitCode' {

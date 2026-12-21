@@ -174,6 +174,20 @@ public:
 #endif
     }
 
+    // Where the library is mapped: the HMODULE on Windows, elsewhere the base dladdr reports for one of its symbols.
+    uintptr_t Base(void* symbol) const {
+#ifdef _WIN32
+        (void)symbol;
+        return reinterpret_cast<uintptr_t>(m_handle);
+#else
+        Dl_info info{};
+        if (symbol == nullptr || dladdr(symbol, &info) == 0) {
+            return 0;
+        }
+        return reinterpret_cast<uintptr_t>(info.dli_fbase);
+#endif
+    }
+
 private:
     void* m_handle = nullptr;
 };
@@ -448,6 +462,9 @@ bool LibretroHost::Load(const HostConfig& config, const std::string& systemDir, 
     if (missing) {
         return false;
     }
+    // tools/perf reads it (gpu_measure.csv's coreBase): whether a timing follows the core's load address.
+    std::fprintf(stderr, "vkhost: core module base 0x%llx\n",
+                 static_cast<unsigned long long>(api->lib.Base(api->lib.Symbol("retro_run"))));
     if (api->api_version() != RETRO_API_VERSION) {
         std::fprintf(stderr, "vkhost: core reports libretro API version %u, expected %u\n", api->api_version(),
                      static_cast<unsigned>(RETRO_API_VERSION));

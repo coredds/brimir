@@ -159,6 +159,26 @@ function Get-GateSpeedFailures($SummaryRows, [string[]]$Metrics, [double]$FailPe
     }
 }
 
+# The game a failed timing check re-measures (regression_gate.ps1): the one game of Get-GateSpeedFailures' failures
+# when there is at least one slowdown, no metric was not measured and every failure names that game; else ''. sfz3's
+# time through the DLL flips by about +-3.7 % per session with identical builds (R-4a-3), which reads as a slowdown of
+# one game; a real slowdown in more than one game, or a run that did not measure everything, is never re-measured.
+function Get-GateRemeasureGame($Rows, [string[]]$Metrics, [double]$FailPercent) {
+    $failures = @(Get-GateSpeedFailures @($Rows | Where-Object { $null -ne $_ }) $Metrics $FailPercent)
+    if (-not $failures.Count -or @($failures -match ' not measured$').Count) { return '' }
+    $games = @($failures | ForEach-Object { ($_ -split ' ')[0] } | Sort-Object -Unique)
+    if ($games.Count -ne 1) { return '' }
+    return $games[0]
+}
+
+# A timing check's status after its re-measure ($Second, of $Game alone on fresh copies of both builds, by the median):
+# the re-measure's status, with both results in the detail.
+function Get-GateRemeasuredStatus($First, $Second, [string]$Game) {
+    $again = "$($Second.status)$(if ($Second.detail) { " ($($Second.detail))" })"
+    $how = "re-measured: $Game on fresh copies of both builds, 11 rounds, by the median"
+    return [pscustomobject]@{ status = $Second.status; detail = "$($First.detail); ${how}: $again" }
+}
+
 # Whether the gate's two builds are of one source, so that its checks compare nothing: the base and the tree are the
 # same commit, and the tree's `git status --porcelain` at build has no line other than untracked files (??). A tree
 # with a change to a tracked file is a real comparison with its HEAD, and so is another commit, whatever its binaries.

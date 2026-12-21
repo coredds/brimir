@@ -32,6 +32,12 @@
   verdicts, the FAIL column and the exit code still apply the gate's slowdown rule, across two different renderers:
   they are not a regression verdict (read the table; gpu_measure.md and the console say so), and the self-check covers
   A's API only. Without -Api (vulkan) the runs, outputs and exit codes are those of the Vulkan timing above.
+  -FreshCopies (regression_gate.ps1's re-measure of a lone game's slowdown; not with -SelfCheck): before every run,
+  the warm-up and re-runs included, its build's brimir_vkhost.exe, every DLL beside it, the core and provenance.json
+  are copied into a new <Out>\copies\<tag>, the copy runs and the directory is removed after the run, so every run has
+  a new image of the core (its own section and pages). A case is then SLOWER when its median B/A is above 1 and
+  faster below (Get-PerfMedianVerdict: no 80 % same-sign rule); the slowdown rule and the exit codes are as above.
+  gpu_measure.csv's last column, coreBase, is the core's module base each run logged ('vkhost: core module base 0x...').
 .EXAMPLE
   tools\perf\gpu_measure.ps1 -A <base bin> -B <new bin> -SelfCheck
   tools\perf\gpu_measure.ps1 -A <base bin> -B <new bin> -Games vf2,burning -Scales 4 -Rounds 10
@@ -60,11 +66,13 @@ param(
     [string]$Roms = 'F:\OneDrive\Roms\saturn',
     [string]$BiosDir = '',             # default: <repo>\tests\fixtures
     [string]$Out = '',
-    [string[]]$Api = @('vulkan')       # vulkan, opengl or software for both builds, or two: A's and B's (opengl, software: 1x only; software: no hardware context, the core's software renderer)
+    [string[]]$Api = @('vulkan'),      # vulkan, opengl or software for both builds, or two: A's and B's (opengl, software: 1x only; software: no hardware context, the core's software renderer)
+    [switch]$FreshCopies               # every run on a new copy of its build, verdicts by the median
 )
 $ErrorActionPreference = 'Stop'
 try {
     . (Join-Path $PSScriptRoot 'common.ps1')
+    if ($FreshCopies -and $SelfCheck) { throw '-FreshCopies cannot be combined with -SelfCheck' }
     if (-not $BiosDir) { $BiosDir = Join-Path $PerfRepo 'tests\fixtures' }
 
     # A list parameter as names: 'a,b' in one string (pwsh -File) or an array.
@@ -129,6 +137,9 @@ try {
     $Out = (Resolve-Path -LiteralPath $Out).Path
     # Results of an earlier run into the same directory would read as this run's after an early exit.
     Remove-Item -Path (Join-Path $Out 'logs\*') -Recurse -Force
+    # Copies an earlier -FreshCopies run left behind when it was stopped.
+    $copies = Join-Path $Out 'copies'
+    if (Test-Path -LiteralPath $copies) { Remove-Item -LiteralPath $copies -Recurse -Force }
     'gpu_measure.csv', 'gpu_measure-summary.csv', 'gpu_measure.md', 'rejected.csv', 'selfcheck.csv', 'selfcheck-summary.csv', 'provenance.json' |
         ForEach-Object { Join-Path $Out $_ } | Where-Object { Test-Path -LiteralPath $_ } | Remove-Item -Force
 
@@ -157,6 +168,32 @@ try {
     if (-not $defaultApi) { Write-Host "API: $($prov.api)" }
     Write-Host "out: $Out"
 
+    # -FreshCopies: what a run's copy of its build holds, by host: brimir_vkhost.exe, every DLL beside it, the core
+    # where Get-PerfHostProvenance found it (beside the host or in ..\lib; the copy has it beside the host, where the
+    # host looks first) and provenance.json.
+    $copyFiles = @{}
+    if ($FreshCopies) {
+        foreach ($side in 'A', 'B') {
+            $p = $prov[$side]
+            $bin = Split-Path $p.vkhost
+            $files = @($p.vkhost) + @(Get-ChildItem -LiteralPath $bin -File -Filter '*.dll' | ForEach-Object FullName)
+            if ($p.core) { $files += $p.core }
+            $built = Join-Path $bin 'provenance.json'
+            if (Test-Path -LiteralPath $built) { $files += $built }
+            $copyFiles[$p.vkhost] = @($files | Select-Object -Unique)
+        }
+        Write-Host 'Fresh copies: every run copies its build into a new directory first; verdicts by the median'
+    }
+
+    # A new copy of the build of $Exe in <Out>\copies\<Tag> (a new image section with new physical pages; Windows may
+    # map it at the base the copy before had, whose section is gone: coreBase shows it); returns its directory.
+    function New-GpuFreshCopy([string]$Exe, [string]$Tag) {
+        $dir = Join-Path $Out "copies\$Tag"
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        foreach ($f in $copyFiles[$Exe]) { Copy-Item -LiteralPath $f -Destination $dir }
+        return $dir
+    }
+
     # One pinned, High-priority vkhost run on a quiet machine on $HostApi (vulkan, opengl, software); returns its parsed
     # row. total and cpu are NaN without a timing line, and for a run that did not stay on the renderer timed (the GPU
     # renderer at $Scale, or the software renderer; rejected, with the reason): that run's times are another renderer's.
@@ -168,7 +205,13 @@ try {
             State = (Join-Path $Records "states\$Game.state"); Warmup = $w.warmup; Frames = $Frames; Scale = $Scale
         }
         $hostArgs = Get-GpuMeasureHostArgs @hostArgParams
-        $run = Invoke-PerfPinnedRun $Exe $hostArgs $mask $MaxLoad $QuietWaitSeconds -RequireQuiet:$RequireQuiet
+        $copy = if ($FreshCopies) { New-GpuFreshCopy $Exe $Tag } else { '' }
+        try {
+            $runExe = if ($copy) { Join-Path $copy 'brimir_vkhost.exe' } else { $Exe }
+            $run = Invoke-PerfPinnedRun $runExe $hostArgs $mask $MaxLoad $QuietWaitSeconds -RequireQuiet:$RequireQuiet
+        } finally {
+            if ($copy) { Remove-Item -LiteralPath $copy -Recurse -Force }
+        }
         $m = [regex]::Match($run.stderr, 'vkhost: timing: ([\d.]+) ms/frame \(([\d.]+) without the host readback\)')
         $fallback = if ($run.exit -ne 0 -or -not $m.Success) { '' }
             elseif ($HostApi -eq 'opengl') { Get-PerfGlFallback $run.stderr }
@@ -183,6 +226,7 @@ try {
             total = if ($timed) { [double]$m.Groups[1].Value } else { [double]::NaN }
             cpu = if ($timed) { [double]$m.Groups[2].Value } else { [double]::NaN }
             load = $run.load; wait = $run.wait; busy = $run.busy; exit = $run.exit; fallback = $fallback
+            coreBase = Get-PerfCoreBase $run.stderr
         }
     }
 
@@ -204,9 +248,11 @@ try {
     }
 
     function Write-GpuRow($Row, [string]$Csv) {
-        if (-not (Test-Path -LiteralPath $Csv)) { 'tag,round,game,scale,build,total,cpu,load,wait,busy,exit,status' | Set-Content $Csv }
+        if (-not (Test-Path -LiteralPath $Csv)) {
+            'tag,round,game,scale,build,total,cpu,load,wait,busy,exit,status,coreBase' | Set-Content $Csv
+        }
         ($Row.tag, $Row.round, $Row.game, $Row.scale, $Row.build, $Row.total, $Row.cpu,
-            $Row.load, $Row.wait, $Row.busy, $Row.exit, $Row.status) -join ',' | Add-Content $Csv
+            $Row.load, $Row.wait, $Row.busy, $Row.exit, $Row.status, $Row.coreBase) -join ',' | Add-Content $Csv
     }
 
     # Paired rounds: A then B in odd rounds, B then A in even rounds. $Exes maps A/B to the hosts, $Apis to their APIs.
@@ -279,7 +325,8 @@ try {
                         if ($ra -and $rb) { [pscustomobject]@{ total = $rb.total / $ra.total; cpu = $rb.cpu / $ra.cpu } }
                     })
                 foreach ($metric in 'total', 'cpu') {
-                    $v = Get-PerfRatioVerdict ([double[]]@($pairs | ForEach-Object $metric))
+                    $ratios = [double[]]@($pairs | ForEach-Object $metric)
+                    $v = if ($FreshCopies) { Get-PerfMedianVerdict $ratios } else { Get-PerfRatioVerdict $ratios }
                     foreach ($k in 'change', 'min', 'max', 'spread', 'sameSign', 'verdict') { $s["${metric}_$k"] = $v.$k }
                 }
                 $s.pairs = $pairs.Count
@@ -332,6 +379,7 @@ try {
     Remove-Item -LiteralPath $csv
     $rows | ForEach-Object { Write-GpuRow $_ $csv }
     $rejected | ForEach-Object { Write-GpuRow $_ (Join-Path $Out 'rejected.csv') }
+    if (Test-Path -LiteralPath $copies) { Remove-Item -LiteralPath $copies -Recurse -Force }
     $sw.Stop()
 
     $summary = @(Get-GpuSummary $rows $gameList $scaleList $Rounds)
@@ -342,10 +390,23 @@ try {
     $busy = @($rows | Where-Object { $_.status -eq 'used' -and $_.busy }).Count
     # Without -Api: the Vulkan timing's text as it always was.
     $text = Get-GpuMeasureApiText $prov.A.commit $prov.B.commit $apis.A $apis.B
+    $rule = 'Verdict faster/SLOWER needs the same sign in >= 80 % of the rounds.'
+    if ($FreshCopies) {
+        $rule = 'Verdict by the median alone (-FreshCopies): SLOWER above 0 %, faster below 0 %, noise at ' +
+            'exactly 0 % (no same-sign rule).'
+    }
     $md = @($text.title, '',
         "$Rounds paired rounds (A,B / B,A alternating), $($text.ran), in game from the recon states, $Frames frames per case after the window's warmup, CPUs $($prov.affinityCpus) at High priority, $power. GPU: $($prov.gpu). Wall $([math]::Round($sw.Elapsed.TotalMinutes)) min; $($rejected.Count) runs rejected and re-run (failed, started above $MaxLoad % background load, or > $OutlierPercent % from the cell median; self-check included); $busy used runs still started above $MaxLoad %.", '',
-        "$($text.metric), medians over the rounds in the A and B columns. Change = median over rounds of B/A - 1, [min..max] over the rounds. Verdict faster/SLOWER needs the same sign in >= 80 % of the rounds. A case fails (FAIL) when total or cpu is SLOWER by $FailPercent % or more, or with fewer than $Rounds valid pairs (rounds with a valid A and B run). A run is valid when the host exits 0, prints its timing line and $($text.valid).", '')
+        "$($text.metric), medians over the rounds in the A and B columns. Change = median over rounds of B/A - 1, [min..max] over the rounds. $rule A case fails (FAIL) when total or cpu is SLOWER by $FailPercent % or more, or with fewer than $Rounds valid pairs (rounds with a valid A and B run). A run is valid when the host exits 0, prints its timing line and $($text.valid).", '')
     if ($text.mixed) { $md += @($text.mixed, '') }
+    if ($FreshCopies) {
+        $md += @(("Fresh copies: before every run (warm-up and re-runs included) its build's brimir_vkhost.exe, the " +
+                "DLLs beside it, the core and provenance.json were copied into a new directory under $Out\copies, " +
+                'the copy ran and the directory was removed after the run. Each run so has its own image of the ' +
+                "core (its own section and physical pages; gpu_measure.csv's coreBase is the base each run logged), " +
+                'and the flip fixed per DLL image within a session (R-4a-3) is no longer fixed per build: the ' +
+                'median keeps the code''s effect.'), '')
+    }
     foreach ($side in 'A', 'B') {
         $p = $prov[$side]
         $st = if ($null -eq $p.status) { '(no provenance.json)' } elseif ($p.status) { 'DIRTY: ' + (($p.status -split "`r?`n" | Where-Object { $_ }) -join '; ') } else { 'clean' }
@@ -378,5 +439,9 @@ try {
 } catch {
     Write-Host "gpu_measure.ps1 error: $_" -ForegroundColor Red
     Write-Host $_.ScriptStackTrace
+    # The fresh copies of a run that stopped (each run removes its own; this is the directory they were made in).
+    if ($copies -and (Test-Path -LiteralPath $copies)) {
+        Remove-Item -LiteralPath $copies -Recurse -Force -ErrorAction SilentlyContinue
+    }
     exit 2
 }
