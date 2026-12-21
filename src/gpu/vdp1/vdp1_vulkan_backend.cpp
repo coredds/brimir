@@ -300,52 +300,6 @@ void Vdp1VulkanBackend::DestroyNxResources() {
     m_nxOffsetsDirty = m_nxOddWinnersDirty = false; // new buffers are zeroed before their first use
 }
 
-uint8_t Vdp1VulkanBackend::OverwriteKey(const Vdp1CommandParams &c) {
-    // Every fragment of the command replaces the bits it writes whatever they held (ApplyFragment without a read of the
-    // destination): no MSB-on, 16 bpp replace or half-luminance (8 bpp ignores the colour calculation), no write to
-    // the mesh framebuffer (transparent meshes with a mesh command). Commands with one key write (and clear) the same
-    // bits of a unit, so its last fragment decides it.
-    const uint32_t calc = Vdp1CmdColorCalc(c.drawFlags);
-    const bool pixel8 = Vdp1RasPixel8(c.rasterFlags);
-    const bool transparentMeshes = Vdp1RasTransparentMeshes(c.rasterFlags);
-    if (Vdp1CmdMsbOn(c.drawFlags) || (transparentMeshes && Vdp1CmdMesh(c.drawFlags)) ||
-        (!pixel8 && calc != 0 && calc != 2)) {
-        return 0;
-    }
-    return static_cast<uint8_t>(kKeyOverwrite | (pixel8 ? kKeyPixel8 : 0u) | (transparentMeshes ? kKeyMeshes : 0u));
-}
-
-Vdp1VulkanBackend::NxPath Vdp1VulkanBackend::ClassifyNx(std::span<const Vdp1CommandParams> commands) {
-    // One path for all of a draw's sub-batches. (Cutting sub-batches where the commands' key changes was measured
-    // slower: smaller raster dispatches and more resolves.)
-    if (commands.empty()) {
-        return NxPath::Ordered;
-    }
-    const uint8_t first = OverwriteKey(commands.front());
-    bool same = first != 0;
-    bool anyOverwrite = false;
-    // Hybrid: one pixel depth and transparent-meshes setting, so an overwrite-class fragment replaces every bit any
-    // fragment of the batch writes at its word (8 bpp: its byte): the main word's, and with transparent meshes on also
-    // the mesh word's (it clears them; mesh framebuffer writes, possible only then, count as fragments that read)
-    bool hybrid = true;
-    const bool pixel8 = Vdp1RasPixel8(commands.front().rasterFlags);
-    const bool transparentMeshes = Vdp1RasTransparentMeshes(commands.front().rasterFlags);
-    for (const Vdp1CommandParams &c : commands) {
-        const uint8_t key = OverwriteKey(c);
-        same = same && key == first;
-        anyOverwrite = anyOverwrite || key != 0;
-        hybrid = hybrid && Vdp1RasPixel8(c.rasterFlags) == pixel8 &&
-                 Vdp1RasTransparentMeshes(c.rasterFlags) == transparentMeshes;
-    }
-    if (same) {
-        return (first & kKeyPixel8) != 0 ? NxPath::OverwriteOddBytes : NxPath::Overwrite;
-    }
-    if (hybrid && anyOverwrite) {
-        return pixel8 ? NxPath::HybridPixel8 : NxPath::Hybrid;
-    }
-    return NxPath::Ordered;
-}
-
 bool Vdp1VulkanBackend::SetNxScale(uint32_t scale) {
     if (scale <= 1) {
         scale = 0;
