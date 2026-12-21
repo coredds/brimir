@@ -171,12 +171,54 @@ function Get-GateRemeasureGame($Rows, [string[]]$Metrics, [double]$FailPercent) 
     return $games[0]
 }
 
-# A timing check's status after its re-measure ($Second, of $Game alone on fresh copies of both builds, by the median):
-# the re-measure's status, with both results in the detail.
-function Get-GateRemeasuredStatus($First, $Second, [string]$Game) {
+# The distinct core bases of each side's used runs in a gpu_measure.csv (its rows: build, status, coreBase), sorted:
+# @{ A = @(...); B = @(...) }. A run without a base adds none.
+function Get-GateCoreBases($RunRows) {
+    $bases = @{}
+    foreach ($side in 'A', 'B') {
+        $bases[$side] = @($RunRows | Where-Object { $null -ne $_ -and $_.build -eq $side -and $_.status -eq 'used' -and
+                    $_.coreBase } | ForEach-Object { [string]$_.coreBase } | Sort-Object -Unique)
+    }
+    return [pscustomobject]$bases
+}
+
+# A timing check's status after its re-measure ($Second, of $Game alone on fresh copies of both builds, by the median;
+# $Bases, Get-GateCoreBases of its runs). The re-measure decides only when the core's load address varied per run on
+# both sides, at least 3 distinct bases each: with one base shared by A and B, an effect of where the two layouts sit
+# against that base can favour B, and a real slowdown would pass. Otherwise the first status stands and the detail
+# says the re-measure was inconclusive. The detail always holds both results and the bases seen.
+function Get-GateRemeasuredStatus($First, $Second, [string]$Game, $Bases) {
     $again = "$($Second.status)$(if ($Second.detail) { " ($($Second.detail))" })"
     $how = "re-measured: $Game on fresh copies of both builds, 11 rounds, by the median"
-    return [pscustomobject]@{ status = $Second.status; detail = "$($First.detail); ${how}: $again" }
+    $n = @{}
+    $seen = foreach ($side in 'A', 'B') {
+        $list = @($Bases.$side | Where-Object { $_ })
+        $n[$side] = $list.Count
+        "${side}: $($list.Count) distinct$(if ($list.Count) { " ($($list -join ', '))" })"
+    }
+    $detail = "$($First.detail); ${how}: $again; core bases $($seen -join ', ')"
+    if ($n.A -ge 3 -and $n.B -ge 3) { return [pscustomobject]@{ status = $Second.status; detail = $detail } }
+    $why = "re-measure inconclusive: core bases did not vary (A: $($n.A) distinct, B: $($n.B) distinct)"
+    return [pscustomobject]@{ status = $First.status; detail = "$detail; $why" }
+}
+
+# A failed sw-dll-speed or vk-speed check with its re-measure (regression_gate.ps1): $First is the status of the
+# check's run (Get-GateSpeedStatus) and $Rows the rows of its summary, for $Cases. When Get-GateRemeasureGame names a
+# game, $Remeasure is called once with it and returns that game's re-measure (@{ exit; rows: the summary rows; runs:
+# the gpu_measure.csv rows; run: anything the caller needs back }), judged on that game's cases and decided by
+# Get-GateRemeasuredStatus. Returns status, detail, the game re-measured ('' for none) and the re-measure's run.
+function Resolve-GateSpeedCheck($First, $Rows, [string[]]$Cases, [string[]]$Metrics, [double]$FailPercent,
+    [scriptblock]$Remeasure) {
+    $game = if ($First.status -ceq 'fail') { Get-GateRemeasureGame $Rows $Metrics $FailPercent } else { '' }
+    if (-not $game) {
+        return [pscustomobject]@{ status = $First.status; detail = $First.detail; game = ''; run = $null }
+    }
+    $m = & $Remeasure $game
+    $gameCases = @($Cases | Where-Object { ($_ -split ' ')[0] -eq $game })
+    $judge = @{ Metrics = $Metrics; FailPercent = $FailPercent; ResultCodes = @(0, 1) }
+    $second = Get-GateSpeedStatus -Exit $m.exit -Rows $m.rows -Cases $gameCases @judge
+    $s = Get-GateRemeasuredStatus $First $second $game (Get-GateCoreBases $m.runs)
+    return [pscustomobject]@{ status = $s.status; detail = $s.detail; game = $game; run = $m.run }
 }
 
 # Whether the gate's two builds are of one source, so that its checks compare nothing: the base and the tree are the

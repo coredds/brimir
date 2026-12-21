@@ -40,7 +40,7 @@ Describe 'Get-PerfRatioVerdict' {
 Describe 'Get-PerfMedianVerdict' {
     # The gate's re-measure on fresh copies (regression_gate.ps1): the sfz3 flip (about +-3.7 % per DLL image) becomes
     # per-run noise about the code's effect, so the 80 % same-sign rule is blind and the median decides.
-    It 'is SLOWER for a real +2 % with the flip on fresh copies, and fails the gate' {
+    It 'is SLOWER for a real +2 % with the flip on fresh copies, which fails the 2 % rule' {
         $v = Get-PerfMedianVerdict ([double[]]@(1.057, 1.02, 1.02, 0.983, 1.02, 1.057, 1.02, 0.983, 1.02, 1.02, 1.02))
         $v.verdict | Should Be 'SLOWER'
         $v.change | Should Be 2
@@ -192,6 +192,13 @@ Describe 'Invoke-PerfPinnedRun' {
         $self = '$p = [Diagnostics.Process]::GetCurrentProcess(); "$($p.ProcessorAffinity.ToInt64()) $($p.PriorityClass)"'
         $r = Invoke-PerfPinnedRun (Get-Process -Id $PID).Path @('-NoProfile', '-Command', $self) $mask 100 0
         $r.stdout.Trim() | Should Be "$mask High"
+    }
+    It 'reads where the run mapped a module with -ModuleName, and nothing without' {
+        $wait = @('/c', 'ping -n 2 127.0.0.1 >nul')
+        $r = Invoke-PerfPinnedRun $env:ComSpec $wait $mask 100 0 -ModuleName 'kernel32.dll'
+        $r.exit | Should Be 0
+        $r.moduleBase | Should Match '^0x[0-9a-f]+$'
+        (Invoke-PerfPinnedRun $env:ComSpec @('/c', 'exit 0') $mask 100 0).moduleBase | Should Be ''
     }
     It 'takes a process that exits at once as a run, not an error' {
         1..5 | ForEach-Object { (Invoke-PerfPinnedRun $env:ComSpec @('/c', 'exit 5') $mask 100 0).exit | Should Be 5 }
@@ -873,30 +880,141 @@ Describe 'Get-GateRemeasureGame' {
         Get-GateRemeasureGame @() $m 2 | Should Be ''
     }
 }
+Describe 'Get-GateCoreBases' {
+    It "counts each side's distinct bases over its used runs" {
+        $runs = @(
+            [pscustomobject]@{ build = 'A'; status = 'used'; coreBase = '0x7ff93c300000' },
+            [pscustomobject]@{ build = 'A'; status = 'used'; coreBase = '0x7ff93bbb0000' },
+            [pscustomobject]@{ build = 'A'; status = 'used'; coreBase = '0x7ff93c300000' },
+            [pscustomobject]@{ build = 'A'; status = 'rejected'; coreBase = '0x7ff900000000' },
+            [pscustomobject]@{ build = 'B'; status = 'used'; coreBase = '' },
+            [pscustomobject]@{ build = 'B'; status = 'used'; coreBase = '0x7ff93c410000' })
+        $b = Get-GateCoreBases $runs
+        $b.A -join ',' | Should Be '0x7ff93bbb0000,0x7ff93c300000'
+        $b.B -join ',' | Should Be '0x7ff93c410000'
+    }
+    It 'reads gpu_measure.csv, and gives none without rows' {
+        $csv = Join-Path $TestDrive 'runs.csv'
+        @([pscustomobject]@{ tag = 't'; build = 'B'; status = 'used'; spacers = 2; coreBase = '0x1' }) |
+            Export-Csv $csv -NoTypeInformation
+        @((Get-GateCoreBases @(Import-Csv $csv)).B).Count | Should Be 1
+        $none = Get-GateCoreBases @()
+        @($none.A).Count + @($none.B).Count | Should Be 0
+    }
+}
 Describe 'Get-GateRemeasuredStatus' {
     $first = [pscustomobject]@{ status = 'fail'; detail = 'sfz3 1 total 3.9 %' }
     $how = 're-measured: sfz3 on fresh copies of both builds, 11 rounds, by the median'
-    It 'passes when the re-measure passes, with both results in the detail' {
-        $second = [pscustomobject]@{ status = 'pass'; detail = '1 case, none SLOWER by 2 % or more in total or cpu' }
-        $s = Get-GateRemeasuredStatus $first $second 'sfz3'
+    $varied = [pscustomobject]@{ A = @('0x1', '0x2', '0x3'); B = @('0x4', '0x5', '0x6', '0x7') }
+    $seen = 'core bases A: 3 distinct (0x1, 0x2, 0x3), B: 4 distinct (0x4, 0x5, 0x6, 0x7)'
+    $pass = [pscustomobject]@{ status = 'pass'; detail = '1 case, none SLOWER by 2 % or more in total or cpu' }
+    It 'passes when the re-measure passes and the bases varied on both sides, with both results and the bases' {
+        $s = Get-GateRemeasuredStatus $first $pass 'sfz3' $varied
         $s.status | Should Be 'pass'
-        $s.detail | Should Be "sfz3 1 total 3.9 %; ${how}: pass (1 case, none SLOWER by 2 % or more in total or cpu)"
+        $s.detail | Should Be "sfz3 1 total 3.9 %; ${how}: pass ($($pass.detail)); $seen"
     }
     It 'fails a real slowdown the re-measure confirms' {
         $second = [pscustomobject]@{ status = 'fail'; detail = 'sfz3 1 total 2.3 %' }
-        $s = Get-GateRemeasuredStatus $first $second 'sfz3'
+        $s = Get-GateRemeasuredStatus $first $second 'sfz3' $varied
         $s.status | Should Be 'fail'
-        $s.detail | Should Be "sfz3 1 total 3.9 %; ${how}: fail (sfz3 1 total 2.3 %)"
+        $s.detail | Should Be "sfz3 1 total 3.9 %; ${how}: fail (sfz3 1 total 2.3 %); $seen"
     }
-    It 'takes a re-measure that was not measured or ended with an error as it is' {
+    It 'takes a re-measure that was not measured or ended with an error as it is, when the bases varied' {
         $nm = [pscustomobject]@{ status = 'not-measured'; detail = 'sfz3 1 cpu not measured' }
-        (Get-GateRemeasuredStatus $first $nm 'sfz3').status | Should Be 'not-measured'
-        $s = Get-GateRemeasuredStatus $first ([pscustomobject]@{ status = 'error'; detail = 'no exit code' }) 'sfz3'
+        (Get-GateRemeasuredStatus $first $nm 'sfz3' $varied).status | Should Be 'not-measured'
+        $err = [pscustomobject]@{ status = 'error'; detail = 'no exit code' }
+        $s = Get-GateRemeasuredStatus $first $err 'sfz3' $varied
         $s.status | Should Be 'error'
-        $s.detail | Should Be "sfz3 1 total 3.9 %; ${how}: error (no exit code)"
-        $s = Get-GateRemeasuredStatus $first ([pscustomobject]@{ status = 'error'; detail = '' }) 'sfz3'
+        $s.detail | Should Be "sfz3 1 total 3.9 %; ${how}: error (no exit code); $seen"
+        $s = Get-GateRemeasuredStatus $first ([pscustomobject]@{ status = 'error'; detail = '' }) 'sfz3' $varied
+        $s.detail | Should Be "sfz3 1 total 3.9 %; ${how}: error; $seen"
+    }
+    It 'keeps the failure when a side saw fewer than 3 bases: one shared base can favour B' {
+        $one = [pscustomobject]@{ A = @('0x1'); B = @('0x1') }
+        $s = Get-GateRemeasuredStatus $first $pass 'sfz3' $one
+        $s.status | Should Be 'fail'
+        $s.detail | Should Be ("sfz3 1 total 3.9 %; ${how}: pass ($($pass.detail)); core bases A: 1 distinct (0x1), " +
+            'B: 1 distinct (0x1); re-measure inconclusive: core bases did not vary (A: 1 distinct, B: 1 distinct)')
+        $s = Get-GateRemeasuredStatus $first $pass 'sfz3' ([pscustomobject]@{ A = $varied.A; B = @('0x4', '0x5') })
+        $s.status | Should Be 'fail'
+        $s.detail | Should Match 'core bases did not vary \(A: 3 distinct, B: 2 distinct\)$'
+    }
+    It 'keeps the failure without bases, whatever the re-measure says' {
+        $none = [pscustomobject]@{ A = @(); B = @() }
+        $s = Get-GateRemeasuredStatus $first $pass 'sfz3' $none
+        $s.status | Should Be 'fail'
+        $s.detail | Should Match 'core bases A: 0 distinct, B: 0 distinct; re-measure inconclusive: .*\(A: 0 distinct'
+        $err = [pscustomobject]@{ status = 'error'; detail = 'no exit code' }
+        (Get-GateRemeasuredStatus $first $err 'sfz3' $null).status | Should Be 'fail'
+    }
+}
+Describe 'Resolve-GateSpeedCheck' {
+    # The decision of regression_gate.ps1's sw-dll-speed and vk-speed, with the re-measure mocked: it records the game
+    # it was called with and returns a summary and the runs' bases.
+    $row = { param($game, $scale, $total = 'noise', $totalChange = 0.4, $cpu = 'noise', $cpuChange = -0.2)
+        [pscustomobject]@{ game = $game; scale = $scale; total_verdict = $total; total_change = $totalChange
+            cpu_verdict = $cpu; cpu_change = $cpuChange } }
+    $runs = { param([string[]]$a, [string[]]$b)
+        @($a | ForEach-Object { [pscustomobject]@{ build = 'A'; status = 'used'; coreBase = $_ } }) +
+        @($b | ForEach-Object { [pscustomobject]@{ build = 'B'; status = 'used'; coreBase = $_ } }) }
+    $cases = 'gh 1', 'gh 4', 'sfz3 1', 'sfz3 4'
+    $m = 'total', 'cpu'
+    $flip = @((& $row gh 1), (& $row gh 4), (& $row sfz3 1 SLOWER 3.9 SLOWER 3.9), (& $row sfz3 4))
+    $first = Get-GateSpeedStatus -Exit 1 -Rows $flip -Cases $cases -Metrics $m -FailPercent 2 -ResultCodes 0, 1
+    $resolve = { param($first, $rows, $result)
+        $calls = [Collections.Generic.List[string]]::new()
+        $mock = { param($game) $calls.Add($game); $result }.GetNewClosure()
+        $s = Resolve-GateSpeedCheck $first $rows $cases $m 2 $mock
+        $s | Add-Member calls ($calls -join ',') -PassThru }
+    $ok = @((& $row sfz3 1 noise 0.1), (& $row sfz3 4))
+    $spread = & $runs ('0x1', '0x2', '0x3') ('0x4', '0x5', '0x6')
+    $same = & $runs ('0x1', '0x1') ('0x1', '0x1')
+    $judge = @{ Metrics = $m; FailPercent = 2; ResultCodes = @(0, 1) }
+    It 're-measures the named game only, and a pass with varied bases makes the check pass' {
+        $s = & $resolve $first $flip @{ exit = 0; rows = $ok; runs = $spread; run = 'r2' }
+        $s.calls | Should Be 'sfz3'
+        $s.status | Should Be 'pass'; $s.game | Should Be 'sfz3'; $s.run | Should Be 'r2'
+        $s.detail | Should Match '^sfz3 1 total 3\.9 %; sfz3 1 cpu 3\.9 %; re-measured: sfz3 .*: pass \(2 cases, '
+    }
+    It "judges the re-measure on the game's cases alone" {
+        $short = @{ exit = 0; rows = @((& $row sfz3 1)); runs = $spread }
+        $s = & $resolve $first $flip $short
         $s.status | Should Be 'error'
-        $s.detail | Should Be "sfz3 1 total 3.9 %; ${how}: error"
+        $s.detail | Should Match 'error \(1 rows for 2 cases; no row for sfz3 4\)'
+    }
+    It 'keeps the failure, with the inconclusive detail, when the bases did not vary' {
+        $s = & $resolve $first $flip @{ exit = 0; rows = $ok; runs = $same }
+        $s.calls | Should Be 'sfz3'
+        $s.status | Should Be 'fail'
+        $s.detail | Should Match '; re-measure inconclusive: core bases did not vary \(A: 1 distinct, B: 1 distinct\)'
+    }
+    It 'fails a slowdown the re-measure confirms' {
+        $slow = @((& $row sfz3 1 SLOWER 2.3), (& $row sfz3 4))
+        $s = & $resolve $first $flip @{ exit = 1; rows = $slow; runs = $spread }
+        $s.status | Should Be 'fail'
+        $s.detail | Should Match ': fail \(sfz3 1 total 2\.3 %\)'
+    }
+    It 'keeps the first status, without a re-measure, for two failing games or a metric not measured' {
+        $two = @((& $row gh 1 SLOWER 2.5), (& $row gh 4), (& $row sfz3 1 SLOWER 3.9), (& $row sfz3 4))
+        $f2 = Get-GateSpeedStatus -Exit 1 -Rows $two -Cases $cases -Metrics $m -FailPercent 2 -ResultCodes 0, 1
+        $s = & $resolve $f2 $two @{ exit = 0; rows = $ok }
+        $s.calls | Should Be ''
+        $s.status | Should Be 'fail'; $s.game | Should Be ''
+        $s.detail | Should Be 'gh 1 total 2.5 %; sfz3 1 total 3.9 %'
+        $nm = @((& $row gh 1 noise 0.1 'n/a' ''), (& $row gh 4), (& $row sfz3 1 SLOWER 3.9), (& $row sfz3 4))
+        $f3 = Get-GateSpeedStatus -Exit 1 -Rows $nm -Cases $cases -Metrics $m -FailPercent 2 -ResultCodes 0, 1
+        $s = & $resolve $f3 $nm @{ exit = 0; rows = $ok }
+        $s.calls | Should Be ''
+        $s.status | Should Be 'fail'; $s.detail | Should Be 'gh 1 cpu not measured; sfz3 1 total 3.9 %'
+    }
+    It 'keeps a pass, an error or a self-check that failed as it is' {
+        $clean = @((& $row gh 1), (& $row gh 4), (& $row sfz3 1), (& $row sfz3 4))
+        foreach ($exit in 0, 2, 3) {
+            $f = Get-GateSpeedStatus -Exit $exit -Rows $clean -Cases $cases @judge
+            $s = & $resolve $f $clean @{ exit = 0; rows = $ok }
+            $s.calls | Should Be ''
+            $s.status | Should Be $f.status
+        }
     }
 }
 Describe 'Get-GateExitCode' {

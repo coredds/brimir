@@ -34,10 +34,13 @@
   A's API only. Without -Api (vulkan) the runs, outputs and exit codes are those of the Vulkan timing above.
   -FreshCopies (regression_gate.ps1's re-measure of a lone game's slowdown; not with -SelfCheck): before every run,
   the warm-up and re-runs included, its build's brimir_vkhost.exe, every DLL beside it, the core and provenance.json
-  are copied into a new <Out>\copies\<tag>, the copy runs and the directory is removed after the run, so every run has
-  a new image of the core (its own section and pages). A case is then SLOWER when its median B/A is above 1 and
-  faster below (Get-PerfMedianVerdict: no 80 % same-sign rule); the slowdown rule and the exit codes are as above.
-  gpu_measure.csv's last column, coreBase, is the core's module base each run logged ('vkhost: core module base 0x...').
+  are copied into a new <Out>\copies\<tag>, and 0-3 further copies of the core (spacers; a seeded random number, the
+  seed in gpu_measure.md) are mapped as images by this script, so the run's core lands at another base: Windows maps
+  a new image at the base the copy before had once that copy is gone. The copy runs, then the spacers are released
+  and the directory removed. A case is then SLOWER when its median B/A is above 1 and faster below
+  (Get-PerfMedianVerdict: no 80 % same-sign rule); the slowdown rule and the exit codes are as above. gpu_measure.csv
+  gains spacers and, last, coreBase: the core's module base of the run ('vkhost: core module base 0x...', or read
+  from the process for a host too old to log it); gpu_measure.md counts the distinct bases per side.
 .EXAMPLE
   tools\perf\gpu_measure.ps1 -A <base bin> -B <new bin> -SelfCheck
   tools\perf\gpu_measure.ps1 -A <base bin> -B <new bin> -Games vf2,burning -Scales 4 -Rounds 10
@@ -139,7 +142,7 @@ try {
     Remove-Item -Path (Join-Path $Out 'logs\*') -Recurse -Force
     # Copies an earlier -FreshCopies run left behind when it was stopped.
     $copies = Join-Path $Out 'copies'
-    if (Test-Path -LiteralPath $copies) { Remove-Item -LiteralPath $copies -Recurse -Force }
+    if ($FreshCopies -and (Test-Path -LiteralPath $copies)) { Remove-Item -LiteralPath $copies -Recurse -Force }
     'gpu_measure.csv', 'gpu_measure-summary.csv', 'gpu_measure.md', 'rejected.csv', 'selfcheck.csv', 'selfcheck-summary.csv', 'provenance.json' |
         ForEach-Object { Join-Path $Out $_ } | Where-Object { Test-Path -LiteralPath $_ } | Remove-Item -Force
 
@@ -172,6 +175,9 @@ try {
     # where Get-PerfHostProvenance found it (beside the host or in ..\lib; the copy has it beside the host, where the
     # host looks first) and provenance.json.
     $copyFiles = @{}
+    $spacerCore = @{}
+    $spacerSeed = 0
+    $spacerRng = $null
     if ($FreshCopies) {
         foreach ($side in 'A', 'B') {
             $p = $prov[$side]
@@ -181,17 +187,63 @@ try {
             $built = Join-Path $bin 'provenance.json'
             if (Test-Path -LiteralPath $built) { $files += $built }
             $copyFiles[$p.vkhost] = @($files | Select-Object -Unique)
+            $spacerCore[$p.vkhost] = $p.core
         }
-        Write-Host 'Fresh copies: every run copies its build into a new directory first; verdicts by the median'
+        $spacerSeed = Get-Random -Minimum 1 -Maximum ([int]::MaxValue)
+        $spacerRng = [Random]::new($spacerSeed)
+        if (-not ('PerfSpacer' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class PerfSpacer {
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    public static extern IntPtr LoadLibraryExW(string path, IntPtr file, uint flags);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool FreeLibrary(IntPtr module);
+    // LOAD_LIBRARY_AS_IMAGE_RESOURCE: mapped as an image (its own base), nothing run, no import resolved.
+    public static IntPtr Map(string path) { return LoadLibraryExW(path, IntPtr.Zero, 0x20); }
+}
+'@
+        }
+        Write-Host ("Fresh copies: every run copies its build into a new directory first, 0-3 spacer images " +
+            "(seed $spacerSeed); verdicts by the median")
     }
 
-    # A new copy of the build of $Exe in <Out>\copies\<Tag> (a new image section with new physical pages; Windows may
-    # map it at the base the copy before had, whose section is gone: coreBase shows it); returns its directory.
+    # A new copy of the build of $Exe in <Out>\copies\<Tag> (a new image section with new physical pages); returns its
+    # directory. Windows maps a new image at the base the copy before had, once that copy is gone, so the copy is
+    # pushed to another base by 0-3 spacers (New-GpuSpacers).
     function New-GpuFreshCopy([string]$Exe, [string]$Tag) {
         $dir = Join-Path $Out "copies\$Tag"
         New-Item -ItemType Directory -Force $dir | Out-Null
         foreach ($f in $copyFiles[$Exe]) { Copy-Item -LiteralPath $f -Destination $dir }
         return $dir
+    }
+
+    # Spacers for a run on a fresh copy: a random number (0-3, from the seeded $spacerRng) of further copies of the
+    # core in <Dir>\spacers, mapped as images by this process for the run (New-GpuSpacers before it, Remove-GpuSpacers
+    # after). Each takes a base, so the run's core lands at another one (gpu_measure.csv: spacers, coreBase).
+    function New-GpuSpacers([string]$Exe, [string]$Dir) {
+        $n = $spacerRng.Next(0, 4)
+        $held = [Collections.Generic.List[IntPtr]]::new()
+        if (-not $n -or -not $spacerCore[$Exe]) { return [pscustomobject]@{ count = 0; handles = $held } }
+        $sp = Join-Path $Dir 'spacers'
+        New-Item -ItemType Directory -Force $sp | Out-Null
+        for ($k = 0; $k -lt $n; $k++) {
+            $f = Join-Path $sp "spacer$k.dll"
+            Copy-Item -LiteralPath $spacerCore[$Exe] -Destination $f
+            $h = [PerfSpacer]::Map($f)
+            if ($h -eq [IntPtr]::Zero) {
+                $why = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+                foreach ($x in $held) { [void][PerfSpacer]::FreeLibrary($x) }
+                throw "Cannot map the spacer $f (error $why)"
+            }
+            $held.Add($h)
+        }
+        return [pscustomobject]@{ count = $n; handles = $held }
+    }
+
+    function Remove-GpuSpacers($Spacers) {
+        foreach ($h in $Spacers.handles) { [void][PerfSpacer]::FreeLibrary($h) }
     }
 
     # One pinned, High-priority vkhost run on a quiet machine on $HostApi (vulkan, opengl, software); returns its parsed
@@ -206,12 +258,25 @@ try {
         }
         $hostArgs = Get-GpuMeasureHostArgs @hostArgParams
         $copy = if ($FreshCopies) { New-GpuFreshCopy $Exe $Tag } else { '' }
+        $spacers = $null
         try {
-            $runExe = if ($copy) { Join-Path $copy 'brimir_vkhost.exe' } else { $Exe }
-            $run = Invoke-PerfPinnedRun $runExe $hostArgs $mask $MaxLoad $QuietWaitSeconds -RequireQuiet:$RequireQuiet
+            $pinned = @{
+                Mask = $mask; MaxLoad = $MaxLoad; WaitSeconds = $QuietWaitSeconds; RequireQuiet = $RequireQuiet
+            }
+            if ($copy) {
+                $spacers = New-GpuSpacers $Exe $copy
+                $copyExe = Join-Path $copy 'brimir_vkhost.exe'
+                $run = Invoke-PerfPinnedRun $copyExe $hostArgs @pinned -ModuleName 'brimir_libretro.dll'
+            } else {
+                $run = Invoke-PerfPinnedRun $Exe $hostArgs @pinned
+            }
         } finally {
+            if ($spacers) { Remove-GpuSpacers $spacers }
             if ($copy) { Remove-Item -LiteralPath $copy -Recurse -Force }
         }
+        # The base the host logged, else (a host from before that line) the one read from the process.
+        $coreBase = Get-PerfCoreBase $run.stderr
+        if (-not $coreBase) { $coreBase = $run.moduleBase }
         $m = [regex]::Match($run.stderr, 'vkhost: timing: ([\d.]+) ms/frame \(([\d.]+) without the host readback\)')
         $fallback = if ($run.exit -ne 0 -or -not $m.Success) { '' }
             elseif ($HostApi -eq 'opengl') { Get-PerfGlFallback $run.stderr }
@@ -226,7 +291,7 @@ try {
             total = if ($timed) { [double]$m.Groups[1].Value } else { [double]::NaN }
             cpu = if ($timed) { [double]$m.Groups[2].Value } else { [double]::NaN }
             load = $run.load; wait = $run.wait; busy = $run.busy; exit = $run.exit; fallback = $fallback
-            coreBase = Get-PerfCoreBase $run.stderr
+            spacers = if ($spacers) { $spacers.count } else { '' }; coreBase = $coreBase
         }
     }
 
@@ -249,10 +314,11 @@ try {
 
     function Write-GpuRow($Row, [string]$Csv) {
         if (-not (Test-Path -LiteralPath $Csv)) {
-            'tag,round,game,scale,build,total,cpu,load,wait,busy,exit,status,coreBase' | Set-Content $Csv
+            'tag,round,game,scale,build,total,cpu,load,wait,busy,exit,status,spacers,coreBase' | Set-Content $Csv
         }
         ($Row.tag, $Row.round, $Row.game, $Row.scale, $Row.build, $Row.total, $Row.cpu,
-            $Row.load, $Row.wait, $Row.busy, $Row.exit, $Row.status, $Row.coreBase) -join ',' | Add-Content $Csv
+            $Row.load, $Row.wait, $Row.busy, $Row.exit, $Row.status, $Row.spacers, $Row.coreBase) -join ',' |
+            Add-Content $Csv
     }
 
     # Paired rounds: A then B in odd rounds, B then A in even rounds. $Exes maps A/B to the hosts, $Apis to their APIs.
@@ -379,7 +445,7 @@ try {
     Remove-Item -LiteralPath $csv
     $rows | ForEach-Object { Write-GpuRow $_ $csv }
     $rejected | ForEach-Object { Write-GpuRow $_ (Join-Path $Out 'rejected.csv') }
-    if (Test-Path -LiteralPath $copies) { Remove-Item -LiteralPath $copies -Recurse -Force }
+    if ($FreshCopies -and (Test-Path -LiteralPath $copies)) { Remove-Item -LiteralPath $copies -Recurse -Force }
     $sw.Stop()
 
     $summary = @(Get-GpuSummary $rows $gameList $scaleList $Rounds)
@@ -402,10 +468,19 @@ try {
     if ($FreshCopies) {
         $md += @(("Fresh copies: before every run (warm-up and re-runs included) its build's brimir_vkhost.exe, the " +
                 "DLLs beside it, the core and provenance.json were copied into a new directory under $Out\copies, " +
-                'the copy ran and the directory was removed after the run. Each run so has its own image of the ' +
-                "core (its own section and physical pages; gpu_measure.csv's coreBase is the base each run logged), " +
-                'and the flip fixed per DLL image within a session (R-4a-3) is no longer fixed per build: the ' +
-                'median keeps the code''s effect.'), '')
+                'and this script mapped 0-3 further copies of the core as images (spacers; the number drawn from ' +
+                "a random generator seeded $spacerSeed) so that the run's core lands at another base; the copy " +
+                'ran, then the spacers were released and the directory removed. Each run so has its own image of ' +
+                "the core (its own section and physical pages; gpu_measure.csv's spacers and coreBase give the " +
+                'spacers and the base of each run). The flip fixed per DLL image within a session (R-4a-3) is so ' +
+                'no longer fixed per build, and the median follows the code''s effect.'), '')
+        foreach ($side in 'A', 'B') {
+            $bases = @($rows | Where-Object { $_.build -eq $side -and $_.status -eq 'used' -and $_.coreBase } |
+                    ForEach-Object coreBase | Sort-Object -Unique)
+            $list = if ($bases.Count) { " ($($bases -join ', '))" } else { '' }
+            $md += "Core bases of ${side}'s used runs: $($bases.Count) distinct$list"
+        }
+        $md += ''
     }
     foreach ($side in 'A', 'B') {
         $p = $prov[$side]
@@ -440,7 +515,7 @@ try {
     Write-Host "gpu_measure.ps1 error: $_" -ForegroundColor Red
     Write-Host $_.ScriptStackTrace
     # The fresh copies of a run that stopped (each run removes its own; this is the directory they were made in).
-    if ($copies -and (Test-Path -LiteralPath $copies)) {
+    if ($FreshCopies -and $copies -and (Test-Path -LiteralPath $copies)) {
         Remove-Item -LiteralPath $copies -Recurse -Force -ErrorAction SilentlyContinue
     }
     exit 2

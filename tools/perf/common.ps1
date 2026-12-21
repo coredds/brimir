@@ -193,7 +193,10 @@ function Wait-PerfQuiet([double]$MaxLoad, [int]$WaitSeconds, [switch]$RequireQui
 
 # One timed run: waits for a quiet machine (Wait-PerfQuiet), then runs $Exe pinned to $Mask at High priority. Returns
 # its exit code, stdout and stderr, the load sample before the start, the seconds waited and whether it started busy.
-function Invoke-PerfPinnedRun([string]$Exe, [string[]]$Arguments, [long]$Mask, [double]$MaxLoad, [int]$WaitSeconds, [switch]$RequireQuiet) {
+# -ModuleName: also where the run mapped that module (moduleBase, '0x...'; '' when it never showed up), read from the
+# process once it loaded it; for hosts too old to log their core's base (gpu_measure.ps1 -FreshCopies).
+function Invoke-PerfPinnedRun([string]$Exe, [string[]]$Arguments, [long]$Mask, [double]$MaxLoad, [int]$WaitSeconds,
+    [switch]$RequireQuiet, [string]$ModuleName = '') {
     $waitStart = Get-Date
     $load = Wait-PerfQuiet $MaxLoad $WaitSeconds -RequireQuiet:$RequireQuiet
     $wait = [math]::Round(((Get-Date) - $waitStart).TotalSeconds, 1)
@@ -210,10 +213,22 @@ function Invoke-PerfPinnedRun([string]$Exe, [string[]]$Arguments, [long]$Mask, [
     }
     $stdout = $proc.StandardOutput.ReadToEndAsync()
     $stderr = $proc.StandardError.ReadToEndAsync()
+    $moduleBase = ''
+    if ($ModuleName) {
+        $deadline = (Get-Date).AddSeconds(30)
+        while (-not $moduleBase -and -not $proc.HasExited -and (Get-Date) -lt $deadline) {
+            try {
+                $proc.Refresh()
+                $mod = @($proc.Modules | Where-Object { $_.ModuleName -eq $ModuleName }) | Select-Object -First 1
+                if ($mod) { $moduleBase = '0x{0:x}' -f $mod.BaseAddress.ToInt64() }
+            } catch {} # the module list cannot be read while the process starts or exits
+            if (-not $moduleBase) { Start-Sleep -Milliseconds 20 }
+        }
+    }
     $proc.WaitForExit()
     return [pscustomobject]@{
         exit = $proc.ExitCode; stdout = $stdout.Result; stderr = $stderr.Result
-        load = [math]::Round($load, 1); wait = $wait; busy = $load -gt $MaxLoad
+        load = [math]::Round($load, 1); wait = $wait; busy = $load -gt $MaxLoad; moduleBase = $moduleBase
     }
 }
 
@@ -368,7 +383,8 @@ function Get-PerfRatioVerdict([double[]]$Ratios) {
 # -FreshCopies): SLOWER for a median above 1, faster below 1, noise at exactly 1, n/a below two ratios. Each run there
 # has its own image of the core, so the sfz3 flip (about +-3.7 %, fixed per DLL image within a session: R-4a-3) is no
 # longer fixed per build; with it as per-run noise the 80 % same-sign rule would call even a real 2 % noise, while the
-# median of 11 rounds keeps the code's effect.
+# median of 11 rounds follows the code's effect: a real slowdown clearly above the limit still fails, one at the limit
+# only about half the time (the odds are in tools/perf/README.md).
 function Get-PerfMedianVerdict([double[]]$Ratios) {
     $v = Get-PerfRatioVerdict $Ratios
     $med = Get-PerfMedian $Ratios
