@@ -44,14 +44,17 @@ set(hot_regex
 # The GPU libraries' hot functions, one per library, and their section (in the core only: the b0 ones with VULKAN=ON
 # or OPENGL=ON, the b1 ones with VULKAN=ON)
 set(gpu_hot_names "VDP2 front end lines" "VDP1 front end commands" "GPU renderer VDP1 recording"
-                  "Vulkan VDP2 recording" "Vulkan VDP1 recording")
+                  "Vulkan VDP2 recording" "Vulkan VDP1 recording" "Vulkan VDP1 N x path")
+# ClassifyNx (gpu/vdp1/vdp1_nx_path.hpp) is an inline function the OpenGL back half calls too: the linker keeps one
+# copy, which must stay Vulkan's (not brimir-gl's in .text$mn)
 set(gpu_hot_regex
     "^\\?RenderLine@Vdp2FrontEnd@vdp2@gpu@brimir@@"
     "^\\?ExecuteCommand@Vdp1FrontEnd@vdp1@gpu@brimir@@"
     "^\\?RecordVdp1Work@GpuVdpRendererCore@gpu@brimir@@"
     "^\\?Record@Vdp2VulkanBackend@vdp2@gpu@brimir@@"
-    "^\\?Record@Vdp1VulkanBackend@vdp1@gpu@brimir@@")
-set(gpu_hot_sections b0 b0 b0 b1 b1)
+    "^\\?Record@Vdp1VulkanBackend@vdp1@gpu@brimir@@"
+    "^\\?ClassifyNx@vdp1@gpu@brimir@@")
+set(gpu_hot_sections b0 b0 b0 b1 b1 b1)
 
 set(failures "")
 macro(fail msg)

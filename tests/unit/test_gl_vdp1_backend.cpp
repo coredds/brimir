@@ -7,10 +7,14 @@
 // Then the record side: the front half's op lists of the hand-made scenes and random tables replayed one op per Record
 // against the CPU reference (FBRAM read back through the context's readback buffer after every op), the readback
 // buffer reused round after round, malformed ops, and an upload arena that cannot grow.
+// Then N x (stage 4b): the lazy programs and the N x buffers, the rebuild of a new surface and after an upload, draws,
+// erases and CPU write runs at N x against the CPU N x reference (vdp1_nx_reference.hpp), the failures that leave the
+// N x path off, and no GL call from an abandoned back half with an N x surface.
 #include "catch_amalgamated.hpp"
 
 #include "gl_counting_table.hpp"
 #include "gl_test_context.hpp"
+#include "vdp1_nx_reference.hpp"
 #include "vdp1_pass_checks.hpp"
 
 #include <gpu/gl/gl_context_probe.hpp>
@@ -287,6 +291,112 @@ struct OpByOp {
         return {};
     }
 };
+
+namespace nx = brimir::test::vdp1nx;
+
+// The four N x buffers' bytes at scale n: unit counts, offsets, scan sums and the surface.
+uint64_t NxBytes(uint32_t n) {
+    return uint64_t{v1::Vdp1NxUnitCountsBufferSize(n)} + v1::Vdp1NxUnitOffsetsBufferSize(n) +
+           v1::Vdp1NxScanSumsBufferSize(n) + v1::Vdp1NxFbramBufferSize(n);
+}
+
+// The N x surface's bytes (big-endian words, vdp1_hw_params.hpp) as the reference's surface; null for another size.
+std::unique_ptr<nx::NxFbram> SurfaceFromBytes(std::span<const uint8_t> bytes, uint32_t n) {
+    if (bytes.size() != v1::Vdp1NxFbramBufferSize(n)) {
+        return nullptr;
+    }
+    auto surface = std::make_unique<nx::NxFbram>(n);
+    for (uint32_t slice = 0; slice < v1::kFbramSliceCount; ++slice) {
+        const uint8_t *g = bytes.data() + v1::Vdp1NxFbramByteAddress(slice, 0, n);
+        std::vector<uint16_t> &words = surface->slices[slice];
+        for (size_t k = 0; k < words.size(); ++k) {
+            words[k] = static_cast<uint16_t>((g[2 * k] << 8) | g[2 * k + 1]);
+        }
+    }
+    return surface;
+}
+
+// The back half's N x surface against `want`: the first difference, empty when equal (after glFinish).
+std::string CompareNxSurface(const GlFunctions &gl, const Vdp1GlBackend &vdp1, const nx::NxFbram &want) {
+    gl.glFinish();
+    const std::vector<uint8_t> bytes = vdp1.ReadNxSurfaceForTest();
+    const auto got = SurfaceFromBytes(bytes, want.scale);
+    if (!got) {
+        return "the N x surface read back has " + std::to_string(bytes.size()) + " bytes";
+    }
+    return nx::CompareNx(want, *got);
+}
+
+// The N x blocks of `surface`'s slices in `sliceMask` whose words are not all equal (detail below the native
+// resolution).
+uint64_t DetailBlocks(const nx::NxFbram &surface, uint32_t sliceMask = 0xFF) {
+    uint64_t blocks = 0;
+    const uint32_t sub = surface.Sub();
+    for (uint32_t slice = 0; slice < v1::kFbramSliceCount; ++slice) {
+        if (((sliceMask >> slice) & 1u) == 0) {
+            continue;
+        }
+        const std::vector<uint16_t> &words = surface.slices[slice];
+        for (size_t w = 0; w < words.size(); w += sub) {
+            blocks += std::any_of(words.begin() + static_cast<std::ptrdiff_t>(w) + 1,
+                                  words.begin() + static_cast<std::ptrdiff_t>(w + sub),
+                                  [&](uint16_t word) { return word != words[w]; })
+                          ? 1
+                          : 0;
+        }
+    }
+    return blocks;
+}
+
+uint64_t PathTotal(const v1::Vdp1NxPathTotals &t) {
+    // overwriteOddBytes and hybridPixel8 are of the overwrite and hybrid ones
+    return t.overwrite + t.hybrid + t.ordered;
+}
+
+// Op lists the front half made (vdp1_scenario.hpp) and the FBRAM they start from: the N x inputs. (HandSpanLists'
+// hand-made commands have no vertices, so at N x their rect commands' spans are not their rows: malformed.)
+struct NxInput {
+    std::string name;
+    uint64_t seed = 0; // a random table's (0: a hand-made scene)
+    std::vector<v1::Vdp1OpList> lists;
+    std::unique_ptr<vs::ref::Fbram> initial;
+};
+
+NxInput CaptureNxInput(std::string name, const vs::Scenario &s, uint64_t seed = 0) {
+    return {std::move(name), seed, vs::CaptureOpLists(s), vs::InitialFbram(s)};
+}
+
+// The pass suite's hand-made scenes (every third apex stack and every seventh erase scene: strides across their
+// variants' nested loops; the CPU writes) and random tables `seeds`.
+std::vector<NxInput> NxInputs(std::initializer_list<uint64_t> seeds) {
+    std::vector<NxInput> inputs;
+    const std::vector<vs::HandScene> apex = vs::HandScenes(vs::HandSceneGroup::ApexStacks);
+    for (size_t i = 0; i < apex.size(); i += 3) {
+        inputs.push_back(CaptureNxInput(apex[i].name, apex[i].scenario));
+    }
+    const std::vector<vs::HandScene> erases = vs::HandScenes(vs::HandSceneGroup::Erases);
+    for (size_t i = 0; i < erases.size(); i += 7) {
+        inputs.push_back(CaptureNxInput(erases[i].name, erases[i].scenario));
+    }
+    for (const vs::HandScene &h : vs::HandScenes(vs::HandSceneGroup::CpuWrites)) {
+        inputs.push_back(CaptureNxInput(h.name, h.scenario));
+    }
+    vs::Coverage coverage;
+    for (const uint64_t seed : seeds) {
+        inputs.push_back(CaptureNxInput("random " + std::to_string(seed), vs::RandomScenario(seed, coverage), seed));
+    }
+    return inputs;
+}
+
+// Random FBRAM bytes (kFbramBufferSize).
+std::vector<uint8_t> RandomFbram(uint32_t seed) {
+    std::mt19937 rng{seed};
+    std::vector<uint8_t> bytes(v1::kFbramBufferSize);
+    for (uint8_t &byte : bytes) {
+        byte = static_cast<uint8_t>(rng());
+    }
+    return bytes;
+}
 
 } // namespace
 
@@ -1005,6 +1115,530 @@ TEST_CASE("GL VDP1 back half: with a mapped readback and an arena, abandon and a
         CHECK(log.LinesWith("destroyed") <= 1);
         log.Show();
         // The forgotten objects (the readback buffer still mapped) are freed with the context.
+        gl.glDeleteBuffers(1, &fbram);
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// Decisions 3 and 4 of plan 4b: the 11 N x programs compile once, at the first N above 1 (logged once), and the four
+// N x buffers follow the scale: the counts, offsets and scan sums zeroed whole at the allocation, the surface's rebuild
+// pending; a new scale frees the old buffers first; 0 frees them; N above kMaxNxScale is refused.
+TEST_CASE("GL VDP1 back half: the N x programs compile once, at the first N above 1, and the N x buffers follow "
+          "SetNxScale",
+          "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    // Not in the loader's list (the back halves never ask)
+    const auto isBuffer = reinterpret_cast<PFNGLISBUFFERPROC>(context->ProcAddress()("glIsBuffer"));
+    const auto bufferSize =
+        reinterpret_cast<PFNGLGETBUFFERPARAMETERI64VPROC>(context->ProcAddress()("glGetBufferParameteri64v"));
+    REQUIRE(isBuffer != nullptr);
+    REQUIRE(bufferSize != nullptr);
+    {
+        Log log, info;
+        const GLuint fbram = CreateZeroedBuffer(gl, v1::kFbramBufferSize);
+        {
+            const GlFunctions recording = ClearRecordingTable(FaultingTable(gl));
+            Vdp1GlBackend vdp1(recording, 1, fbram, log.Sink());
+            INFO(vdp1.Error());
+            REQUIRE(vdp1.Ok());
+            vdp1.SetInfoLog(info.Sink());
+            CHECK(g_faults.programs.size() == 10);
+            const double nativeSeconds = vdp1.CompileSeconds();
+            CHECK(vdp1.NxScale() == 0);
+            CHECK(vdp1.NxMemoryBytes() == 0);
+            CHECK(vdp1.NxSurfaceBuffer() == 0);
+            CHECK(vdp1.NxCompileSeconds() == 0.0);
+            CHECK_FALSE(vdp1.HasPendingWork());
+
+            CHECK(vdp1.SetNxScale(1));
+            CHECK(vdp1.NxScale() == 0);
+            CHECK(vdp1.NxMemoryBytes() == 0);
+            CHECK(g_faults.programs.size() == 10);
+            CHECK(info.lines.empty());
+
+            g_clears.clear();
+            const size_t mark2 = g_faults.buffers.size();
+            CHECK(vdp1.SetNxScale(2));
+            CHECK(vdp1.NxScale() == 2);
+            CHECK(g_faults.programs.size() == 21);
+            CHECK(vdp1.NxMemoryBytes() == NxBytes(2));
+            CHECK(vdp1.HasPendingWork());
+            CHECK(info.LinesWith("VDP1 upscaling programs compiled in") == 1);
+            CHECK(info.LinesWith("OpenGL VDP1: the 11 VDP1 upscaling programs compiled in ") == 1);
+            CHECK(vdp1.NxCompileSeconds() > 0.0);
+            CHECK(vdp1.CompileSeconds() == Catch::Approx(nativeSeconds + vdp1.NxCompileSeconds()));
+            // One name per buffer, in NxBuffer order: the counts, offsets and sums zeroed whole, not the surface
+            REQUIRE(g_faults.buffers.size() == mark2 + 4);
+            const std::array<GLuint, 4> names2{g_faults.buffers[mark2], g_faults.buffers[mark2 + 1],
+                                               g_faults.buffers[mark2 + 2], g_faults.buffers[mark2 + 3]};
+            const std::array<GLint64, 4> sizes2{v1::Vdp1NxUnitCountsBufferSize(2), v1::Vdp1NxUnitOffsetsBufferSize(2),
+                                                v1::Vdp1NxScanSumsBufferSize(2), v1::Vdp1NxFbramBufferSize(2)};
+            CHECK(vdp1.NxSurfaceBuffer() == names2[3]);
+            for (uint32_t b = 0; b < 4; ++b) {
+                CAPTURE(b);
+                CHECK(isBuffer(names2[b]));
+                GLint64 size = 0;
+                gl.glBindBuffer(GL_COPY_READ_BUFFER, names2[b]);
+                bufferSize(GL_COPY_READ_BUFFER, GL_BUFFER_SIZE, &size);
+                gl.glBindBuffer(GL_COPY_READ_BUFFER, 0);
+                CHECK(size == sizes2[b]);
+                const auto cleared = std::count_if(g_clears.begin(), g_clears.end(), [&](const Clear &clear) {
+                    return clear.buffer == names2[b] && clear.offset == 0 && clear.size == sizes2[b] &&
+                           clear.value == 0;
+                });
+                CHECK(cleared == (b < 3 ? 1 : 0));
+            }
+            CHECK(g_clears.size() == 3);
+
+            // The same scale keeps the surface
+            CHECK(vdp1.SetNxScale(2));
+            CHECK(vdp1.NxSurfaceBuffer() == names2[3]);
+            CHECK(g_faults.buffers.size() == mark2 + 4);
+
+            const size_t mark4 = g_faults.buffers.size();
+            CHECK(vdp1.SetNxScale(4));
+            CHECK(vdp1.NxScale() == 4);
+            CHECK(g_faults.programs.size() == 21);
+            CHECK(vdp1.NxMemoryBytes() == NxBytes(4));
+            CHECK(info.LinesWith("VDP1 upscaling programs compiled in") == 1);
+            CHECK(vdp1.HasPendingWork());
+            REQUIRE(g_faults.buffers.size() == mark4 + 4);
+            const std::vector<GLuint> names4(g_faults.buffers.begin() + static_cast<std::ptrdiff_t>(mark4),
+                                             g_faults.buffers.end());
+            CHECK(vdp1.NxSurfaceBuffer() == names4[3]);
+            // The 2x buffers were deleted (their names may come back for the 4x ones: freed first)
+            for (const GLuint name : names2) {
+                CHECK((!isBuffer(name) || std::find(names4.begin(), names4.end(), name) != names4.end()));
+            }
+            GLint64 surfaceSize = 0;
+            gl.glBindBuffer(GL_COPY_READ_BUFFER, names4[3]);
+            bufferSize(GL_COPY_READ_BUFFER, GL_BUFFER_SIZE, &surfaceSize);
+            gl.glBindBuffer(GL_COPY_READ_BUFFER, 0);
+            CHECK(surfaceSize == v1::Vdp1NxFbramBufferSize(4));
+
+            CHECK(vdp1.SetNxScale(0));
+            CHECK(vdp1.NxScale() == 0);
+            CHECK(vdp1.NxMemoryBytes() == 0);
+            CHECK(vdp1.NxSurfaceBuffer() == 0);
+            CHECK_FALSE(vdp1.HasPendingWork());
+            for (const GLuint name : names4) {
+                CHECK_FALSE(isBuffer(name));
+            }
+
+            CHECK_FALSE(vdp1.SetNxScale(5));
+            CHECK(vdp1.NxScale() == 0);
+            CHECK(vdp1.NxMemoryBytes() == 0);
+            CHECK(g_faults.programs.size() == 21);
+        }
+        gl.glDeleteBuffers(1, &fbram);
+        log.Show();
+        info.Show();
+        CHECK(log.lines.empty());
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// Decision 3: a new surface is pending work, rebuilt whole from the GPU FBRAM (as the work before left it) by the next
+// record call: here RecordPendingWork, which then has nothing left to do.
+TEST_CASE("GL VDP1 back half: a new N x surface is rebuilt whole from the GPU FBRAM before any later work", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        Log log, info; // the N x programs' compile line in info
+        const GLuint fbram = CreateZeroedBuffer(gl, v1::kFbramBufferSize);
+        const GLuint junk = CreateZeroedBuffer(gl, 256);
+        {
+            Vdp1GlBackend vdp1(gl, 1, fbram, log.Sink());
+            INFO(vdp1.Error());
+            REQUIRE(vdp1.Ok());
+            vdp1.SetInfoLog(info.Sink());
+            const std::vector<uint8_t> bytes = RandomFbram(2027);
+            REQUIRE(vdp1.BeginContext(0));
+            REQUIRE(vdp1.RecordFbramUpload(bytes, 0xFF, 0));
+            CHECK_FALSE(vdp1.HasPendingWork());
+            CHECK_FALSE(vdp1.RecordPendingWork(0));
+
+            REQUIRE(vdp1.SetNxScale(3));
+            CHECK(vdp1.HasPendingWork());
+            CHECK_FALSE(vdp1.RecordPendingWork(1)); // a context out of range
+            REQUIRE(vdp1.BeginContext(0));
+            LeaveFrontendState(gl, junk);
+            CHECK(vdp1.RecordPendingWork(0));
+            CHECK(BoundLeft(gl) == "");
+            CHECK_FALSE(vdp1.HasPendingWork());
+            CHECK_FALSE(vdp1.RecordPendingWork(0));
+            CHECK(vdp1.StatsForTest().nxRebuilds == 1);
+
+            auto native = std::make_unique<vs::ref::Fbram>();
+            vs::FbramFromBytes(bytes, *native);
+            auto want = std::make_unique<nx::NxFbram>(3);
+            want->ReplicateFrom(*native);
+            CHECK(CompareNxSurface(gl, vdp1, *want) == "");
+        }
+        gl.glDeleteBuffers(1, &junk);
+        gl.glDeleteBuffers(1, &fbram);
+        log.Show();
+        CHECK(log.lines.empty());
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// RecordFbramUpload at N x: the uploaded slices' N x blocks become their new native words (rebuild_nx after the
+// copies); the slices outside the mask keep their N x detail.
+TEST_CASE("GL VDP1 back half: an FBRAM upload at N x rebuilds the uploaded slices and keeps the others", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        Log log, info; // the N x programs' compile line in info
+        const GLuint fbram = CreateZeroedBuffer(gl, v1::kFbramBufferSize);
+        {
+            Vdp1GlBackend vdp1(gl, 1, fbram, log.Sink());
+            INFO(vdp1.Error());
+            REQUIRE(vdp1.Ok());
+            vdp1.SetInfoLog(info.Sink());
+            vs::Coverage coverage;
+            const NxInput input = CaptureNxInput("random 3", vs::RandomScenario(3, coverage));
+            std::vector<uint8_t> initial(v1::kFbramBufferSize);
+            vs::FbramToBytes(*input.initial, initial);
+            REQUIRE(vdp1.BeginContext(0));
+            REQUIRE(vdp1.RecordFbramUpload(initial, 0xFF, 0));
+            REQUIRE(vdp1.SetNxScale(3));
+            for (const v1::Vdp1OpList &ops : input.lists) {
+                REQUIRE(vdp1.Record(ops, 0));
+            }
+            gl.glFinish();
+            const auto before = SurfaceFromBytes(vdp1.ReadNxSurfaceForTest(), 3);
+            REQUIRE(before);
+            // Detail in the uploaded slices (lost) and in the others (kept)
+            const uint64_t detailUploaded = DetailBlocks(*before, 0x05), detailKept = DetailBlocks(*before, 0xFA);
+            CAPTURE(detailUploaded, detailKept);
+            REQUIRE(detailUploaded > 0);
+            REQUIRE(detailKept > 0);
+
+            const std::vector<uint8_t> bytes = RandomFbram(77);
+            REQUIRE(vdp1.BeginContext(0));
+            REQUIRE(vdp1.RecordFbramUpload(bytes, 0x05, 0));
+            CHECK(vdp1.StatsForTest().nxRebuilds == 1);
+            CHECK(BoundLeft(gl) == "");
+            auto native = std::make_unique<vs::ref::Fbram>();
+            vs::FbramFromBytes(bytes, *native);
+            auto uploaded = std::make_unique<nx::NxFbram>(3);
+            uploaded->ReplicateFrom(*native);
+            auto want = std::make_unique<nx::NxFbram>(*before);
+            want->slices[0] = uploaded->slices[0];
+            want->slices[2] = uploaded->slices[2];
+            CHECK(CompareNxSurface(gl, vdp1, *want) == "");
+        }
+        gl.glDeleteBuffers(1, &fbram);
+        log.Show();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// Record at N x (vdp1_vulkan_backend.cpp's path on GL): the generator's sub-batches through the raster variant of their
+// path and the ordered or fast resolve, erase_nx and fb_write_nx, against the CPU N x reference's replay of the same
+// lists, at 2x, 3x and 4x, with the overwrite-class path on and off (then every sub-batch is ordered and the surface
+// the same). The inputs: the pass suite's hand-made scenes and a random table per scale through the front half. The
+// native FBRAM equals the reference's too.
+TEST_CASE("GL VDP1 back half: Record at N x draws the surface as the N x reference", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    INFO("GL_RENDERER " << reinterpret_cast<const char *>(gl.glGetString(GL_RENDERER)));
+    {
+        Log log, info; // the N x programs' compile line in info
+        const GLuint fbram = CreateZeroedBuffer(gl, v1::kFbramBufferSize);
+        {
+            Vdp1GlBackend vdp1(gl, 1, fbram, log.Sink());
+            INFO(vdp1.Error());
+            REQUIRE(vdp1.Ok());
+            vdp1.SetInfoLog(info.Sink());
+            const std::vector<NxInput> inputs = NxInputs({1, 2, 3});
+            const auto start = std::chrono::steady_clock::now();
+            Vdp1GlBackend::RecordStats total;
+            uint64_t detail = 0;
+            for (const uint32_t n : {2u, 3u, 4u}) {
+                for (const bool overwritePath : {true, false}) {
+                    for (const NxInput &input : inputs) {
+                        // One random table per scale; with the path off, the apex stacks and the random table only
+                        // (the inputs with overwrite-class and hybrid draws). llvmpipe's time.
+                        if ((input.seed != 0 && input.seed != n - 1) ||
+                            (!overwritePath && input.seed == 0 && input.name.rfind("apex", 0) != 0)) {
+                            continue;
+                        }
+                        CAPTURE(n, overwritePath, input.name);
+                        std::vector<uint8_t> initialBytes(v1::kFbramBufferSize);
+                        vs::FbramToBytes(*input.initial, initialBytes);
+                        // From the initial FBRAM each time: a new surface, rebuilt by the first Record
+                        REQUIRE(vdp1.SetNxScale(0));
+                        REQUIRE(vdp1.BeginContext(0));
+                        REQUIRE(vdp1.RecordFbramUpload(initialBytes, 0xFF, 0));
+                        REQUIRE(vdp1.SetNxScale(n));
+                        vdp1.SetNxOverwritePath(overwritePath);
+                        const v1::Vdp1NxPathTotals before = vdp1.NxPathTotalsForTest();
+                        for (const v1::Vdp1OpList &ops : input.lists) {
+                            REQUIRE(vdp1.Record(ops, 0));
+                        }
+                        CHECK(BoundLeft(gl) == "");
+                        const Vdp1GlBackend::RecordStats stats = vdp1.StatsForTest();
+                        const v1::Vdp1NxPathTotals &after = vdp1.NxPathTotalsForTest();
+                        CAPTURE(stats.batches, stats.nxSubBatches, stats.nxSpans, stats.nxSlots,
+                                stats.nxOverwriteSubBatches, stats.nxHybridSubBatches, stats.nxOffsetFills);
+                        CHECK(stats.malformed == 0);
+                        CHECK(stats.nxRebuilds == 1);
+                        CHECK(stats.nxErases <= stats.erases); // an empty region has no erase pass
+                        CHECK(stats.nxFbWriteRuns == stats.fbWriteRuns);
+                        CHECK(PathTotal(after) - PathTotal(before) == stats.nxSubBatches);
+                        if (!overwritePath) {
+                            CHECK(after.ordered - before.ordered == stats.nxSubBatches);
+                            CHECK(stats.nxOverwriteSubBatches + stats.nxHybridSubBatches == 0);
+                        }
+                        CHECK_FALSE(vdp1.HasPendingWork());
+                        total.batches += stats.batches;
+                        total.nxSubBatches += stats.nxSubBatches;
+                        total.nxOverwriteSubBatches += stats.nxOverwriteSubBatches;
+                        total.nxOverwriteOddBytes += stats.nxOverwriteOddBytes;
+                        total.nxHybridSubBatches += stats.nxHybridSubBatches;
+                        total.nxOffsetFills += stats.nxOffsetFills;
+                        total.nxErases += stats.nxErases;
+                        total.nxFbWriteRuns += stats.nxFbWriteRuns;
+
+                        auto native = std::make_unique<vs::ref::Fbram>(*input.initial);
+                        auto want = std::make_unique<nx::NxFbram>(n);
+                        want->ReplicateFrom(*input.initial);
+                        nx::Options options;
+                        options.scale = n;
+                        nx::ReferenceNx reference{*native, *want, options};
+                        for (const v1::Vdp1OpList &ops : input.lists) {
+                            reference.Replay(ops);
+                        }
+                        CHECK(CompareNxSurface(gl, vdp1, *want) == "");
+                        detail += DetailBlocks(*want);
+
+                        REQUIRE(vdp1.RecordReadback(0, 0xFF));
+                        gl.glFinish();
+                        const std::vector<uint8_t> got = ReadbackBytes(vdp1, 0);
+                        REQUIRE(got.size() == v1::kFbramBufferSize);
+                        auto gotFb = std::make_unique<vs::ref::Fbram>();
+                        vs::FbramFromBytes(got, *gotFb);
+                        CHECK(vs::CompareFbram(*native, *gotFb, "reference", "GL") == "");
+                    }
+                }
+            }
+            const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+            UNSCOPED_INFO(inputs.size() - 3 << " hand-made scenes and a random table x 3 scales, both paths, in " << seconds
+                                            << " s: " << total.batches << " batches, " << total.nxSubBatches
+                                            << " N x sub-batches (" << total.nxOverwriteSubBatches << " overwrite, "
+                                            << total.nxOverwriteOddBytes << " of them 8 bpp, "
+                                            << total.nxHybridSubBatches << " hybrid), " << total.nxOffsetFills
+                                            << " offset fills, " << total.nxErases << " erases, " << total.nxFbWriteRuns
+                                            << " CPU write runs, " << detail << " detail blocks");
+            CHECK(total.nxOverwriteSubBatches > 0);
+            CHECK(total.nxHybridSubBatches > 0);
+            CHECK(total.nxErases > 0);
+            CHECK(total.nxFbWriteRuns > 0);
+            CHECK(detail > 0);
+        }
+        gl.glDeleteBuffers(1, &fbram);
+        log.Show();
+        CHECK(log.lines.empty());
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// An erase and a run of 1000 CPU write records (colliding: OverlappingFbWriteRuns' records in one run) at 2x: erase_nx
+// after the native erase and fb_write_nx after the native run reach the surface as the N x reference's Erase and
+// ApplyFbWrites on the replicated FBRAM.
+TEST_CASE("GL VDP1 back half: erases and CPU write runs at N x reach the surface", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        Log log, info; // the N x programs' compile line in info
+        const GLuint fbram = CreateZeroedBuffer(gl, v1::kFbramBufferSize);
+        {
+            Vdp1GlBackend vdp1(gl, 1, fbram, log.Sink());
+            INFO(vdp1.Error());
+            REQUIRE(vdp1.Ok());
+            vdp1.SetInfoLog(info.Sink());
+            vs::TestRng rng{vs::kOverlappingFbWriteSeed};
+            const vs::FbWriteRunCase c = vs::OverlappingFbWriteRuns(rng, 1000);
+            v1::Vdp1OpList ops;
+            for (const v1::Vdp1FbWritePushConstants &run : c.ops.fbWriteRuns) {
+                ops.fbWrites.insert(ops.fbWrites.end(), c.ops.fbWrites.begin() + run.offset,
+                                    c.ops.fbWrites.begin() + run.offset + run.count);
+            }
+            REQUIRE(ops.fbWrites.size() == 1000);
+            v1::Vdp1ErasePushConstants erase{};
+            erase.x1 = 12;
+            erase.x3 = 300;
+            erase.y1 = 7;
+            erase.y3 = 180;
+            erase.value = 0x8421;
+            erase.offsetShift = 9;
+            erase.writeLimit = 40000; // stops inside the region
+            erase.flags = v1::Vdp1MakeEraseFlags(1, true, true);
+            ops.erases.push_back(erase);
+            ops.fbWriteRuns.push_back({0, 1000});
+            ops.ops = {{v1::Vdp1OpKind::Erase, 0}, {v1::Vdp1OpKind::FbWrites, 0}};
+            vs::CloseList(ops);
+
+            std::vector<uint8_t> initial(v1::kFbramBufferSize);
+            vs::FbramToBytes(*c.initial, initial);
+            REQUIRE(vdp1.BeginContext(0));
+            REQUIRE(vdp1.RecordFbramUpload(initial, 0xFF, 0));
+            REQUIRE(vdp1.SetNxScale(2));
+            REQUIRE(vdp1.Record(ops, 0));
+            CHECK(vdp1.StatsForTest().erases == 1);
+            CHECK(vdp1.StatsForTest().fbWriteRuns == 1);
+            CHECK(vdp1.StatsForTest().nxErases == 1);
+            CHECK(vdp1.StatsForTest().nxFbWriteRuns == 1);
+            CHECK(vdp1.StatsForTest().malformed == 0);
+
+            auto want = std::make_unique<nx::NxFbram>(2);
+            want->ReplicateFrom(*c.initial);
+            CHECK(nx::Erase(erase, *want) == 40000);
+            nx::ApplyFbWrites(ops.fbWrites, *want);
+            CHECK(CompareNxSurface(gl, vdp1, *want) == "");
+        }
+        gl.glDeleteBuffers(1, &fbram);
+        log.Show();
+        CHECK(log.lines.empty());
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// SetNxScale's failures leave the N x path off and the native path working: buffers a GPU short of memory refuses
+// (GL_OUT_OF_MEMORY, every N x buffer made deleted), the test limit (refused before any buffer), and an N x program
+// the driver does not link (the N x programs made deleted; the next N > 1 compiles them again).
+TEST_CASE("GL VDP1 back half: N x resources or programs that cannot be made leave the N x path off", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    // Not in the loader's list (the back halves never ask)
+    const auto isBuffer = reinterpret_cast<PFNGLISBUFFERPROC>(context->ProcAddress()("glIsBuffer"));
+    const auto isProgram = reinterpret_cast<PFNGLISPROGRAMPROC>(context->ProcAddress()("glIsProgram"));
+    REQUIRE(isBuffer != nullptr);
+    REQUIRE(isProgram != nullptr);
+    {
+        Log log, info;
+        const GLuint fbram = CreateZeroedBuffer(gl, v1::kFbramBufferSize);
+        {
+            const GlFunctions faulting = FaultingTable(gl);
+            Vdp1GlBackend vdp1(faulting, 1, fbram, log.Sink());
+            INFO(vdp1.Error());
+            REQUIRE(vdp1.Ok());
+            vdp1.SetInfoLog(info.Sink());
+
+            g_faults.allocationLimit = 6 * 1024 * 1024; // the 8 MiB offsets and surface at 2x
+            const size_t mark = g_faults.buffers.size();
+            CHECK_FALSE(vdp1.SetNxScale(2));
+            CHECK(vdp1.NxFailure() == "GL_OUT_OF_MEMORY");
+            CHECK(vdp1.NxScale() == 0);
+            CHECK(vdp1.NxMemoryBytes() == 0);
+            CHECK(vdp1.NxSurfaceBuffer() == 0);
+            CHECK_FALSE(vdp1.HasPendingWork());
+            CHECK(g_faults.buffers.size() == mark + 4);
+            for (size_t b = mark; b < g_faults.buffers.size(); ++b) {
+                CHECK_FALSE(isBuffer(g_faults.buffers[b]));
+            }
+            REQUIRE(vdp1.BeginContext(0));
+            CHECK(vdp1.Record(vs::HandSpanLists(), 0));
+            CHECK(vdp1.StatsForTest().batches == 2);
+            CHECK(vdp1.StatsForTest().nxSubBatches == 0);
+            g_faults.allocationLimit = 0;
+
+            vdp1.SetNxAllocationLimitForTest(20 * 1024 * 1024); // 2x needs 20 MiB and 64 KiB
+            const size_t limitMark = g_faults.buffers.size();
+            CHECK_FALSE(vdp1.SetNxScale(2));
+            CHECK(vdp1.NxFailure() == "GL_OUT_OF_MEMORY");
+            CHECK(vdp1.NxScale() == 0);
+            CHECK(g_faults.buffers.size() == limitMark);
+            vdp1.SetNxAllocationLimitForTest(0);
+            CHECK(vdp1.SetNxScale(2));
+            CHECK(vdp1.NxScale() == 2);
+            CHECK(vdp1.NxMemoryBytes() == NxBytes(2));
+            CHECK(info.LinesWith("VDP1 upscaling programs compiled in") == 1);
+        }
+        {
+            const GlFunctions faulting = FaultingTable(gl);
+            Vdp1GlBackend vdp1(faulting, 1, fbram, log.Sink());
+            INFO(vdp1.Error());
+            REQUIRE(vdp1.Ok());
+            vdp1.SetInfoLog(info.Sink());
+            REQUIRE(g_faults.programs.size() == 10);
+            const size_t buffers = g_faults.buffers.size();
+
+            g_faults.failLinkFrom = 12; // the second N x program
+            CHECK_FALSE(vdp1.SetNxScale(2));
+            CAPTURE(vdp1.NxFailure());
+            CHECK(vdp1.NxFailure().find("link failed") != std::string::npos);
+            CHECK(vdp1.NxScale() == 0);
+            CHECK(vdp1.NxCompileSeconds() == 0.0);
+            CHECK(g_faults.buffers.size() == buffers); // programs before buffers
+            REQUIRE(g_faults.programs.size() == 12);
+            for (size_t p = 0; p < g_faults.programs.size(); ++p) {
+                CAPTURE(p);
+                CHECK(isProgram(g_faults.programs[p]) == (p < 10));
+            }
+            CHECK(info.LinesWith("VDP1 upscaling programs compiled in") == 1); // the first back half's
+
+            g_faults.failLinkFrom = 0;
+            CHECK(vdp1.SetNxScale(2));
+            CHECK(vdp1.NxScale() == 2);
+            CHECK(g_faults.programs.size() == 23);
+            CHECK(vdp1.NxCompileSeconds() > 0.0);
+            CHECK(info.LinesWith("VDP1 upscaling programs compiled in") == 2);
+            REQUIRE(vdp1.BeginContext(0));
+            const vs::HandScene scene = vs::HandScenes(vs::HandSceneGroup::CpuWrites)[0];
+            const NxInput input = CaptureNxInput(scene.name, scene.scenario);
+            for (const v1::Vdp1OpList &ops : input.lists) {
+                CHECK(vdp1.Record(ops, 0));
+            }
+            CHECK(vdp1.StatsForTest().nxSubBatches > 0);
+            CHECK(vdp1.StatsForTest().malformed == 0);
+        }
+        gl.glDeleteBuffers(1, &fbram);
+        log.Show();
+        info.Show();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// Review Focus 2 of plan 4b: with the N x programs and buffers live, Abandon and the destruction make no GL call.
+TEST_CASE("GL VDP1 back half: abandoned with an N x surface, it makes no GL call", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    const GlFunctions counting = CountingTable(gl);
+    {
+        Log log, info; // the N x programs' compile line in info
+        const GLuint fbram = CreateZeroedBuffer(gl, v1::kFbramBufferSize);
+        auto vdp1 = std::make_unique<Vdp1GlBackend>(counting, 1, fbram, log.Sink());
+        INFO(vdp1->Error());
+        REQUIRE(vdp1->Ok());
+        vdp1->SetInfoLog(info.Sink());
+        REQUIRE(vdp1->SetNxScale(2));
+        REQUIRE(vdp1->BeginContext(0));
+        const vs::HandScene scene = vs::HandScenes(vs::HandSceneGroup::CpuWrites)[0];
+        const NxInput input = CaptureNxInput(scene.name, scene.scenario);
+        for (const v1::Vdp1OpList &ops : input.lists) {
+            REQUIRE(vdp1->Record(ops, 0));
+        }
+        REQUIRE(vdp1->StatsForTest().nxSubBatches > 0);
+        gl.glFinish();
+
+        g_glCalls = 0;
+        vdp1->Abandon();
+        CHECK(g_glCalls == 0);
+        CHECK_FALSE(vdp1->Ok());
+        CHECK(vdp1->NxScale() == 0);
+        CHECK(vdp1->NxSurfaceBuffer() == 0);
+        CHECK_FALSE(vdp1->SetNxScale(2));
+        CHECK_FALSE(vdp1->RecordPendingWork(0));
+        CHECK(vdp1->ReadNxSurfaceForTest().empty());
+        vdp1.reset();
+        CHECK(g_glCalls == 0);
+        CHECK(log.LinesWith("destroyed") == 0);
+        log.Show();
+        // The forgotten objects are freed with the context.
         gl.glDeleteBuffers(1, &fbram);
     }
     CloseAndCheckGlErrors(context);

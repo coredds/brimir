@@ -13,11 +13,25 @@
 #include "gpu/shaders/generated_gl/vdp1_raster.glsl.h"
 #include "gpu/shaders/generated_gl/vdp1_resolve.glsl.h"
 #include "gpu/shaders/generated_gl/vdp1_scatter.glsl.h"
+// N x (stage 4b)
+#include "gpu/shaders/generated_gl/vdp1_bucket_sums_nx.glsl.h"
+#include "gpu/shaders/generated_gl/vdp1_bucket_sums_nx_add.glsl.h"
+#include "gpu/shaders/generated_gl/vdp1_erase_nx.glsl.h"
+#include "gpu/shaders/generated_gl/vdp1_fb_write_nx.glsl.h"
+#include "gpu/shaders/generated_gl/vdp1_filter_nx.glsl.h"
+#include "gpu/shaders/generated_gl/vdp1_raster_nx.glsl.h"
+#include "gpu/shaders/generated_gl/vdp1_raster_nx_hybrid.glsl.h"
+#include "gpu/shaders/generated_gl/vdp1_raster_nx_overwrite.glsl.h"
+#include "gpu/shaders/generated_gl/vdp1_rebuild_nx.glsl.h"
+#include "gpu/shaders/generated_gl/vdp1_resolve_fast_nx.glsl.h"
+#include "gpu/shaders/generated_gl/vdp1_resolve_nx.glsl.h"
 #include "gpu/vdp1/vdp1_bindings.hpp"
 
 #include <algorithm>
 #include <bit>
 #include <cassert>
+#include <chrono>
+#include <cmath>
 #include <cstring>
 #include <string>
 
@@ -109,11 +123,182 @@ Vdp1GlBackend::~Vdp1GlBackend() {
 }
 
 double Vdp1GlBackend::CompileSeconds() const {
-    double seconds = 0.0;
+    double seconds = NxCompileSeconds();
     for (const auto &program : m_programs) {
         seconds += program ? program->CompileSeconds() : 0.0;
     }
     return seconds;
+}
+
+double Vdp1GlBackend::NxCompileSeconds() const {
+    double seconds = 0.0;
+    for (const auto &program : m_nxPrograms) {
+        seconds += program ? program->CompileSeconds() : 0.0;
+    }
+    return seconds;
+}
+
+void Vdp1GlBackend::Info(const std::string &text) const {
+    if (m_infoLog) {
+        m_infoLog(text);
+    } else {
+        Log(text);
+    }
+}
+
+std::string Vdp1GlBackend::CreateNxPrograms() {
+    if (m_nxPrograms[0]) {
+        return {};
+    }
+    // In NxProgram order (Vdp1VulkanBackend::CreateNxPipelines')
+    static_assert(kNxProgramCount == kNxPipelineBindings.size(), "kNxPipelineBindings lists every N x pass, in order");
+    const std::array<const shaders::GlProgramSource *, kNxProgramCount> sources{
+        &shaders::kVdp1RasterNxGl,          &shaders::kVdp1BucketSumsNxGl,  &shaders::kVdp1BucketSumsNxAddGl,
+        &shaders::kVdp1ResolveNxGl,         &shaders::kVdp1EraseNxGl,       &shaders::kVdp1FbWriteNxGl,
+        &shaders::kVdp1RebuildNxGl,         &shaders::kVdp1ResolveFastNxGl, &shaders::kVdp1FilterNxGl,
+        &shaders::kVdp1RasterNxOverwriteGl, &shaders::kVdp1RasterNxHybridGl};
+    const auto start = std::chrono::steady_clock::now();
+    for (uint32_t p = 0; p < kNxProgramCount; ++p) {
+        std::string error;
+        m_nxPrograms[p] = GlProgram::Create(m_gl, *sources[p], error);
+        if (!m_nxPrograms[p]) {
+            // None or all: the next N > 1 compiles them again
+            for (auto &program : m_nxPrograms) {
+                program.reset();
+            }
+            return error;
+        }
+    }
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    Info("OpenGL VDP1: the " + std::to_string(kNxProgramCount) + " VDP1 upscaling programs compiled in " +
+         std::to_string(std::lround(ms)) + " ms");
+    return {};
+}
+
+std::string Vdp1GlBackend::AllocateNx(uint32_t scale) {
+    // In NxBuffer order
+    const std::array<GlBufferSpec, kNxBufferCount> buffers{{
+        {Vdp1NxUnitCountsBufferSize(scale), GL_DYNAMIC_COPY},
+        {Vdp1NxUnitOffsetsBufferSize(scale), GL_DYNAMIC_COPY},
+        {Vdp1NxScanSumsBufferSize(scale), GL_DYNAMIC_COPY},
+        {Vdp1NxFbramBufferSize(scale), GL_DYNAMIC_COPY},
+    }};
+    uint64_t total = 0;
+    for (const GlBufferSpec &buffer : buffers) {
+        total += static_cast<uint64_t>(buffer.size);
+    }
+    // Vulkan's order: the test limit, the programs, the buffers
+    if (m_nxAllocationLimit != 0 && total > m_nxAllocationLimit) {
+        return "GL_OUT_OF_MEMORY";
+    }
+    if (std::string error = CreateNxPrograms(); !error.empty()) {
+        return error;
+    }
+    // Out of memory is checked before the zero fills, which would fail on a buffer without storage
+    if (std::string error = AllocateGlStorage(m_gl, buffers, m_nxBuffers, {}, {}); !error.empty()) {
+        return error;
+    }
+    // The N x unit counts start zeroed (the raster counts into them, the resolve clears what it consumed); the offsets
+    // and sums are written before they are read, zeroed so nothing reads uninitialised memory. The passes that read
+    // them come after: the GL orders them.
+    const GLuint zero = 0;
+    for (const NxBuffer b : {kNxUnitCounts, kNxUnitOffsets, kNxScanSums}) {
+        m_gl.glBindBuffer(GL_COPY_WRITE_BUFFER, m_nxBuffers[b]);
+        m_gl.glClearBufferSubData(GL_COPY_WRITE_BUFFER, GL_R32UI, 0, buffers[b].size, GL_RED_INTEGER, GL_UNSIGNED_INT,
+                                  &zero);
+    }
+    m_gl.glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+    return {};
+}
+
+void Vdp1GlBackend::DestroyNxResources() {
+    m_gl.glDeleteBuffers(kNxBufferCount, m_nxBuffers.data()); // names 0 are ignored
+    m_nxBuffers.fill(0);
+    m_nxScale = 0;
+    m_nxPendingRebuild = 0;
+    m_nxOffsetsDirty = m_nxOddWinnersDirty = false; // new buffers are zeroed at their allocation
+}
+
+bool Vdp1GlBackend::SetNxScale(uint32_t scale) {
+    if (scale <= 1) {
+        scale = 0;
+    }
+    if (!Ok() || scale > kMaxNxScale) {
+        return false;
+    }
+    if (scale == m_nxScale) {
+        return true;
+    }
+    // Free first, allocate second: the contents are regenerable from the GPU FBRAM, so the peak is the larger of them
+    DestroyNxResources();
+    if (scale == 0) {
+        return true;
+    }
+    // Error flags left set before the call are the caller's: taken now, so the check after the allocations sees only
+    // theirs (as the creation)
+    std::string stale;
+    TakeGlErrors(m_gl, &stale);
+    if (!stale.empty()) {
+        Log("OpenGL VDP1: GL error flags left set before the N x allocation (" + stale + "), taken");
+    }
+    if (std::string failure = AllocateNx(scale); !failure.empty()) {
+        DestroyNxResources();
+        m_nxFailure = std::move(failure);
+        return false;
+    }
+    m_nxScale = scale;
+    m_nxPendingRebuild = (1u << kFbramSliceCount) - 1;
+    return true;
+}
+
+uint64_t Vdp1GlBackend::NxMemoryBytes() const {
+    if (m_nxScale == 0) {
+        return 0;
+    }
+    return uint64_t{Vdp1NxUnitCountsBufferSize(m_nxScale)} + Vdp1NxUnitOffsetsBufferSize(m_nxScale) +
+           Vdp1NxScanSumsBufferSize(m_nxScale) + Vdp1NxFbramBufferSize(m_nxScale);
+}
+
+bool Vdp1GlBackend::RecordPendingWork(uint32_t context) {
+    if (!Ok() || context >= m_contexts || !HasPendingWork()) {
+        return false;
+    }
+    Prologue();
+    UnbindCopyAndIndirect();
+    WorkBarrier(); // Epilogue
+    return true;
+}
+
+void Vdp1GlBackend::Prologue() {
+    WorkBarrier();
+    if (m_nxPendingRebuild != 0) {
+        // A new surface: rebuilt from the GPU FBRAM as the work before left it. The pass's barrier orders its surface
+        // writes before the N x passes'; an upload's copy after it overwrites FBRAM the pass only read (the GL orders
+        // that).
+        RecordNxRebuild(m_nxPendingRebuild);
+        m_nxPendingRebuild = 0;
+    }
+}
+
+void Vdp1GlBackend::RecordNxRebuild(uint32_t sliceMask) {
+    const Vdp1RebuildNxPushConstants pc{sliceMask, m_nxScale};
+    DispatchNx(kNxRebuild, &pc, sizeof(pc), Vdp1RebuildNxGroups(m_nxScale), kFbramSliceCount);
+    ++m_stats.nxRebuilds;
+}
+
+std::vector<uint8_t> Vdp1GlBackend::ReadNxSurfaceForTest() const {
+    if (!Ok() || m_nxScale == 0) {
+        return {};
+    }
+    const GLsizeiptr size = Vdp1NxFbramBufferSize(m_nxScale);
+    std::vector<uint8_t> bytes;
+    m_gl.glBindBuffer(GL_COPY_READ_BUFFER, m_nxBuffers[kNxSurface]);
+    if (const void *mapped = m_gl.glMapBufferRange(GL_COPY_READ_BUFFER, 0, size, GL_MAP_READ_BIT); mapped != nullptr) {
+        bytes.assign(static_cast<const uint8_t *>(mapped), static_cast<const uint8_t *>(mapped) + size);
+        m_gl.glUnmapBuffer(GL_COPY_READ_BUFFER);
+    }
+    m_gl.glBindBuffer(GL_COPY_READ_BUFFER, 0);
+    return bytes;
 }
 
 std::string Vdp1GlBackend::Init() {
@@ -172,6 +357,10 @@ std::string Vdp1GlBackend::Init() {
 }
 
 void Vdp1GlBackend::Destroy() {
+    DestroyNxResources();
+    for (auto &program : m_nxPrograms) {
+        program.reset();
+    }
     for (auto &program : m_programs) {
         program.reset();
     }
@@ -188,13 +377,20 @@ void Vdp1GlBackend::Destroy() {
 }
 
 void Vdp1GlBackend::Abandon() {
-    for (auto &program : m_programs) {
-        if (program) {
-            program->Abandon();
-            program.reset();
+    const auto forget = [](auto &programs) {
+        for (auto &program : programs) {
+            if (program) {
+                program->Abandon();
+                program.reset();
+            }
         }
-    }
+    };
+    forget(m_programs);
+    forget(m_nxPrograms);
     m_buffers.fill(0);
+    m_nxBuffers.fill(0);
+    m_nxScale = 0;
+    m_nxPendingRebuild = 0;
     // A lost context's mappings are not unmapped: forgotten with the buffers
     for (Readback &readback : m_readbacks) {
         readback = {};
@@ -206,7 +402,10 @@ void Vdp1GlBackend::Abandon() {
 
 bool Vdp1GlBackend::HoldsObjects() const {
     return std::any_of(m_programs.begin(), m_programs.end(), [](const auto &program) { return program != nullptr; }) ||
+           std::any_of(m_nxPrograms.begin(), m_nxPrograms.end(),
+                       [](const auto &program) { return program != nullptr; }) ||
            std::any_of(m_buffers.begin(), m_buffers.end(), [](GLuint buffer) { return buffer != 0; }) ||
+           std::any_of(m_nxBuffers.begin(), m_nxBuffers.end(), [](GLuint buffer) { return buffer != 0; }) ||
            std::any_of(m_readbacks.begin(), m_readbacks.end(),
                        [](const Readback &readback) { return readback.buffer != 0; }) ||
            m_arena != 0;
@@ -265,8 +464,7 @@ void Vdp1GlBackend::WorkBarrier() const {
     m_gl.glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
 }
 
-void Vdp1GlBackend::BindPass(Program program) const {
-    const GlProgram &glProgram = *m_programs[program];
+void Vdp1GlBackend::BindPass(const GlProgram &glProgram, bool nx) const {
     glProgram.Use();
     const shaders::GlProgramSource &source = glProgram.Source();
     for (uint32_t i = 0; i < source.bindingCount; ++i) {
@@ -274,6 +472,14 @@ void Vdp1GlBackend::BindPass(Program program) const {
         GLuint buffer = 0;
         if (b.vulkanBinding == kBindingFbram) {
             buffer = m_fbram;
+        } else if (b.vulkanBinding == kBindingFbramNx) {
+            buffer = m_nxBuffers[kNxSurface];
+        } else if (nx && b.vulkanBinding == kBindingUnitCounts) {
+            buffer = m_nxBuffers[kNxUnitCounts];
+        } else if (nx && b.vulkanBinding == kBindingUnitOffsets) {
+            buffer = m_nxBuffers[kNxUnitOffsets];
+        } else if (nx && b.vulkanBinding == kBindingScanSums) {
+            buffer = m_nxBuffers[kNxScanSums];
         } else {
             const auto it = std::find(kBufferBindings.begin(), kBufferBindings.end(), b.vulkanBinding);
             assert(it != kBufferBindings.end() && "a storage buffer the VDP1 back half does not have");
@@ -287,10 +493,11 @@ void Vdp1GlBackend::BindPass(Program program) const {
     }
 }
 
-void Vdp1GlBackend::Dispatch(Program program, const void *push, size_t pushBytes, uint32_t x, uint32_t y) const {
-    BindPass(program);
+void Vdp1GlBackend::Dispatch(const GlProgram &program, bool nx, const void *push, size_t pushBytes, uint32_t x,
+                             uint32_t y) const {
+    BindPass(program, nx);
     if (pushBytes != 0) {
-        m_programs[program]->SetPush(push, pushBytes);
+        program.SetPush(push, pushBytes);
     }
     m_gl.glDispatchCompute(x, y, 1);
     // Vulkan's PassBarrier: the pass's storage writes before the next pass's storage accesses and its indirect
@@ -298,10 +505,11 @@ void Vdp1GlBackend::Dispatch(Program program, const void *push, size_t pushBytes
     m_gl.glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
 }
 
-void Vdp1GlBackend::DispatchIndirect(Program program, const void *push, size_t pushBytes, uint32_t argsWord) const {
-    BindPass(program);
+void Vdp1GlBackend::DispatchIndirect(const GlProgram &program, bool nx, const void *push, size_t pushBytes,
+                                     uint32_t argsWord) const {
+    BindPass(program, nx);
     if (pushBytes != 0) {
-        m_programs[program]->SetPush(push, pushBytes);
+        program.SetPush(push, pushBytes);
     }
     m_gl.glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, m_buffers[kBatchState]);
     m_gl.glDispatchComputeIndirect(static_cast<GLintptr>(argsWord * sizeof(uint32_t)));
@@ -371,6 +579,15 @@ bool Vdp1GlBackend::Record(const Vdp1OpList &ops, uint32_t context) {
         return op.index < ops.fbWriteRuns.size() && runOk(ops.fbWriteRuns[op.index]);
     };
 
+    // At N x: the N x sub-batches of every draw first (their spans are staged after the draw's native spans)
+    const uint32_t nx = m_nxScale;
+    const uint64_t malformedSpansBefore = m_nxArena.stats.malformedSpans;
+    const uint64_t oversizedSpansBefore = m_nxArena.stats.oversizedSpans;
+    if (nx != 0) {
+        m_nxArena.Clear();
+        m_nxDraws.assign(ops.ops.size(), NxDraw{});
+    }
+
     // Everything the ops copy, staged in the order the copies below take it, then uploaded in one piece before
     // anything is issued.
     m_staging.clear();
@@ -381,7 +598,8 @@ bool Vdp1GlBackend::Record(const Vdp1OpList &ops, uint32_t context) {
             std::memcpy(m_staging.data() + offset, data, size);
         }
     };
-    for (const Vdp1Op &op : ops.ops) {
+    for (size_t i = 0; i < ops.ops.size(); ++i) {
+        const Vdp1Op &op = ops.ops[i];
         if (op.kind == Vdp1OpKind::Draw && drawOk(op)) {
             const Vdp1DrawBatch &b = ops.batches[op.index];
             for (uint32_t k = 0; k < b.copyCount; ++k) {
@@ -392,6 +610,18 @@ bool Vdp1GlBackend::Record(const Vdp1OpList &ops, uint32_t context) {
             }
             stage(ops.commands.data() + b.cmdOffset, size_t{b.cmdCount} * sizeof(Vdp1CommandParams));
             stage(ops.spans.data() + b.spanOffset, size_t{b.spanCount} * sizeof(Vdp1Span));
+            if (nx != 0) {
+                const std::span<const Vdp1NxSubBatch> subs = GenerateNx(ops, op.index, nx, m_nxArena);
+                NxDraw &draw = m_nxDraws[i];
+                draw.firstSubBatch = static_cast<uint32_t>(m_nxArena.subBatches.size() - subs.size());
+                draw.subBatches = static_cast<uint32_t>(subs.size());
+                draw.path = m_nxOverwritePath
+                                ? ClassifyNx(std::span(ops.commands).subspan(b.cmdOffset, b.cmdCount))
+                                : Vdp1NxPath::Ordered;
+                for (const Vdp1NxSubBatch &sb : subs) {
+                    stage(m_nxArena.spans.data() + sb.spanOffset, size_t{sb.spanCount} * sizeof(Vdp1NxSpan));
+                }
+            }
         } else if (op.kind == Vdp1OpKind::FbWrites && fbWritesOk(op) && ops.fbWriteRuns[op.index].count != 0) {
             const Vdp1FbWritePushConstants &run = ops.fbWriteRuns[op.index];
             stage(ops.fbWrites.data() + run.offset, size_t{run.count} * sizeof(Vdp1FbWrite));
@@ -405,6 +635,17 @@ bool Vdp1GlBackend::Record(const Vdp1OpList &ops, uint32_t context) {
         m_gl.glBufferSubData(GL_COPY_READ_BUFFER, 0, staged, m_staging.data());
         m_stats.uploadBytes += staged;
     }
+    // The generator's skipped native spans count as malformed data (the first logged); a lone N x span above a
+    // sub-batch's slot capacity (unreachable with 13-bit coordinates) is counted in the stats
+    if (const uint64_t skipped = m_nxArena.stats.malformedSpans - malformedSpansBefore; skipped != 0) {
+        m_stats.malformed += static_cast<uint32_t>(skipped);
+        if (m_malformedTotal == 0) {
+            Log("VDP1: skipped " + std::to_string(skipped) +
+                " malformed native span(s) at N x (data out of range); later ones are only counted");
+        }
+        m_malformedTotal += skipped;
+    }
+    m_stats.nxOversizedSpans += static_cast<uint32_t>(m_nxArena.stats.oversizedSpans - oversizedSpansBefore);
     // The arena offsets, taken in the staging order
     GLintptr cursor = 0;
     const auto take = [&](size_t size) {
@@ -413,8 +654,9 @@ bool Vdp1GlBackend::Record(const Vdp1OpList &ops, uint32_t context) {
         return offset;
     };
 
-    WorkBarrier(); // Prologue
-    for (const Vdp1Op &op : ops.ops) {
+    Prologue();
+    for (size_t i = 0; i < ops.ops.size(); ++i) {
+        const Vdp1Op &op = ops.ops[i];
         switch (op.kind) {
         case Vdp1OpKind::Draw: {
             if (!drawOk(op)) {
@@ -461,6 +703,89 @@ bool Vdp1GlBackend::Record(const Vdp1OpList &ops, uint32_t context) {
             }
             DispatchIndirect(kResolve, &pc, sizeof(pc), kBatchStateResolveArgs);
             ++m_stats.batches;
+            if (nx != 0) {
+                // The same batch at N x: its sub-batches in order (each resolves on its own; a continuation has none)
+                const NxDraw &draw = m_nxDraws[i];
+                // The overwrite-class fast path (research section 1.6): a unit's last fragment is its result
+                const bool overwrite = draw.path == Vdp1NxPath::Overwrite || draw.path == Vdp1NxPath::OverwriteOddBytes;
+                const bool oddBytes = draw.path == Vdp1NxPath::OverwriteOddBytes;
+                const bool hybrid = draw.path == Vdp1NxPath::Hybrid || draw.path == Vdp1NxPath::HybridPixel8;
+                const bool oddWinners = oddBytes || draw.path == Vdp1NxPath::HybridPixel8;
+                const uint32_t drawFB = (b.drawFB & kBatchDrawFbMask) | (overwrite ? kBatchOverwrite : 0u) |
+                                        (oddBytes ? kBatchOverwriteOddBytes : 0u) | (hybrid ? kBatchHybrid : 0u);
+                const NxProgram raster = overwrite ? kNxRasterOverwrite : hybrid ? kNxRasterHybrid : kNxRaster;
+                for (uint32_t s = 0; s < draw.subBatches; ++s) {
+                    const Vdp1NxSubBatch &sb = m_nxArena.subBatches[draw.firstSubBatch + s];
+                    // The N x spans over the native ones in the span buffer, after the passes that read those
+                    const size_t nxSpanBytes = size_t{sb.spanCount} * sizeof(Vdp1NxSpan);
+                    const GLintptr nxSpanSource = take(nxSpanBytes);
+                    if (nxSpanBytes != 0) {
+                        CopyFromArena(m_buffers[kSpans], nxSpanSource, 0, static_cast<GLsizeiptr>(nxSpanBytes));
+                    }
+                    // The winners in the unit offsets start from zero
+                    const GLsizeiptr half = Vdp1NxUnitCountsBufferSize(nx);
+                    const bool fillFirst = hybrid && m_nxOffsetsDirty;
+                    const bool fillSecond = oddWinners && m_nxOddWinnersDirty;
+                    if (fillFirst || fillSecond) {
+                        // Decision 5 of plan 4b: the bucket and filter passes' shader writes of the offsets before
+                        // the fills (the passes' own barriers order shader accesses and indirect arguments only)
+                        m_gl.glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+                        const GLuint zero = 0;
+                        m_gl.glBindBuffer(GL_COPY_WRITE_BUFFER, m_nxBuffers[kNxUnitOffsets]);
+                        if (fillFirst) {
+                            m_gl.glClearBufferSubData(GL_COPY_WRITE_BUFFER, GL_R32UI, 0, half, GL_RED_INTEGER,
+                                                      GL_UNSIGNED_INT, &zero);
+                            m_nxOffsetsDirty = false;
+                            ++m_stats.nxOffsetFills;
+                        }
+                        if (fillSecond) {
+                            m_gl.glClearBufferSubData(GL_COPY_WRITE_BUFFER, GL_R32UI, half, half, GL_RED_INTEGER,
+                                                      GL_UNSIGNED_INT, &zero);
+                            m_nxOddWinnersDirty = false;
+                            ++m_stats.nxOffsetFills;
+                        }
+                    }
+                    const Vdp1BatchPushConstants npc{0, sb.spanCount, 0, sb.slotCount, drawFB, nx};
+                    if (const uint32_t groups = Groups(sb.spanCount, kWorkgroupSize); groups != 0) {
+                        DispatchNx(raster, &npc, sizeof(npc), groups);
+                    }
+                    Dispatch(kBatchRange, nullptr, 0, 1);
+                    ++m_stats.nxSubBatches;
+                    m_stats.nxSpans += sb.spanCount;
+                    m_stats.nxSlots += sb.slotCount;
+                    if (overwrite) {
+                        DispatchIndirect(*m_nxPrograms[kNxResolveFast], true, &npc, sizeof(npc),
+                                         kBatchStateResolveArgs);
+                        ++m_stats.nxOverwriteSubBatches;
+                        m_stats.nxOverwriteOddBytes += oddBytes ? 1 : 0;
+                        ++m_nxPathTotals.overwrite;
+                        m_nxPathTotals.overwriteOddBytes += oddBytes ? 1 : 0;
+                        continue;
+                    }
+                    if (hybrid) {
+                        // Only each unit's last overwrite-class fragment and the later ones are counted
+                        if (const uint32_t groups = Groups(sb.slotCount, kScatterSlotsPerGroup); groups != 0) {
+                            DispatchNx(kNxFilter, &npc, sizeof(npc), groups);
+                        }
+                        ++m_stats.nxHybridSubBatches;
+                        ++m_nxPathTotals.hybrid;
+                        m_nxPathTotals.hybridPixel8 += oddWinners ? 1 : 0;
+                        // filter_nx leaves the odd bytes' winners
+                        m_nxOddWinnersDirty = m_nxOddWinnersDirty || oddWinners;
+                    } else {
+                        ++m_nxPathTotals.ordered;
+                    }
+                    m_nxOffsetsDirty = true; // the bucket pass writes the range's offsets
+                    DispatchIndirect(*m_programs[kBucket], true, nullptr, 0, kBatchStateBucketArgs);
+                    DispatchNx(kNxBucketSums, &npc, sizeof(npc), nx * nx);
+                    DispatchNx(kNxBucketSumsAdd, &npc, sizeof(npc), nx * nx);
+                    if (const uint32_t groups = Groups(sb.slotCount, kScatterSlotsPerGroup); groups != 0) {
+                        Dispatch(*m_programs[kScatter], true, &npc, sizeof(npc), groups);
+                    }
+                    DispatchIndirect(*m_nxPrograms[kNxResolve], true, &npc, sizeof(npc), kBatchStateResolveArgs);
+                }
+                m_stats.nxMaxSubBatchesPerBatch = std::max(m_stats.nxMaxSubBatchesPerBatch, draw.subBatches);
+            }
             break;
         }
         case Vdp1OpKind::Erase: {
@@ -470,8 +795,14 @@ bool Vdp1GlBackend::Record(const Vdp1OpList &ops, uint32_t context) {
             }
             const Vdp1ErasePushConstants &e = ops.erases[op.index];
             if (e.x3 > e.x1 && e.y3 >= e.y1) {
-                Dispatch(kErase, &e, sizeof(e), Groups(e.x3 - e.x1, kEraseGroupSize),
-                         Groups(e.y3 - e.y1 + 1, kEraseGroupSize));
+                const uint32_t gx = Groups(e.x3 - e.x1, kEraseGroupSize), gy = Groups(e.y3 - e.y1 + 1, kEraseGroupSize);
+                Dispatch(kErase, &e, sizeof(e), gx, gy);
+                if (nx != 0) {
+                    // The same region, value and write limit on the N x blocks
+                    const Vdp1EraseNxPushConstants npc{e, nx};
+                    DispatchNx(kNxErase, &npc, sizeof(npc), gx, gy);
+                    ++m_stats.nxErases;
+                }
             }
             ++m_stats.erases;
             break;
@@ -492,6 +823,12 @@ bool Vdp1GlBackend::Record(const Vdp1OpList &ops, uint32_t context) {
             Dispatch(kFbWriteMark, &pc, sizeof(pc), groups);
             Dispatch(kFbWrite, &pc, sizeof(pc), groups);
             Dispatch(kFbWriteClear, &pc, sizeof(pc), groups);
+            if (nx != 0) {
+                // After the native run: each record's N x blocks take its mask's bits of the final native word
+                const Vdp1FbWriteNxPushConstants npc{pc, nx};
+                DispatchNx(kNxFbWrite, &npc, sizeof(npc), groups);
+                ++m_stats.nxFbWriteRuns;
+            }
             ++m_stats.fbWriteRuns;
             break;
         }
@@ -525,14 +862,19 @@ bool Vdp1GlBackend::RecordFbramUpload(std::span<const uint8_t> slices, uint32_t 
         }
     }
     // Prologue: the shader writes of FBRAM before (earlier VDP1 passes) and its reads (the VDP2 sprite pass) before the
-    // copies overwrite it
-    WorkBarrier();
+    // copies overwrite it; a new N x surface's rebuild from the FBRAM before them
+    Prologue();
     taken = 0;
     for (uint32_t slice = 0; slice < kFbramSliceCount; ++slice) {
         if ((mask >> slice) & 1u) {
             CopyFromArena(m_fbram, GLintptr{taken++} * kFbramSliceSize, GLintptr{slice} * kFbramSliceSize,
                           kFbramSliceSize);
         }
+    }
+    if (m_nxScale != 0) {
+        // The uploaded slices' N x blocks become their native words (the copies before the pass's reads: the GL orders
+        // them)
+        RecordNxRebuild(mask);
     }
     UnbindCopyAndIndirect();
     WorkBarrier(); // Epilogue

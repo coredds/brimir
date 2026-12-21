@@ -67,6 +67,9 @@ struct Faults {
     bool clientWaitTimeout = false;
     // glGenBuffers makes no name (answers 0s), without the call
     bool genBuffersFail = false;
+    // When not 0, glGetProgramiv(GL_LINK_STATUS) answers GL_FALSE for the programs created (`programs`) from this
+    // 1-based index on (a link the driver refuses)
+    uint32_t failLinkFrom = 0;
     std::vector<GLuint> buffers, textures, programs;
     // The glGenBuffers and glGenTextures calls
     uint32_t genBuffersCalls = 0, genTexturesCalls = 0;
@@ -152,6 +155,19 @@ inline GLuint BRIMIR_GL_APIENTRY FaultingCreateProgram() {
     return program;
 }
 
+inline void BRIMIR_GL_APIENTRY FaultingGetProgramiv(GLuint program, GLenum pname, GLint *params) {
+    Counted<PFNGLGETPROGRAMIVPROC, glGetProgramivTag>::Call(program, pname, params);
+    if (g_faults.failLinkFrom == 0 || pname != GL_LINK_STATUS) {
+        return;
+    }
+    // The latest creation of the name (a deleted program's name may come back)
+    const auto it = std::find(g_faults.programs.rbegin(), g_faults.programs.rend(), program);
+    if (it != g_faults.programs.rend() &&
+        static_cast<uint32_t>(g_faults.programs.rend() - it) >= g_faults.failLinkFrom) {
+        *params = GL_FALSE;
+    }
+}
+
 inline GLsync BRIMIR_GL_APIENTRY FaultingFenceSync(GLenum condition, GLbitfield flags) {
     const GLsync sync = Counted<PFNGLFENCESYNCPROC, glFenceSyncTag>::Call(condition, flags);
     g_faults.syncs.push_back(sync);
@@ -184,6 +200,7 @@ inline gpu::gl::GlFunctions FaultingTable(const gpu::gl::GlFunctions &real) {
     faulting.glGenBuffers = FaultingGenBuffers;
     faulting.glGenTextures = FaultingGenTextures;
     faulting.glCreateProgram = FaultingCreateProgram;
+    faulting.glGetProgramiv = FaultingGetProgramiv;
     faulting.glFenceSync = FaultingFenceSync;
     faulting.glDeleteSync = FaultingDeleteSync;
     faulting.glClientWaitSync = FaultingClientWaitSync;
