@@ -1963,6 +1963,227 @@ On `b4d68c3`, 2026-12-19, after the gate (the dev builds up to date before the t
 
 CI run 50504234088 on `b4d68c3` was green (10 jobs, first try).
 
+### 2026-12-21, `feature/opengl-renderer` stage 4a (`6e60137`) against `master` (`2832f88`)
+
+Stage 4a of the OpenGL renderer: Internal Resolution 2x to 4x on OpenGL (VDP2 at the internal resolution, the frame
+output at N x and its live changes). Its 14 commits (`a392052..6e60137`, 45 files) change `src/gpu/gl`,
+`src/libretro`, `tools/vkhost` and `tests`, and outside the build `.github/workflows/ci.yml`, `README.md`,
+`tools/README.md` and `tools/android/TEST-GUIDE.md`; nothing under `src/core`, `src/bridge`, `src/gpu/common`,
+`src/gpu/vdp*`, the shaders or the Vulkan back halves. `2832f88` is `master`, the base of the two entries above. The
+GPU driver is 32.0.32031.5009, stage 3's reference (decision 19).
+
+Result: **`GATE: PASS`, composed from runs on identical binaries** (ruling R-4a-3, below). No single run passed
+every check: run 1, at the defaults, ended `GATE: FAIL` (`sw-dll-speed` failed on `sfz3` alone, `vk-speed` was not
+measured); the two timing checks it did not pass were run again, alone and at their defaults, and passed.
+
+- The output is identical on both renderers (run 1).
+- **`sfz3` through the DLL** failed in run 1 (+3.90 %, 6/6) and was 3.54 % *faster* (6/6) in run C, with the same
+  files. The base DLL is the one of the 2026-12-17 and 2026-12-19 entries; in run C it was the slow one. This answers
+  the 2026-12-17 entry's watch: the slowdown is not the branch's code (see "The `sfz3` evidence").
+- Below the limit, consistent slowdowns of 0.1 to 1.4 % in a few Vulkan and bench cells (listed under "What the
+  result is").
+
+`tools\perf\regression_gate.ps1 -Base master` from `D:\projects\Brimir`, five runs, results under
+`%TEMP%\opencode\gate\` (logs also in `%TEMP%\opencode\4a-t11`). Every run compared the same two builds (SHA-256 in
+full; each run's `gate.md` and `provenance.json` give the same):
+
+- base, commit `2832f88f2f9f995f11ab27d04e69c45b36b5e78c`, `git status --porcelain` at build: clean (the build of the
+  2026-12-17 entry, reused from `%TEMP%\opencode\perf-base-2832f88\build-lto`):
+  `brimir_bench.exe` `939CF69BE720E4793974B6B787775BEAADC2B46640508ADFB1B4F9D8EAFCF45D`,
+  `brimir_libretro.dll` `EBF3DECECBD33F3BDE304AC4A4BAF9D0CE605D6D9FD6C52B3C9B9BFD744E8862`,
+  `brimir_vkhost.exe` `EF3895FC7C3FF9296B72D76F282EE2D2C81421FBCC9C5725420A17E7B55539F3`
+- tree, commit `6e60137bc02c9cbb7398c0f179b6c203060b6655`, `git status --porcelain` at build: `?? ocr_result.json`
+  (an untracked file outside the build; built by run 1 in `D:\projects\Brimir\build-lto`, reused by the others):
+  `brimir_bench.exe` `97CD025A26F74BD482CB376626B8AA4345AD29356298361109C9EFC7512366E7`,
+  `brimir_libretro.dll` `6E7161EC97A26DC0DEE48C85571AD824D38C9EA89D100BAF86B059AB24DED399`,
+  `brimir_vkhost.exe` `1CD6EDA4B564B1E529086065F6ADA8BC3BBAE18AC40083124D2D287A63D347B9`
+
+Machine: Ryzen 7 5700G (8 cores, 16 logical), Radeon RX 9060 XT (driver 32.0.32031.5009), Balanced power plan; every
+timed run pinned to CPUs 2,4,6,8,10,12,14 (`0x5554`) at High priority. No used run started above the 5 % load limit.
+InventorySvc was found running at the time of run 1; the maintainer stopped it again (confirmed `Stopped`) before run
+B, and the machine was idle on inspection then.
+
+| run | results | time (local) | parameters | sw-output | vk-output | sw-speed | sw-dll-speed | vk-speed | gate |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | `20261220-222713` | 12-20 22:27 to 23:20 | defaults | pass | pass | pass | FAIL (`sfz3` +3.90 %) | NOT MEASURED (4.39 %) | FAIL |
+| A | `20261220-232249` | 12-20 23:22 to 23:31 | `-Skip sw-output,vk-output,sw-speed -VkGames sfz3,gh -VkScales 1` | skipped | skipped | skipped | NOT MEASURED (3.10 %) | pass, reduced | FAIL |
+| B | `20261221-042945` | 12-21 04:29 to 04:31 | `sw-dll-speed` only, defaults | skipped | skipped | skipped | NOT MEASURED (3.29 %) | skipped | FAIL |
+| C | `20261221-043142` | 12-21 04:31 to 04:38 | `sw-dll-speed` only, defaults | skipped | skipped | skipped | pass | skipped | INCOMPLETE |
+| D | `20261221-043920` | 12-21 04:39 to 05:36 | `vk-speed` only, defaults | skipped | skipped | skipped | skipped | pass | INCOMPLETE |
+
+The percentages in brackets are the self-check's A vs A paired spread (the limit is 3 %).
+
+#### Run 1: `GATE: FAIL`, `sfz3` through the DLL
+
+22:27 to 23:20 local time (54 min by its `gate.md`), exit 1. From its `gate.md`:
+
+- sw-output: pass (18 window x mode pairs identical)
+- vk-output: pass (51 cases identical)
+- sw-speed: pass (6 cases, none SLOWER by 2 % or more in p50)
+- sw-dll-speed: FAIL (sfz3 1 total 3.9 %; sfz3 1 cpu 3.9 %; gpu_measure.ps1 exit 1: FAILED: SLOWER by 2 % or more:
+  sfz3 1x (logs\sw-dll-speed.log))
+- vk-speed: NOT MEASURED (the self-check failed; gpu_measure.ps1 exit 3: SELF-CHECK FAILED: A vs A paired spread
+  4.39 % > 3 % (total or cpu): the machine is too noisy to measure (logs\vk-speed.log))
+
+**Software renderer, the bench** (`sw-speed`, 17 min; one run rejected and re-run, `gh` `thr` B round 1, 5.75 ms).
+Self-check (`gh`, 4 rounds): `thr` 0.18 % [-0.20..0.83], `unthr` 0.46 % [-0.79..0.59]. The A and B columns are the
+median p50 ms/frame.
+
+| window | mode | A p50 | B p50 | p50 change % [min..max] | p50 verdict | SH-2 change % [min..max] | other change % [min..max] |
+|---|---|---|---|---|---|---|---|
+| gh | thr | 5.12 | 5.14 | 0.29 [-0.18..0.74] | noise (4/6) | -0.02 [-0.53..0.47] noise | 1.07 [0.46..1.28] SLOWER |
+| gh | unthr | 6.80 | 6.78 | -0.20 [-0.28..0.55] | faster (5/6) | -0.36 [-0.45..0.78] faster | -0.07 [-0.20..0.18] noise |
+| vf2 | thr | 6.85 | 6.84 | -0.20 [-0.67..0.20] | noise (4/6) | -0.76 [-1.41..-0.61] faster | -0.21 [-1.16..0.85] noise |
+| vf2 | unthr | 15.98 | 15.95 | 0.09 [-0.76..0.18] | noise (4/6) | -0.07 [-1.21..0.65] noise | 0.10 [-0.45..0.54] noise |
+| sfz3 | thr | 4.87 | 4.88 | 0.09 [-0.35..0.84] | SLOWER (5/6) | 0.07 [-0.46..0.85] noise | -0.06 [-0.32..1.21] noise |
+| sfz3 | unthr | 7.40 | 7.42 | 0.14 [-0.08..0.77] | SLOWER (5/6) | 0.06 [-0.15..1.07] noise | 0.27 [0.02..0.82] SLOWER |
+
+**Software renderer through the DLL** (`sw-dll-speed`, 7 min; none rejected). Self-check (`gh` 1x, 4 rounds): 0.78 %
+[-1.05..1.58], spread 2.64 %.
+
+| case | A | B | change % [min..max] | verdict |
+|---|---|---|---|---|
+| gh 1x | 4.93 | 4.90 | -0.73 [-1.99..0.88] | noise (4/6) |
+| vf2 1x | 7.22 | 7.21 | -0.22 [-0.75..0.21] | noise (4/6) |
+| sfz3 1x | 4.94 | 5.12 | 3.90 [2.89..4.37] | SLOWER (6/6), FAIL |
+
+`sfz3`'s runs (ms/frame, rounds 1 to 6): A 4.916 4.913 4.915 4.977 4.969 4.992; B 5.104 5.110 5.105 5.121 5.186
+5.188. Every B above every A.
+
+**Vulkan** (`vk-speed`): not measured. The self-check's `gh` 1x `cpu` spread was 4.39 % [-0.52..3.87] and `total`
+3.42 %, from one run (round 2, B at 5.183 ms `cpu` against 4.972 to 5.001 for the other seven); `gh` 4x passed
+(spread at most 1.55 %).
+
+#### Runs A and B: `sw-dll-speed` not measured
+
+Run A (23:22 to 23:31, 9 min, exit 1) timed `sw-dll-speed` and a reduced `vk-speed` (`sfz3` and `gh` at 1x). The
+`sw-dll-speed` self-check failed (spread 3.10 %, `gh` 1x [-1.54..1.56], no single outlier). The reduced `vk-speed`
+passed (self-check `total` 0.39 % [0.08..0.86], `cpu` -0.46 % [-0.71..-0.12]); it is not the bar (its `gate.md` marks
+it `reduced`), and it is recorded for `sfz3`:
+
+| case | A total | B total | total change % [min..max] | total verdict | cpu change % [min..max] | cpu verdict |
+|---|---|---|---|---|---|---|
+| sfz3 1x | 8.83 | 8.66 | -2.01 [-2.19..-1.43] | faster (6/6) | -3.28 [-3.69..-3.11] | faster (6/6) |
+| gh 1x | 8.51 | 8.49 | -0.21 [-0.91..0.52] | noise (4/6) | -0.06 [-0.56..0.12] | noise (3/6) |
+
+Run B (2026-12-21, 04:29 to 04:31, exit 1), after InventorySvc was stopped: `sw-dll-speed` alone, the self-check
+failed again (spread 3.29 %, `gh` 1x [-1.46..1.83]; round 1's B at 5.017 ms against 4.865 to 4.943 for the other
+seven). A check that was not measured is not a pass; no limit was changed, and the check was run again.
+
+#### Run C: `sw-dll-speed` pass
+
+04:31 to 04:38 (7 min), exit 3 (`GATE: INCOMPLETE`, the other checks skipped), at the defaults. From its `gate.md`:
+`sw-dll-speed: pass (3 cases, none SLOWER by 2 % or more in total or cpu)`. None rejected. Self-check (`gh` 1x, 4
+rounds): -0.78 % [-1.74..1.25], spread 2.99 %, just inside the limit.
+
+| case | A | B | change % [min..max] | verdict |
+|---|---|---|---|---|
+| gh 1x | 4.92 | 4.90 | -0.43 [-0.89..0.90] | noise (4/6) |
+| vf2 1x | 7.21 | 7.21 | -0.06 [-0.72..0.67] | faster (5/6) |
+| sfz3 1x | 5.15 | 4.98 | -3.54 [-3.68..-2.47] | faster (6/6) |
+
+`sfz3`'s runs (ms/frame, rounds 1 to 6): A 5.137 5.169 5.170 5.107 5.099 5.185; B 4.979 4.987 4.986 4.919 4.973
+4.998. Every A above every B: run 1 mirrored.
+
+#### Run D: `vk-speed` pass
+
+04:39 to 05:36 (57 min), exit 3 (`GATE: INCOMPLETE`, the other checks skipped), at the defaults. From its `gate.md`:
+`vk-speed: pass (12 cases, none SLOWER by 2 % or more in total or cpu)`. 8 runs rejected and re-run, each more than 8
+% from its cell's median (`rally` 1x A and B rounds 1 and 2, `gh` 4x A and B rounds 1 and 2, all faster than the
+rest). Self-check (`gh`, 4 rounds): 1x `total` 1.39 % [-0.62..2.38], `cpu` -0.16 % [-0.18..0.28]; 4x `total` -0.12 %
+[-0.20..0.97], `cpu` -0.37 % [-0.49..1.39]. The A and B columns are the median `total`.
+
+| case | A total | B total | total change % [min..max] | total verdict | cpu change % [min..max] | cpu verdict |
+|---|---|---|---|---|---|---|
+| rally 1x | 8.39 | 8.38 | -0.04 [-0.60..0.59] | noise (4/6) | 0.60 [0.47..0.78] | SLOWER (6/6) |
+| rally 4x | 12.89 | 12.90 | 0.15 [-0.51..0.34] | SLOWER (5/6) | 0.11 [-0.54..0.69] | noise (3/6) |
+| vf2 1x | 10.24 | 10.22 | 0.08 [-0.96..2.04] | noise (3/6) | -0.38 [-0.79..0.06] | faster (5/6) |
+| vf2 4x | 23.48 | 23.44 | -0.11 [-0.39..0.24] | noise (3/6) | -0.27 [-0.78..0.52] | noise (3/6) |
+| pdz 1x | 9.00 | 8.98 | 0.13 [-0.67..0.48] | noise (4/6) | -0.29 [-0.85..0.47] | noise (4/6) |
+| pdz 4x | 12.22 | 12.28 | 0.31 [0.14..0.96] | SLOWER (6/6) | 0.05 [-0.59..0.70] | noise (4/6) |
+| burning 1x | 10.19 | 10.36 | 1.11 [0.02..1.73] | SLOWER (6/6) | 1.08 [0.57..2.49] | SLOWER (6/6) |
+| burning 4x | 14.42 | 14.51 | 0.59 [0.26..1.44] | SLOWER (6/6) | 1.35 [1.08..1.47] | SLOWER (6/6) |
+| gh 1x | 7.90 | 7.88 | 0.03 [-4.21..3.22] | noise (3/6) | 0.24 [-0.32..0.32] | SLOWER (5/6) |
+| gh 4x | 11.27 | 11.27 | -0.07 [-0.42..0.39] | noise (3/6) | 0.21 [-0.73..1.09] | noise (3/6) |
+| sfz3 1x | 8.27 | 8.03 | -2.61 [-9.79..-1.01] | faster (6/6) | -3.91 [-4.34..-3.30] | faster (6/6) |
+| sfz3 4x | 12.14 | 11.96 | -1.39 [-2.71..-0.87] | faster (6/6) | -3.30 [-7.35..-2.09] | faster (6/6) |
+
+#### Ruling R-4a-3: the gate composed from runs on identical binaries
+
+The controller's ruling: the stage 4a gate is recorded as **`PASS`**, composed from `sw-output`, `vk-output` and
+`sw-speed` of run 1, `sw-dll-speed` of run C and `vk-speed` of run D. Why:
+
+- The checks are independent of each other, and the binaries are byte-identical throughout (the SHA-256 above, the
+  same in every run's `gate.md`); each check composed here ran at its defaults and passed whole.
+- Run 1's `sfz3` failure is shown not to belong to the code: with the same files, `sfz3` through the DLL is bimodal
+  per session, and the sign of the change flips between sessions (below).
+- This matches the 2026-12-17 entry (+3.52 %, not reproduced an hour later with the same binaries) and stage 3b's
+  `noise`. The bench, which links the same core without the DLL, never shows it.
+
+#### The `sfz3` evidence
+
+`sfz3` 1x through the DLL, the software renderer, in every gate against the base DLL `EBF3DECE...` (median ms/frame):
+
+| when | tree | A | B | change % [min..max] | verdict |
+|---|---|---|---|---|---|
+| 2026-12-17 gate | `875ac8c` | 4.94 | 5.11 | 3.52 [2.57..4.29] | SLOWER (6/6), FAIL |
+| 2026-12-17 re-timing | `875ac8c` | 4.91 | 4.94 | -0.04 [-0.27..3.09] | noise (3/6) |
+| 2026-12-19 run 2 | `b4d68c3` | 4.96 | 4.99 | -0.01 [-0.76..1.84] | noise (3/6) |
+| 2026-12-20 run 1 | `6e60137` | 4.94 | 5.12 | 3.90 [2.89..4.37] | SLOWER (6/6), FAIL |
+| 2026-12-21 run C | `6e60137` | 5.15 | 4.98 | -3.54 [-3.68..-2.47] | faster (6/6) |
+
+- A session's runs of one DLL sit at about 4.94 or at about 5.13 ms, not between: in run 1 A 4.91 to 4.99 and B 5.10
+  to 5.19; in run C A 5.10 to 5.19 and B 4.92 to 5.00. Both DLLs have been seen in both modes: the base DLL was fast
+  in every earlier session above and slow in run C.
+- `gh` and `vf2` of the same runs do not move with it (within 0.8 % in both runs).
+- Through Vulkan `sfz3` `cpu` flips too, by a similar size: +3.21 % (1x) and +3.15 % (4x) in the 2026-12-17 gate,
+  -3.28 % (run A), -3.91 % and -3.30 % (run D) here; `noise` or below 0.4 % in between.
+- The likely mechanism, a hypothesis not tested: the DLL's load address under ASLR, which Windows keeps for an image
+  while its section stays cached, so every run of a session loads the DLL at the same address, and a new session may
+  draw another one. Nothing was profiled.
+
+#### What the result is
+
+- **`sfz3`: not the code.** The watch of the 2026-12-17 entry is answered: the slowdown repeated (run 1) and then
+  reversed (run C) with the same binaries.
+- **`SLOWER` below 2 %** (plan 2a ruling R9: listed and explained), in the checks composed:
+  - Vulkan (run D): `burning` 1x `total` +1.11 % and `cpu` +1.08 %, 4x `total` +0.59 % and `cpu` +1.35 % (6/6 each);
+    `rally` 1x `cpu` +0.60 % (6/6); `pdz` 4x `total` +0.31 % (6/6); `rally` 4x `total` +0.15 % and `gh` 1x `cpu`
+    +0.24 % (5/6). `burning` `cpu` leaned the same way in the two gates before (+0.79 and +0.51 % on 2026-12-17, 4x
+    +0.29 % on 2026-12-19), smaller there; `vf2` `cpu`, which leaned with it, is `faster` or `noise` here.
+  - Software through the DLL (run C): none.
+  - The bench (run 1): p50 `sfz3` `thr` +0.09 % and `unthr` +0.14 % (5/6); `gh` `thr` other +1.07 % (6/6) with its
+    p50 `noise`.
+  - What is known of their cause: the output is identical. Stage 4a's changes that a software or Vulkan run passes
+    through are in `libretro.cpp` (the option routing and the internal resolution's log line, at content load and at
+    an option change, not per frame); the rest is OpenGL-only code, and `tools/vkhost`'s changes are on its OpenGL
+    side and in the compares. The core's code sits at its fixed place: in the DLL `.text$a0` is `0x21F300` bytes in
+    both; the branch's `.text$a1` is `0x130` bytes larger (as since the 2026-12-17 entry), so the code after
+    `.text$a1` (the GPU sections, the C runtime, the frontend) sits at other addresses than `master`'s (`memcpy` at
+    `0x3FA3E0` against `0x3DB020`), and the branch's DLL carries the OpenGL renderer. A placement effect fits that; it
+    is not shown, and part of it could be real.
+
+#### Follow-up for stage 4
+
+- Investigate the `sfz3` bimodality through the DLL (both renderers): confirm or rule out the load address.
+- Decide whether `sw-dll-speed` (and `vk-speed`) need a guard against it, for example re-running a `sfz3` failure
+  once, as the self-check is, or alternating copies of each DLL per round so that one session covers more than one
+  load address.
+
+#### Tests
+
+2026-12-20, before the gate (logs in `%TEMP%\opencode\4a-t11`):
+
+- `ctest --test-dir build`: `100% tests passed out of 13` (`brimir_vkhost_vulkan` 362 s, `brimir_vkhost_opengl`
+  153 s, `code_layout` passed; 2014 s in all).
+- `ctest --test-dir build-novk`: `100% tests passed out of 10` (`brimir_vkhost_opengl` 138 s, `code_layout` passed).
+- WSL, OpenGL only (`~/brimir-gl-build`): `100% tests passed, 0 tests failed out of 5` (the four GL suites and
+  `brimir_vkhost_opengl`, 368 s).
+- The Pester tests of `tools/perf`: `Passed: 164 Failed: 0`.
+
+CI on `6e60137` was green, first try: run 50693372318 (`CI`, 10 jobs) and run 50693372361 (`libretro buildbot`, 5
+jobs).
+
 ## Stage 2 OpenGL speed
 
 The speed measurement that ends stage 2 (design question 1 of the OpenGL renderer: full speed, 60/50 fps, on the
