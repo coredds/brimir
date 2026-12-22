@@ -469,11 +469,12 @@ core debug context, load the functions and check `UnmetGlRequirement`; `Create` 
 The `[gl]` tests (`tests/unit/test_gl_*.cpp`, `gl_test_context.hpp`) need such a context and SKIP without one (CI's
 Windows runner has only GDI Generic OpenGL 1.1); with `BRIMIR_REQUIRE_GL=1` they FAIL instead, and FAIL too on a
 context without the debug flag. Any error the debug output or `glGetError` reports fails the test. `[gl-loader]`
-needs no GL. CI's `gl-llvmpipe` job runs both on Mesa llvmpipe (`LIBGL_ALWAYS_SOFTWARE=1`), once more with
-`MESA_GL_VERSION_OVERRIDE=4.3 MESA_EXTENSION_OVERRIDE=-GL_ARB_buffer_storage` for the plain 4.3 path, without Mesa's
-shader cache (`MESA_SHADER_CACHE_DISABLE=true`), so every program is compiled there again. The scenes in that run
-(below) get a fresh, empty cache of their own instead (`MESA_SHADER_CACHE_DIR`, shared by the VDP2 scenes and then the
-scenes with VDP1 on the GPU): each program compiled once under 4.3.
+needs no GL. CI's `gl-llvmpipe` job runs both on Mesa llvmpipe (`LIBGL_ALWAYS_SOFTWARE=1`); its `gl-llvmpipe-43` job
+runs `[gl]` once more with `MESA_GL_VERSION_OVERRIDE=4.3 MESA_EXTENSION_OVERRIDE=-GL_ARB_buffer_storage` for the plain
+4.3 path, without Mesa's shader cache (`MESA_SHADER_CACHE_DISABLE=true`), so every program is compiled there again.
+The scenes of `gl-llvmpipe`'s plain 4.3 step (below) get a fresh, empty cache of their own instead
+(`MESA_SHADER_CACHE_DIR`, shared by the VDP2 scenes and then the scenes with VDP1 on the GPU): each program compiled
+once under 4.3.
 
 ## The VDP2 scenes on GL
 
