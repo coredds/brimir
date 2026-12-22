@@ -24,10 +24,11 @@
 // BRIMIR_VDP1_FUZZ_SEED=S brimir_tests "[vdp1-fuzz-one]". Several long runs can share the device (one process each).
 // VDP1 upscaling (GPU stage 3): BRIMIR_VDP1_FUZZ_NX=N (2-4) runs both at internal resolution N with the N x sprite
 // surface compared with the N x reference (vdp1_nx_reference.hpp) at every BRIMIR_VDP1_FUZZ_NX_EVERY-th checkpoint
-// (default 1) and every frame's end; [gpu][vdp1][fuzz][nx] runs a few seeds at 2x and 4x.
-// The GPU renderer is the one of the API BRIMIR_SCENE_API selects (scene_gpu.hpp OpenSceneGpu; OpenGL at 1x). The N x
-// cases and the long run (its device and log header) are compiled with BRIMIR_VULKAN only and SKIP, naming the reason,
-// when another API is selected.
+// (default 1) and every frame's end; [gpu][vdp1][fuzz][nx] runs a few seeds at 2x and 4x (and overwrite-biased ones at
+// 2x-4x). The GPU renderer is the one of the API BRIMIR_SCENE_API selects (scene_gpu.hpp OpenSceneGpu). The long run
+// (its device and log header) is compiled with BRIMIR_VULKAN only and SKIPs, naming the reason, when another API is
+// selected. [gl]: the overwrite-biased programs on OpenGL, pipelined (plan 4b decision 5's barrier before the N x unit
+// offsets' fills).
 #include "catch_amalgamated.hpp"
 
 #include "scene_gpu.hpp"
@@ -39,6 +40,9 @@
     #include "gpu_test_device.hpp"
 
     #include <gpu/vdp/vulkan_vdp_renderer.hpp>
+#endif
+#if BRIMIR_OPENGL
+    #include "gl_test_context.hpp"
 #endif
 
 #include <ymir/hw/vdp/renderer/vdp_renderer_sw.hpp>
@@ -986,6 +990,7 @@ struct FuzzResult {
     uint64_t lsmdSwitches = 0;
     uint64_t nxCompares = 0, nxDetailBlocks = 0;
     uint64_t nxOverwrite = 0, nxOverwriteOddBytes = 0, nxHybrid = 0, nxHybridPixel8 = 0, nxOrdered = 0; // by path
+    uint64_t nxOffsetFills = 0; // OpenGL: the N x unit offsets' half fills (SceneNxStats::vdp1NxOffsetFills)
 };
 
 uint64_t EnvU64(const char *name, uint64_t fallback) {
@@ -1006,27 +1011,10 @@ FuzzResult RunProgram(SceneGpu &sceneGpu, const FuzzProgram &p, bool hazardTrack
     const gpu::vdp1::Vdp1BatchLimits limits = p.limits;
     FuzzResult result;
     if (nx > 1) {
-#if BRIMIR_VULKAN
-        SkipUnlessVulkan("N x: stage 4");
         options.vdp1Upscaling = true;
         options.nativeSpriteLayers = true;
         options.scale = nx;
         options.nxCompareEvery = nxEvery;
-        // The N x paths the Vulkan VDP1 back half took
-        options.afterFrame = [&result](uint32_t, gpu::VulkanVDPRenderer &vk, gpu::VulkanDevice &) {
-            if (vk.Vdp1Backend() != nullptr) {
-                const auto &t = vk.Vdp1Backend()->NxPathTotalsForTest();
-                result.nxOverwrite = std::max(result.nxOverwrite, t.overwrite);
-                result.nxOverwriteOddBytes = std::max(result.nxOverwriteOddBytes, t.overwriteOddBytes);
-                result.nxHybrid = std::max(result.nxHybrid, t.hybrid);
-                result.nxHybridPixel8 = std::max(result.nxHybridPixel8, t.hybridPixel8);
-                result.nxOrdered = std::max(result.nxOrdered, t.ordered);
-            }
-        };
-#else
-        (void)nxEvery;
-        SKIP("N x: stage 4");
-#endif
     }
     options.beforeFrameCore = [limits, hazardTracking](uint32_t frame, gpu::GpuVdpRendererCore &renderer) {
         if (frame == 0) {
@@ -1034,11 +1022,22 @@ FuzzResult RunProgram(SceneGpu &sceneGpu, const FuzzProgram &p, bool hazardTrack
             renderer.SetVdp1HazardTrackingForTest(hazardTracking);
         }
     };
-    options.afterFrameCore = [&result](uint32_t, gpu::GpuVdpRendererCore &renderer) {
+    options.afterFrameCore = [&result, &sceneGpu, nx](uint32_t, gpu::GpuVdpRendererCore &renderer) {
         const auto &s = renderer.Vdp1Front().Stats();
         result.fragmentSlots = s.fragmentSlots;
         result.spans = s.spans;
         result.batches = s.batches;
+        if (nx > 1) {
+            // The N x paths the VDP1 back half took (since its creation), and the offset fills (since the attach)
+            const brimir::test::SceneNxStats stats = sceneGpu.NxStats(renderer);
+            const gpu::vdp1::Vdp1NxPathTotals &t = stats.pathTotals;
+            result.nxOverwrite = std::max(result.nxOverwrite, t.overwrite);
+            result.nxOverwriteOddBytes = std::max(result.nxOverwriteOddBytes, t.overwriteOddBytes);
+            result.nxHybrid = std::max(result.nxHybrid, t.hybrid);
+            result.nxHybridPixel8 = std::max(result.nxHybridPixel8, t.hybridPixel8);
+            result.nxOrdered = std::max(result.nxOrdered, t.ordered);
+            result.nxOffsetFills = std::max<uint64_t>(result.nxOffsetFills, stats.vdp1NxOffsetFills);
+        }
     };
     const FbramResult r = RenderBothFBRAM(MakeScene(p, log), sceneGpu, options);
     result.checkpoints = r.checkpoints;
@@ -1217,14 +1216,23 @@ TEST_CASE("GPU VDP1 fuzz reproducers: a reset in double density clears doubleV a
     sceneGpu->CloseAndCheck();
 }
 
-#if BRIMIR_VULKAN
+namespace {
+
+// Overwrite-biased programs while it lives (most draw commands overwrite-class: Generate's g_overwriteBias)
+struct OverwriteBias {
+    OverwriteBias() { g_overwriteBias = true; }
+    ~OverwriteBias() { g_overwriteBias = false; }
+    OverwriteBias(const OverwriteBias &) = delete;
+    OverwriteBias &operator=(const OverwriteBias &) = delete;
+};
+
+} // namespace
 
 TEST_CASE("GPU VDP1 fuzz: VDP1 upscaling, the N x surface equal to the N x reference at 2x and 4x",
           "[gpu][vdp1][fuzz][nx]") {
     // The same programs with the N x sprite surface: native FBRAM, CPU reads and saves still equal software's, the
     // frames at the sample points, and the surface equals the reference at every checkpoint (the long run:
     // BRIMIR_VDP1_FUZZ_NX=N)
-    SkipUnlessVulkan("N x: stage 4");
     auto sceneGpu = OpenSceneGpu();
     const uint64_t seeds = sceneGpu->IsCpuDevice() ? 2 : 8;
     for (const uint32_t n : {2u, 4u}) {
@@ -1250,11 +1258,7 @@ TEST_CASE("GPU VDP1 fuzz: VDP1 upscaling's overwrite-class fast path equal to th
     // Programs whose draw commands are mostly overwrite-class, so many sub-batches take the fast path (8 bpp ones too,
     // their odd bytes' winners in the unit offsets) between ordered ones: the N x surface equals the reference at every
     // checkpoint, native FBRAM equals software
-    struct Bias {
-        Bias() { g_overwriteBias = true; }
-        ~Bias() { g_overwriteBias = false; }
-    } bias;
-    SkipUnlessVulkan("N x: stage 4");
+    const OverwriteBias bias;
     auto sceneGpu = OpenSceneGpu();
     // On a CPU device (lavapipe) three seeds that cover every path: 5 (8 bpp fast, 8 bpp hybrid), 6 (16 bpp fast, hybrid),
     // 8 (hybrid, ordered)
@@ -1292,7 +1296,36 @@ TEST_CASE("GPU VDP1 fuzz: VDP1 upscaling's overwrite-class fast path equal to th
     sceneGpu->CloseAndCheck();
 }
 
-#endif // BRIMIR_VULKAN
+#if BRIMIR_OPENGL
+// Decision 5 of plan 4b: the GL VDP1 back half's glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT) before the hybrid and
+// odd-byte zero fills of the N x unit offsets (glClearBufferSubData after the bucket and filter passes' shader writes
+// to them). Pipelined (no glFinish between frames: earlier work may still run), the overwrite-biased seeds that take
+// the hybrid paths (5, 6, 8) and two whose output needs the fills (9, 11: a skipped fill fails them) at 2x and 4x: no
+// difference from software or the N x reference, and the paths and the fills ran (not vacuous). Evidence, not proof: a
+// missing barrier fails only where the GL reorders the fill.
+TEST_CASE("GPU VDP1 fuzz (GL, pipelined): the unit offsets' fills come after the bucket and filter passes' writes",
+          "[gpu][vdp1][fuzz][nx][gl]") {
+    const OverwriteBias bias;
+    brimir::test::GlSceneGpu sceneGpu{brimir::test::OpenGlContext()};
+    sceneGpu.SetPipelined(true);
+    uint64_t hybrid = 0, hybridPixel8 = 0, fills = 0;
+    for (const uint32_t n : {2u, 4u}) {
+        for (const uint64_t seed : {5u, 6u, 8u, 9u, 11u}) {
+            const FuzzResult r = RunProgram(sceneGpu, Generate(seed), true, n);
+            INFO(n << "x, seed " << seed << ": " << r.what);
+            CHECK_FALSE(r.failed);
+            hybrid += r.nxHybrid;
+            hybridPixel8 += r.nxHybridPixel8;
+            fills += r.nxOffsetFills;
+        }
+    }
+    INFO(hybrid << " hybrid sub-batches (" << hybridPixel8 << " 8 bpp), " << fills << " offset fills");
+    CHECK(hybrid > 0);
+    CHECK(hybridPixel8 > 0);
+    CHECK(fills > 0);
+    sceneGpu.CloseAndCheck();
+}
+#endif
 
 TEST_CASE("GPU VDP1 fuzz: the fuzzer notices a broken GPU renderer (VRAM hazard tracking off)", "[gpu][vdp1][fuzz]") {
     auto sceneGpu = OpenSceneGpu();

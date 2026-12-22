@@ -4,8 +4,10 @@
 // scene on a GPU renderer (GpuVdpRendererCore plus that API's back halves), behind SceneGpu. OpenSceneGpu opens the API
 // BRIMIR_SCENE_API selects (vulkan or gl; default vulkan when the Vulkan renderer is built, else gl). The Vulkan
 // implementation (VulkanSceneGpu, scene_gpu_vulkan.cpp) also carries the Vulkan-only RenderBoth options (the hooks
-// with Vulkan types, dropped frames, the N x part of FBRAM checkpoints, timestamps, poisoned images); the OpenGL one
-// (GlSceneGpu, scene_gpu_gl.cpp) runs the API-neutral scenes on a headless GL 4.3 context, at 1x-4x.
+// with Vulkan types, dropped frames, timestamps, poisoned images); the OpenGL one (GlSceneGpu, scene_gpu_gl.cpp) runs
+// the API-neutral scenes on a headless GL 4.3 context, at 1x-4x, VDP1 upscaling included.
+
+#include <gpu/vdp1/vdp1_nx_path.hpp>
 
 #include <ymir/hw/vdp/vdp_configs.hpp>
 #include <ymir/hw/vdp/vdp_state.hpp>
@@ -64,11 +66,28 @@ enum class SceneDetach {
     Discard,
 };
 
+/// @brief VDP1 upscaling as the attached back halves report it (SceneGpu::NxStats): the VDP1 back half's N x surface,
+/// what its record calls since the last one that began a context issued (batches, N x passes: sub-batches, erases, CPU
+/// write runs and rebuilds; sub-batches; the most per native batch), its N x sub-batches by path since its creation,
+/// and the VDP2 back half's last frame's composes that read the N x sprite layers. Zero without the back half.
+/// OpenGL only (0 on Vulkan): vdp1NxOffsetFills, the zero fills of a half of the N x unit offsets in every
+/// RecordAndSubmit since the Attach.
+struct SceneNxStats {
+    uint32_t vdp1NxScale = 0;
+    uint64_t vdp1NxMemoryBytes = 0;
+    bool vdp1NxSurface = false;
+    uint32_t vdp1Batches = 0, vdp1NxPasses = 0, vdp1NxSubBatches = 0, vdp1NxMaxSubBatchesPerBatch = 0;
+    uint32_t vdp1NxOffsetFills = 0;
+    gpu::vdp1::Vdp1NxPathTotals pathTotals;
+    uint32_t vdp2NxComposes = 0;
+};
+
 /// @brief One graphics API under RenderBoth. RenderBoth calls, per scene: CreateRenderer, Attach (once), then per
-/// frame with pending work RecordAndSubmit, per FBRAM checkpoint ReadFbram, per compared frame BackHalfScale and
-/// ReadComposite, and Detach (EndOfRun) at its end (before the renderer is destroyed), every run on one SceneGpu in
-/// turn. The hand-built rigs (test_gpu_vdp1_scenes.cpp) submit as a frontend does instead (SubmitUnwaited,
-/// WaitUnwaited) and detach, attach again and abandon mid-game. CloseAndCheck ends the SceneGpu.
+/// frame with pending work RecordAndSubmit, per FBRAM checkpoint ReadFbram (and, with VDP1 upscaling, ReadNxSurface),
+/// per compared frame BackHalfScale and ReadComposite, and Detach (EndOfRun) at its end (before the renderer is
+/// destroyed), every run on one SceneGpu in turn; a scene's hooks may call NxStats, SetNxFaults and Reattach. The
+/// hand-built rigs (test_gpu_vdp1_scenes.cpp) submit as a frontend does instead (SubmitUnwaited, WaitUnwaited) and
+/// detach, attach again and abandon mid-game. CloseAndCheck ends the SceneGpu.
 class SceneGpu {
 public:
     virtual ~SceneGpu() = default;
@@ -116,6 +135,18 @@ public:
     /// @brief The attached VDP1 back half's FBRAM after all work submitted so far: the eight slices (main fb0/fb1, alt
     /// fb0/fb1, mesh[alt][fb]), kFbramBufferSize bytes in slice order (empty when the readback failed).
     virtual std::vector<uint8_t> ReadFbram(gpu::GpuVdpRendererCore &renderer) = 0;
+    /// @brief The attached VDP1 back half's N x surface after all work submitted so far: Vdp1NxFbramBufferSize(scale)
+    /// bytes in its layout (vdp1_hw_params.hpp), `scale` its N x scale; empty without a surface or when the readback
+    /// failed.
+    virtual std::vector<uint8_t> ReadNxSurface(gpu::GpuVdpRendererCore &renderer, uint32_t scale) = 0;
+    /// @brief The attached back halves' VDP1 upscaling figures (SceneNxStats).
+    virtual SceneNxStats NxStats(gpu::GpuVdpRendererCore &renderer) = 0;
+    /// @brief Test faults of VDP1 upscaling: the VDP1 back half's N x resources fail above `vdp1NxBytes` (0: no limit;
+    /// kept across back halves), and the VDP2 back half's N x sprite layers fail to allocate (`failVdp2SpriteNx`).
+    virtual void SetNxFaults(gpu::GpuVdpRendererCore &renderer, uint64_t vdp1NxBytes, bool failVdp2SpriteNx) = 0;
+    /// @brief A detach mid-game (with a sync, as Detach's Sync) and an attach again with Attach's frame contexts,
+    /// inside a RenderBoth run (from its hooks). False with `error` set when the attach failed.
+    virtual bool Reattach(gpu::GpuVdpRendererCore &renderer, std::string &error) = 0;
     /// @brief Frees what Attach prepared and leaves the renderer as `how` says. Sync and Discard need the caller's
     /// unwaited submits completed (WaitUnwaited), as a frontend waits for its own before a detach.
     virtual void Detach(gpu::GpuVdpRendererCore &renderer, SceneDetach how) = 0;
@@ -159,6 +190,10 @@ public:
     uint32_t BackHalfScale(gpu::GpuVdpRendererCore &renderer) override;
     std::vector<uint32_t> ReadComposite(gpu::GpuVdpRendererCore &renderer, uint32_t words) override;
     std::vector<uint8_t> ReadFbram(gpu::GpuVdpRendererCore &renderer) override;
+    std::vector<uint8_t> ReadNxSurface(gpu::GpuVdpRendererCore &renderer, uint32_t scale) override;
+    SceneNxStats NxStats(gpu::GpuVdpRendererCore &renderer) override;
+    void SetNxFaults(gpu::GpuVdpRendererCore &renderer, uint64_t vdp1NxBytes, bool failVdp2SpriteNx) override;
+    bool Reattach(gpu::GpuVdpRendererCore &renderer, std::string &error) override;
     void Detach(gpu::GpuVdpRendererCore &renderer, SceneDetach how) override;
     void CloseAndCheck() override;
 
@@ -190,11 +225,12 @@ private:
 #if BRIMIR_OPENGL
 
 /// @brief SceneGpu on a headless GL 4.3 core context (gl_test_context.hpp OpenGlContext: debug output on, its errors
-/// counted): the GlVDPRenderer at RenderBoth's internal resolution (1x-4x; no VDP1 upscaling) in the VDP1 mode
-/// RenderBoth set, its sync submits gated by the options' syncCounter (SetSyncSubmitGate) and counted through its
-/// observer. Each frame, or the VDP1 work alone, is recorded (RecordPendingFrame or RecordPendingVdp1Work, which issue
-/// it and report it with the renderer's fence) and finished (glFinish; not by SubmitUnwaited, which waits for the
-/// renderer's fence of the context it reuses instead); the composite and the FBRAM are read by mapping them.
+/// counted): the GlVDPRenderer at RenderBoth's internal resolution (1x-4x; with VDP1 upscaling when RenderBoth asks for
+/// it) in the VDP1 mode RenderBoth set, its sync submits gated by the options' syncCounter (SetSyncSubmitGate) and
+/// counted through its observer. Each frame, or the VDP1 work alone, is recorded (RecordPendingFrame or
+/// RecordPendingVdp1Work, which issue it and report it with the renderer's fence) and finished (glFinish; not by
+/// SubmitUnwaited, which waits for the renderer's fence of the context it reuses instead); the composite, the FBRAM
+/// and the N x surface are read by mapping them.
 /// BRIMIR_SCENE_PIPELINED=1 or SetPipelined (the pipelined mode, evidence for the back halves' barriers) drops that
 /// glFinish: a frame's work may still run when the next one is issued, and the only waits left are ReadComposite's and
 /// ReadFbram's and the core's own fence polls and waits.
@@ -227,6 +263,10 @@ public:
     uint32_t BackHalfScale(gpu::GpuVdpRendererCore &renderer) override;
     std::vector<uint32_t> ReadComposite(gpu::GpuVdpRendererCore &renderer, uint32_t words) override;
     std::vector<uint8_t> ReadFbram(gpu::GpuVdpRendererCore &renderer) override;
+    std::vector<uint8_t> ReadNxSurface(gpu::GpuVdpRendererCore &renderer, uint32_t scale) override;
+    SceneNxStats NxStats(gpu::GpuVdpRendererCore &renderer) override;
+    void SetNxFaults(gpu::GpuVdpRendererCore &renderer, uint64_t vdp1NxBytes, bool failVdp2SpriteNx) override;
+    bool Reattach(gpu::GpuVdpRendererCore &renderer, std::string &error) override;
     void Detach(gpu::GpuVdpRendererCore &renderer, SceneDetach how) override;
     void CloseAndCheck() override;
 
@@ -256,6 +296,7 @@ private:
     uint32_t m_frameContexts = 0; // Attach's; the renderer's sync context is the one after them
     uint64_t m_vdp1RecordsInFlight = 0;
     uint64_t m_vdp1Records = 0;
+    uint32_t m_nxOffsetFills = 0; // NxStats' vdp1NxOffsetFills: RecordAndSubmit's since the Attach
     // SubmitUnwaited's renderer and its contexts submitted but not waited for (WaitUnwaited), until Detach or Abandon
     gpu::gl::GlVDPRenderer *m_unwaitedRenderer = nullptr;
     std::vector<bool> m_unwaitedPending;

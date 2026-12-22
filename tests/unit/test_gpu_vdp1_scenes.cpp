@@ -12,17 +12,18 @@
 // commands, a dropped command buffer, a save and load between commands, and seeded random command tables driven through
 // the renderer (vdp1_scenario.hpp) with FBRAM compared after every take.
 // [gpu][vdp1][scene]; the GPU renderer is the one of the API BRIMIR_SCENE_API selects (scene_gpu.hpp OpenSceneGpu),
-// SKIP without its device (OpenGL at 1x). The cases that need Vulkan (N x, dropped command buffers, Vulkan memory
-// types, the Vulkan back half) are compiled with BRIMIR_VULKAN only and SKIP, naming the reason, when another API is
+// SKIP without its device. The cases that need Vulkan (dropped command buffers, Vulkan memory types, the Vulkan back
+// half and its failure hook) are compiled with BRIMIR_VULKAN only and SKIP, naming the reason, when another API is
 // selected; the one that needs OpenGL (a frontend's GL state left behind) SKIPs under Vulkan. The random tables run 40
 // seeds (10 on a CPU device such as lavapipe or llvmpipe; BRIMIR_VDP1_GPU_SEEDS=N for N).
-// VDP1 upscaling (GPU stage 3, [nx]): the scene list again at N = 2, 3, 4 with the N x sprite surface compared with the
-// N x reference at every checkpoint, and the consistency paths (CPU writes, a budgeted erase, resets, a state load, a
-// detach and attach, internal resolution changes, dropped command buffers, an allocation failure, a full 4x batch)
-// checked block by block; those show the native sprite layer (RenderBothOptions::nativeSpriteLayers). With VDP2
-// decoding the N x surface ([nxsprites], GPU stage 3 Task 6): rect-path scenes equal 1x software at the sample points,
-// 1:1 normal sprites are a nearest upscale, Software VDP1 mode shows the native layer, and a sprite-image allocation
-// failure turns VDP1 upscaling off.
+// VDP1 upscaling (GPU stage 3, [nx]; on OpenGL from stage 4b): the scene list again at N = 2, 3, 4 with the N x sprite
+// surface compared with the N x reference at every checkpoint, and the consistency paths (CPU writes, a budgeted
+// erase, resets, a state load, a detach and attach, internal resolution changes, an allocation failure, a full 4x
+// batch; Vulkan only: dropped command buffers) checked block by block; those show the native sprite layer
+// (RenderBothOptions::nativeSpriteLayers). With VDP2 decoding the N x surface ([nxsprites], GPU stage 3 Task 6):
+// rect-path scenes equal 1x software at the sample points, 1:1 normal sprites are a nearest upscale, Software VDP1 mode
+// shows the native layer, and a sprite-image allocation failure turns VDP1 upscaling off. Their hooks reach the back
+// halves through SceneGpu (NxStats, SetNxFaults, Reattach).
 #include "catch_amalgamated.hpp"
 
 #include "scene_gpu.hpp"
@@ -385,7 +386,6 @@ FbramResult CheckFbramScene(SceneGpu &sceneGpu, const Vdp2Scene &scene, RenderBo
     CHECK(r.identical);
     CHECK(r.maxNonZero > 0);
     CHECK(r.checkpoints >= scene.frames - (skipFrame < scene.frames ? 1 : 0));
-#if BRIMIR_VULKAN
     if (options.vdp1Upscaling && options.scale > 1) {
         CHECK(r.nxCompares > 0);
         CHECK(((r.nxScales >> options.scale) & 1u) != 0);
@@ -395,9 +395,6 @@ FbramResult CheckFbramScene(SceneGpu &sceneGpu, const Vdp2Scene &scene, RenderBo
             CHECK(r.nxDetailBlocks > 0);
         }
     }
-#else
-    (void)nxDetail;
-#endif
     return r;
 }
 
@@ -711,20 +708,14 @@ SceneCase SceneChangedLoads() {
 FbramResult RunCase(const SceneCase &s, uint32_t nx = 0) {
     RenderBothOptions options = s.options;
     if (nx != 0) {
-#if BRIMIR_VULKAN
-        SkipUnlessVulkan("N x: stage 4");
         // The surface against the reference; frames with the native sprite layer (the scenes have quad-path content)
         options.vdp1Upscaling = true;
         options.nativeSpriteLayers = true;
         options.scale = nx;
-#else
-        SKIP("N x: stage 4");
-#endif
     }
     return RunFbramScene(s.scene, options, s.requireColors, s.skipFrame);
 }
 
-#if BRIMIR_VULKAN
 std::vector<SceneCase> Stage2Scenes() {
     std::vector<SceneCase> list;
     list.push_back(SceneEveryCommand());
@@ -740,12 +731,15 @@ std::vector<SceneCase> Stage2Scenes() {
     list.push_back(SceneStopsSwapping());
     list.push_back(SceneWritesBetweenCommands());
     list.push_back(SceneCpuWritesDoubleDensity());
-    list.push_back(SceneDroppedCommandBuffer());
+#if BRIMIR_VULKAN
+    if (brimir::test::SelectedSceneApi() == SceneApi::Vulkan) {
+        list.push_back(SceneDroppedCommandBuffer()); // GL never drops a recorded frame
+    }
+#endif
     list.push_back(SceneSaveLoad());
     list.push_back(SceneRoundTrips());
     return list;
 }
-#endif
 
 } // namespace
 
@@ -2044,19 +2038,17 @@ TEST_CASE("GPU VDP1 exception: abandon loses the frame's VDP1 work (operational 
     RunAbandonScene(true, Poll::AfterWait, false);
 }
 
-#if BRIMIR_VULKAN
-
 // ---------------------------------------------------------------------------------------------------------------------
-// VDP1 upscaling (GPU stage 3, Task 5): the N x sprite surface of the VDP1 back half (RenderBothOptions::vdp1Upscaling:
-// at every checkpoint and frame end the GPU surface equals the N x reference replaying what the GPU replayed, and the
-// native FBRAM equals software's), plus the consistency paths of research section 2 checked block by block: a native
-// word changed by anything but a draw has its whole N x block equal to it, the other blocks keep their sub-texel detail.
+// VDP1 upscaling (GPU stage 3, Task 5; OpenGL stage 4b): the N x sprite surface of the VDP1 back half
+// (RenderBothOptions::vdp1Upscaling: at every checkpoint and frame end the GPU surface equals the N x reference
+// replaying what the GPU replayed, and the native FBRAM equals software's), plus the consistency paths of research
+// section 2 checked block by block: a native word changed by anything but a draw has its whole N x block equal to it,
+// the other blocks keep their sub-texel detail.
 
 namespace {
 
 bool CpuDevice() {
-    auto device = OpenDevice();
-    return device->Properties().deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
+    return OpenSceneGpu()->IsCpuDevice();
 }
 
 // The N x surface and the FBRAM as read back at one checkpoint
@@ -2185,7 +2177,6 @@ std::vector<uint32_t> NxScales(bool cpu) {
 
 TEST_CASE("GPU VDP1 N x: the stage 2 scenes, the N x surface equal to the reference at N = 2, 3, 4",
           "[gpu][vdp1][scene][nx]") {
-    SkipUnlessVulkan("N x: stage 4");
     const bool cpu = CpuDevice();
     for (const uint32_t n : NxScales(cpu)) {
         for (const SceneCase &s : Stage2Scenes()) {
@@ -2202,35 +2193,35 @@ TEST_CASE("GPU VDP1 N x: the stage 2 scenes, the N x surface equal to the refere
 }
 
 TEST_CASE("GPU VDP1 N x: upscaling off or at 1x allocates and records nothing N x", "[gpu][vdp1][scene][nx]") {
-    SkipUnlessVulkan("N x: stage 4");
     for (const bool upscaling : {false, true}) {
         const uint32_t scale = upscaling ? 1 : 2;
         DYNAMIC_SECTION("upscaling " << upscaling << ", " << scale << "x") {
+            auto sceneGpu = OpenSceneGpu();
             uint32_t frames = 0;
             RenderBothOptions options;
             options.vdp1Upscaling = upscaling;
             options.scale = scale;
-            options.afterFrame = [&](uint32_t, gpu::VulkanVDPRenderer &vk, gpu::VulkanDevice &) {
-                REQUIRE(vk.Vdp1Backend() != nullptr);
-                CHECK(vk.Vdp1UpscaleScale() == 0);
-                CHECK(vk.Vdp1Backend()->NxScale() == 0);
-                CHECK(vk.Vdp1Backend()->NxSurfaceBuffer() == VK_NULL_HANDLE);
-                CHECK(vk.Vdp1Backend()->NxMemoryBytes() == 0);
-                const auto &stats = vk.Vdp1Backend()->StatsForTest();
-                CHECK(stats.batches > 0);
-                CHECK(stats.nxSubBatches + stats.nxErases + stats.nxFbWriteRuns + stats.nxRebuilds == 0);
+            options.afterFrameCore = [&](uint32_t, gpu::GpuVdpRendererCore &renderer) {
+                REQUIRE(renderer.GpuVdp1());
+                const brimir::test::SceneNxStats stats = sceneGpu->NxStats(renderer);
+                CHECK(renderer.Vdp1UpscaleScale() == 0);
+                CHECK(stats.vdp1NxScale == 0);
+                CHECK_FALSE(stats.vdp1NxSurface);
+                CHECK(stats.vdp1NxMemoryBytes == 0);
+                CHECK(stats.vdp1Batches > 0);
+                CHECK(stats.vdp1NxPasses == 0);
                 ++frames;
             };
-            const FbramResult r = RunFbramScene(SceneEveryCommand().scene, options);
+            const FbramResult r = CheckFbramScene(*sceneGpu, SceneEveryCommand().scene, options);
             CHECK(r.nxCompares == 0);
             CHECK(frames == 4);
+            sceneGpu->CloseAndCheck();
         }
     }
 }
 
 TEST_CASE("GPU VDP1 N x consistency: CPU writes then a read; touched blocks become the native word",
           "[gpu][vdp1][scene][nx]") {
-    SkipUnlessVulkan("N x: stage 4");
     // Each frame draws a table (sub-texel detail), then 300 CPU word writes (and a few byte writes) into the draw
     // framebuffer and a read (a sync submit): the written words' blocks equal the native word, every other block of
     // the framebuffer keeps its detail.
@@ -2270,7 +2261,6 @@ TEST_CASE("GPU VDP1 N x consistency: CPU writes then a read; touched blocks beco
 }
 
 TEST_CASE("GPU VDP1 N x consistency: an erase cut short by its cycle budget", "[gpu][vdp1][scene][nx]") {
-    SkipUnlessVulkan("N x: stage 4");
     // In blanking, before the frame's own display erase, the display framebuffer still holds the previous frame's
     // drawing: an erase of the whole screen with a 3,000-cycle budget (the VBlank erase's) stops mid-row. The erased
     // words' blocks hold the erase value, the words after the stop and outside the region keep their detail.
@@ -2318,7 +2308,6 @@ TEST_CASE("GPU VDP1 N x consistency: an erase cut short by its cycle budget", "[
 
 TEST_CASE("GPU VDP1 N x consistency: resets, a state load, a detach and attach rebuild the uploaded slices",
           "[gpu][vdp1][scene][nx]") {
-    SkipUnlessVulkan("N x: stage 4");
     // Soft reset (frame 1: alt and mesh uploaded, main kept), hard reset (frame 2: all slices uploaded), a state load
     // (frame 3: main and mesh uploaded), a detach and attach (frame 4: everything uploaded); transparent meshes and
     // deinterlacing on, so every slice is in use. Each upload's slices are their native words block for block; the
@@ -2358,20 +2347,25 @@ TEST_CASE("GPU VDP1 N x consistency: resets, a state load, a detach and attach r
                 }
                 program(w, rng, f);
             };
+            auto sceneGpu = OpenSceneGpu();
             RenderBothOptions options = NxOptions(n, snaps);
-            options.beforeFrame = [steps](uint32_t f, gpu::VulkanVDPRenderer &vk, gpu::VulkanDevice &device) {
+            options.beforeFrameCore = [&sceneGpu, steps](uint32_t f, gpu::GpuVdpRendererCore &renderer) {
                 if (f == 5) {
-                    vk.DetachDevice();
-                    CHECK(vk.Vdp1UpscaleScale() == 0);
-                    vk.AttachDevice(device, 2);
-                    REQUIRE(vk.GpuVdp1());
-                    CHECK(vk.Vdp1UpscaleScale() == vk.InternalScale());
+                    REQUIRE(renderer.Vdp1UpscaleScale() == renderer.InternalScale());
+                    std::string error;
+                    const bool reattached = sceneGpu->Reattach(renderer, error);
+                    INFO(error);
+                    REQUIRE(reattached);
+                    REQUIRE(renderer.GpuVdp1());
+                    CHECK(renderer.Vdp1UpscaleScale() == renderer.InternalScale());
+                    CHECK(sceneGpu->NxStats(renderer).vdp1NxSurface);
                     steps->attached = true;
                 }
             };
-            RunFbramScene(Vdp1Scene([](Vdp2SceneWriter &w, std::mt19937 &rng) { Display(w, rng, kDisp | kDoubleDensity); },
-                                    c, 7, {.deinterlace = true, .transparentMeshes = true}, 42),
-                          options);
+            const auto display = [](Vdp2SceneWriter &w, std::mt19937 &rng) { Display(w, rng, kDisp | kDoubleDensity); };
+            CheckFbramScene(*sceneGpu, Vdp1Scene(display, c, 7, {.deinterlace = true, .transparentMeshes = true}, 42),
+                            options);
+            sceneGpu->CloseAndCheck();
             constexpr uint32_t kMain = 0x03, kAlt = 0x0C, kMesh = 0xF0;
             const struct {
                 uint32_t step;
@@ -2398,7 +2392,6 @@ TEST_CASE("GPU VDP1 N x consistency: resets, a state load, a detach and attach r
 
 TEST_CASE("GPU VDP1 N x consistency: internal resolution changes rebuild the surface at the new scale",
           "[gpu][vdp1][scene][nx]") {
-    SkipUnlessVulkan("N x: stage 4");
     // 2x -> 4x -> 1x (no surface) -> 3x, one change before each frame: the first checkpoint of the frame (before its
     // erase and draw) finds every block of every slice equal to its native word at the new scale; the frames after it
     // draw detail again and equal the reference.
@@ -2411,9 +2404,9 @@ TEST_CASE("GPU VDP1 N x consistency: internal resolution changes rebuild the sur
     };
     RenderBothOptions options = NxOptions(2, snaps);
     std::vector<uint32_t> effective;
-    options.beforeFrame = [&](uint32_t f, gpu::VulkanVDPRenderer &vk, gpu::VulkanDevice &) {
-        REQUIRE(vk.SetInternalScale(scales[f]));
-        effective.push_back(vk.Vdp1UpscaleScale());
+    options.beforeFrameCore = [&](uint32_t f, gpu::GpuVdpRendererCore &renderer) {
+        REQUIRE(renderer.SetInternalScale(scales[f]));
+        effective.push_back(renderer.Vdp1UpscaleScale());
     };
     const FbramResult r =
         RunFbramScene(Vdp1Scene([](Vdp2SceneWriter &w, std::mt19937 &rng) { Display(w, rng); }, c, 5,
@@ -2431,9 +2424,10 @@ TEST_CASE("GPU VDP1 N x consistency: internal resolution changes rebuild the sur
     CHECK(snaps->taken.count("start 2") == 0); // no surface at 1x
 }
 
+#if BRIMIR_VULKAN
 TEST_CASE("GPU VDP1 N x consistency: a dropped command buffer replays the surface's rebuild and the N x passes",
           "[gpu][vdp1][scene][nx]") {
-    SkipUnlessVulkan("N x: stage 4");
+    SkipUnlessVulkan("GL never drops a recorded frame");
     // Frame 2 changes 2x -> 4x and its command buffer (the new surface's rebuild, the frame's ops and their N x
     // passes) is dropped: the next one carries all of it again; frame 4's (no scale change) is dropped too.
     for (const uint32_t dropped : {2u, 4u}) {
@@ -2451,29 +2445,32 @@ TEST_CASE("GPU VDP1 N x consistency: a dropped command buffer replays the surfac
         }
     }
 }
+#endif
 
 TEST_CASE("GPU VDP1 N x: a surface that cannot be allocated turns VDP1 upscaling off at that scale",
           "[gpu][vdp1][scene][nx]") {
-    SkipUnlessVulkan("N x: stage 4");
     // N x resources above 24 MiB fail: 2x (20 MiB) works, 3x (45 MiB) is refused (logged; VDP1 stays on the GPU,
     // native and identical to software), back at 2x the surface is allocated again.
+    auto sceneGpu = OpenSceneGpu();
     std::vector<std::string> logs;
     std::vector<uint32_t> effective;
     RenderBothOptions options = NxOptions(2);
-    options.beforeFrame = [&](uint32_t f, gpu::VulkanVDPRenderer &vk, gpu::VulkanDevice &) {
+    options.beforeFrameCore = [&](uint32_t f, gpu::GpuVdpRendererCore &renderer) {
         if (f == 0) {
-            vk.SetLog([&logs](const std::string &text) { logs.push_back(text); });
-            vk.SetVdp1NxAllocationLimitForTest(24u * 1024 * 1024);
+            renderer.SetLog([&logs](const std::string &text) { logs.push_back(text); });
+            sceneGpu->SetNxFaults(renderer, 24u * 1024 * 1024, false);
         } else if (f == 2) {
-            REQUIRE(vk.SetInternalScale(3));
+            REQUIRE(renderer.SetInternalScale(3));
         } else if (f == 4) {
-            REQUIRE(vk.SetInternalScale(2));
+            REQUIRE(renderer.SetInternalScale(2));
         }
-        effective.push_back(vk.Vdp1UpscaleScale());
-        CHECK(vk.GpuVdp1());
+        effective.push_back(renderer.Vdp1UpscaleScale());
+        CHECK(renderer.GpuVdp1());
     };
-    RunFbramScene(Vdp1Scene([](Vdp2SceneWriter &w, std::mt19937 &rng) { Display(w, rng); }, AutoSwap(40), 6, {}, 45),
-                  options);
+    CheckFbramScene(*sceneGpu,
+                    Vdp1Scene([](Vdp2SceneWriter &w, std::mt19937 &rng) { Display(w, rng); }, AutoSwap(40), 6, {}, 45),
+                    options);
+    sceneGpu->CloseAndCheck();
     CHECK(effective == std::vector<uint32_t>{2, 2, 0, 0, 2, 2});
     CHECK(std::count_if(logs.begin(), logs.end(), [](const std::string &text) {
               return text.find("3x sprite surface could not be allocated") != std::string::npos;
@@ -2483,9 +2480,10 @@ TEST_CASE("GPU VDP1 N x: a surface that cannot be allocated turns VDP1 upscaling
           }) == 1);
 }
 
+#if BRIMIR_VULKAN
 TEST_CASE("GPU VDP1: a VDP1 back half short of memory lowers the internal resolution; other failures keep it",
           "[gpu][vdp1][scene][nx]") {
-    SkipUnlessVulkan("N x: stage 4");
+    SkipUnlessVulkan("the VDP1 back half's failure hook");
     // At attach (2x): a VDP1 back half failing with VK_ERROR_OUT_OF_DEVICE_MEMORY makes the renderer try 1x (where it
     // fails again: VDP1 in software); any other failure keeps 2x with VDP1 in software. Then a normal attach at 2x.
     // Every frame stays identical to software.
@@ -2518,10 +2516,10 @@ TEST_CASE("GPU VDP1: a VDP1 back half short of memory lowers the internal resolu
               return text.find("VDP1 on the GPU unavailable at 2x; trying 1x") != std::string::npos;
           }) == 1);
 }
+#endif
 
 TEST_CASE("GPU VDP1 N x: a full batch at 4x splits into several sub-batches, resolved in order",
           "[gpu][vdp1][scene][nx]") {
-    SkipUnlessVulkan("N x: stage 4");
     // One native batch of 14 half-transparent full-screen polygons (rect path: 1.15 M slots each at 4x) and 6 skewed
     // ones (quad path): far beyond one sub-batch's 4 Mi slots. Every sub-batch's blending depends on the previous ones.
     uint32_t maxSubBatches = 0, subBatches = 0;
@@ -2551,14 +2549,16 @@ TEST_CASE("GPU VDP1 N x: a full batch at 4x splits into several sub-batches, res
         put(Vdp1Cmd::End());
         w.DrawVDP1();
     };
+    auto sceneGpu = OpenSceneGpu();
     RenderBothOptions options = NxOptions(4);
-    options.afterFrame = [&](uint32_t, gpu::VulkanVDPRenderer &vk, gpu::VulkanDevice &) {
-        const auto &stats = vk.Vdp1Backend()->StatsForTest();
-        maxSubBatches = std::max(maxSubBatches, stats.nxMaxSubBatchesPerBatch);
-        subBatches += stats.nxSubBatches;
+    options.afterFrameCore = [&](uint32_t, gpu::GpuVdpRendererCore &renderer) {
+        const brimir::test::SceneNxStats stats = sceneGpu->NxStats(renderer);
+        maxSubBatches = std::max(maxSubBatches, stats.vdp1NxMaxSubBatchesPerBatch);
+        subBatches += stats.vdp1NxSubBatches;
     };
-    RunFbramScene(Vdp1Scene([](Vdp2SceneWriter &w, std::mt19937 &rng) { Display(w, rng); }, c, 2, {}, 46), options,
-                  true, UINT32_MAX, false);
+    CheckFbramScene(*sceneGpu, Vdp1Scene([](Vdp2SceneWriter &w, std::mt19937 &rng) { Display(w, rng); }, c, 2, {}, 46),
+                    options, true, UINT32_MAX, false);
+    sceneGpu->CloseAndCheck();
     INFO(subBatches << " sub-batches, at most " << maxSubBatches << " per native batch");
     CHECK(maxSubBatches >= 4);
 }
@@ -2694,7 +2694,6 @@ std::vector<NxSpriteScene> RectScenes(bool normalOnly) {
 
 TEST_CASE("GPU VDP1 N x sprites: rect-path scenes shown at N x equal 1x software at the sample points",
           "[gpu][vdp1][scene][nx][nxsprites]") {
-    SkipUnlessVulkan("N x: stage 4");
     // The N x surface against the reference, every frame at the sample points against software with VDP2 decoding the
     // N x surface (sub-texel (0, 0) of a rect-path block is the native word); doubled hi-res output excludes its odd
     // columns (vdp2_scene.cpp LatticeForLine).
@@ -2709,9 +2708,9 @@ TEST_CASE("GPU VDP1 N x sprites: rect-path scenes shown at N x equal 1x software
                 RenderBothOptions options;
                 options.vdp1Upscaling = true;
                 options.scale = n;
-                options.afterFrame = [&](uint32_t, gpu::VulkanVDPRenderer &vk, gpu::VulkanDevice &) {
-                    CHECK(vk.Vdp2NxSprites());
-                    shown += vk.LastNxRecordStats().spritePasses != 0 ? 1 : 0;
+                options.afterFrameCore = [&](uint32_t, gpu::GpuVdpRendererCore &renderer) {
+                    CHECK(renderer.Vdp2NxSprites());
+                    shown += renderer.LastNxRecordStats().spritePasses != 0 ? 1 : 0;
                 };
                 RunFbramScene(s.scene, options);
                 CHECK(shown == s.scene.frames);
@@ -2722,7 +2721,6 @@ TEST_CASE("GPU VDP1 N x sprites: rect-path scenes shown at N x equal 1x software
 
 TEST_CASE("GPU VDP1 N x sprites: 1:1 normal sprites shown at N x are a nearest upscale of 1x software",
           "[gpu][vdp1][scene][nx][nxsprites]") {
-    SkipUnlessVulkan("N x: stage 4");
     // Normal sprites (every colour mode and colour calculation but Gouraud, mesh, clipping, end codes, flips) and the
     // half-transparent rect polygons:
     // every N x block of the surface is one word, and every N x pixel of the frame equals software's native pixel.
@@ -2742,51 +2740,51 @@ TEST_CASE("GPU VDP1 N x sprites: 1:1 normal sprites shown at N x are a nearest u
 
 TEST_CASE("GPU VDP1 N x sprites: Software VDP1 mode and N x sprites off show the native sprite layer",
           "[gpu][vdp1][scene][nx][nxsprites]") {
-    SkipUnlessVulkan("N x: stage 4");
     // Upscaling requested with VDP1 in software (no N x surface), and with the VDP2 decode turned off by the test hook:
     // no N x sprite pass is recorded; frames compared at the sample points with quad-path content.
     for (const bool softwareVdp1 : {true, false}) {
         DYNAMIC_SECTION((softwareVdp1 ? "Software VDP1 mode" : "N x surface drawn, not shown")) {
+            auto sceneGpu = OpenSceneGpu();
             uint32_t frames = 0;
             RenderBothOptions options;
             options.vdp1Upscaling = true;
             options.nativeSpriteLayers = !softwareVdp1;
             options.scale = 2;
             options.vdp1 = softwareVdp1 ? brimir::test::Vdp1Path::Software : brimir::test::Vdp1Path::Gpu;
-            options.afterFrame = [&](uint32_t, gpu::VulkanVDPRenderer &vk, gpu::VulkanDevice &) {
-                CHECK_FALSE(vk.Vdp2NxSprites());
-                CHECK(vk.LastNxRecordStats().spritePasses == 0);
-                CHECK(vk.Backend()->LastRecordStatsForTest().nxComposes == 0);
-                CHECK(vk.Vdp1UpscaleScale() == (softwareVdp1 ? 0u : 2u));
+            options.afterFrameCore = [&](uint32_t, gpu::GpuVdpRendererCore &renderer) {
+                CHECK_FALSE(renderer.Vdp2NxSprites());
+                CHECK(renderer.LastNxRecordStats().spritePasses == 0);
+                CHECK(sceneGpu->NxStats(renderer).vdp2NxComposes == 0);
+                CHECK(renderer.Vdp1UpscaleScale() == (softwareVdp1 ? 0u : 2u));
                 ++frames;
             };
-            auto device = OpenDevice();
-            const brimir::test::SceneResult r = brimir::test::RenderBoth(SceneEveryCommand().scene, *device, options);
+            const brimir::test::SceneResult r = brimir::test::RenderBoth(SceneEveryCommand().scene, *sceneGpu, options);
             INFO(r.Describe());
             CHECK(r.error.empty());
             CHECK(r.identical);
             CHECK(frames == 4);
-            CloseAndCheckValidation(device);
+            sceneGpu->CloseAndCheck();
         }
     }
 }
 
 TEST_CASE("GPU VDP1 N x sprites: the VDP2 sprite layers cannot be allocated", "[gpu][vdp1][scene][nx][nxsprites]") {
-    SkipUnlessVulkan("N x: stage 4");
     // The N x sprite images fail to allocate: logged, VDP1 upscaling off at that scale (no surface), frames native.
+    auto sceneGpu = OpenSceneGpu();
     std::vector<std::string> logs;
     RenderBothOptions options;
     options.scale = 2;
-    options.beforeFrame = [&](uint32_t f, gpu::VulkanVDPRenderer &vk, gpu::VulkanDevice &) {
+    options.beforeFrameCore = [&](uint32_t f, gpu::GpuVdpRendererCore &renderer) {
         if (f == 1) {
-            vk.SetLog([&logs](const std::string &text) { logs.push_back(text); });
-            vk.Backend()->FailSpriteNxAllocationForTest(true);
-            vk.SetVdp1Upscaling(true);
-            CHECK(vk.Vdp1UpscaleScale() == 0);
-            CHECK_FALSE(vk.Vdp2NxSprites());
+            renderer.SetLog([&logs](const std::string &text) { logs.push_back(text); });
+            sceneGpu->SetNxFaults(renderer, 0, true);
+            renderer.SetVdp1Upscaling(true);
+            CHECK(renderer.Vdp1UpscaleScale() == 0);
+            CHECK_FALSE(renderer.Vdp2NxSprites());
         }
     };
-    RunFbramScene(SceneEveryCommand().scene, options);
+    CheckFbramScene(*sceneGpu, SceneEveryCommand().scene, options);
+    sceneGpu->CloseAndCheck();
     CHECK(std::count_if(logs.begin(), logs.end(), [](const std::string &text) {
               return text.find("2x sprite layers") != std::string::npos;
           }) == 1);
@@ -2794,5 +2792,3 @@ TEST_CASE("GPU VDP1 N x sprites: the VDP2 sprite layers cannot be allocated", "[
               return text.find("VDP1 upscaling off at this internal resolution") != std::string::npos;
           }) == 1);
 }
-
-#endif // BRIMIR_VULKAN

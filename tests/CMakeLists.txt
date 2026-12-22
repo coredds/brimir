@@ -344,8 +344,8 @@ if(BRIMIR_OPENGL)
     set_tests_properties(brimir_tests_gl_vdp2_scenes PROPERTIES
         ENVIRONMENT "BRIMIR_SCENE_API=gl"
         SKIP_REGULAR_EXPRESSION "test cases: +[0-9]+ [|] +0 passed [|] +[0-9]+ skipped")
-    # ... and every VDP2 and VDP1 scene with VDP1 on the GPU (the GL VDP1 back half, stage 3a), against software's FBRAM
-    # and frames; the N x and other Vulkan-only cases SKIP. Counted as skipped without a context, as above.
+    # ... and every VDP2 and VDP1 scene with VDP1 on the GPU (the GL VDP1 back half, stage 3a; the N x ones, stage 4b),
+    # against software's FBRAM and frames; the Vulkan-only cases SKIP. Counted as skipped without a context, as above.
     add_test(NAME brimir_tests_gl_vdp1
         COMMAND brimir_tests "[gpu][vdp2][scene],[gpu][vdp1][scene]"
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
@@ -354,7 +354,7 @@ if(BRIMIR_OPENGL)
         ENVIRONMENT "BRIMIR_SCENE_API=gl;BRIMIR_VDP1_MODE=gpu"
         SKIP_REGULAR_EXPRESSION "test cases: +[0-9]+ [|] +0 passed [|] +[0-9]+ skipped")
     # ... the same pipelined (no glFinish after each frame: a frame's work may still run when the next one is issued),
-    # as evidence for the back halves' barriers across frames.
+    # as evidence for the back halves' barriers across frames (the N x ones too: plan 4b decision 5).
     add_test(NAME brimir_tests_gl_vdp1_pipelined
         COMMAND brimir_tests "[gpu][vdp2][scene],[gpu][vdp1][scene]"
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
@@ -371,6 +371,16 @@ if(BRIMIR_OPENGL)
     )
     set_tests_properties(brimir_tests_gl_vdp2_scaled PROPERTIES
         ENVIRONMENT "BRIMIR_SCENE_API=gl;BRIMIR_VDP1_MODE=gpu;BRIMIR_VDP2_SCALE=2;BRIMIR_SCENE_PIPELINED=1"
+        SKIP_REGULAR_EXPRESSION "test cases: +[0-9]+ [|] +0 passed [|] +[0-9]+ skipped")
+    # ... and the same with VDP1 upscaling (plan 4b, as brimir_tests_gpu_vdp1_upscaled on Vulkan): VDP2 decodes the N x
+    # VDP1 surface, compared at the sample points. Not in the CI gl-llvmpipe job either.
+    add_test(NAME brimir_tests_gl_vdp1_upscaled
+        COMMAND brimir_tests "[gpu][vdp2][scene]"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+    )
+    set_property(TEST brimir_tests_gl_vdp1_upscaled PROPERTY ENVIRONMENT
+        BRIMIR_SCENE_API=gl BRIMIR_VDP1_MODE=gpu BRIMIR_VDP1_UPSCALING=1 BRIMIR_VDP2_SCALE=2 BRIMIR_SCENE_PIPELINED=1)
+    set_tests_properties(brimir_tests_gl_vdp1_upscaled PROPERTIES
         SKIP_REGULAR_EXPRESSION "test cases: +[0-9]+ [|] +0 passed [|] +[0-9]+ skipped")
 endif()
 

@@ -215,23 +215,16 @@ jobs:
   # GlVDPRenderer at 1x-4x, VDP1 in software) against the software renderer, and check the summary for no skipped case
   # (the job sets none of the variables behind the skips; the Vulkan-only scenes are not built). Then every VDP2 and
   # VDP1 scene again with VDP1 on the GPU (BRIMIR_VDP1_MODE=gpu: the GL VDP1 back half, stage 3a) against software's
-  # FBRAM and frames, the random tables on 10 seeds (llvmpipe counts as a CPU device), with exactly 2 skipped cases: two
-  # VDP1 state cases whose N 2 section SKIPs (VDP1 upscaling, the N x VDP1 surface: stage 4b). Catch2 leaves zero
-  # columns out of the summary, so "skipped" may end the line, and a run with no skip has no "skipped" in it.
-  # The host checks below run the core with VDP1 on the GPU (stage 3b), but the stand-in BIOS draws no VDP1: they check
-  # the mechanics and the counters (the renderer lines, the VDP1 statistics lines, serialize waits and refused saves,
-  # reinits, context losses and the fence-failure drop), not the VDP1 pictures and paths, which are checked locally
-  # with the BIOS (ctest brimir_vkhost_opengl). Measured with internal resolution 2x-4x (plan 4a, CI run 50684868739):
-  # the host checks step 409 s (6 min 49 s; its limit 15 min), the job 35 min (its limit 60).
+  # FBRAM and frames, the random tables on 10 seeds (llvmpipe counts as a CPU device), with VDP1 upscaling's N x scenes
+  # ([nx], stage 4b: the N x VDP1 surface against the N x reference at 2x and 4x), again with no skipped case. Catch2
+  # leaves zero columns out of the summary, so a run with no skip has no "skipped" in it.
   # A context older than 4.3 (draw-only frame output for 3.3, no usable context below) is pinned by the [gl] cases
   # "GlOutput: GL 3.3, or no GL 4.x functions, is DrawOnly" and "GlOutput: GL 2.1 is None"
   # (tests/unit/test_libretro_gl.cpp, fake GL_VERSION strings), and through the host by brimir_vkhost --fake-gl-version
-  # (the smoke run and the host checks below; MESA_GL_VERSION_OVERRIDE below 4.3 would take the host's own 4.3 context
-  # away). The job also builds the core and brimir_vkhost: the core must need no GL library, and it runs on OpenGL as a
-  # libretro core through the host. CI has no BIOS (the real one is copyrighted), so those runs use a stand-in
-  # (tests/stub_ipl.py: a few SH-2 instructions that show a red back screen): tests/gl_smoke.sh, then the host checks of
-  # tests/gl_checks.cmake. With one colour on screen their frame comparisons say little about VDP2; the host checks on
-  # the BIOS menu (ctest brimir_vkhost_opengl, which skips here without the BIOS) need the BIOS and run locally.
+  # (the smoke run and the host checks of gl-llvmpipe-host; MESA_GL_VERSION_OVERRIDE below 4.3 would take the host's
+  # own 4.3 context away).
+  # Plan 4b split the core and host runs off into gl-llvmpipe-host (decision 11): this job took 26.6-35 min of its 60
+  # after plan 4a, before the [nx] scenes came to OpenGL.
   gl-llvmpipe:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -261,18 +254,7 @@ jobs:
             -DBRIMIR_OPENGL=ON
 
       - name: Build
-        run: cmake --build build --target brimir_tests brimir_libretro brimir_vkhost --parallel $(nproc)
-
-      # The core gets every GL function from the frontend (get_proc_address): no NEEDED entry for a GL library. No
-      # NEEDED entry at all (or no file) fails too.
-      - name: The core needs no GL library
-        run: |
-          lib=build/lib/brimir_libretro.so
-          needed=$(readelf -d "$lib" | grep '(NEEDED)') || { echo "readelf listed no NEEDED entry of $lib"; exit 1; }
-          echo "$needed"
-          if echo "$needed" | grep -Eq '\[lib(GL|EGL|OpenGL|GLX|GLESv2|GLESv1_CM|GLdispatch)(\.so|\])'; then
-            echo "$lib needs a GL library: the core must load GL through the frontend"; exit 1
-          fi
+        run: cmake --build build --target brimir_tests --parallel $(nproc)
 
       - name: Test
         env:
@@ -289,11 +271,10 @@ jobs:
           fi
           BRIMIR_SCENE_API=gl BRIMIR_VDP1_MODE=gpu \
             ./build/bin/brimir_tests "[gpu][vdp2][scene],[gpu][vdp1][scene]" 2>&1 | tee scenes-gl-vdp1.log
-          summary=$(grep -m 1 '^test cases:' scenes-gl-vdp1.log || true)
+          summary=$(grep -m 1 -E '^(test cases:|All tests passed)' scenes-gl-vdp1.log || true)
           echo "summary: $summary"
-          skips='[|] +2 skipped( [|]|$)'
-          if ! [[ $summary =~ $skips ]]; then
-            echo "the scenes with VDP1 on the GPU: expected exactly 2 skipped: ${summary:-no summary line}"; exit 1
+          if [[ -z $summary || $summary == *skipped* ]]; then
+            echo "the scenes with VDP1 on the GPU: expected no skipped case: ${summary:-no summary line}"; exit 1
           fi
 
       - name: Test plain OpenGL 4.3 (no GL_ARB_buffer_storage)
@@ -338,11 +319,65 @@ jobs:
           fi
           MESA_SHADER_CACHE_DISABLE=false MESA_SHADER_CACHE_DIR="$cache" BRIMIR_SCENE_API=gl BRIMIR_VDP1_MODE=gpu \
             ./build/bin/brimir_tests "[gpu][vdp2][scene],[gpu][vdp1][scene]" 2>&1 | tee scenes-gl43-vdp1.log
-          summary=$(grep -m 1 '^test cases:' scenes-gl43-vdp1.log || true)
+          summary=$(grep -m 1 -E '^(test cases:|All tests passed)' scenes-gl43-vdp1.log || true)
           echo "summary: $summary"
-          skips='[|] +2 skipped( [|]|$)'
-          if ! [[ $summary =~ $skips ]]; then
-            echo "the scenes with VDP1 on the GPU: expected exactly 2 skipped: ${summary:-no summary line}"; exit 1
+          if [[ -z $summary || $summary == *skipped* ]]; then
+            echo "the scenes with VDP1 on the GPU: expected no skipped case: ${summary:-no summary line}"; exit 1
+          fi
+
+  # The core on OpenGL on Mesa's llvmpipe through brimir_vkhost (split off gl-llvmpipe by plan 4b, decision 11), in the
+  # same build (Vulkan off, OpenGL on). The core gets every GL function from the frontend: it must need no GL library,
+  # and it runs on OpenGL as a libretro core through the host. CI has no BIOS (the real one is copyrighted), so those
+  # runs use a stand-in (tests/stub_ipl.py: a few SH-2 instructions that show a red back screen): tests/gl_smoke.sh,
+  # then the host checks of tests/gl_checks.cmake. With one colour on screen their frame comparisons say little about
+  # VDP2; the host checks on the BIOS menu (ctest brimir_vkhost_opengl, which skips here without the BIOS) need the BIOS
+  # and run locally.
+  # The host checks run the core with VDP1 on the GPU (stage 3b), but the stand-in BIOS draws no VDP1: they check the
+  # mechanics and the counters (the renderer lines, the VDP1 statistics lines, serialize waits and refused saves,
+  # reinits, context losses and the fence-failure drop), not the VDP1 pictures and paths, which are checked locally
+  # with the BIOS (ctest brimir_vkhost_opengl). Measured with internal resolution 2x-4x (plan 4a, CI run 50684868739):
+  # the host checks step 409 s (6 min 49 s; its limit 15 min).
+  gl-llvmpipe-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build \
+            libegl1 libegl-mesa0 libgl1-mesa-dri mesa-utils
+
+      # The EGL platforms and the llvmpipe context the runner offers, for a failure's diagnosis.
+      - name: EGL info
+        env:
+          LIBGL_ALWAYS_SOFTWARE: 1
+        run: eglinfo -B || true
+
+      - name: Configure CMake
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_COMPILER=g++-14 \
+            -DCMAKE_C_COMPILER=gcc-14 \
+            -DBRIMIR_BUILD_TESTS=ON \
+            -DBRIMIR_VULKAN=OFF \
+            -DBRIMIR_OPENGL=ON
+
+      # brimir_vkhost brings brimir_state_diff (the host checks' state comparisons).
+      - name: Build
+        run: cmake --build build --target brimir_libretro brimir_vkhost --parallel $(nproc)
+
+      # The core gets every GL function from the frontend (get_proc_address): no NEEDED entry for a GL library. No
+      # NEEDED entry at all (or no file) fails too.
+      - name: The core needs no GL library
+        run: |
+          lib=build/lib/brimir_libretro.so
+          needed=$(readelf -d "$lib" | grep '(NEEDED)') || { echo "readelf listed no NEEDED entry of $lib"; exit 1; }
+          echo "$needed"
+          if echo "$needed" | grep -Eq '\[lib(GL|EGL|OpenGL|GLX|GLESv2|GLESv1_CM|GLdispatch)(\.so|\])'; then
+            echo "$lib needs a GL library: the core must load GL through the frontend"; exit 1
           fi
 
       # The stand-in BIOS, written once for the two steps below (tests/stub_ipl.py refuses an existing file and any path

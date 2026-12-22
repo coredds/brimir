@@ -342,19 +342,20 @@ struct RenderBothOptions {
     // The GPU renderer's sync submits (SceneGpu::Attach installs them) are counted here when set.
     SyncSubmitCounter *syncCounter = nullptr;
 #if BRIMIR_VULKAN
-    // Vulkan-only from here to the end.
+    // Vulkan-only from here to the #endif.
     // When set, each submitted frame's GPU time in milliseconds (timestamps around RecordPendingFrame's commands) is
     // appended (the submits of FBRAM checkpoints with VDP1 work pending append entries too); nothing is appended when
     // the queue has no timestamps.
     std::vector<double> *gpuMilliseconds = nullptr;
-    // VDP1 upscaling (GPU stage 3): VulkanVDPRenderer::SetVdp1Upscaling(true) before the attach. With `fbram` the N x
-    // sprite surface is then read back at every FBRAM checkpoint where the renderer has one (every nxCompareEvery-th
-    // checkpoint and every frame's end) and compared with the N x reference (vdp1_nx_reference.hpp ReferenceNx)
-    // replaying what the GPU replayed (VulkanVDPRenderer::SetVdp1WorkObserverForTest: submitted op lists and FBRAM
-    // uploads; a new surface is the reference's native FBRAM replicated); the reference's native FBRAM is compared with
-    // the GPU's there too.
+#endif
+    // VDP1 upscaling (GPU stage 3; OpenGL stage 4b): GpuVdpRendererCore::SetVdp1Upscaling(true) before the attach.
+    // With `fbram` the N x sprite surface is then read back (SceneGpu::ReadNxSurface) at every FBRAM checkpoint where
+    // the renderer has one (every nxCompareEvery-th checkpoint and every frame's end) and compared with the N x
+    // reference (vdp1_nx_reference.hpp ReferenceNx) replaying what the GPU replayed
+    // (GpuVdpRendererCore::SetVdp1WorkObserverForTest: submitted op lists and FBRAM uploads; a new surface is the
+    // reference's native FBRAM replicated); the reference's native FBRAM is compared with the GPU's there too.
     // BRIMIR_VDP1_UPSCALING=1 turns it on for every scene. VDP2 decodes the N x surface (the frames show N x sprites),
-    // unless nativeSpriteLayers (VulkanVDPRenderer::SetVdp2NxSpritesForTest(false): the surface is drawn and checked,
+    // unless nativeSpriteLayers (GpuVdpRendererCore::SetVdp2NxSpritesForTest(false): the surface is drawn and checked,
     // the frames show the native sprite layer and stay comparable with software where quad-path content differs).
     bool vdp1Upscaling = false;
     bool nativeSpriteLayers = false;
@@ -364,7 +365,6 @@ struct RenderBothOptions {
     std::function<void(const std::string &label, uint32_t scale, std::span<const uint8_t> surface,
                        std::span<const uint8_t> fbram)>
         nxInspect;
-#endif
 };
 
 /// @brief Runs the scene into a software and a GPU renderer pair (separate VDPStates, the same writes; the GPU renderer
@@ -394,7 +394,7 @@ void SkipVulkanOnlyOptions(const SceneGpu &sceneGpu, const RenderBothOptions &op
 
 /// @brief The FBRAM comparison of RenderBothFBRAM: the eight slices (main fb0/fb1, alt fb0/fb1, mesh[alt][fb]) of the
 /// GPU FBRAM (SceneGpu::ReadFbram) against the software renderer's (VDPState main, GetAltFBRAM, GetMeshFBRAM) at
-/// every checkpoint. The N x fields are Vulkan's (RenderBothOptions::vdp1Upscaling); zero under another API.
+/// every checkpoint, and with RenderBothOptions::vdp1Upscaling the N x surface (the N x fields; zero without it).
 struct FbramResult {
     SceneResult frame;     // the frame comparison (RenderBoth's)
     bool identical = false; // FBRAM equal at every checkpoint (and at least one compared)

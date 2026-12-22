@@ -725,21 +725,19 @@ bool CompareSamplePointPixels(const std::vector<uint32_t> &software, uint32_t wi
 #include "catch_amalgamated.hpp"
 
 #include <gpu/common/gpu_vdp_renderer_core.hpp>
+#include <gpu/vdp1/vdp1_hw_params.hpp>
 #include <gpu/vdp2/vdp2_bindings.hpp>
 
 #if BRIMIR_VULKAN
     #include <gpu/vdp/vulkan_vdp_renderer.hpp>
-    #include <gpu/vk_util.hpp>
 #endif
 
 namespace brimir::test {
 
 namespace {
 
-#if BRIMIR_VULKAN
-
 // The N x reference of RenderBothOptions::vdp1Upscaling: native FBRAM and (while the renderer has one) the N x surface,
-// following what the GPU replayed (VulkanVDPRenderer::Vdp1WorkEvent). Without a surface it replays at N = 1 so the
+// following what the GPU replayed (GpuVdpRendererCore::Vdp1WorkEvent). Without a surface it replays at N = 1 so the
 // native FBRAM (and VDP1 VRAM) stay current for the next surface.
 class NxModel {
 public:
@@ -747,8 +745,8 @@ public:
         : m_native(std::make_unique<vdp1ref::Fbram>()) {
         Rescale(0);
     }
-    void OnEvent(const gpu::VulkanVDPRenderer::Vdp1WorkEvent &e) {
-        using Kind = gpu::VulkanVDPRenderer::Vdp1WorkEvent::Kind;
+    void OnEvent(const gpu::GpuVdpRendererCore::Vdp1WorkEvent &e) {
+        using Kind = gpu::GpuVdpRendererCore::Vdp1WorkEvent::Kind;
         switch (e.kind) {
         case Kind::Ops: m_ref->Replay(*e.ops); break;
         case Kind::Upload:
@@ -812,8 +810,6 @@ private:
     uint32_t m_scale = 0;
 };
 
-#endif // BRIMIR_VULKAN
-
 // RenderBoth's VDP1 mode: options.vdp1, else BRIMIR_VDP1_MODE=gpu (every scene with VDP1 on the GPU), else Software;
 // FBRAM checkpoints (RenderBothFBRAM) need it on the GPU.
 bool GpuVdp1Requested(const RenderBothOptions &options) {
@@ -851,12 +847,6 @@ void SkipVulkanOnlyOptions(const SceneGpu &sceneGpu, const RenderBothOptions &op
         option = "afterFrame";
     } else if (options.gpuMilliseconds != nullptr) {
         option = "gpuMilliseconds";
-    } else if (options.vdp1Upscaling) {
-        option = "vdp1Upscaling";
-    } else if (options.nativeSpriteLayers) {
-        option = "nativeSpriteLayers";
-    } else if (options.nxInspect) {
-        option = "nxInspect";
     }
 #endif
     if (!option.empty()) {
@@ -974,27 +964,27 @@ SceneResult RenderBoth(const Vdp2Scene &scene, SceneGpu &sceneGpu, const RenderB
     // The Vulkan-only options (SkipVulkanOnlyOptions SKIPped a scene with one under another API) use these.
     VulkanSceneGpu *vk = dynamic_cast<VulkanSceneGpu *>(&sceneGpu);
     gpu::VulkanVDPRenderer *vulkan = vk != nullptr ? &VulkanSceneGpu::Renderer(*renderer) : nullptr;
+#endif
     // VDP1 upscaling: the N x reference follows what the GPU replays
     // (shared with the observer: the renderer reports the surface's end when it is destroyed, after this scope's model)
     std::shared_ptr<NxModel> nxModel;
-    if (vulkan != nullptr) {
+    {
         // BRIMIR_VDP1_UPSCALING=1 runs every scene with VDP1 upscaling (with BRIMIR_VDP1_MODE=gpu and
         // BRIMIR_VDP2_SCALE)
         const char *upscalingEnv = std::getenv("BRIMIR_VDP1_UPSCALING");
         const bool vdp1Upscaling =
             options.vdp1Upscaling || (upscalingEnv != nullptr && std::string(upscalingEnv) == "1");
-        vulkan->SetVdp2NxSpritesForTest(!options.nativeSpriteLayers);
+        renderer->SetVdp2NxSpritesForTest(!options.nativeSpriteLayers);
         nxSpriteLayersShown = vdp1Upscaling && gpuVdp1 && !options.nativeSpriteLayers;
         if (vdp1Upscaling) {
-            vulkan->SetVdp1Upscaling(true);
+            renderer->SetVdp1Upscaling(true);
             if (options.fbram != nullptr) {
                 nxModel = std::make_shared<NxModel>();
-                vulkan->SetVdp1WorkObserverForTest(
-                    [nxModel](const gpu::VulkanVDPRenderer::Vdp1WorkEvent &e) { nxModel->OnEvent(e); });
+                renderer->SetVdp1WorkObserverForTest(
+                    [nxModel](const gpu::GpuVdpRendererCore::Vdp1WorkEvent &e) { nxModel->OnEvent(e); });
             }
         }
     }
-#endif
     if (!sceneGpu.Attach(*renderer, options, result.error)) {
         return result;
     }
@@ -1041,51 +1031,22 @@ SceneResult RenderBoth(const Vdp2Scene &scene, SceneGpu &sceneGpu, const RenderB
                                        : currentFrame % std::max(options.frameContexts, 1u);
     };
     // FBRAM checkpoints (RenderBothFBRAM): the pending VDP1 ops submitted (SceneGpu::RecordAndSubmit), then the GPU
-    // FBRAM read back (SceneGpu::ReadFbram) and compared with software's; with VDP1 upscaling (Vulkan-only) the N x
-    // surface too, read back in a submit of its own (VulkanSceneGpu::Submit).
+    // FBRAM read back (SceneGpu::ReadFbram) and compared with software's; with VDP1 upscaling the N x surface too
+    // (SceneGpu::ReadNxSurface).
     FbramResult *fbram = options.fbram;
     bool fbramFailed = false;
     uint32_t opsOnlySubmits = 0; // rotateCheckpointContexts
     constexpr uint32_t kSlice = kVDP1FBRAMSize;
-#if BRIMIR_VULKAN
-    // One host buffer for every N x readback (checkpoints can come after every op of a scene)
-    struct HostBuffer {
-        gpu::VulkanDevice *device;
-        gpu::vk_util::Buffer buffer;
-        ~HostBuffer() {
-            if (device != nullptr) {
-                gpu::vk_util::DestroyBuffer(*device, buffer);
-            }
-        }
-    } nxHost{vk != nullptr ? &vk->Device() : nullptr, {}};
     uint32_t nxCheckpoint = 0;
-#endif
     const auto compareFbram = [&](const std::string &label) {
         if (fbram == nullptr || fbramFailed) {
             return;
         }
-#if BRIMIR_VULKAN
         // VDP1 upscaling: the N x surface too (every nxCompareEvery-th checkpoint and at each frame's end)
-        const uint32_t nxScale = nxModel ? vulkan->Vdp1UpscaleScale() : 0;
+        const uint32_t nxScale = nxModel ? renderer->Vdp1UpscaleScale() : 0;
         const bool frameEnd = label.rfind("frame ", 0) == 0;
         const bool nxDue = nxScale > 1 && (frameEnd || nxCheckpoint++ % std::max(options.nxCompareEvery, 1u) == 0);
-        const VkDeviceSize nxBytes = nxDue ? gpu::vdp1::Vdp1NxFbramBufferSize(nxScale) : 0;
-        if (nxDue && nxHost.buffer.size != nxBytes) {
-            gpu::VulkanDevice &device = vk->Device();
-            gpu::vk_util::DestroyBuffer(device, nxHost.buffer);
-            const auto create = [&](VkMemoryPropertyFlags extra) {
-                return gpu::vk_util::CreateBuffer(device, nxBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                                                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                                      VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | extra,
-                                                  nxHost.buffer) == VK_SUCCESS;
-            };
-            if (!create(VK_MEMORY_PROPERTY_HOST_CACHED_BIT) && !create(0)) {
-                fbram->error = label + ": no N x surface readback buffer";
-                fbramFailed = true;
-                return;
-            }
-        }
-#endif
+        const size_t nxBytes = nxDue ? gpu::vdp1::Vdp1NxFbramBufferSize(nxScale) : 0;
         // The pending VDP1 ops (an ops-only submit's work), then the readback. In blanking (after VDP2EndFrame, the
         // frame not recorded yet) the ops after the frame's end can only follow the frame: the frame is recorded here
         // then, as a sync submit in blanking records it (FramePolicy::Sync), and the frame loop compares it.
@@ -1112,26 +1073,15 @@ SceneResult RenderBoth(const Vdp2Scene &scene, SceneGpu &sceneGpu, const RenderB
             fbramFailed = true;
             return;
         }
-#if BRIMIR_VULKAN
+        std::vector<uint8_t> gpuNx;
         if (nxDue) {
-            gpu::VulkanDevice &device = vk->Device();
-            const VkResult submitted = vk->Submit([&](VkCommandBuffer cmd) {
-                gpu::vk_util::GlobalBarrier(device, cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                                            VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                            VK_ACCESS_TRANSFER_READ_BIT);
-                const VkBufferCopy nxRegion{0, 0, nxBytes};
-                device.Table().vkCmdCopyBuffer(cmd, vulkan->Vdp1Backend()->NxSurfaceBuffer(), nxHost.buffer.buffer, 1,
-                                               &nxRegion);
-                gpu::vk_util::GlobalBarrier(device, cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-                                            VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
-            });
-            if (submitted != VK_SUCCESS) {
+            gpuNx = sceneGpu.ReadNxSurface(*renderer, nxScale);
+            if (gpuNx.size() != nxBytes) {
                 fbram->error = label + ": N x surface readback failed";
                 fbramFailed = true;
                 return;
             }
         }
-#endif
         const uint8_t *gpuBytes = gpuFbram.data();
         const std::array<const SpriteFB *, 8> sw{&swState->mem1.FBRAM[0],         &swState->mem1.FBRAM[1],
                                                  &software->GetAltFBRAM(0),        &software->GetAltFBRAM(1),
@@ -1167,7 +1117,6 @@ SceneResult RenderBoth(const Vdp2Scene &scene, SceneGpu &sceneGpu, const RenderB
         }
         ++fbram->checkpoints;
         fbram->maxNonZero = std::max(fbram->maxNonZero, nonZero);
-#if BRIMIR_VULKAN
         if (!nxDue) {
             return;
         }
@@ -1189,7 +1138,7 @@ SceneResult RenderBoth(const Vdp2Scene &scene, SceneGpu &sceneGpu, const RenderB
                 break;
             }
         }
-        const auto *nxBytesGpu = static_cast<const uint8_t *>(nxHost.buffer.mapped);
+        const uint8_t *nxBytesGpu = gpuNx.data();
         const vdp1nx::NxFbram &want = nxModel->Surface();
         const uint32_t sub = nxScale * nxScale;
         uint64_t detail = 0;
@@ -1230,10 +1179,9 @@ SceneResult RenderBoth(const Vdp2Scene &scene, SceneGpu &sceneGpu, const RenderB
         }
         fbram->nxDetailBlocks = std::max(fbram->nxDetailBlocks, detail);
         if (options.nxInspect) {
-            options.nxInspect(label, nxScale, std::span<const uint8_t>(nxBytesGpu, static_cast<size_t>(nxBytes)),
+            options.nxInspect(label, nxScale, std::span<const uint8_t>(nxBytesGpu, nxBytes),
                               std::span<const uint8_t>(gpuBytes, size_t{8} * kSlice));
         }
-#endif // BRIMIR_VULKAN
     };
     uint32_t checkpointIndex = 0;
     writer.checkpoint = [&](Vdp2SceneWriter &) { compareFbram("checkpoint " + std::to_string(checkpointIndex++)); };

@@ -204,14 +204,15 @@ bool RecordWithoutSubmit(gpu::VulkanDevice &device, const std::function<void(VkC
 
 } // namespace
 
-// What Attach prepares for one RenderBoth run: the frames' and checkpoints' submitter, the FBRAM readback buffer, the
-// timestamps and poison.
+// What Attach prepares for one RenderBoth run: the frames' and checkpoints' submitter, the FBRAM and N x surface
+// readback buffers, the timestamps and poison.
 struct VulkanSceneGpu::Run {
     explicit Run(gpu::VulkanDevice &device)
         : device(device)
         , submitter(device) {}
     ~Run() {
         gpu::vk_util::DestroyBuffer(device, fbramHost);
+        gpu::vk_util::DestroyBuffer(device, nxHost);
     }
     Run(const Run &) = delete;
     Run &operator=(const Run &) = delete;
@@ -219,8 +220,10 @@ struct VulkanSceneGpu::Run {
     gpu::VulkanDevice &device;
     const RenderBothOptions *options = nullptr;
     PolledSubmitter submitter; // the frames' and checkpoints' submits
-    // One host buffer for every ReadFbram of the run (checkpoints can come after every op of a scene)
+    // One host buffer for every ReadFbram of the run (checkpoints can come after every op of a scene), and one for
+    // every ReadNxSurface (made again for another scale)
     gpu::vk_util::Buffer fbramHost;
+    gpu::vk_util::Buffer nxHost;
     // Optional GPU timing: two timestamps per submitted frame.
     struct QueryPool {
         const VolkDeviceTable *table = nullptr;
@@ -524,6 +527,92 @@ std::vector<uint8_t> VulkanSceneGpu::ReadFbram(gpu::GpuVdpRendererCore &renderer
         out.assign(bytes, bytes + kBytes);
     }
     return out;
+}
+
+std::vector<uint8_t> VulkanSceneGpu::ReadNxSurface(gpu::GpuVdpRendererCore &renderer, uint32_t scale) {
+    namespace vu = gpu::vk_util;
+    gpu::VulkanVDPRenderer &vulkan = Renderer(renderer);
+    gpu::VulkanDevice &device = *m_device;
+    std::vector<uint8_t> out;
+    const auto *vdp1 = vulkan.Vdp1Backend();
+    if (!m_run || vdp1 == nullptr || scale < 2 || vdp1->NxScale() != scale) {
+        return out;
+    }
+    Run &run = *m_run;
+    const VkDeviceSize bytes = gpu::vdp1::Vdp1NxFbramBufferSize(scale);
+    if (run.nxHost.size != bytes) {
+        vu::DestroyBuffer(device, run.nxHost);
+        // Host-cached memory where there is some (the CPU reads all of it at every N x comparison)
+        const auto create = [&](VkMemoryPropertyFlags extra) {
+            return vu::CreateBuffer(device, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | extra,
+                                    run.nxHost) == VK_SUCCESS;
+        };
+        if (!create(VK_MEMORY_PROPERTY_HOST_CACHED_BIT) && !create(0)) {
+            return out;
+        }
+    }
+    const VkResult result = run.submitter.Submit([&](VkCommandBuffer cmd) {
+        vu::GlobalBarrier(device, cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
+                          VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+        const VkBufferCopy region{0, 0, bytes};
+        device.Table().vkCmdCopyBuffer(cmd, vdp1->NxSurfaceBuffer(), run.nxHost.buffer, 1, &region);
+        vu::GlobalBarrier(device, cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                          VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+    });
+    if (result == VK_SUCCESS && run.nxHost.mapped != nullptr) {
+        const auto *mapped = static_cast<const uint8_t *>(run.nxHost.mapped);
+        out.assign(mapped, mapped + bytes);
+    }
+    return out;
+}
+
+SceneNxStats VulkanSceneGpu::NxStats(gpu::GpuVdpRendererCore &renderer) {
+    gpu::VulkanVDPRenderer &vulkan = Renderer(renderer);
+    SceneNxStats stats;
+    if (vulkan.Backend() != nullptr) {
+        stats.vdp2NxComposes = vulkan.Backend()->LastRecordStatsForTest().nxComposes;
+    }
+    if (const auto *vdp1 = vulkan.Vdp1Backend(); vdp1 != nullptr) {
+        // (no count of the unit offsets' fills: vdp1NxOffsetFills stays 0)
+        const auto &s = vdp1->StatsForTest();
+        stats.vdp1NxScale = vdp1->NxScale();
+        stats.vdp1NxMemoryBytes = vdp1->NxMemoryBytes();
+        stats.vdp1NxSurface = vdp1->NxSurfaceBuffer() != VK_NULL_HANDLE;
+        stats.vdp1Batches = s.batches;
+        stats.vdp1NxPasses = s.nxSubBatches + s.nxErases + s.nxFbWriteRuns + s.nxRebuilds;
+        stats.vdp1NxSubBatches = s.nxSubBatches;
+        stats.vdp1NxMaxSubBatchesPerBatch = s.nxMaxSubBatchesPerBatch;
+        stats.pathTotals = vdp1->NxPathTotalsForTest();
+    }
+    return stats;
+}
+
+void VulkanSceneGpu::SetNxFaults(gpu::GpuVdpRendererCore &renderer, uint64_t vdp1NxBytes, bool failVdp2SpriteNx) {
+    gpu::VulkanVDPRenderer &vulkan = Renderer(renderer);
+    vulkan.SetVdp1NxAllocationLimitForTest(vdp1NxBytes);
+    if (vulkan.Backend() != nullptr) {
+        vulkan.Backend()->FailSpriteNxAllocationForTest(failVdp2SpriteNx);
+    }
+}
+
+bool VulkanSceneGpu::Reattach(gpu::GpuVdpRendererCore &renderer, std::string &error) {
+    gpu::VulkanVDPRenderer &vulkan = Renderer(renderer);
+    if (!m_run) {
+        error = "Reattach outside a run";
+        return false;
+    }
+    WaitUnwaited(std::nullopt); // as a frontend waits for its own submits before a detach
+    vulkan.DetachDevice();
+    vulkan.AttachDevice(*m_device, m_run->options->frameContexts);
+    if (!vulkan.Attached()) {
+        error = "AttachDevice failed";
+        return false;
+    }
+    if (m_run->options->uploadBlockSize != 0) {
+        vulkan.Backend()->ForceUploadBlockSizeForTest(m_run->options->uploadBlockSize);
+    }
+    return true;
 }
 
 void VulkanSceneGpu::Detach(gpu::GpuVdpRendererCore &renderer, SceneDetach how) {

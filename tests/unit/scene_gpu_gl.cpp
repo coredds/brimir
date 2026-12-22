@@ -112,6 +112,7 @@ bool GlSceneGpu::Attach(gpu::GpuVdpRendererCore &renderer, const RenderBothOptio
     // One arena, grown to the largest frame so far, serves every frame context: no upload block size to set
     // (options.uploadBlockSize), and any context number will do.
     m_frameContexts = options.frameContexts;
+    m_nxOffsetFills = 0;
     std::string reason;
     if (!gl.AttachContext(m_context->Gl(), options.frameContexts, reason)) {
         error = "AttachContext failed: " + reason;
@@ -146,6 +147,9 @@ bool GlSceneGpu::RecordAndSubmit(gpu::GpuVdpRendererCore &renderer, uint32_t fra
     if (!recorded) {
         error = "frame " + std::to_string(frame) + ": recording or submission failed";
         return false;
+    }
+    if (gl.Vdp1Backend() != nullptr) {
+        m_nxOffsetFills += gl.Vdp1Backend()->StatsForTest().nxOffsetFills;
     }
     if (!m_pipelined) {
         m_context->Gl().glFinish(); // as the Vulkan harness waits for each submit
@@ -214,6 +218,57 @@ std::vector<uint8_t> GlSceneGpu::ReadFbram(gpu::GpuVdpRendererCore &renderer) {
         return {};
     }
     return ReadGlBytes(m_context->Gl(), gl.Backend()->SpriteFBBuffer(), gpu::vdp1::kFbramBufferSize);
+}
+
+std::vector<uint8_t> GlSceneGpu::ReadNxSurface(gpu::GpuVdpRendererCore &renderer, uint32_t scale) {
+    // Only the surface of that scale is mapped (a larger range than the buffer would be a GL error)
+    const gpu::gl::Vdp1GlBackend *vdp1 = Renderer(renderer).Vdp1Backend();
+    if (vdp1 == nullptr || scale < 2 || vdp1->NxScale() != scale) {
+        return {};
+    }
+    return ReadGlBytes(m_context->Gl(), vdp1->NxSurfaceBuffer(), gpu::vdp1::Vdp1NxFbramBufferSize(scale));
+}
+
+SceneNxStats GlSceneGpu::NxStats(gpu::GpuVdpRendererCore &renderer) {
+    gpu::gl::GlVDPRenderer &gl = Renderer(renderer);
+    SceneNxStats stats;
+    if (gl.Backend() != nullptr) {
+        stats.vdp2NxComposes = gl.Backend()->LastRecordStatsForTest().nxComposes;
+    }
+    if (const gpu::gl::Vdp1GlBackend *vdp1 = gl.Vdp1Backend(); vdp1 != nullptr) {
+        const gpu::gl::Vdp1GlBackend::RecordStats &s = vdp1->StatsForTest();
+        stats.vdp1NxScale = vdp1->NxScale();
+        stats.vdp1NxMemoryBytes = vdp1->NxMemoryBytes();
+        stats.vdp1NxSurface = vdp1->NxSurfaceBuffer() != 0;
+        stats.vdp1Batches = s.batches;
+        stats.vdp1NxPasses = s.nxSubBatches + s.nxErases + s.nxFbWriteRuns + s.nxRebuilds;
+        stats.vdp1NxSubBatches = s.nxSubBatches;
+        stats.vdp1NxMaxSubBatchesPerBatch = s.nxMaxSubBatchesPerBatch;
+        stats.vdp1NxOffsetFills = m_nxOffsetFills;
+        stats.pathTotals = vdp1->NxPathTotalsForTest();
+    }
+    return stats;
+}
+
+void GlSceneGpu::SetNxFaults(gpu::GpuVdpRendererCore &renderer, uint64_t vdp1NxBytes, bool failVdp2SpriteNx) {
+    gpu::gl::GlVDPRenderer &gl = Renderer(renderer);
+    gl.SetVdp1NxAllocationLimitForTest(vdp1NxBytes);
+    if (gl.Backend() != nullptr) {
+        gl.Backend()->FailSpriteNxAllocationForTest(failVdp2SpriteNx);
+    }
+}
+
+bool GlSceneGpu::Reattach(gpu::GpuVdpRendererCore &renderer, std::string &error) {
+    gpu::gl::GlVDPRenderer &gl = Renderer(renderer);
+    WaitUnwaited(std::nullopt); // as a frontend waits for its own submits before a detach
+    m_unwaitedPending.clear();
+    gl.DetachContext(false);
+    std::string reason;
+    if (!gl.AttachContext(m_context->Gl(), m_frameContexts, reason)) {
+        error = "AttachContext failed: " + reason;
+        return false;
+    }
+    return true;
 }
 
 void GlSceneGpu::Detach(gpu::GpuVdpRendererCore &renderer, SceneDetach how) {
