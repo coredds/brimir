@@ -143,17 +143,26 @@ endfunction()
 # without one, a hidden frame could count without work, and the check needs its own expectation there. VDP1 ran on
 # the GPU in that renderer at every attach (plan 3b, decision 1), never dropped by a failed fence wait (decision 6);
 # SOFTWARE_VDP1: a --software-vdp1 run, VDP1 in software inside the renderer (no VDP1 renderer, no statistics line).
+# UNPRESENTED: a run with frames the frame output could not present (their output texture refused): the frame output's
+# failure is logged once, as its own ("OpenGL frame output failed: ..."), never as a record's ("... failed (VDP1 ops)"
+# or "(hidden frame)": FinishRun records such a frame with the run's VDP1 work, plan 4b Task 8b).
 function(check_gl_renderer name)
-    cmake_parse_arguments(PARSE_ARGV 1 arg "SOFTWARE_VDP1" "" "")
+    cmake_parse_arguments(PARSE_ARGV 1 arg "SOFTWARE_VDP1;UNPRESENTED" "" "")
     require_log(${name} "OpenGL frame output ready")
     require_log(${name} "OpenGL VDP2 renderer active")
     require_log(${name} "vkhost: opengl: [^\r\n]*hidden frames without GL work 0([^0-9]|$)")
     foreach(regex IN ITEMS "falling back to software" "frontend video driver is not OpenGL" "OpenGL context unusable"
-                           "using draw-only frame output" "OpenGL frame output failed" "OpenGL context still live"
+                           "using draw-only frame output" "OpenGL context still live"
                            "OpenGL VDP2 renderer (unavailable|off)" "VDP1 on the GPU unavailable"
                            "OpenGL: a GPU fence wait failed")
         forbid_log(${name} "${regex}")
     endforeach()
+    if(arg_UNPRESENTED)
+        require_log_count(${name} "OpenGL frame output failed: " 1)
+        forbid_log(${name} "OpenGL frame output failed \\(")
+    else()
+        forbid_log(${name} "OpenGL frame output failed")
+    endif()
     if(arg_SOFTWARE_VDP1)
         forbid_log(${name} "OpenGL VDP1 renderer active")
         forbid_log(${name} "VDP1 on the GPU: ")
@@ -1155,14 +1164,14 @@ check_scales(output_images_fail_load 2x)
 # output_images_backoff (Vulkan's): every output texture fails in runs 100 .. 159 and the rotation changes at run 100
 # (1x: no lower scale to fall back to): the frontend repeats its frame while the core retries the new size after 1, 2,
 # 4, 8, 16, 32 runs (tries in runs 100, 101, 103, 107, 115, 131 fail; 163 succeeds). Recorded frames 40 .. 102 (runs
-# 100 .. 162) repeat frame 39; the other frames equal software.
+# 100 .. 162) repeat frame 39; the other frames equal software. The frames not presented log the frame output's
+# failure once (check_gl_renderer's UNPRESENTED).
 set(rotate_at_100 --set-option-at 100 brimir_rotation=90)
 run_vkhost(software_rotate_at_100 ${rotate_at_100})
 check_software_reference(software_rotate_at_100)
 run_vkhost(output_images_backoff --opengl --fail-output-images-runs 100 160 ${rotate_at_100})
 check_gl_counters(output_images_backoff)
-require_log(output_images_backoff "OpenGL VDP2 renderer active")
-forbid_log(output_images_backoff "OpenGL VDP2 renderer (unavailable|off)")
+check_gl_renderer(output_images_backoff UNPRESENTED)
 require_log(output_images_backoff "recorded 300 frames \\(237 hardware\\)")
 require_log(output_images_backoff "OpenGL frame output: output textures created 2, failed 6, retries backed off 57;")
 require_log(output_images_backoff "the same request is retried after a backoff")
@@ -1180,7 +1189,7 @@ check_software_reference(software_overscan_at_100_300)
 run_vkhost(output_images_backoff_4x --opengl --internal-resolution 4 --hash-sample 4 --fail-output-images-runs 100 160
            --option brimir_vdp1_upscaling=disabled ${overscan_at_100_300})
 check_gl_counters(output_images_backoff_4x)
-forbid_log(output_images_backoff_4x "OpenGL VDP2 renderer (unavailable|off)")
+check_gl_renderer(output_images_backoff_4x UNPRESENTED)
 require_log(output_images_backoff_4x "recorded 300 frames \\(237 hardware\\)")
 # Vulkan's created 3: its context reset makes 1x output images before the attach makes the 4x ones; OpenGL's frame
 # output makes its one texture only at the attach's fit, at 4x (then the 1152 x 768 one in run 163)
@@ -1190,26 +1199,24 @@ if(NOT "${output_images_backoff_4x_code}" STREQUAL "0")
     fail(output_images_backoff_4x "brimir_vkhost exited with ${output_images_backoff_4x_code}")
 endif()
 check_repeats(output_images_backoff_4x software_overscan_at_100_300 40 102)
-# lowvram_on_short (Vulkan's; Review Focus 3 of plan 4b): VDP1 upscaling active at 4x when memory runs short at a
-# size change (the overscan crop at run 100): upscaling goes off at 4x and the scale stays (not a lower scale with
-# upscaling). Vulkan's trigger (a memory cap 2 MiB above a 4x upscaling run's) cannot fire on OpenGL: GlFrameOutput::Fit
-# deletes the old texture first and the cropped one is smaller (correction 6). The same fallback comes from the output
-# texture refused for two runs: run 100's fallback turns upscaling off (its memory first) and then finds no scale's
-# texture, run 101 tries 4x and, in a second fallback, the lower scales once more (each backed off to run 101 by run
-# 100's failure), run 102 is backed off, run 103 makes the 4x texture: two fallbacks, nine textures refused, and
-# recorded frames 40-42 (runs 100-102) repeat frame 39 (Vulkan's allows one frame anywhere: it keeps its old images).
+# lowvram_on_short (Vulkan's): VDP1 upscaling active at 4x when the output texture of a size change (the overscan crop
+# at run 100) cannot be made: FallBackOutput's suspend (SuspendVdp1Upscaling, after the texture's refusal) turns
+# upscaling off at 4x, its memory first, and the scale stays (not a lower scale with upscaling). Not the suspend before
+# a frame after VDP1 ops that could not be recorded (a late GL_OUT_OF_MEMORY; Review Focus 3), which Task 7's [gl] case
+# pins. Vulkan's trigger (a memory cap 2 MiB above a 4x upscaling run's) cannot fire on OpenGL: GlFrameOutput::Fit
+# deletes the old texture first and the cropped one is smaller (correction 6). The texture refused for two runs reaches
+# the same fallback: run 100's turns upscaling off and then finds no scale's texture, run 101 tries 4x and, in a second
+# fallback, the lower scales once more (each backed off to run 101 by run 100's failure), run 102 is backed off, run 103
+# makes the 4x texture: two fallbacks, nine textures refused, and recorded frames 40-42 (runs 100-102) repeat frame 39
+# (Vulkan's allows one frame anywhere: it keeps its old images). The frames not presented log the frame output's
+# failure once (check_gl_renderer's UNPRESENTED; Vulkan's present never fails here).
 run_vkhost(lowvram_on_short --opengl --internal-resolution 4 --hash-sample 4 --fail-output-images-runs 100 102
            ${overscan_at_100_300})
 if(NOT "${lowvram_on_short_code}" STREQUAL "0")
     fail(lowvram_on_short "brimir_vkhost exited with ${lowvram_on_short_code}")
 endif()
 check_gl_counters(lowvram_on_short)
-# check_gl_renderer's lines but the frame output's failure, logged once for the frames not presented (as
-# output_images_backoff's; Vulkan's present never fails here, it keeps its old images)
-require_log(lowvram_on_short "OpenGL VDP2 renderer active")
-require_log(lowvram_on_short "OpenGL VDP1 renderer active \\(VDP1 on the GPU\\)")
-forbid_log(lowvram_on_short "OpenGL VDP2 renderer (unavailable|off)")
-forbid_log(lowvram_on_short "VDP1 on the GPU unavailable")
+check_gl_renderer(lowvram_on_short UNPRESENTED)
 require_log(lowvram_on_short "recorded 300 frames \\(297 hardware\\)")
 require_log(lowvram_on_short "VDP1 upscaling: sprite surface at 4x")
 require_log(lowvram_on_short "VDP1 upscaling off at 4x: the GPU is short of memory")

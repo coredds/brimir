@@ -96,7 +96,8 @@ enum class GlOutputMode {
 //   the ops-only record) the next one, so a run's ops-only record never waits for the same run's frame record; the
 //   renderer's sync context is the one after them.
 // - BeginRun polls the VDP1 readbacks; FinishRun, at the end of every retro_run, records the VDP1 work no frame record
-//   took (the ops-only record): between runs every slice is then Valid or Pending, and a save only waits.
+//   took (the ops-only record; with a frame no record took, that frame with it, as a hidden one): between runs every
+//   slice is then Valid or Pending, and a save only waits.
 // - A frame a VDP1 sync submit recorded (a CPU read inside the run) is in the composite: presented as recorded.
 // - The sync gate: the renderer's sync submits are allowed while SetGpuWorkAllowed(true) (inside retro_run and the
 //   context callbacks), else refused and counted. The gate is installed at each attach and cleared whenever the
@@ -107,8 +108,7 @@ enum class GlOutputMode {
 //   AttachRenderer refused) until the next ContextReset, and the caller continues with the software renderer.
 // - At every detach of a renderer that had VDP1 on the GPU the three VDP1 statistics lines (gpu/common/
 //   vdp1_sync_summary.hpp) with this output's ops-only records and refusals since the attach, and its N x work since
-//   the attach (D13: shown frames' record calls, and hidden ones' with FinishRun's ops-only records); none at an
-//   abandon.
+//   the attach (D13: shown frames' record calls, and hidden ones' with FinishRun's records); none at an abandon.
 //
 // Internal resolution (plan 4a, decisions D3-D5; VulkanOutput's live changes with the frame output texture for the
 // output images): the renderer renders at N and the frame output presents N x frames. The texture of the new scale is
@@ -211,10 +211,11 @@ public:
     void BeginRun();
     // The end of a retro_run, on every exit of its video output while the output is live (after PresentRenderer,
     // SubmitHidden, or neither): a frame a sync submit recorded is taken (the composite holds it); VDP1 work still
-    // pending goes in the ops-only record on the next frame context; the neutral bindings
-    // (gpu::gl::ResetBindingsToNeutral) follow when this run made core GL work no present reset after (that record, or
-    // a sync submit). No GL call when there was nothing to do. False with error when the ops-only record failed (the
-    // ops stay pending).
+    // pending goes in the ops-only record on the next frame context, or, with a VDP2 frame no record took (the present
+    // returned before its record), in that frame's record (RecordPendingFrame, as a hidden frame: VulkanOutput's end
+    // of the run); the neutral bindings (gpu::gl::ResetBindingsToNeutral) follow when this run made core GL work no
+    // present reset after (that record, or a sync submit). No GL call when there was nothing to do. False with error
+    // when that record failed (what it did not take stays pending).
     bool FinishRun(std::string &error);
     // Whether GPU work outside the frame's own (VDP1 sync submits) is allowed now: inside retro_run and the context
     // callbacks (GpuWorkScope). The renderer's sync gate answers it; a refusal is counted. False until set.

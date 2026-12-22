@@ -143,8 +143,8 @@ struct GlOutput::Impl {
     uint64_t opsOnlyRecords = 0;
     uint64_t refusedSyncSubmits = 0;
     // Diagnostics (brimir_vkhost checks; logged at the detach, D13): VulkanOutput's N x counts, of the record calls
-    // since the attach, a shown frame's (PresentRenderer) or a hidden one's (SubmitHidden, and FinishRun's ops-only
-    // records): those whose VDP2 work decoded the N x sprite surface, and the VDP1 N x passes they carried
+    // since the attach, a shown frame's (PresentRenderer) or a hidden one's (SubmitHidden, and FinishRun's records):
+    // those whose VDP2 work decoded the N x sprite surface, and the VDP1 N x passes they carried
     gpu::NxFrameCounts nxShown, nxHidden;
     // The renderer's sync recordings at this run's last neutral reset: one since then left the core's bindings
     uint64_t syncRecordsAtReset = 0;
@@ -997,20 +997,29 @@ bool GlOutput::FinishRun(std::string &error) {
     if (m.renderer->TakeFrameRecordedBySync()) {
         m.compositeValid = true;
     }
-    // Core GL work no present reset after: a sync submit since the last reset, or the ops-only record below
+    // Core GL work no present reset after: a sync submit since the last reset, or the record below
     bool reset = m.SyncRecords() != m.syncRecordsAtReset;
     bool ok = true;
     if (m.renderer->HasPendingVdp1Work()) {
-        // Rule 5: nothing of this run waits for the next one (a save between the runs only waits for fences)
+        // Rule 5: nothing of this run waits for the next one (a save between the runs only waits for fences). A frame
+        // no record took (PresentRenderer returned before its record) goes with the VDP1 work, as a hidden frame
+        // (VulkanOutput's SubmitHidden at the end of the run): the ops-only record takes only the ops before it.
         m.TakeFrontendErrors();
-        const bool recorded = m.renderer->RecordPendingVdp1Work(m.NextContext());
+        const bool frame = m.renderer->HasPendingFrame();
+        const bool recorded = frame ? m.renderer->RecordPendingFrame(m.NextContext())
+                                    : m.renderer->RecordPendingVdp1Work(m.NextContext());
         if (recorded || m.renderer->RecordedVdp1Work()) {
-            ++m.opsOnlyRecords; // issued, so submitted (a partial failure too)
+            if (!frame) {
+                ++m.opsOnlyRecords; // issued, so submitted (a partial failure too)
+            }
             m.CountNx(m.nxHidden);
+        }
+        if (frame && recorded) {
+            m.compositeValid = true;
         }
         reset = true;
         if (!recorded) {
-            error = "recording the pending VDP1 ops failed";
+            error = frame ? "recording a hidden VDP2 frame failed" : "recording the pending VDP1 ops failed";
             ok = false;
         }
     }

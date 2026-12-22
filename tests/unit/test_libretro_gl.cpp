@@ -27,6 +27,7 @@
 #include <gpu/gl/gl_state.hpp>
 #include <gpu/gl/gl_vdp_renderer.hpp>
 
+#include <ymir/hw/vdp/renderer/vdp_renderer_sw.hpp>
 #include <ymir/hw/vdp/vdp_configs.hpp>
 #include <ymir/hw/vdp/vdp_state.hpp>
 
@@ -2910,6 +2911,138 @@ TEST_CASE("GL output: the N x statistics line counts shown and hidden frames", "
             CHECK(LinesEqual(brimir::gpu::FormatNxRecordCounts({}, {})) == 1);
             CHECK(g_frontend.LinesWith("N x sprite frames shown 0, hidden 0; N x VDP1 passes shown 0, hidden 0") == 1);
         }
+        PrintLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// D13's counting point in FinishRun: shown runs alone, each with sprites after its frame. Only FinishRun's ops-only
+// records can count as hidden: no hidden N x sprite frame, and their VDP1 N x passes (one record per run at least).
+TEST_CASE("GL output: FinishRun's ops-only records count as hidden VDP1 N x passes", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 704, 704);
+        ConnectFrontend(*context, target.framebuffer);
+        GlOutput output;
+        std::string reason;
+        REQUIRE(output.ContextReset(reason));
+        Renderer r;
+        output.SetInternalScale(2);
+        output.SetVdp1Upscaling(true);
+        AttachGpu(output, r);
+        std::mt19937 rng{149};
+        for (uint32_t run = 0; run < 2; ++run) {
+            REQUIRE(RunWithSprites(output, r, rng));
+        }
+        REQUIRE(r.renderer->Vdp1UpscaleScale() == 2);
+        output.ContextDestroy();
+
+        CHECK(g_frontend.LinesWith("VDP1 on the GPU: 2 ops-only submits,") == 1);
+        const std::string prefix =
+            "[Brimir] VDP1 upscaling: N x sprite frames shown 2, hidden 0; N x VDP1 passes shown ";
+        const auto line = std::find_if(g_frontend.log.begin(), g_frontend.log.end(),
+                                       [&](const std::string &text) { return text.rfind(prefix, 0) == 0; });
+        REQUIRE(line != g_frontend.log.end());
+        unsigned long long shown = 0, hidden = 0;
+        CHECK(std::sscanf(line->c_str() + prefix.size(), "%llu, hidden %llu", &shown, &hidden) == 2);
+        CHECK(shown >= 2);
+        CHECK(hidden >= 2);
+        PrintLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A frame that cannot be presented (plan 4b, Task 8b)
+
+namespace {
+
+// The software renderer over its own VDP state, its last frame captured (packed XBGR; test_gl_vdp_renderer.cpp's).
+struct Software {
+    std::unique_ptr<ymir::vdp::VDPState> state = std::make_unique<ymir::vdp::VDPState>();
+    ymir::vdp::config::VDP2DebugRender debug{};
+    ymir::vdp::config::VDP2AccessPatternsConfig access{};
+    std::unique_ptr<ymir::vdp::SoftwareVDPRenderer> renderer =
+        std::make_unique<ymir::vdp::SoftwareVDPRenderer>(*state, debug, access);
+    std::vector<uint32_t> frame;
+    uint32_t width = 0, height = 0;
+
+    Software() {
+        renderer->SwCallbacks.FrameComplete.Rebind(this, [](uint32 *fb, uint32 w, uint32 h, void *ctx) {
+            auto &out = *static_cast<Software *>(ctx);
+            out.frame.assign(fb, fb + static_cast<size_t>(w) * h);
+            out.width = w;
+            out.height = h;
+        });
+    }
+};
+
+} // namespace
+
+// PresentRenderer returns before its record when the frame's texture cannot be made (a new size at 1x: no lower
+// scale), so the frame stays pending with the run's VDP1 ops after it (none before). FinishRun records it with them,
+// as VulkanOutput's hidden submit at the end of the run does: no failure, nothing left for the next run, the frame in
+// the composite (a fresh one: the run before recorded VDP1 work alone), which the next run presents again (no VDP2
+// frame ended in it), equal to software's; the run after shows those sprites, equal to software's too.
+TEST_CASE("GL output: FinishRun records a frame that could not be presented with the VDP1 ops after it", "[gl]") {
+    constexpr uint32_t SPCTL = 0x0E0, PRISA = 0x0F0, PRISD = 0x0F6;
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 352, 240);
+        ConnectFrontend(*context, target.framebuffer);
+        GlOutput output;
+        std::string reason, error;
+        REQUIRE(output.ContextReset(reason));
+        Renderer r;
+        Software sw;
+        r.writer.Attach(*sw.state, *sw.renderer);
+        AttachGpu(output, r);
+        r.writer.Reg(SPCTL, 0x0020); // sprite type 0, palette and RGB words
+        for (uint32_t reg = PRISA; reg <= PRISD; reg += 2) {
+            r.writer.Reg(reg, 0x0707);
+        }
+        std::mt19937 rng{151};
+        unsigned w = 0, h = 0;
+        // The attach's FBRAM upload alone: the ops-only record, the composite still fresh
+        output.BeginRun();
+        REQUIRE(r.renderer->HasPendingVdp1Work());
+        REQUIRE(output.FinishRun(error));
+        REQUIRE_FALSE(r.renderer->HasPendingVdp1Work());
+
+        g_frontend.failTextureWiderThan = 64;
+        output.BeginRun();
+        r.writer.RunFrame();
+        DrawSprites(r.writer, rng, 8);
+        CHECK_FALSE(output.PresentRenderer(r.width, r.height, {32, 32, 0}, w, h, error));
+        CHECK_FALSE(error.empty());
+        REQUIRE(r.renderer->HasPendingFrame());
+        std::string finishError;
+        CHECK(output.FinishRun(finishError));
+        CHECK(finishError == "");
+        CHECK_FALSE(r.renderer->HasPendingFrame());
+        CHECK_FALSE(r.renderer->HasPendingVdp1Work());
+        const std::vector<uint32_t> before = sw.frame;
+
+        g_frontend.failTextureWiderThan = 0;
+        REQUIRE(ShowRun(output, r, error, w, h, false));
+        REQUIRE(sw.width == w);
+        REQUIRE(sw.height == h);
+        CheckShown(target, ToXrgb(before), w, h);
+        REQUIRE(output.FinishRun(error));
+
+        // The sprites displayed (the swap) in the next frame
+        output.BeginRun();
+        r.writer.SwapFramebuffers();
+        r.writer.RunFrame();
+        REQUIRE(output.PresentRenderer(r.width, r.height, {}, w, h, error));
+        CheckShown(target, ToXrgb(sw.frame), w, h);
+        CHECK(CountMismatches(sw.frame, before, w) > 1000);
+        REQUIRE(output.FinishRun(error));
+        output.ContextDestroy();
+        // A frame record, not an ops-only one: the first run's alone
+        CHECK(g_frontend.LinesWith("VDP1 on the GPU: 1 ops-only submits,") == 1);
         PrintLog();
     }
     CloseAndCheckGlErrors(context);
