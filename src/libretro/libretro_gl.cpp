@@ -453,7 +453,8 @@ struct GlOutput::Impl {
     // to record: waits for the core's work (glFinish), then VDP1 upscaling's memory goes first (this scale tried
     // again), then the first lower scale whose texture and renderer resources can be made is used (the renderer's
     // FallBackInternalScale; the pending frame is recorded at it). False (nothing changed) when none can, and with no
-    // wait while every lower scale's texture is backed off.
+    // wait while every lower scale's texture is backed off; false at once when a scale lost the back half (the caller
+    // answers BackHalfLostAtChange).
     bool FallBackOutput(uint32_t scale, const std::string &reason) {
         bool anyTry = renderer->Vdp1UpscaleScale() != 0;
         for (uint32_t n = scale - 1; n >= 1 && !anyTry; --n) {
@@ -476,6 +477,9 @@ struct GlOutput::Impl {
         for (uint32_t n = scale - 1; n >= 1; --n) {
             std::string textureError;
             if (!FitTexture(n, textureError) || !renderer->FallBackInternalScale(n)) {
+                if (renderer->BackHalfLost()) {
+                    return false; // not even the old scale's resources again: nothing lower is tried (the caller)
+                }
                 continue; // the renderer keeps its scale when its resources cannot be allocated
             }
             compositeValid = false; // rescaled by this run's record
@@ -772,8 +776,13 @@ bool GlOutput::PresentRenderer(uint32_t w, uint32_t h, const GlFrameSettings &se
     if (m.renderer->TakeFrameRecordedBySync()) {
         m.compositeValid = true;
     }
-    // Here Vulkan's PresentRenderer suspends VDP1 upscaling when VDP1 ops could not be recorded for upload space
-    // (TakeVdp1RecordFailed with Vdp1UpscaleScale above 0); plan 4b adds it on GL, with VDP1 upscaling (none yet, D2).
+    // VDP1 ops that could not be recorded for upload space (a GPU short of memory) while VDP1 upscaling is active: its
+    // memory goes first (SuspendVdp1Upscaling's contract: the core's work is done; nothing of this run is recorded).
+    if (m.renderer->TakeVdp1RecordFailed() && m.renderer->Vdp1UpscaleScale() != 0) {
+        ++m.fallBackWaits;
+        m.gl.glFinish();
+        m.renderer->SuspendVdp1Upscaling();
+    }
     // A change applies with a frame to record: that record writes the new composite (a re-present without one would
     // show a composite nothing was written to yet). Nothing of this run is recorded yet.
     if (m.scaleChangePending && m.renderer->HasPendingFrame()) {
@@ -794,6 +803,10 @@ bool GlOutput::PresentRenderer(uint32_t w, uint32_t h, const GlFrameSettings &se
         std::string fitError;
         if (!m.FitTexture(scale, fitError) &&
             (scale <= 1 || !m.renderer->HasPendingFrame() || !m.FallBackOutput(scale, fitError))) {
+            // A fallback that lost the back half answers the loss, not the texture's failure
+            if (m.BackHalfLostAtChange(error)) {
+                return false;
+            }
             m.ResetBindings();
             error = fitError;
             return false;

@@ -2717,3 +2717,140 @@ TEST_CASE("GL output: a scale the renderer cannot allocate keeps the previous on
     }
     CloseAndCheckGlErrors(context);
 }
+
+// Plan 4a's M3: a fallback whose lower scale loses the back half (not even the old scale's layers again) answers the
+// loss, as a change that loses it does, and tries no scale below it.
+TEST_CASE("GL output: a fallback that loses the back half reports the loss and stops", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 352, 240);
+        ConnectFrontend(*context, target.framebuffer);
+        GlOutput output;
+        std::string reason, error;
+        REQUIRE(output.ContextReset(reason));
+        Renderer r;
+        LogRendererToFrontend(r);
+        output.SetInternalScale(4);
+        output.SetVdp1Upscaling(false);
+        REQUIRE(output.AttachRenderer(*r.renderer, error));
+        CHECK(output.InternalScale() == 4);
+        SetUpBitmapScene(r.writer);
+        unsigned w = 0, h = 0;
+        REQUIRE(ShowRun(output, r, error, w, h));
+        CHECK(w == 1280);
+
+        // The cropped frame's 1152-wide texture cannot be made; at 3x, its layers (6 of 2112 x 1536, 74.25 MiB) cannot
+        // be either, nor 4x's again (6 of 2816 x 2048, 132 MiB)
+        g_frontend.failTextureWiderThan = 1056;
+        g_frontend.failAllocAbove = 70 << 20;
+        const GlFrameSettings cropped{32, 32, 0};
+        CHECK_FALSE(ShowRun(output, r, error, w, h, true, cropped));
+        CHECK(error == "the OpenGL VDP2 renderer lost its resources at an internal resolution change");
+        CHECK_FALSE(output.RendererAttached());
+        CHECK(LinesEndingWith("; using 2x") == 0);
+        CHECK(LinesEndingWith("; using 1x") == 0);
+        output.ContextDestroy();
+        // 4x's texture, then 3x's (the last tried): none of 2x or 1x
+        CHECK(g_frontend.LinesWith("output textures created 2, failed 1,") == 1);
+        PrintLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// VDP1 upscaling (plan 4b, Task 7): GlOutput's suspension, and changes during hidden frames.
+
+// Review Focus 3: VDP1 ops that cannot be recorded for upload space (a GPU short of memory) with VDP1 upscaling on: the
+// next shown frame turns it off before anything is recorded (one glFinish, a fallback, logged), the scale kept.
+TEST_CASE("GL output: VDP1 ops that cannot be recorded with upscaling on turn it off before the next frame", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 704, 704);
+        ConnectFrontend(*context, target.framebuffer);
+        GlOutput output;
+        std::string reason, error;
+        REQUIRE(output.ContextReset(reason));
+        Renderer r;
+        LogRendererToFrontend(r);
+        output.SetInternalScale(2);
+        output.SetVdp1Upscaling(true);
+        AttachGpu(output, r);
+        std::mt19937 rng{127};
+        // Every frame context with its readback buffer: the fault below refuses the arena's growth alone
+        for (uint32_t run = 0; run < 2; ++run) {
+            REQUIRE(RunWithSprites(output, r, rng));
+        }
+        REQUIRE(r.renderer->Vdp1UpscaleScale() == 2);
+
+        // More VDP1 commands than any frame before (about 4.6 MiB to upload, above the attach's 2 MiB FBRAM upload):
+        // the VDP1 upload arena grows, and cannot
+        g_frontend.failAllocAbove = 1;
+        output.BeginRun();
+        DrawSprites(r.writer, rng, 2048);
+        r.writer.RunFrame();
+        unsigned w = 0, h = 0;
+        (void)output.PresentRenderer(r.width, r.height, {}, w, h, error);
+        (void)output.FinishRun(error);
+        CHECK(g_frontend.LinesWith("VDP1: recording the VDP1 ops failed") >= 1);
+        CHECK(r.renderer->Vdp1UpscaleScale() == 2);
+
+        g_frontend.failAllocAbove = 0;
+        const uint32_t finishes = g_frontend.finishCalls;
+        REQUIRE(RunWithSprites(output, r, rng));
+        CHECK(r.renderer->Vdp1UpscaleScale() == 0);
+        CHECK(output.InternalScale() == 2);
+        CHECK(LinesEndingWith("VDP1 upscaling off at 2x: the GPU is short of memory") == 1);
+        CHECK(g_frontend.finishCalls == finishes + 1);
+        output.ContextDestroy();
+        CHECK(g_frontend.LinesWith("fallbacks 1") == 1);
+        PrintLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// Review Focus 4: an upscaling change waits for a shown frame; hidden frames (run-ahead) record with the N x surface as
+// it is and never wait; the shown frame applies it with one glFinish.
+TEST_CASE("GL output: an upscaling change waits for a shown frame; hidden frames keep the N x surface", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 704, 704);
+        ConnectFrontend(*context, target.framebuffer);
+        GlOutput output;
+        std::string reason, error;
+        REQUIRE(output.ContextReset(reason));
+        Renderer r;
+        LogRendererToFrontend(r);
+        output.SetInternalScale(2);
+        output.SetVdp1Upscaling(true);
+        AttachGpu(output, r);
+        std::mt19937 rng{131};
+        REQUIRE(RunWithSprites(output, r, rng));
+        REQUIRE(r.renderer->Vdp1UpscaleScale() == 2);
+
+        output.SetVdp1Upscaling(false);
+        const uint32_t finishes = g_frontend.finishCalls;
+        for (uint32_t run = 0; run < 2; ++run) {
+            CAPTURE(run);
+            output.BeginRun();
+            DrawSprites(r.writer, rng, 8);
+            r.writer.RunFrame();
+            REQUIRE(output.SubmitHidden(error));
+            DrawSprites(r.writer, rng, 8);
+            CHECK(output.FinishRun(error));
+            CHECK(r.renderer->Vdp1UpscaleScale() == 2);
+        }
+        CHECK(g_frontend.finishCalls == finishes);
+
+        REQUIRE(RunWithSprites(output, r, rng));
+        CHECK(r.renderer->Vdp1UpscaleScale() == 0);
+        CHECK_FALSE(r.renderer->Vdp1UpscalingRequested());
+        CHECK(output.InternalScale() == 2);
+        CHECK(g_frontend.finishCalls == finishes + 1);
+        output.ContextDestroy();
+        PrintLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
