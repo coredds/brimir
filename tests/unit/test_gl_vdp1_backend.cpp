@@ -1426,15 +1426,21 @@ TEST_CASE("GL VDP1 back half: Record at N x draws the surface as the N x referen
                 }
             }
             const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-            UNSCOPED_INFO(inputs.size() - 3 << " hand-made scenes and a random table x 3 scales, both paths, in " << seconds
-                                            << " s: " << total.batches << " batches, " << total.nxSubBatches
-                                            << " N x sub-batches (" << total.nxOverwriteSubBatches << " overwrite, "
-                                            << total.nxOverwriteOddBytes << " of them 8 bpp, "
-                                            << total.nxHybridSubBatches << " hybrid), " << total.nxOffsetFills
-                                            << " offset fills, " << total.nxErases << " erases, " << total.nxFbWriteRuns
-                                            << " CPU write runs, " << detail << " detail blocks");
+            const v1::Vdp1NxPathTotals &paths = vdp1.NxPathTotalsForTest(); // summed over every input
+            UNSCOPED_INFO(inputs.size() - 3
+                          << " hand-made scenes and a random table x 3 scales, both paths, in " << seconds
+                          << " s: " << total.batches << " batches, " << total.nxSubBatches << " N x sub-batches ("
+                          << total.nxOverwriteSubBatches << " overwrite, " << total.nxOverwriteOddBytes
+                          << " of them 8 bpp, " << total.nxHybridSubBatches << " hybrid, " << paths.hybridPixel8
+                          << " of them 8 bpp), " << total.nxOffsetFills << " offset fills, " << total.nxErases
+                          << " erases, " << total.nxFbWriteRuns << " CPU write runs, " << detail << " detail blocks");
             CHECK(total.nxOverwriteSubBatches > 0);
             CHECK(total.nxHybridSubBatches > 0);
+            // Decision 5's offset fills and the odd-byte winners stay exercised
+            CHECK(total.nxOffsetFills > 0);
+            CHECK(total.nxOverwriteOddBytes > 0);
+            CHECK(paths.overwriteOddBytes > 0);
+            CHECK(paths.hybridPixel8 > 0);
             CHECK(total.nxErases > 0);
             CHECK(total.nxFbWriteRuns > 0);
             CHECK(detail > 0);
@@ -1566,6 +1572,14 @@ TEST_CASE("GL VDP1 back half: N x resources or programs that cannot be made leav
             vdp1.SetInfoLog(info.Sink());
             REQUIRE(g_faults.programs.size() == 10);
             const size_t buffers = g_faults.buffers.size();
+
+            // The test limit comes before the programs (Vulkan's order): a refusal compiles none
+            vdp1.SetNxAllocationLimitForTest(20 * 1024 * 1024);
+            CHECK_FALSE(vdp1.SetNxScale(2));
+            CHECK(vdp1.NxFailure() == "GL_OUT_OF_MEMORY");
+            CHECK(g_faults.programs.size() == 10);
+            CHECK(info.LinesWith("VDP1 upscaling programs compiled in") == 1); // the first back half's
+            vdp1.SetNxAllocationLimitForTest(0);
 
             g_faults.failLinkFrom = 12; // the second N x program
             CHECK_FALSE(vdp1.SetNxScale(2));
