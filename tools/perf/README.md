@@ -232,18 +232,23 @@ tools\perf\gpu_probe.ps1 -Bin <bin dir> -Api opengl -Games gh -Scales '1,4' -Fra
   - `frame_gpu_us` (`vkhost: probe: frame_gpu_us`, OpenGL only): the GPU wall time between two GL timestamps, one
     before a shown frame's record and one after its draw (`GlOutput`'s frame probe). The GPU writes a timestamp when
     it reaches it, so on GL the span includes any time the GPU sat idle inside it while the CPU was still recording.
-    It is therefore an upper bound for the frame's GPU time, and D14's bar judged on it is conservative.
+    It is therefore an upper bound for the frame's GPU time, and D14's bar judged on it is conservative. A span is
+    logged when a later frame finds its result available, and the host keeps the lines logged while it records: the
+    first recorded frame logs the last warmup frame's span, and the last frame's span, logged at `context_destroy`,
+    is dropped. The figures are shifted by one frame, which leaves the means as they are.
   - `all_total` (`vkhost: passes: all_total`, Vulkan with `-Passes`): every VDP1 and VDP2 pass of a frame added up,
     no frame output pass, measured with a timestamp after each pass (which perturbs the timing a little).
   - `cpu`: the probe run's own ms/frame without the host readback, with the probe on. Context only: D14's `cpu`
     figures are `gpu_measure.ps1 -Api vulkan,opengl -Scales 1,4`'s.
 - **Vulkan has no whole-frame GPU time** (plan 4b, correction 2): its `vdp1_gpu_us` and `all_total` measure other spans
   than OpenGL's `frame_gpu_us`. They are recorded beside it with that caveat (R-4b-3), and D14's bar is judged on
-  OpenGL's own figures only (`cpu` at 1x and 4x, `frame_gpu_us` at 1x-4x).
-- **A rejected run** (its reason in the `rejected` column, its figures empty): no exit 0 with a timing line; a log
-  that does not show the whole run on the GPU renderer with VDP1 on the GPU at the case's scale and VDP1 upscaling
-  never switched off (`Get-PerfGpuFallback`, `Get-PerfGlFallback -Scale`); a core that logged no GPU timestamps; or no
-  summary line for a figure the run is for.
+  OpenGL's own figures only, on their **means**: the `cpu` mean at 1x and 4x (`gpu_measure.ps1`'s) and the
+  `frame_gpu_us` mean at 1x-4x. The 99th percentiles are reported beside them, not held to the bar.
+- **A rejected run** (its reason in the `rejected` column): no exit 0 with a timing line; a log that does not show the
+  whole run on the GPU renderer with VDP1 on the GPU at the case's scale and VDP1 upscaling never switched off
+  (`Get-PerfGpuFallback`, `Get-PerfGlFallback -Scale`); a core that logged no GPU timestamps; or no summary line for a
+  figure the run is for. A case with a rejected run has every figure empty, those of its other run (the `--probe` run
+  beside a rejected `--probe-passes` run) and the figures its run did log too (`New-GpuProbeRow` in `common.ps1`).
 - Output (`-Out`, default `%TEMP%\opencode\perf-gpu-probe\<timestamp>`; its earlier outputs there are deleted first):
   `gpu_probe.md` (the table, with what each figure is and the caveats above in its header), `provenance.json`,
   `logs\` (each run's stderr) and `gpu_probe.csv`, whose columns are

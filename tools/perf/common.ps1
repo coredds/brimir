@@ -312,6 +312,24 @@ function Get-PerfPassStat([string]$Log, [string]$Name) {
     return [pscustomobject]@{ mean = [double]$m.Groups[1].Value; p99 = [double]$m.Groups[2].Value }
 }
 
+# gpu_probe.ps1's CSV row of one API x game x scale case: its cpu ms/frame ($Cpu), the {mean, p99} of its vdp1_gpu_us,
+# frame_gpu_us and all_total ($Vdp1, $Frame, $Pass: Get-PerfProbeStat / Get-PerfPassStat, $null for none), and why it
+# was rejected ($Why, every reason; none: accepted). A rejected case keeps no figure, whichever of its runs failed: a
+# figure beside a rejection would read as measured.
+function New-GpuProbeRow([string]$Api, [string]$Game, [int]$Scale, $Cpu, $Vdp1, $Frame, $Pass, [string[]]$Why) {
+    $reason = @($Why | Where-Object { $_ }) -join '; '
+    if ($reason) { $Cpu = $Vdp1 = $Frame = $Pass = $null }
+    $f = { param($s, $k) if ($s) { $s.$k } else { '' } }
+    return [pscustomobject][ordered]@{
+        api = $Api; game = $Game; scale = $Scale
+        cpu = if ($null -eq $Cpu) { '' } else { $Cpu }
+        vdp1_gpu_mean = & $f $Vdp1 'mean'; vdp1_gpu_p99 = & $f $Vdp1 'p99'
+        frame_gpu_mean = & $f $Frame 'mean'; frame_gpu_p99 = & $f $Frame 'p99'
+        passes_mean = & $f $Pass 'mean'; passes_p99 = & $f $Pass 'p99'
+        rejected = $reason
+    }
+}
+
 # Why the log (stderr) of a brimir_vkhost run without --vulkan does not show the whole run on the software renderer;
 # '' when it does. The core's device report names the renderer, and the host counts the hardware frames it recorded.
 function Get-PerfSwFallback([string]$Log) {

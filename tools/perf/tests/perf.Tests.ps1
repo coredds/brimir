@@ -417,6 +417,44 @@ Describe 'Get-PerfPassStat' {
         Get-PerfPassStat "vkhost: passes: 600 VDP2 frames`n" 'all_total' | Should Be $null
     }
 }
+Describe 'New-GpuProbeRow' {
+    # gpu_probe.csv's row of one case: the figures of an accepted case; none of a rejected one, whichever run failed.
+    $vdp1 = [pscustomobject]@{ mean = 320.25; p99 = 455.5 }
+    $frame = [pscustomobject]@{ mean = 621.6; p99 = 4936.4 }
+    $pass = [pscustomobject]@{ mean = 492.0; p99 = 519.5 }
+    $figures = 'cpu', 'vdp1_gpu_mean', 'vdp1_gpu_p99', 'frame_gpu_mean', 'frame_gpu_p99', 'passes_mean', 'passes_p99'
+    It 'has the CSV columns in order' {
+        $r = New-GpuProbeRow 'opengl' 'gh' 4 5.636 $vdp1 $frame $null @()
+        ($r.PSObject.Properties.Name -join ',') | Should Be ('api,game,scale,cpu,vdp1_gpu_mean,vdp1_gpu_p99,' +
+            'frame_gpu_mean,frame_gpu_p99,passes_mean,passes_p99,rejected')
+    }
+    It 'keeps every figure of an accepted case' {
+        $r = New-GpuProbeRow 'vulkan' 'gh' 1 5.255 $vdp1 $null $pass @()
+        $r.cpu | Should Be 5.255
+        $r.vdp1_gpu_mean | Should Be 320.25
+        $r.vdp1_gpu_p99 | Should Be 455.5
+        $r.frame_gpu_mean | Should Be ''
+        $r.passes_mean | Should Be 492.0
+        $r.passes_p99 | Should Be 519.5
+        $r.rejected | Should Be ''
+    }
+    It 'clears the probe run''s figures when the --probe-passes run is rejected' {
+        $r = New-GpuProbeRow 'vulkan' 'gh' 4 5.669 $vdp1 $null $null @('--probe-passes run: exit 1')
+        foreach ($k in $figures) { $r.$k | Should Be '' }
+        $r.rejected | Should Be '--probe-passes run: exit 1'
+    }
+    It 'clears vdp1_gpu_us and cpu when an OpenGL run has no frame_gpu_us line' {
+        $why = @("no 'vkhost: probe: frame_gpu_us' line")
+        $r = New-GpuProbeRow 'opengl' 'gh' 4 5.636 $vdp1 $null $null $why
+        foreach ($k in $figures) { $r.$k | Should Be '' }
+        $r.rejected | Should Be "no 'vkhost: probe: frame_gpu_us' line"
+    }
+    It 'joins the reasons of both runs' {
+        $r = New-GpuProbeRow 'vulkan' 'gh' 2 $null $null $null $null @('exit 1', '--probe-passes run: exit 1')
+        $r.rejected | Should Be 'exit 1; --probe-passes run: exit 1'
+        foreach ($k in $figures) { $r.$k | Should Be '' }
+    }
+}
 Describe 'gpu_probe.ps1' {
     # In a child PowerShell with a bin directory that holds no build: it must stop before any run.
     $pwsh = (Get-Process -Id $PID).Path

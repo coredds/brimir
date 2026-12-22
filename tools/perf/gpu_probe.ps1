@@ -12,19 +12,23 @@
     frame_gpu_us  OpenGL only: the GPU wall time between two GL timestamps, one before a shown frame's record and one
                   after its draw (GlOutput's frame probe). The GPU writes a timestamp when it reaches it, so the span
                   includes any time the GPU sat idle inside it while the CPU was still recording: it is an upper bound
-                  for the frame's GPU time, and D14's bar judged on it is conservative;
+                  for the frame's GPU time, and D14's bar judged on it is conservative. The spans the host keeps are
+                  shifted by one frame (the first recorded frame logs the last warmup frame's, the last frame's is
+                  logged at context_destroy and dropped), which leaves the means as they are;
     all_total     Vulkan with -Passes only: the GPU time of every VDP1 and VDP2 pass of a frame added up (no frame
                   output pass; a timestamp after each pass, which perturbs the timing a little);
     cpu           the probe run's own ms/frame without the host readback (the probe on; context only, D14's cpu
                   figures are gpu_measure.ps1's).
   Vulkan has no whole-frame GPU time: its vdp1_gpu_us and all_total are recorded beside OpenGL's frame_gpu_us with
-  that caveat (R-4b-3), and D14's bar is judged on OpenGL's own figures only.
-  A run is rejected (its reason in the rejected column, its figures left empty) when it does not exit 0 with a timing
-  line, when its log does not show the whole run on the GPU renderer with VDP1 on the GPU at the case's scale and VDP1
-  upscaling never switched off (Get-PerfGpuFallback, Get-PerfGlFallback -Scale), when the core logged no GPU
-  timestamps, or when a figure the run is for has no summary line. Writes gpu_probe.csv (api, game, scale, cpu,
-  vdp1_gpu_mean, vdp1_gpu_p99, frame_gpu_mean, frame_gpu_p99, passes_mean, passes_p99, rejected), gpu_probe.md,
-  provenance.json and logs\ (each run's stderr); its earlier outputs in -Out are deleted first.
+  that caveat (R-4b-3), and D14's bar is judged on OpenGL's own figures only, on their means: the cpu mean (1x, 4x;
+  gpu_measure.ps1's) and the frame_gpu_us mean (1x-4x). The 99th percentiles are reported, not held to the bar.
+  A run is rejected (its reason in the rejected column) when it does not exit 0 with a timing line, when its log does
+  not show the whole run on the GPU renderer with VDP1 on the GPU at the case's scale and VDP1 upscaling never
+  switched off (Get-PerfGpuFallback, Get-PerfGlFallback -Scale), when the core logged no GPU timestamps, or when a
+  figure the run is for has no summary line. A case with a rejected run has every figure left empty, those of its
+  other run too (New-GpuProbeRow). Writes gpu_probe.csv (api, game, scale, cpu, vdp1_gpu_mean, vdp1_gpu_p99,
+  frame_gpu_mean, frame_gpu_p99, passes_mean, passes_p99, rejected), gpu_probe.md, provenance.json and logs\ (each
+  run's stderr); its earlier outputs in -Out are deleted first.
   Exit 0 every run gave its figures; 2 a script error, a missing ROM, BIOS, state or brimir_vkhost.exe (checked before
   the first run), or a rejected run.
 .EXAMPLE
@@ -161,7 +165,6 @@ try {
 
     $rows = [Collections.Generic.List[object]]::new()
     $busy = [Collections.Generic.List[string]]::new()
-    $f = { param($s, $k) if ($s) { $s.$k } else { '' } }
     foreach ($a in $apiList) {
         foreach ($g in $gameList) {
             foreach ($sc in $scaleList) {
@@ -190,14 +193,8 @@ try {
                         if (-not $pass) { $why += "--probe-passes run: no 'vkhost: passes: all_total' line" }
                     }
                 }
-                $row = [pscustomobject][ordered]@{
-                    api = $a; game = $g; scale = $sc
-                    cpu = if ($problem) { '' } else { $timing }
-                    vdp1_gpu_mean = & $f $vdp1 'mean'; vdp1_gpu_p99 = & $f $vdp1 'p99'
-                    frame_gpu_mean = & $f $frame 'mean'; frame_gpu_p99 = & $f $frame 'p99'
-                    passes_mean = & $f $pass 'mean'; passes_p99 = & $f $pass 'p99'
-                    rejected = $why -join '; '
-                }
+                # A rejected case keeps none of its figures (New-GpuProbeRow), those of a run that passed too
+                $row = New-GpuProbeRow $a $g $sc $(if ($problem) { $null } else { $timing }) $vdp1 $frame $pass $why
                 $rows.Add($row)
                 $row | Export-Csv -LiteralPath $csv -NoTypeInformation -Append
                 $line = '{0,-6} {1,-8} {2}x: cpu {3} ms/frame  vdp1_gpu_us {4}  frame_gpu_us {5}  all_total {6}{7}'
@@ -224,13 +221,17 @@ try {
             "frame's record and one after its draw (GlOutput's frame probe). The GPU writes a timestamp when it " +
             'reaches it, so on GL the span includes any time the GPU sat idle inside it while the CPU was still ' +
             "recording: it is an upper bound for the frame's GPU time, and D14's bar judged on it is conservative. " +
+            'The spans kept are shifted by one frame (the first recorded frame logs the last warmup frame''s; the ' +
+            "last frame's is logged at context_destroy and dropped), which leaves the means as they are. " +
             "**vdp1_gpu_us** is VDP1's GPU time alone (timestamps around its record calls, on both APIs)."), '',
         ('Vulkan has no whole-frame GPU time. Its **vdp1_gpu_us** and **all_total** (`--probe-passes`, a separate ' +
             'run: every VDP1 and VDP2 pass added up, no frame output pass, a timestamp after each pass, which ' +
             "perturbs the timing a little) are recorded beside OpenGL's frame_gpu_us with that caveat (R-4b-3); " +
-            "they measure other spans, and D14's bar is judged on OpenGL's own figures only. **cpu** is the probe " +
-            "run's own ms/frame without the host readback, the probe on: context only, D14's cpu figures are " +
-            "gpu_measure.ps1's."), '',
+            "they measure other spans, and D14's bar is judged on OpenGL's own figures only, on their **means**: " +
+            "the cpu mean at 1x and 4x and the frame_gpu_us mean at 1x-4x. The 99th percentiles are reported, not " +
+            "held to the bar. **cpu** is the probe run's own ms/frame without the host readback, the probe on: " +
+            "context only, D14's cpu figures are gpu_measure.ps1's. A rejected case (the rejected column) shows no " +
+            'figure, those of its other run too.'), '',
         ("Build: $($b.commit), ``git status --porcelain`` at build: $st" +
             "$(if ($b.warning) { "; WARNING: $($b.warning)" }); $vkhost $($b.vkhostSha256)"),
         '')
