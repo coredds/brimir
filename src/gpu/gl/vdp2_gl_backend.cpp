@@ -337,10 +337,12 @@ void Vdp2GlBackend::DropSpriteSurfaceNx() {
     if (m_spriteNxTextures[0] == 0 && m_spriteNxTextures[1] == 0) {
         return;
     }
-    if (DeleteOnOwnContext(m_context, m_log, "OpenGL VDP2 back half's N x sprite layers")) {
+    if (IsCurrentGlContext(m_context)) {
         DestroySpriteNx();
     } else {
-        m_spriteNxTextures.fill(0); // forgotten: their context's destruction frees them
+        // Forgotten: their context's destruction frees them. Not logged here: the core destroys this back half right
+        // after the VDP1 one, and its destructor's line covers them (one line per back half)
+        m_spriteNxTextures.fill(0);
     }
 }
 

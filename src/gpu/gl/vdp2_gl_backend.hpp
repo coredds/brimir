@@ -110,7 +110,8 @@ public:
     // GPU memory of the N x sprite layer and attribute textures at internal resolution n.
     static uint64_t SpriteNxImageBytes(uint32_t n);
     // The N x surface dies (the VDP1 back half's destruction): the N x textures are deleted while the back half's own
-    // context is current, else forgotten (logged; their context's destruction frees them), with no surface after.
+    // context is current, else forgotten with no line of their own (their context's destruction frees them; the back
+    // half's own destruction, which follows, logs it once), with no surface after.
     void DropSpriteSurfaceNx();
     // Test hook: SetSpriteSurfaceNx's allocations fail (as GL_OUT_OF_MEMORY).
     void FailSpriteNxAllocationForTest(bool fail) { m_failSpriteNx = fail; }

@@ -2560,3 +2560,121 @@ TEST_CASE("GL renderer: abandoned with VDP1 upscaling on, it makes no GL call", 
     }
     CloseAndCheckGlErrors(context);
 }
+
+// Task 4's review: with the N x surface the replicated FBRAM, a compose on the native sprite layers cannot be told from
+// one on the N x layers. Here sub-texel (1, 1) of every 2x2 block of the surface is changed after its rebuild to a
+// sprite word other than its block's native word (an RGB word with the native word's colour bits inverted): a frame on
+// the N x sprites then differs from the frame on the native sprite layers at the (1, 1) composite pixels the sprites
+// show, and equals it at every other pixel (sub-texels (0, 0), the sample points, included).
+TEST_CASE("GL renderer: compose reads the N x sprite layers, not the native ones", "[gl]") {
+    namespace v1 = brimir::gpu::vdp1;
+    constexpr uint32_t SPCTL = 0x0E0, PRISA = 0x0F0, PRISD = 0x0F6;
+    constexpr uint32_t n = 2;
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        Renderer r;
+        std::mt19937 rng{71};
+        for (auto &fb : r.state->mem1.FBRAM) {
+            for (auto &byte : fb) {
+                byte = static_cast<uint8_t>(rng());
+            }
+        }
+        Vdp2SceneWriter writer;
+        writer.Attach(*r.state, *r.renderer);
+        BitmapNBGScene().setup(writer);
+        writer.Reg(SPCTL, 0x0020); // sprite type 0, palette and RGB words
+        for (uint32_t reg = PRISA; reg <= PRISD; reg += 2) {
+            writer.Reg(reg, 0x0707);
+        }
+        r.renderer->SetVdp1Mode(Vdp1Mode::Gpu);
+        r.renderer->SetVdp1Upscaling(true);
+        REQUIRE(r.renderer->SetInternalScale(n)); // detached: the attach's
+        std::string error;
+        REQUIRE(r.renderer->AttachContext(gl, 1, error));
+        REQUIRE(r.renderer->Vdp2NxSprites());
+        REQUIRE(RecordFrame(r, writer)); // the surface's rebuild: the GPU FBRAM replicated
+        CHECK(SurfaceReplicatesFbram(gl, *r.renderer, n) == "");
+
+        // Every block's sub-texel (1, 1) (N x word w * 4 + 3) changed
+        std::vector<uint8_t> surface = r.renderer->Vdp1Backend()->ReadNxSurfaceForTest();
+        REQUIRE(surface.size() == v1::Vdp1NxFbramBufferSize(n));
+        for (uint32_t slice = 0; slice < v1::kFbramSliceCount; ++slice) {
+            for (uint32_t w = 0; w < kSlice / 2; ++w) {
+                uint8_t *block = surface.data() + v1::Vdp1NxFbramByteAddress(slice, w * n * n, n);
+                const auto native = static_cast<uint16_t>((block[0] << 8) | block[1]);
+                const auto changed = static_cast<uint16_t>(0x8000 | (~native & 0x7FFF));
+                block[6] = static_cast<uint8_t>(changed >> 8);
+                block[7] = static_cast<uint8_t>(changed);
+            }
+        }
+        gl.glBindBuffer(GL_COPY_WRITE_BUFFER, r.renderer->Vdp1Backend()->NxSurfaceBuffer());
+        gl.glBufferSubData(GL_COPY_WRITE_BUFFER, 0, static_cast<GLsizeiptr>(surface.size()), surface.data());
+        gl.glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+
+        const uint32_t width = 320 * n, height = 224 * n;
+        const auto composite = [&] {
+            return ReadGlComposite(gl, r.renderer->CompositeBuffer(), width * height);
+        };
+        REQUIRE(RecordFrame(r, writer));
+        CHECK(r.renderer->Backend()->LastRecordStatsForTest().nxComposes == 1);
+        const std::vector<uint32_t> nxSprites = composite();
+        r.renderer->SetVdp2NxSpritesForTest(false);
+        REQUIRE(RecordFrame(r, writer));
+        CHECK(r.renderer->Backend()->LastRecordStatsForTest().nxComposes == 0);
+        const std::vector<uint32_t> native = composite();
+        REQUIRE(nxSprites.size() == size_t{width} * height);
+        REQUIRE(native.size() == nxSprites.size());
+        uint32_t changedPixels = 0, otherDiffs = 0;
+        for (uint32_t y = 0; y < height; ++y) {
+            for (uint32_t x = 0; x < width; ++x) {
+                const size_t i = size_t{y} * width + x;
+                const bool differs = (nxSprites[i] & 0xFFFFFF) != (native[i] & 0xFFFFFF);
+                if (x % n == 1 && y % n == 1) {
+                    changedPixels += differs ? 1 : 0;
+                } else {
+                    otherDiffs += differs ? 1 : 0;
+                }
+            }
+        }
+        INFO(changedPixels << " of the " << (width / n) * (height / n) << " (1, 1) pixels differ");
+        CHECK(otherDiffs == 0);
+        CHECK(changedPixels > (width / n) * (height / n) / 2);
+        r.renderer->DetachContext(false);
+        for (const std::string &line : r.log) {
+            UNSCOPED_INFO(line);
+        }
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// Task 4's review: destroyed without a current GL context with VDP1 upscaling live, the VDP2 back half's N x sprite
+// layers are forgotten with the rest of it, in its one line (no line of their own), and no GL call is made.
+TEST_CASE("GL renderer: destroyed with no context current and VDP1 upscaling live, one line per back half", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions counting = CountingTable(context->Gl());
+    {
+        GpuRig rig(counting, 1, true);
+        GlVDPRenderer &renderer = rig.renderer();
+        REQUIRE(renderer.SetInternalScale(2));
+        REQUIRE(renderer.Vdp2NxSprites());
+        REQUIRE(renderer.Backend()->SpriteNxTexturesForTest()[0] != 0);
+        std::mt19937 rng{73};
+        DrawSprites(rig.writer, rng, 8);
+        CHECK(RecordFrame(rig.r, rig.writer));
+
+        context->ReleaseCurrent();
+        REQUIRE_FALSE(GlContextCurrent());
+        g_glCalls = 0;
+        rig.r.renderer.reset();
+        CHECK(g_glCalls == 0);
+        rig.ShowLog();
+        CHECK(rig.r.LinesWith("without a current GL context") == 2);
+        CHECK(rig.r.LinesWith("OpenGL VDP2 back half destroyed without a current GL context") == 1);
+        CHECK(rig.r.LinesWith("OpenGL VDP1 back half destroyed without a current GL context") == 1);
+        CHECK(rig.r.LinesWith("N x sprite layers") == 0);
+    }
+    // The objects were left to the context, which frees them now.
+    REQUIRE(context->MakeCurrent());
+    CloseAndCheckGlErrors(context);
+}
