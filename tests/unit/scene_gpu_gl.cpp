@@ -87,6 +87,13 @@ gpu::gl::GlVDPRenderer &GlSceneGpu::Renderer(gpu::GpuVdpRendererCore &renderer) 
     return static_cast<gpu::gl::GlVDPRenderer &>(renderer);
 }
 
+void GlSceneGpu::CountNxOffsetFills(gpu::gl::GlVDPRenderer &renderer) {
+    // The back half's stats start again with each record call that begins a context
+    if (renderer.Vdp1Backend() != nullptr) {
+        m_nxOffsetFills += renderer.Vdp1Backend()->StatsForTest().nxOffsetFills;
+    }
+}
+
 bool GlSceneGpu::Attach(gpu::GpuVdpRendererCore &renderer, const RenderBothOptions &options, std::string &error) {
     gpu::gl::GlVDPRenderer &gl = Renderer(renderer);
     // The sync submits, installed first (an attach over an attached renderer syncs the old back half): allowed unless
@@ -98,8 +105,11 @@ bool GlSceneGpu::Attach(gpu::GpuVdpRendererCore &renderer, const RenderBothOptio
         *refusedByGate = counter != nullptr && !counter->allowed;
         return !*refusedByGate;
     });
-    gl.SetSyncSubmitObserverForTest([counter, refusedByGate](const gpu::SyncSubmitOutcome &outcome) {
+    gl.SetSyncSubmitObserverForTest([this, &gl, counter, refusedByGate](const gpu::SyncSubmitOutcome &outcome) {
         const bool refused = std::exchange(*refusedByGate, false);
+        if (outcome.result != gpu::SyncSubmitResult::NotIssued) {
+            CountNxOffsetFills(gl); // the work the sync submit recorded
+        }
         if (counter == nullptr) {
             return;
         }
@@ -124,7 +134,8 @@ bool GlSceneGpu::Attach(gpu::GpuVdpRendererCore &renderer, const RenderBothOptio
 bool GlSceneGpu::RecordAndSubmit(gpu::GpuVdpRendererCore &renderer, uint32_t frame, uint32_t context,
                                  std::string &error) {
     gpu::gl::GlVDPRenderer &gl = Renderer(renderer);
-    if (m_pipelined && gl.HasPendingVdp1Work()) {
+    const bool vdp1Pending = gl.HasPendingVdp1Work(); // the record call begins a context (its stats start again)
+    if (m_pipelined && vdp1Pending) {
         ++m_vdp1Records;
         const auto running = [&](uint32_t c) {
             const GLsync fence = gl.FenceForTest(c);
@@ -148,8 +159,8 @@ bool GlSceneGpu::RecordAndSubmit(gpu::GpuVdpRendererCore &renderer, uint32_t fra
         error = "frame " + std::to_string(frame) + ": recording or submission failed";
         return false;
     }
-    if (gl.Vdp1Backend() != nullptr) {
-        m_nxOffsetFills += gl.Vdp1Backend()->StatsForTest().nxOffsetFills;
+    if (vdp1Pending) {
+        CountNxOffsetFills(gl);
     }
     if (!m_pipelined) {
         m_context->Gl().glFinish(); // as the Vulkan harness waits for each submit
@@ -168,10 +179,14 @@ bool GlSceneGpu::SubmitUnwaited(gpu::GpuVdpRendererCore &renderer, uint32_t fram
     WaitUnwaited(context);
     // GL issues the work as it records it, and the record call reports it with the renderer's fence (Submitted):
     // nothing to submit and nothing to wait for here. GL never drops it.
+    const bool vdp1Pending = gl.HasPendingVdp1Work();
     const bool recorded = gl.HasPendingFrame() ? gl.RecordPendingFrame(context) : gl.RecordPendingVdp1Work(context);
     if (!recorded && !gl.RecordedVdp1Work()) {
         error = "frame " + std::to_string(frame) + ": recording failed";
         return false;
+    }
+    if (vdp1Pending) {
+        CountNxOffsetFills(gl);
     }
     if (m_unwaitedPending.size() <= context) {
         m_unwaitedPending.resize(context + 1, false);

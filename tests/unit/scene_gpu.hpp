@@ -70,8 +70,8 @@ enum class SceneDetach {
 /// what its record calls since the last one that began a context issued (batches, N x passes: sub-batches, erases, CPU
 /// write runs and rebuilds; sub-batches; the most per native batch), its N x sub-batches by path since its creation,
 /// and the VDP2 back half's last frame's composes that read the N x sprite layers. Zero without the back half.
-/// OpenGL only (0 on Vulkan): vdp1NxOffsetFills, the zero fills of a half of the N x unit offsets in every
-/// RecordAndSubmit since the Attach.
+/// OpenGL only (0 on Vulkan): vdp1NxOffsetFills, the zero fills of a half of the N x unit offsets in every record call
+/// with VDP1 work since the Attach (RecordAndSubmit's, SubmitUnwaited's and the issued sync submits').
 struct SceneNxStats {
     uint32_t vdp1NxScale = 0;
     uint64_t vdp1NxMemoryBytes = 0;
@@ -296,7 +296,10 @@ private:
     uint32_t m_frameContexts = 0; // Attach's; the renderer's sync context is the one after them
     uint64_t m_vdp1RecordsInFlight = 0;
     uint64_t m_vdp1Records = 0;
-    uint32_t m_nxOffsetFills = 0; // NxStats' vdp1NxOffsetFills: RecordAndSubmit's since the Attach
+    uint32_t m_nxOffsetFills = 0; // NxStats' vdp1NxOffsetFills since the Attach
+
+    // After a record call that began a context: its N x unit offsets' fills into m_nxOffsetFills.
+    void CountNxOffsetFills(gpu::gl::GlVDPRenderer &renderer);
     // SubmitUnwaited's renderer and its contexts submitted but not waited for (WaitUnwaited), until Detach or Abandon
     gpu::gl::GlVDPRenderer *m_unwaitedRenderer = nullptr;
     std::vector<bool> m_unwaitedPending;

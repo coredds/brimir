@@ -56,6 +56,7 @@
 #include <cstdlib>
 #include <functional>
 #include <memory>
+#include <span>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -1010,33 +1011,46 @@ FuzzResult RunProgram(SceneGpu &sceneGpu, const FuzzProgram &p, bool hazardTrack
     options.compareFrame = [](uint32_t) { return true; };
     const gpu::vdp1::Vdp1BatchLimits limits = p.limits;
     FuzzResult result;
+    // The N x paths the VDP1 back half took (since its creation) and the offset fills (since the attach), sampled after
+    // every frame and at every N x comparison (the work of checkpoints and sync submits after a frame's last hook)
+    gpu::GpuVdpRendererCore *gpuRenderer = nullptr;
+    const auto sampleNx = [&result, &sceneGpu](gpu::GpuVdpRendererCore &renderer) {
+        const brimir::test::SceneNxStats stats = sceneGpu.NxStats(renderer);
+        const gpu::vdp1::Vdp1NxPathTotals &t = stats.pathTotals;
+        result.nxOverwrite = std::max(result.nxOverwrite, t.overwrite);
+        result.nxOverwriteOddBytes = std::max(result.nxOverwriteOddBytes, t.overwriteOddBytes);
+        result.nxHybrid = std::max(result.nxHybrid, t.hybrid);
+        result.nxHybridPixel8 = std::max(result.nxHybridPixel8, t.hybridPixel8);
+        result.nxOrdered = std::max(result.nxOrdered, t.ordered);
+        result.nxOffsetFills = std::max<uint64_t>(result.nxOffsetFills, stats.vdp1NxOffsetFills);
+    };
     if (nx > 1) {
         options.vdp1Upscaling = true;
         options.nativeSpriteLayers = true;
         options.scale = nx;
         options.nxCompareEvery = nxEvery;
+        options.nxInspect = [&gpuRenderer, &sampleNx](const std::string &, uint32_t, std::span<const uint8_t>,
+                                                      std::span<const uint8_t>) {
+            if (gpuRenderer != nullptr) {
+                sampleNx(*gpuRenderer);
+            }
+        };
     }
-    options.beforeFrameCore = [limits, hazardTracking](uint32_t frame, gpu::GpuVdpRendererCore &renderer) {
+    options.beforeFrameCore = [limits, hazardTracking, &gpuRenderer](uint32_t frame,
+                                                                     gpu::GpuVdpRendererCore &renderer) {
+        gpuRenderer = &renderer;
         if (frame == 0) {
             renderer.SetVdp1BatchLimitsForTest(limits);
             renderer.SetVdp1HazardTrackingForTest(hazardTracking);
         }
     };
-    options.afterFrameCore = [&result, &sceneGpu, nx](uint32_t, gpu::GpuVdpRendererCore &renderer) {
+    options.afterFrameCore = [&result, &sampleNx, nx](uint32_t, gpu::GpuVdpRendererCore &renderer) {
         const auto &s = renderer.Vdp1Front().Stats();
         result.fragmentSlots = s.fragmentSlots;
         result.spans = s.spans;
         result.batches = s.batches;
         if (nx > 1) {
-            // The N x paths the VDP1 back half took (since its creation), and the offset fills (since the attach)
-            const brimir::test::SceneNxStats stats = sceneGpu.NxStats(renderer);
-            const gpu::vdp1::Vdp1NxPathTotals &t = stats.pathTotals;
-            result.nxOverwrite = std::max(result.nxOverwrite, t.overwrite);
-            result.nxOverwriteOddBytes = std::max(result.nxOverwriteOddBytes, t.overwriteOddBytes);
-            result.nxHybrid = std::max(result.nxHybrid, t.hybrid);
-            result.nxHybridPixel8 = std::max(result.nxHybridPixel8, t.hybridPixel8);
-            result.nxOrdered = std::max(result.nxOrdered, t.ordered);
-            result.nxOffsetFills = std::max<uint64_t>(result.nxOffsetFills, stats.vdp1NxOffsetFills);
+            sampleNx(renderer);
         }
     };
     const FbramResult r = RenderBothFBRAM(MakeScene(p, log), sceneGpu, options);
