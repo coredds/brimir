@@ -235,6 +235,9 @@ if(BRIMIR_OPENGL)
         unit/test_gl_present.cpp
         # The native VDP1 raster and resolve passes on GL against the CPU reference (the Vulkan pass suite's inputs)
         unit/test_gl_vdp1_passes.cpp
+        # The N x VDP1 passes on GL against the N x reference (the Vulkan N x pass suite's hand-made scenes, resolve
+        # sets and consistency passes)
+        unit/test_gl_vdp1_nx_passes.cpp
         # The VDP1 back half's resources: programs, zeroed buffers, the block size check, out of memory, no GL call
         # without its context or after an abandon; the VDP2 sprite framebuffer as an external buffer
         unit/test_gl_vdp1_backend.cpp
@@ -270,6 +273,8 @@ if(BRIMIR_VULKAN OR BRIMIR_OPENGL)
         unit/test_gpu_vdp1_fuzz.cpp
         # The VDP1 pass suites' expectations, comparisons and inputs (test_gpu_vdp1_passes.cpp, test_gl_vdp1_passes.cpp)
         unit/vdp1_pass_checks.cpp
+        # The N x VDP1 pass suite's runner-independent part (test_gpu_vdp1_nx_passes.cpp, test_gl_vdp1_nx_passes.cpp)
+        unit/vdp1_nx_pass_suite.cpp
     )
 endif()
 
