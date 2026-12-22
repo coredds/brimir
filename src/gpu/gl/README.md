@@ -166,8 +166,9 @@ hidden frame with all its VDP1 ops, else the ops alone (the ops-only record; "`G
 framebuffer binding, so the frontend's stays bound for `video_cb`. A `FinishRun` failure that is not a drop is logged
 once, `OpenGL frame output failed (VDP1 ops): ...` (`recording a hidden VDP2 frame failed`, Vulkan's text, or
 `recording the pending VDP1 ops failed`); this line and the present's own `OpenGL frame output failed: ...` share one
-flag, so only the first failure is logged. After a frame the present could not draw that is the present's line:
-`FinishRun` records the frame and reports no failure.
+flag, so only the first failure is logged. After a frame the present could not draw that is the present's line when
+`FinishRun` records the frame (it then reports no failure); when that record fails, the `(VDP1 ops)` line takes the
+flag, as `finish_gl_run` runs before the present logs its line.
 
 The fence-failure drop (decision 6 of plan 3b) reaches the core at three points, and the core switches to the software
 renderer with the GL frame output, as for an attach that fails (`switch_from_dropped_gl_renderer`, once per drop):
@@ -567,10 +568,11 @@ upload arena of N KiB could not be allocated (GL_OUT_OF_MEMORY)...`, logged once
 A driver note (plan 4b, Task 6; AMD RX 9060 XT, driver 32.0.32031.5009): in a test's runner, a `glBufferSubData` of
 CPU memory was seen landing before an earlier, still pending `glClearBufferSubData` of the same buffer, which then
 zeroed what it wrote (GL requires the two in order; the N x pass suite's GL runner `glFinish`es after its clears).
-Production never clears a buffer and then writes it from the CPU: its CPU writes go only to the upload arenas (VDP1's
-and VDP2's), orphaned per call and never cleared, and to the frame output's raw-frame buffer (`RunRaw`), specified
-with the frame's data and never cleared; its clears are followed by shader passes or `glCopyBufferSubData`, which the
-GPU runs in order. A future change must keep it that way, or `glFinish` between such a clear and the CPU write.
+Production never clears a buffer and then writes it from the CPU: its CPU writes to buffers go only to the upload
+arenas (VDP1's and VDP2's), orphaned per call and never cleared, and to the frame output's raw-frame buffer (`RunRaw`),
+specified with the frame's data and never cleared (the frame output's texture, which `glTexSubImage2D` writes from the
+CPU, is never cleared either); its clears are followed by shader passes or `glCopyBufferSubData`, which the GPU runs
+in order. A future change must keep it that way, or `glFinish` between such a clear and the CPU write.
 
 Readbacks: per context a 2 MiB `GL_STREAM_READ` buffer, created at the context's first readback, mapped by the first
 `Vdp1ReadbackData` after a readback (the core asks once the context's fence has signaled), and unmapped by that
@@ -723,8 +725,8 @@ available, the rest at `context_destroy` after its `glFinish` (`OpenGL probe: no
 `FinishRun`'s record are not stamped. The span is GPU wall time, so it includes any time the GPU sat idle inside it
 while the CPU was still recording: an upper bound for the frame's GPU time. `brimir_vkhost` prints the spans logged
 while it records as `vkhost: probe: frame_gpu_us ...`: the first recorded frame logs the last warmup frame's span, and
-the last frame's, logged at `context_destroy`, is dropped, a shift of one frame that does not matter for means.
-Without the probe no query is made.
+the last frame's, logged at `context_destroy`, is dropped, a shift (usually of one frame) that does not matter for
+means. Without the probe no query is made.
 
 **Tests.** `[gl]`: the back half's N x cases (`test_gl_vdp1_backend.cpp`: the resources, the lazy programs, the
 rebuild, `Record` at N x against the CPU N x reference, uploads, erase, an abandon with no GL call); the N x pass

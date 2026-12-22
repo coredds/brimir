@@ -235,7 +235,7 @@ tools\perf\gpu_probe.ps1 -Bin <bin dir> -Api opengl -Games gh -Scales '1,4' -Fra
     It is therefore an upper bound for the frame's GPU time, and D14's bar judged on it is conservative. A span is
     logged when a later frame finds its result available, and the host keeps the lines logged while it records: the
     first recorded frame logs the last warmup frame's span, and the last frame's span, logged at `context_destroy`,
-    is dropped. The figures are shifted by one frame, which leaves the means as they are.
+    is dropped. The figures are shifted, usually by one frame, which does not matter for the means.
   - `all_total` (`vkhost: passes: all_total`, Vulkan with `-Passes`): every VDP1 and VDP2 pass of a frame added up,
     no frame output pass, measured with a timestamp after each pass (which perturbs the timing a little).
   - `cpu`: the probe run's own ms/frame without the host readback, with the probe on. Context only: D14's `cpu`

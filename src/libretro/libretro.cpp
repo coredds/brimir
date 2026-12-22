@@ -365,8 +365,8 @@ struct OptionCache {
     std::string scsp_granularity = "0";
     // Live (the Vulkan or OpenGL VDP2 renderer only): applied at the next shown frame.
     std::string internal_resolution = "1";
-    // Live (a GPU renderer with VDP1 on the GPU, internal resolution above 1; none on OpenGL yet): applied at the next
-    // shown frame.
+    // Live (the Vulkan or OpenGL renderer with VDP1 on the GPU, internal resolution above 1): applied at the next shown
+    // frame.
     std::string vdp1_upscaling = "enabled";
     // Live: the next shown frame.
     std::string gun_crosshair = "cross";
@@ -435,7 +435,8 @@ static unsigned requested_internal_resolution(void) {
 
 static void note_internal_resolution(void);
 
-// brimir_vdp1_upscaling (VDP1 upscaling: VDP1 drawn at the internal resolution, GPU stage 3; refused on OpenGL, D2)
+// brimir_vdp1_upscaling (VDP1 upscaling: VDP1 drawn at the internal resolution; Vulkan since GPU stage 3, OpenGL since
+// stage 4b)
 static bool vdp1_upscaling_requested(void) {
     return g_options.vdp1_upscaling != "disabled";
 }

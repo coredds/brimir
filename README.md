@@ -53,8 +53,8 @@ The history of every release is in [CHANGELOG.md](CHANGELOG.md).
   software renderer at native resolution, with an internal resolution of 2x-4x for sharper 3D on desktop (1x only on
   Android for now) (see [Vulkan renderer](#vulkan-renderer))
 - **OpenGL Renderer** (in development; Windows x64 and Linux builds): VDP1 and VDP2 on the GPU, identical to the
-  software renderer, at native resolution only, for RetroArch's `glcore` video driver
-  (see [OpenGL renderer](#opengl-renderer-in-development))
+  software renderer at native resolution, with an internal resolution of 2x-4x (VDP1 too, with VDP1 Upscaling), for
+  RetroArch's `glcore` video driver (see [OpenGL renderer](#opengl-renderer-in-development))
 - **Deinterlacing**: Multiple modes for interlaced video
   - Bob (smooth 60 FPS, no scanlines)
   - Weave (CRT-style scanlines)

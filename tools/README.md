@@ -329,14 +329,13 @@ Runs one `brimir_bench` process per top-level `*.chd` of `-GameDir` (default 10,
 time, one screenshot every 600 frames), so a crash or hang ends only that game and the sweep goes on. Each run uses
 the options above: BIOS Auto, `--fixed-rtc`, the game database's cartridge, the software renderer, default core
 settings. The BIOS files Brimir accepts, the two ROM cartridge dumps (`mpr-18811-mx.ic1`, `mpr-19367-mx.ic1`) and
-`brimir_saturn_rtc_<jp|us_eu>.smpc` are copied from `-BiosDir` into a scratch system directory
-(the subfolder `sweep-work` of `-Scratch`, default `%LOCALAPPDATA%\Temp\opencode\compat-sweep`), freshly for each game
-because the core rewrites the RTC files; nothing is written into `-BiosDir` or `-GameDir`, and the scratch is deleted at
-the end (`-KeepScratch` keeps it). The driver deletes only a `sweep-work` folder that holds its marker file
+`brimir_saturn_rtc_<jp|us_eu>.smpc` are copied from `-BiosDir` into a scratch system directory (the subfolder
+`sweep-work` of `-Scratch`, default `%LOCALAPPDATA%\Temp\opencode\compat-sweep`), freshly for each game because the core
+rewrites the RTC files; nothing is written into `-BiosDir` or `-GameDir`, and the scratch is deleted at the end
+(`-KeepScratch` keeps it). The driver deletes only a `sweep-work` folder that holds its marker file
 `.compat-sweep-scratch` and refuses any other (it stops with an error, so a mistyped `-Scratch` cannot empty a folder
-that is not its own). The
-default input script holds Start for 120 frames every 600 and A for 30 frames every 900 (Start gets past title
-screens, A confirms a menu; the periods differ so the two also come apart).
+that is not its own). The default input script holds Start for 120 frames every 600 and A for 30 frames every 900 (Start
+gets past title screens, A confirms a menu; the periods differ so the two also come apart).
 
 `-OutDir` (default `docs\superpowers\records\2026-11-27-compat-sweep`, git-ignored) gets per game a folder with the
 screenshots `f<k>.png`, `summary.json`, `run.log`/`run.err` (the bench's output), `result.json` and `sheet.png` (the
@@ -681,15 +680,14 @@ VDP1 upscaling and every output texture refused in runs 100-101 across an oversc
 scale kept, `fallbacks 2`, recorded frames 40-42 repeating frame 39; Vulkan's memory cap cannot fire on OpenGL, whose
 frame output frees the old texture first), `scale_restore_lost` and `scale_restore_lost_later` (`--fail-alloc-above
 30` in run 150 of a live 2x -> 4x: the back half lost and attached again at 1x with one repeated frame; 4x restored
-600 runs later), `output_images_fail`
-(`--fail-output-images-above 3`: a live 2x -> 4x stays at 2x, a live 3x works) and `output_images_fail_load` (4x at
-load with `--fail-output-images-above 2`: attached at 2x), `output_images_backoff` and `output_images_backoff_4x`
-(every texture failing in runs 100-159 across a size change: tried again after 1, 2, 4 ... 32 runs, the frames between
-repeating the last one; at 4x, VDP1 upscaling disabled, each scale backed off on its own, 6 fallbacks),
-`restore_after_fallback` (4x falls back to 3x at a size change and is restored 600 runs later, `restores tried 1,
-succeeded 1`), `attach_fail` and `attach_fail_native` (`--fail-alloc-above 8`: the software renderer on the compute
-output, the note `... frames stay native with the software renderer (the OpenGL VDP2 renderer is unavailable)` at 2x
-and none at 1x, the same memory at both), `state_scale4` (a state saved at 4x with VDP1 upscaling equal to
+600 runs later), `output_images_fail` (`--fail-output-images-above 3`: a live 2x -> 4x stays at 2x, a live 3x works) and
+`output_images_fail_load` (4x at load with `--fail-output-images-above 2`: attached at 2x), `output_images_backoff` and
+`output_images_backoff_4x` (every texture failing in runs 100-159 across a size change: tried again after 1, 2, 4 ... 32
+runs, the frames between repeating the last one; at 4x, VDP1 upscaling disabled, each scale backed off on its own, 6
+fallbacks), `restore_after_fallback` (4x falls back to 3x at a size change and is restored 600 runs later, `restores
+tried 1, succeeded 1`), `attach_fail` and `attach_fail_native` (`--fail-alloc-above 8`: the software renderer on the
+compute output, the note `... frames stay native with the software renderer (the OpenGL VDP2 renderer is unavailable)`
+at 2x and none at 1x, the same memory at both), `state_scale4` (a state saved at 4x with VDP1 upscaling equal to
 software's, and software loads it) and `opengl_loads_scale4` (OpenGL at 1x loads it), `compare_scale2` (`--compare
 opengl --internal-resolution 2 --hash-sample 2`) and `compare_vulkan_scale2` (`--compare opengl-vulkan
 --internal-resolution 2`, whole frames, VDP1 upscaling at its default, enabled, on both sides, where the build has
@@ -795,13 +793,13 @@ run only; VDP1 runs on the GPU on both sides by default), and runs first. Everyt
 (the exit codes, `--compare-state`, the `--save-state-at` files, now `<file>.vulkan` and `<file>.opengl`), and the
 Vulkan run must pass the same checks as a Vulkan GPU child (`Vulkan frame output ready`, `Vulkan VDP2 renderer active`,
 no fallback or copy-only line, as many hardware frames as frames, more than 0 core submits, every frame at the internal
-resolution asked for): otherwise the OpenGL run
-would only have been compared with software. Its own failed checks (exit 3) fail the comparison, exit 4 means no usable
-Vulkan device, the dumps go to `<dump-dir>/vulkan` and `BRIMIR_VKHOST_COMPARE_VULKAN_ARGS` adds arguments to it. The
-result line: `compare: OK, 300 frames identical (vulkan vs opengl VDP2 renderer: 300 hardware frames, 132015 core GL
-calls, debug output on, 0 debug-output errors; vulkan VDP2 renderer: 300 hardware frames, 360 core submits, validation
-on, 0 validation errors)`. A host built without Vulkan or OpenGL refuses it (exit 1); `brimir_vkhost_opengl` runs it
-on the BIOS menu where both are built and a Vulkan device is present, and checks the refusal otherwise.
+resolution asked for): otherwise the OpenGL run would only have been compared with software. Its own failed checks
+(exit 3) fail the comparison, exit 4 means no usable Vulkan device, the dumps go to `<dump-dir>/vulkan` and
+`BRIMIR_VKHOST_COMPARE_VULKAN_ARGS` adds arguments to it. The result line: `compare: OK, 300 frames identical (vulkan vs
+opengl VDP2 renderer: 300 hardware frames, 132015 core GL calls, debug output on, 0 debug-output errors; vulkan VDP2
+renderer: 300 hardware frames, 360 core submits, validation on, 0 validation errors)`. A host built without Vulkan or
+OpenGL refuses it (exit 1); `brimir_vkhost_opengl` runs it on the BIOS menu where both are built and a Vulkan device is
+present, and checks the refusal otherwise.
 
 Each run also prints `vkhost: timing: X ms/frame (Y without the host readback)`: the wall time of the recorded frames'
 `retro_run` calls, minus the time spent hashing or writing PPMs. With `--vulkan`, X includes the host's readback of

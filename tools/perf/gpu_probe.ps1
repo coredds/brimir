@@ -13,8 +13,8 @@
                   after its draw (GlOutput's frame probe). The GPU writes a timestamp when it reaches it, so the span
                   includes any time the GPU sat idle inside it while the CPU was still recording: it is an upper bound
                   for the frame's GPU time, and D14's bar judged on it is conservative. The spans the host keeps are
-                  shifted by one frame (the first recorded frame logs the last warmup frame's, the last frame's is
-                  logged at context_destroy and dropped), which leaves the means as they are;
+                  shifted, usually by one frame (the first recorded frame logs the last warmup frame's, the last
+                  frame's is logged at context_destroy and dropped), which does not matter for the means;
     all_total     Vulkan with -Passes only: the GPU time of every VDP1 and VDP2 pass of a frame added up (no frame
                   output pass; a timestamp after each pass, which perturbs the timing a little);
     cpu           the probe run's own ms/frame without the host readback (the probe on; context only, D14's cpu
@@ -221,8 +221,9 @@ try {
             "frame's record and one after its draw (GlOutput's frame probe). The GPU writes a timestamp when it " +
             'reaches it, so on GL the span includes any time the GPU sat idle inside it while the CPU was still ' +
             "recording: it is an upper bound for the frame's GPU time, and D14's bar judged on it is conservative. " +
-            'The spans kept are shifted by one frame (the first recorded frame logs the last warmup frame''s; the ' +
-            "last frame's is logged at context_destroy and dropped), which leaves the means as they are. " +
+            'The spans kept are shifted, usually by one frame (the first recorded frame logs the last warmup ' +
+            "frame's; the last frame's is logged at context_destroy and dropped), which does not matter for the " +
+            'means. ' +
             "**vdp1_gpu_us** is VDP1's GPU time alone (timestamps around its record calls, on both APIs)."), '',
         ('Vulkan has no whole-frame GPU time. Its **vdp1_gpu_us** and **all_total** (`--probe-passes`, a separate ' +
             'run: every VDP1 and VDP2 pass added up, no frame output pass, a timestamp after each pass, which ' +
