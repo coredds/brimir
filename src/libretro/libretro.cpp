@@ -1108,7 +1108,7 @@ static void RETRO_CALLCONV gl_context_destroy(void) {
 // context_reset). The output drops it at three points: in BeginRun (a wait that failed between the runs, a save's:
 // prepare_gpu_frame switches before the emulation), in the run's frame record (PresentRenderer or SubmitHidden: their
 // own waits, or a CPU read's sync submit during the emulation) and in FinishRun (on entry, a CPU read's failed sync
-// wait in a run where no frame record ran; after the ops-only record, its reuse wait): finish_gl_run switches after
+// wait in a run where no frame record ran; after its record, the record's reuse wait): finish_gl_run switches after
 // those two.
 static bool switch_from_dropped_gl_renderer(void) {
     if (!g_glOutput->RendererLost() || g_glRendererFailed) {
@@ -1121,9 +1121,11 @@ static bool switch_from_dropped_gl_renderer(void) {
 }
 
 // The end of retro_run's OpenGL video output, on its every exit while the output is live (a hidden frame, a frame
-// presented or not): the VDP1 work no frame record took goes in the ops-only record (GlOutput::FinishRun), so a save
-// between runs only waits. True when a drop in this run's frame record or in FinishRun switched to the software
-// renderer (switch_from_dropped_gl_renderer); the caller logs no error of its own for it.
+// presented or not): GlOutput::FinishRun records the VDP1 work no frame record took, so a save between runs only
+// waits. A frame the present did not record (say, its texture refused) goes with all its VDP1 ops as a hidden frame,
+// as Vulkan's end-of-run hidden submit; without a pending frame the ops go alone (the ops-only record). True when a
+// drop in this run's frame record or in FinishRun switched to the software renderer
+// (switch_from_dropped_gl_renderer); the caller logs no error of its own for it.
 static bool finish_gl_run(void) {
     std::string error;
     const bool finished = g_glOutput->FinishRun(error);

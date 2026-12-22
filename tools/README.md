@@ -817,6 +817,10 @@ character pattern delay, double-density line scroll, extended colour calculation
 frames using it, the total and the most per frame, and the CRAM modes used (bit n: mode n). With `--opengl` a
 `frame_gpu_us` line (after `vdp1_gpu_us`) gives the shown frames' GPU time from GL timestamps (`median`, `max`,
 `mean`, `p99`), when the context has timestamps. Probe lines that arrive during warmup or hidden frames are dropped.
+The core logs a frame's span when a later frame finds its result available (usually the next one) and the rest at
+`context_destroy`, so the `frame_gpu_us` values are shifted by one frame: the first recorded frame logs the last
+warmup frame's span, and the last recorded frame's, logged at `context_destroy` after recording, is dropped. That
+does not matter for the means.
 
 ### Internal resolution (`--hash-sample`, `--sharpness`)
 
