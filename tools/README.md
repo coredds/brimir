@@ -668,14 +668,20 @@ upscaling off` and no `needs the OpenGL VDP2 renderer` note), `scale2_transforme
 `SET_GEOMETRY` N x native, each frame at its scale, `waits for option changes 3, fallbacks 0`), `live_hidden` (hidden
 frames and weave, live 1x -> 4x -> 2x), `runahead_scale2`, `hidden_scale2`, `reset_in_run_scale2`, `reset_in_run_live`
 (a live 1x -> 4x in the run of a reinit, which the host makes before the core reads the change: one wait),
-`context_loss_scale2` (2x kept on the new context; the loss window as above), `draw_only_scale4` (`--fake-gl-version
-3.3` at 4x: native frames and the note `Internal resolution 4x needs the OpenGL VDP2 renderer; frames stay native with
-the draw-only frame output`), `alloc_fail` (`--fail-alloc-above 64` at 4x: 1x at load, a live 2x works, a live 4x
-stays at 2x), `lowvram_base` (a 4x run with VDP1 upscaling disabled) and `lowvram_c` (`--fail-alloc-total-above` 40
-MiB below `lowvram_base`'s memory: a lower scale with VDP1 still on the GPU; Vulkan's `lowvram_a`, `lowvram_b` and
-`lowvram_on_short` need VDP1 upscaling, plan 4b), `memory_scale4` (4x takes 147-150 MiB more than 1x),
-`scale_restore_lost` and `scale_restore_lost_later` (`--fail-alloc-above 30` in run 150 of a live 2x -> 4x: the back
-half lost and attached again at 1x with one repeated frame; 4x restored 600 runs later), `output_images_fail`
+`vdp1_nx_context_loss` (2x kept on the new context with the N x sprite surface made again there, logged twice; the
+loss window as above; plan 4a's `context_loss_scale2`), `draw_only_scale4` (`--fake-gl-version 3.3` at 4x: native
+frames and the note `Internal resolution 4x needs the OpenGL VDP2 renderer; frames stay native with the draw-only
+frame output`), `alloc_fail` (`--fail-alloc-above 64` at 4x: 1x at load, a live 2x works, a live 4x
+stays at 2x), `lowvram_base` (a 4x run with VDP1 upscaling disabled), `lowvram_a` and `lowvram_b`
+(`--fail-alloc-total-above` 24 and 100 MiB above `lowvram_base`'s memory: the 4x sprite surface, or VDP2's 4x sprite
+layers, cannot be allocated: VDP1 upscaling off at 4x, `N x sprite frames shown 0, hidden 0`, 4x kept) and `lowvram_c`
+(40 MiB below: a lower scale with VDP1 still on the GPU), `memory_scale4` (4x takes 147-150 MiB more than 1x),
+`vdp1_nx_memory` (VDP1 upscaling at 4x takes 168.0-168.5 MiB more than `lowvram_base`), `lowvram_on_short` (4x with
+VDP1 upscaling and every output texture refused in runs 100-101 across an overscan change: upscaling off at 4x, the
+scale kept, `fallbacks 2`, recorded frames 40-42 repeating frame 39; Vulkan's memory cap cannot fire on OpenGL, whose
+frame output frees the old texture first), `scale_restore_lost` and `scale_restore_lost_later` (`--fail-alloc-above
+30` in run 150 of a live 2x -> 4x: the back half lost and attached again at 1x with one repeated frame; 4x restored
+600 runs later), `output_images_fail`
 (`--fail-output-images-above 3`: a live 2x -> 4x stays at 2x, a live 3x works) and `output_images_fail_load` (4x at
 load with `--fail-output-images-above 2`: attached at 2x), `output_images_backoff` and `output_images_backoff_4x`
 (every texture failing in runs 100-159 across a size change: tried again after 1, 2, 4 ... 32 runs, the frames between
@@ -683,22 +689,34 @@ repeating the last one; at 4x, VDP1 upscaling disabled, each scale backed off on
 `restore_after_fallback` (4x falls back to 3x at a size change and is restored 600 runs later, `restores tried 1,
 succeeded 1`), `attach_fail` and `attach_fail_native` (`--fail-alloc-above 8`: the software renderer on the compute
 output, the note `... frames stay native with the software renderer (the OpenGL VDP2 renderer is unavailable)` at 2x
-and none at 1x, the same memory at both), `state_scale4` (a state saved at 4x equal to software's, and software loads
-it), `compare_scale2` (`--compare opengl --internal-resolution 2 --hash-sample 2`) and `compare_vulkan_scale2`
-(`--compare opengl-vulkan --internal-resolution 2`, whole frames, VDP1 upscaling off on both sides, where the build has
-Vulkan and a device). Every run with a context needs the debug output on, and every run with the renderer on the
-compute output 0 hidden frames without GL work. The draw-only and no-context runs use `--fake-gl-version` rather than
-`MESA_GL_VERSION_OVERRIDE`, which would take the host's own 4.3 context away. It prints `GL_CHECKS_SKIPPED` (ctest:
-skipped) without the BIOS or when the host exits 4 (no OpenGL 4.3 core context); `BRIMIR_REQUIRE_GL=1` makes the
-latter fail.
+and none at 1x, the same memory at both), `state_scale4` (a state saved at 4x with VDP1 upscaling equal to
+software's, and software loads it) and `opengl_loads_scale4` (OpenGL at 1x loads it), `compare_scale2` (`--compare
+opengl --internal-resolution 2 --hash-sample 2`) and `compare_vulkan_scale2` (`--compare opengl-vulkan
+--internal-resolution 2`, whole frames, VDP1 upscaling at its default, enabled, on both sides, where the build has
+Vulkan and a device). VDP1 upscaling (plan 4b): the mirrors of the Vulkan entry's VDP1 upscaling checks, each named
+after the one it mirrors, which read the N x line logged at the detach (`VDP1 upscaling: N x sprite frames shown S,
+hidden H; N x VDP1 passes shown s, hidden h`, the Vulkan output's text): `vdp1_nx_live` (live 1x -> 2x -> 4x -> 1x:
+the 2x and 4x surfaces logged, N x sprite frames shown, none hidden, and the state saved at 2x equal to software's),
+`vdp1_nx_hidden` (`--hide-every 2` at 2x: 180 hidden N x sprite frames and at least 180 hidden VDP1 N x passes),
+`vdp1_nx_off` (upscaling disabled at 2x: no surface, every count 0), `vdp1_nx_roundtrip` (`--state-roundtrip 1` at
+2x: every load keeps the six main and mesh slices), `vdp1_nx_toggle_weave` and `vdp1_nx_toggle_runahead` (upscaling
+off and on and 2x -> 4x -> 3x live, with weave and with run-ahead: the four surfaces, `SET_GEOMETRY calls 3`, hidden
+counts with run-ahead), `vdp1_nx_toggle_1x` (toggled at 1x: no surface, no wait) and `runahead_live` (a live 1x ->
+2x during run-ahead). `-DSTAND_IN=ON` (CI, below) drops the two requirements only the BIOS menu's VDP1 drawing can
+meet: the hidden VDP1 N x passes of `vdp1_nx_hidden` and `vdp1_nx_toggle_runahead`. Every run with a context needs
+the debug output on, and every run with the renderer on the compute output 0 hidden frames without GL work. The
+draw-only and no-context runs use `--fake-gl-version` rather than `MESA_GL_VERSION_OVERRIDE`, which would take the
+host's own 4.3 context away. It prints `GL_CHECKS_SKIPPED` (ctest: skipped) without the BIOS or when the host exits
+4 (no OpenGL 4.3 core context); `BRIMIR_REQUIRE_GL=1` makes the latter fail.
 
 The checks on the BIOS menu need the BIOS (copyrighted, not in the repository), so they run locally, with the BIOS in
-`tests/fixtures` (and at a stage's exit check); in CI the ctest entry skips. CI's `gl-llvmpipe` job runs the same
+`tests/fixtures` (and at a stage's exit check); in CI the ctest entry skips. CI's `gl-llvmpipe-host` job runs the same
 script on Mesa llvmpipe with a stand-in instead, `tests/stub_ipl.py` (a few SH-2 instructions that turn the display on
-with a red back screen): `cmake -DVKHOST=... -DSTATE_DIFF=... -DBIOS=<stand-in> -P tests/gl_checks.cmake`, and
-`tests/gl_smoke.sh` (a plain run that must be on the compute output with every frame a hardware frame and the red
-picture, `--compare opengl`, draw-only and no usable context). With one colour on screen those runs check the frontend
-situations and the GL counters, not the VDP2 picture. `stub_ipl.py` refuses to write over an existing file or anywhere
+with a red back screen):
+`cmake -DVKHOST=... -DSTATE_DIFF=... -DBIOS=<stand-in> -DSTAND_IN=ON -P tests/gl_checks.cmake`, and `tests/gl_smoke.sh`
+(a plain run that must be on the compute output with every frame a hardware frame and the red picture, `--compare
+opengl`, draw-only and no usable context). With one colour on screen those runs check the frontend situations and the
+GL counters, not the VDP2 picture. `stub_ipl.py` refuses to write over an existing file or anywhere
 under `tests/fixtures` (the stand-in takes a real BIOS's file name), so write it into a scratch directory
 (`tests/test_stub_ipl.sh` checks the refusals).
 

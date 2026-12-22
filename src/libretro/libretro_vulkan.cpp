@@ -499,11 +499,8 @@ struct VulkanOutput::Impl {
     bool vdp1Upscaling = false;
     // Diagnostics (brimir_vkhost checks; logged at detach): submitted frames whose VDP2 work decoded the N x sprite
     // surface, and the VDP1 N x passes the submits carried, in shown and hidden frames, since the attach
-    struct NxCounts {
-        uint64_t frames = 0;
-        uint64_t vdp1Passes = 0;
-    } nxShown, nxHidden;
-    void CountNx(NxCounts &counts) const {
+    gpu::NxFrameCounts nxShown, nxHidden;
+    void CountNx(gpu::NxFrameCounts &counts) const {
         const auto s = renderer->LastNxRecordStats();
         counts.frames += s.spritePasses != 0 ? 1 : 0;
         counts.vdp1Passes += s.vdp1Passes;
@@ -1229,13 +1226,10 @@ void VulkanOutput::Impl::DetachRendererIdle(bool discardState) {
             // Diagnostics (brimir_vkhost checks): the submits and waits VDP1 on the GPU added since the renderer was
             // created, by kind, with their times (gpu/common/vdp1_sync_summary.hpp), and the N x work.
             const gpu::VulkanVDPRenderer::Vdp1SyncStats &s = renderer->Vdp1Sync();
-            const auto count = [](uint64_t n) { return std::to_string(n); };
             NegotiationLog(RETRO_LOG_INFO, gpu::FormatVdp1SyncSummary(vdp1OpsOnlySubmits, refusedSyncSubmits,
                                                                       renderer->Vdp1SyncSubmits(), s));
             NegotiationLog(RETRO_LOG_INFO, gpu::FormatVdp1StateLoads(s));
-            NegotiationLog(RETRO_LOG_INFO, "VDP1 upscaling: N x sprite frames shown " + count(nxShown.frames) +
-                                               ", hidden " + count(nxHidden.frames) + "; N x VDP1 passes shown " +
-                                               count(nxShown.vdp1Passes) + ", hidden " + count(nxHidden.vdp1Passes));
+            NegotiationLog(RETRO_LOG_INFO, gpu::FormatNxRecordCounts(nxShown, nxHidden));
         }
         nxShown = {};
         nxHidden = {};

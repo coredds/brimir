@@ -2854,3 +2854,63 @@ TEST_CASE("GL output: an upscaling change waits for a shown frame; hidden frames
     }
     CloseAndCheckGlErrors(context);
 }
+
+// D13 (plan 4b, Task 8): the detach logs gpu-common's N x line (Vulkan's text) after the two VDP1 lines, with the N x
+// work of the record calls since the attach: a shown frame's after PresentRenderer's record, a hidden one's after
+// SubmitHidden's, and FinishRun's ops-only records as hidden (they decode no sprite surface: no N x sprite frame).
+TEST_CASE("GL output: the N x statistics line counts shown and hidden frames", "[gl]") {
+    const bool upscaling = GENERATE(true, false);
+    CAPTURE(upscaling);
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        TestFramebuffer target(gl, 704, 704);
+        ConnectFrontend(*context, target.framebuffer);
+        GlOutput output;
+        std::string reason, error;
+        REQUIRE(output.ContextReset(reason));
+        Renderer r;
+        output.SetInternalScale(2);
+        output.SetVdp1Upscaling(upscaling);
+        AttachGpu(output, r);
+        std::mt19937 rng{137};
+        for (uint32_t run = 0; run < 2; ++run) {
+            REQUIRE(RunWithSprites(output, r, rng));
+        }
+        for (uint32_t run = 0; run < 2; ++run) {
+            output.BeginRun();
+            DrawSprites(r.writer, rng, 8);
+            r.writer.RunFrame();
+            REQUIRE(output.SubmitHidden(error));
+            DrawSprites(r.writer, rng, 8);
+            REQUIRE(output.FinishRun(error));
+        }
+        REQUIRE(r.renderer->Vdp1UpscaleScale() == (upscaling ? 2u : 0u));
+        output.ContextDestroy();
+
+        CHECK(g_frontend.LinesWith("N x sprite frames") == 1);
+        // After the two VDP1 lines
+        const auto at = [](const std::string &text) {
+            return std::find_if(g_frontend.log.begin(), g_frontend.log.end(),
+                                [&](const std::string &line) { return line.find(text) != std::string::npos; });
+        };
+        CHECK(at("VDP1 state loads") < at("N x sprite frames"));
+        if (upscaling) {
+            const std::string prefix =
+                "[Brimir] VDP1 upscaling: N x sprite frames shown 2, hidden 2; N x VDP1 passes shown ";
+            const auto line = at(prefix);
+            REQUIRE(line != g_frontend.log.end());
+            REQUIRE(line->rfind(prefix, 0) == 0);
+            unsigned long long shown = 0, hidden = 0;
+            CHECK(std::sscanf(line->c_str() + prefix.size(), "%llu, hidden %llu", &shown, &hidden) == 2);
+            // The surface's rebuild and each run's sprites, in the shown and the hidden runs
+            CHECK(shown >= 2);
+            CHECK(hidden >= 2);
+        } else {
+            CHECK(LinesEqual(brimir::gpu::FormatNxRecordCounts({}, {})) == 1);
+            CHECK(g_frontend.LinesWith("N x sprite frames shown 0, hidden 0; N x VDP1 passes shown 0, hidden 0") == 1);
+        }
+        PrintLog();
+    }
+    CloseAndCheckGlErrors(context);
+}

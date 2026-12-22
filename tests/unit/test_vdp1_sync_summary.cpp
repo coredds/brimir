@@ -47,3 +47,12 @@ TEST_CASE("VDP1 sync summary: the lines are the Vulkan output's, byte for byte",
           "slices 0, merged 0 (0.000 ms)");
     CHECK(FormatVdp1StateLoads(Vdp1SyncStats{}) == "VDP1 state loads 0: main and mesh slices uploaded 0, kept 0");
 }
+
+// D13 of the stage 4 decisions: the N x line both outputs log at the detach, as VulkanOutput::Impl::DetachRendererIdle
+// wrote it before it moved here (tests/vkhost_checks.cmake and tests/gl_checks.cmake parse it).
+TEST_CASE("VDP1 statistics lines: the N x line is Vulkan's text", "[gpu-common]") {
+    CHECK(FormatNxRecordCounts({3, 7}, {1, 2}) ==
+          "VDP1 upscaling: N x sprite frames shown 3, hidden 1; N x VDP1 passes shown 7, hidden 2");
+    CHECK(FormatNxRecordCounts({}, {}) ==
+          "VDP1 upscaling: N x sprite frames shown 0, hidden 0; N x VDP1 passes shown 0, hidden 0");
+}

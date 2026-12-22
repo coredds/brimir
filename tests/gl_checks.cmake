@@ -1,6 +1,7 @@
 # brimir_vkhost checks of the libretro OpenGL context (ctest entry brimir_vkhost_opengl, tests/CMakeLists.txt).
 #
-#   cmake -DVKHOST=<brimir_vkhost> -DSTATE_DIFF=<brimir_state_diff> -DBIOS=<US BIOS image> [-DVULKAN=ON] -P tests/gl_checks.cmake
+#   cmake -DVKHOST=<brimir_vkhost> -DSTATE_DIFF=<brimir_state_diff> -DBIOS=<US BIOS image> [-DVULKAN=ON]
+#         [-DSTAND_IN=ON] -P tests/gl_checks.cmake
 #
 # Runs the BIOS menu (no content) through the core loaded as a libretro core on the host's OpenGL provider (--opengl: a
 # GL 4.3 core debug context of its own, its framebuffer as the frontend's) and compares the frame hashes with the
@@ -9,15 +10,22 @@
 # trips (and a save refused with no context or another context current in retro_serialize) and states loaded across
 # renderers (Vulkan's too with -DVULKAN=ON and a Vulkan device, which also compares the frames with the Vulkan
 # renderer's: --compare opengl-vulkan), and internal resolution 2x-4x (plan 4a: the mirrors of vkhost_checks.cmake's
-# internal resolution checks: live changes, allocation faults, fallbacks and restores). The OpenGL VDP renderer runs
-# VDP1 on the GPU (plan 3b; one run keeps VDP1 in software, --software-vdp1), and its statistics lines give the sync
-# submits of each run. Every OpenGL run must end with the host's GL counters at 0 (debug-output errors, GL calls outside
-# retro_run and the context callbacks, draws into and binds of the frontend's framebuffer in hidden frames, unwrapped
-# functions, GL 4.x calls under an older fake version).
+# internal resolution checks: live changes, allocation faults, fallbacks and restores), and VDP1 upscaling (plan 4b: the
+# mirrors of vkhost_checks.cmake's VDP1 upscaling checks). The OpenGL VDP renderer runs VDP1 on the GPU (plan 3b; one
+# run keeps VDP1 in software, --software-vdp1), and its statistics lines give the sync submits and the N x work of each
+# run. Every OpenGL run must end with the host's GL counters at 0 (debug-output errors, GL calls outside retro_run and
+# the context callbacks, draws into and binds of the frontend's framebuffer in hidden frames, unwrapped functions, GL
+# 4.x calls under an older fake version).
+# STAND_IN=ON (CI's gl-llvmpipe-host): BIOS is tests/stub_ipl.py's stand-in, which draws no VDP1, so the counts only
+# the menu's VDP1 drawing makes (the VDP1 N x passes of hidden frames) are not required; everything else is.
 # Prints GL_CHECKS_SKIPPED (ctest reports the test as skipped) when the BIOS or a GL 4.3 core context is missing (the
 # host exits 4); with BRIMIR_REQUIRE_GL=1 a missing context fails instead.
 
 cmake_minimum_required(VERSION 3.28)
+
+if(NOT DEFINED STAND_IN)
+    set(STAND_IN OFF)
+endif()
 
 if(NOT VKHOST OR NOT EXISTS "${VKHOST}")
     message(FATAL_ERROR "VKHOST (brimir_vkhost) not found: ${VKHOST}")
@@ -982,17 +990,20 @@ check_reattached(reset_in_run_live 0)
 check_scales(reset_in_run_live 1x 4x)
 require_log(reset_in_run_live "waits for option changes 1, fallbacks 0([^0-9]|$)")
 
-# context_loss_scale2 (OpenGL only, as context_loss above: Vulkan's host loses no device): a context lost at 2x keeps
-# 2x on the new context; the frames from the loss's on may differ for a few (the VDP1 work forgotten with the context,
-# decision 11 of plan 3b), the rest are identical at the sample points.
-run_vkhost(context_loss_scale2 --opengl --internal-resolution 2 --hash-sample 2 --reset-context-at 120)
-check_run(context_loss_scale2 300 ALLOWED 4 FROM 60)
-check_loss_window(context_loss_scale2 software 60)
-check_gl_counters(context_loss_scale2)
-check_gl_renderer(context_loss_scale2)
-check_reattached(context_loss_scale2 1)
-require_log(context_loss_scale2 "Internal resolution: frames at 2x")
-forbid_log(context_loss_scale2 "frames at 1x")
+# vdp1_nx_context_loss (OpenGL only, as context_loss above: Vulkan's host loses no device; Review Focus 2 of plan 4b;
+# plan 4a's context_loss_scale2, the same run): a context lost at 2x with VDP1 upscaling live keeps 2x on the new
+# context, with the N x sprite surface made again there (the lost one forgotten); the frames from the loss's on may
+# differ for a few (the VDP1 work forgotten with the context, decision 11 of plan 3b), the rest are identical at the
+# sample points.
+run_vkhost(vdp1_nx_context_loss --opengl --internal-resolution 2 --hash-sample 2 --reset-context-at 120)
+check_run(vdp1_nx_context_loss 300 ALLOWED 4 FROM 60)
+check_loss_window(vdp1_nx_context_loss software 60)
+check_gl_counters(vdp1_nx_context_loss)
+check_gl_renderer(vdp1_nx_context_loss)
+check_reattached(vdp1_nx_context_loss 1)
+require_log_count(vdp1_nx_context_loss "VDP1 upscaling: sprite surface at 2x \\(20 MiB\\)" 2)
+require_log(vdp1_nx_context_loss "Internal resolution: frames at 2x")
+forbid_log(vdp1_nx_context_loss "frames at 1x")
 
 # draw_only_scale4 (Vulkan's copy_only_scale4): the draw-only output ignores the option: native frames, identical to
 # software, and the reason logged (D12).
@@ -1020,10 +1031,13 @@ require_log(alloc_fail "Internal resolution 4x could not be allocated; staying a
 require_log(alloc_fail "SET_SYSTEM_AV_INFO calls 0,")
 check_scales(alloc_fail 1x 2x)
 
-# lowvram_base, lowvram_c (Vulkan's): the core's live GL memory capped (--fail-alloc-total-above) relative to M, a 4x
-# run's memory after its last frame with VDP1 upscaling off. M - 40 MiB: 4x does not fit next to the VDP1 back half:
-# a lower internal resolution with VDP1 still on the GPU, the frames correct at the sample points. Vulkan's lowvram_a,
-# lowvram_b and lowvram_on_short need VDP1 upscaling (plan 4b).
+# lowvram_base, lowvram_a, lowvram_b, lowvram_c (Vulkan's): the core's live GL memory capped
+# (--fail-alloc-total-above) relative to M, a 4x run's memory after its last frame with VDP1 upscaling off. M + 24 MiB
+# (plan 4b): the VDP1 N x buffers (80.25 MiB) do not fit; M + 100 MiB: they fit, VDP2's N x sprite layers (88 MiB) do
+# not. Both: VDP1 upscaling off at 4x (logged; the N x line counts no N x sprite frame), the renderers and the scale
+# stay. M - 40 MiB: 4x does not fit next to the VDP1 back half: a lower internal resolution with VDP1 still on the
+# GPU. The frames stay correct at the sample points. Every refused allocation leaves no GL error behind (the
+# counters' debug output).
 run_vkhost(lowvram_base --opengl --internal-resolution 4 --hash-sample 4 --option brimir_vdp1_upscaling=disabled)
 check_run(lowvram_base 300)
 check_gl_counters(lowvram_base)
@@ -1034,6 +1048,20 @@ set(lowvram_m "${CMAKE_MATCH_1}")
 if(lowvram_m STREQUAL "")
     fail(lowvram_base "no core device memory line")
 endif()
+math(EXPR lowvram_cap_a "${lowvram_m} + 24")
+math(EXPR lowvram_cap_b "${lowvram_m} + 100")
+foreach(cap IN ITEMS a b)
+    set(name lowvram_${cap})
+    run_vkhost(${name} --opengl --internal-resolution 4 --hash-sample 4 --fail-alloc-total-above ${lowvram_cap_${cap}})
+    check_run(${name} 300)
+    check_gl_counters(${name})
+    check_gl_renderer(${name})
+    require_log(${name} "N x sprite frames shown 0, hidden 0")
+    require_log(${name} "VDP1 upscaling off at this internal resolution")
+    check_scales(${name} 4x)
+endforeach()
+require_log(lowvram_a "the 4x sprite surface could not be allocated")
+require_log(lowvram_b "the 4x sprite layers \\(88 MiB\\) could not be allocated")
 math(EXPR lowvram_cap_c "${lowvram_m} - 40")
 run_vkhost(lowvram_c --opengl --internal-resolution 4 --hash-sample 4 --fail-alloc-total-above ${lowvram_cap_c})
 check_run(lowvram_c 300)
@@ -1053,8 +1081,24 @@ if(memory_extra LESS 1470 OR memory_extra GREATER 1500)
     set(memory_scale4_err "${lowvram_base_err}") # fail() prints the 4x run's log
     fail(memory_scale4 "4x takes ${memory_extra} tenths of a MiB more than 1x (the opengl run), expected 1470-1500")
 endif()
-message(STATUS "lowvram: M ${lowvram_m} MiB at 4x; M - 40: a lower scale, VDP1 still on the GPU; memory_scale4: 4x "
-               "takes ${memory_extra} tenths of a MiB more than 1x")
+message(STATUS "lowvram: M ${lowvram_m} MiB at 4x; caps M + 24 and M + 100: upscaling off at 4x; M - 40: a lower "
+               "scale, VDP1 still on the GPU; memory_scale4: 4x takes ${memory_extra} tenths of a MiB more than 1x")
+# vdp1_nx_memory (no Vulkan check; plan 4b): VDP1 upscaling at 4x costs VDP1's N x buffers (80.25 MiB: the 80 MiB
+# surface and its unit buffers) and VDP2's N x sprite layers (88 MiB) over M: 1680-1685 tenths of a MiB (1682
+# measured on AMD).
+run_vkhost(vdp1_nx_memory --opengl --internal-resolution 4 --hash-sample 4)
+check_run(vdp1_nx_memory 300)
+check_gl_counters(vdp1_nx_memory)
+check_gl_renderer(vdp1_nx_memory)
+require_log(vdp1_nx_memory "VDP1 upscaling: sprite surface at 4x \\(80 MiB\\)")
+forbid_log(vdp1_nx_memory "VDP1 upscaling off")
+gl_memory_tenths(vdp1_nx_memory memory_nx4)
+math(EXPR memory_nx "${memory_nx4} - ${memory_scale4}")
+if(memory_nx LESS 1680 OR memory_nx GREATER 1685)
+    fail(vdp1_nx_memory "VDP1 upscaling at 4x takes ${memory_nx} tenths of a MiB over lowvram_base, expected \
+1680-1685")
+endif()
+message(STATUS "vdp1_nx_memory: VDP1 upscaling at 4x takes ${memory_nx} tenths of a MiB over lowvram_base")
 
 # scale_restore_lost (Vulkan's): memory pressure for one retro_run (allocations above 30 MiB refused in run 150) at a
 # live 2x -> 4x: 4x does not fit and the 2x layers (freed first) cannot be allocated again, so the VDP2 back half is
@@ -1146,6 +1190,33 @@ if(NOT "${output_images_backoff_4x_code}" STREQUAL "0")
     fail(output_images_backoff_4x "brimir_vkhost exited with ${output_images_backoff_4x_code}")
 endif()
 check_repeats(output_images_backoff_4x software_overscan_at_100_300 40 102)
+# lowvram_on_short (Vulkan's; Review Focus 3 of plan 4b): VDP1 upscaling active at 4x when memory runs short at a
+# size change (the overscan crop at run 100): upscaling goes off at 4x and the scale stays (not a lower scale with
+# upscaling). Vulkan's trigger (a memory cap 2 MiB above a 4x upscaling run's) cannot fire on OpenGL: GlFrameOutput::Fit
+# deletes the old texture first and the cropped one is smaller (correction 6). The same fallback comes from the output
+# texture refused for two runs: run 100's fallback turns upscaling off (its memory first) and then finds no scale's
+# texture, run 101 tries 4x and, in a second fallback, the lower scales once more (each backed off to run 101 by run
+# 100's failure), run 102 is backed off, run 103 makes the 4x texture: two fallbacks, nine textures refused, and
+# recorded frames 40-42 (runs 100-102) repeat frame 39 (Vulkan's allows one frame anywhere: it keeps its old images).
+run_vkhost(lowvram_on_short --opengl --internal-resolution 4 --hash-sample 4 --fail-output-images-runs 100 102
+           ${overscan_at_100_300})
+if(NOT "${lowvram_on_short_code}" STREQUAL "0")
+    fail(lowvram_on_short "brimir_vkhost exited with ${lowvram_on_short_code}")
+endif()
+check_gl_counters(lowvram_on_short)
+# check_gl_renderer's lines but the frame output's failure, logged once for the frames not presented (as
+# output_images_backoff's; Vulkan's present never fails here, it keeps its old images)
+require_log(lowvram_on_short "OpenGL VDP2 renderer active")
+require_log(lowvram_on_short "OpenGL VDP1 renderer active \\(VDP1 on the GPU\\)")
+forbid_log(lowvram_on_short "OpenGL VDP2 renderer (unavailable|off)")
+forbid_log(lowvram_on_short "VDP1 on the GPU unavailable")
+require_log(lowvram_on_short "recorded 300 frames \\(297 hardware\\)")
+require_log(lowvram_on_short "VDP1 upscaling: sprite surface at 4x")
+require_log(lowvram_on_short "VDP1 upscaling off at 4x: the GPU is short of memory")
+require_log(lowvram_on_short "output textures created 2, failed 9, retries backed off 1;")
+require_log(lowvram_on_short "waits for option changes [0-9]+, fallbacks 2([^0-9]|$)")
+check_scales(lowvram_on_short 4x)
+check_repeats(lowvram_on_short software_overscan_at_100_300 40 42)
 # ... restore_after_fallback (Vulkan's): at 4x the textures above 3x fail in runs 100 .. 399 and the overscan crop
 # changes at run 100 (288 x 192 native: 1152 px wide at 4x): the output falls back to 3x for that frame, then 600 runs
 # later (run 701) the requested 4x is tried again and restored. 800 frames.
@@ -1193,15 +1264,17 @@ if(attach_memory STREQUAL "" OR NOT attach_memory STREQUAL native_memory)
     fail(attach_fail "'${attach_memory}' after a failed attach at 2x, '${native_memory}' at 1x: objects were kept")
 endif()
 
-# state_scale4 (Review Focus 4; Vulkan saves at 1x only): the 4x surface is never saved, so the state after frame 100
-# at 4x matches software's (within brimir_state_diff's allowlist) and software loads it, every frame as from software's
-# own state.
+# state_scale4 (Review Focus 4 of plan 4a and 5 of plan 4b; Vulkan saves at 1x only): neither the 4x composite nor the
+# VDP1 N x sprite surface (VDP1 upscaling on) is saved, so the state after frame 100 at 4x matches software's (within
+# brimir_state_diff's allowlist) and software loads it, every frame as from software's own state; opengl_loads_scale4
+# (plan 4b): so does OpenGL at 1x (upscaling at 1x: no surface).
 set(gl4_state "${state_dir}/opengl_scale4.state")
 run_vkhost(state_scale4 --opengl --internal-resolution 4 --hash-sample 4 --save-state-at 100 "${gl4_state}")
 check_run(state_scale4 300)
 check_gl_counters(state_scale4 SAVES)
 check_gl_renderer(state_scale4)
 check_scales(state_scale4 4x)
+require_log(state_scale4 "VDP1 upscaling: sprite surface at 4x \\(80 MiB\\)")
 execute_process(COMMAND "${STATE_DIFF}" "${sw_state}" "${gl4_state}"
                 OUTPUT_VARIABLE state_diff_out ERROR_VARIABLE state_diff_err RESULT_VARIABLE state_diff_code)
 if(NOT state_diff_code EQUAL 0)
@@ -1210,10 +1283,156 @@ ${state_diff_code}):\n${state_diff_out}${state_diff_err}")
 endif()
 run_vkhost(software_loads_scale4 ${load_args} --load-state "${gl4_state}")
 check_run(software_loads_scale4 0 REFERENCE software_loaded)
+run_vkhost(opengl_loads_scale4 ${load_args} --opengl --load-state "${gl4_state}")
+check_run(opengl_loads_scale4 300 REFERENCE software_loaded)
+check_gl_counters(opengl_loads_scale4)
+check_gl_renderer(opengl_loads_scale4)
+check_gl_sync_counts(opengl_loads_scale4 0 0 0)
+forbid_log(opengl_loads_scale4 "sprite surface at")
+
+# VDP1 upscaling (plan 4b; brimir_vdp1_upscaling, enabled by default): the mirrors of vkhost_checks.cmake's VDP1
+# upscaling checks, each named after the Vulkan check it mirrors, with the differences stated. At an internal
+# resolution above 1 the VDP1 back half also draws the N x sprite surface, in the same record calls, and VDP2 decodes
+# it (the N x sprite pass; compose reads its layers). The menu's VDP1 drawing is rect-path content, so its sample
+# points stay identical to software. The N x line ("VDP1 upscaling: N x sprite frames shown S, hidden H; N x VDP1
+# passes shown s, hidden h": gpu/common/vdp1_sync_summary.hpp, D13) counts the record calls since the attach, as
+# Vulkan's counts its submits. OpenGL's hidden VDP1 N x passes also count FinishRun's ops-only records of shown runs,
+# when there are any (OpenGL records every run's VDP1 work within the run; Vulkan's ops after a run's submit wait for
+# the next one); those decode no sprite surface, so the hidden N x sprite frames are Vulkan's. In the menu every count
+# equals Vulkan's (vdp1_nx_hidden on both: frames shown 360, hidden 180; passes shown 607, hidden 302). OpenGL's debug
+# output stands in for Vulkan's synchronization validation.
+#
+# vdp1_nx_live (Vulkan's): live changes 1x -> 2x -> 4x -> 1x reallocate the surface (free first, logged), and the state
+# saved at 2x equals software's (native FBRAM; Review Focus 5).
+set(nx_state "${state_dir}/vdp1_nx.state")
+run_vkhost(vdp1_nx_live --opengl --hash-sample 1 --save-state-at 100 "${nx_state}"
+           --set-option-at 90 brimir_internal_resolution=2 --set-option-at 160 brimir_internal_resolution=4
+           --set-option-at 220 brimir_internal_resolution=1)
+check_run(vdp1_nx_live 300)
+check_gl_counters(vdp1_nx_live SAVES)
+check_gl_renderer(vdp1_nx_live)
+check_gl_sync_counts(vdp1_nx_live 0 0 0)
+require_log(vdp1_nx_live "SET_SYSTEM_AV_INFO calls 0,")
+string(REGEX MATCHALL "VDP1 upscaling: sprite surface at [0-9]x \\([0-9]+ MiB\\)" nx_surfaces "${vdp1_nx_live_err}")
+if(NOT "${nx_surfaces}" STREQUAL
+   "VDP1 upscaling: sprite surface at 2x (20 MiB);VDP1 upscaling: sprite surface at 4x (80 MiB)")
+    fail(vdp1_nx_live "sprite surfaces '${nx_surfaces}', expected 2x (20 MiB) then 4x (80 MiB)")
+endif()
+check_scales(vdp1_nx_live 1x 2x 4x 1x)
+require_log(vdp1_nx_live "VDP1 upscaling: N x sprite frames shown [1-9][0-9]*, hidden 0; N x VDP1 passes shown [1-9]")
+execute_process(COMMAND "${STATE_DIFF}" "${sw_state}" "${nx_state}"
+                OUTPUT_VARIABLE state_diff_out ERROR_VARIABLE state_diff_err RESULT_VARIABLE state_diff_code)
+if(NOT state_diff_code EQUAL 0)
+    fail(vdp1_nx_live "the software- and VDP1-upscaling-saved states differ outside the allowlist (exit \
+${state_diff_code}):\n${state_diff_out}${state_diff_err}")
+endif()
+
+# vdp1_nx_hidden (Vulkan's): hidden frames draw and decode the surface too: every hidden record call carries the N x
+# sprite pass (180 hidden frames, each with a VDP2 frame) and, with the BIOS's VDP1 drawing (not STAND_IN), VDP1 N x
+# passes.
+run_vkhost(software_hidden_bob --hide-every 2 --option brimir_deinterlace_mode=bob)
+check_software_reference(software_hidden_bob)
+run_vkhost(vdp1_nx_hidden --opengl --internal-resolution 2 --hash-sample 2 --hide-every 2
+           --option brimir_deinterlace_mode=bob)
+check_run(vdp1_nx_hidden 300 REFERENCE software_hidden_bob)
+check_gl_counters(vdp1_nx_hidden)
+check_gl_renderer(vdp1_nx_hidden)
+require_log(vdp1_nx_hidden "vkhost: 180 hidden frames")
+require_log(vdp1_nx_hidden "VDP1 upscaling: sprite surface at 2x \\(20 MiB\\)")
+string(REGEX MATCH "N x sprite frames shown ([0-9]+), hidden ([0-9]+); N x VDP1 passes shown ([0-9]+), hidden ([0-9]+)"
+       nx_counts "${vdp1_nx_hidden_err}")
+if(nx_counts STREQUAL "" OR NOT CMAKE_MATCH_2 EQUAL 180)
+    fail(vdp1_nx_hidden "'${nx_counts}': expected 180 hidden N x sprite frames")
+endif()
+if(NOT STAND_IN AND CMAKE_MATCH_4 LESS 180)
+    fail(vdp1_nx_hidden "'${nx_counts}': expected at least 180 hidden VDP1 N x passes")
+endif()
+message(STATUS "vdp1_nx: VDP1 upscaling on, sample points identical to software (live 1x -> 2x -> 4x -> 1x, hidden "
+               "frames: ${nx_counts}), the state at 2x equal to software's")
+
+# vdp1_nx_off (Vulkan's): the option off: nothing N x (no surface, no N x pass), frames as with upscaling on (the menu
+# is rect-path).
+run_vkhost(vdp1_nx_off --opengl --internal-resolution 2 --hash-sample 2 --option brimir_vdp1_upscaling=disabled)
+check_run(vdp1_nx_off 300)
+check_gl_counters(vdp1_nx_off)
+check_gl_renderer(vdp1_nx_off)
+forbid_log(vdp1_nx_off "sprite surface at")
+require_log(vdp1_nx_off "N x sprite frames shown 0, hidden 0; N x VDP1 passes shown 0, hidden 0")
+
+# vdp1_nx_roundtrip (Vulkan's): a state round trip after every frame at 2x: a main or mesh slice whose loaded bytes
+# equal what the GPU holds is not uploaded, so its N x blocks keep their detail instead of being rebuilt from native
+# FBRAM. In the menu nothing changes between the save and the load: every load keeps all six.
+run_vkhost(vdp1_nx_roundtrip --opengl --internal-resolution 2 --hash-sample 2 --state-roundtrip 1)
+check_run(vdp1_nx_roundtrip 300)
+check_gl_counters(vdp1_nx_roundtrip SAVES)
+check_gl_renderer(vdp1_nx_roundtrip)
+check_gl_sync_counts(vdp1_nx_roundtrip 0 0 0)
+require_log(vdp1_nx_roundtrip "vkhost: 360 state round trips")
+require_log(vdp1_nx_roundtrip "VDP1 state loads 360: main and mesh slices uploaded 0, kept 2160")
+
+# vdp1_nx_toggle_weave, vdp1_nx_toggle_runahead (Vulkan's; Review Focus 4 of plan 4b): live option changes (as from
+# RetroArch's Quick Menu): VDP1 upscaling off and on and the internal resolution, with weave (the composite keeps the
+# other field) and with run-ahead (hidden frames and a second instance). Every frame at its sample points identical to
+# software (no black field), only SET_GEOMETRY for the scale changes (never SET_SYSTEM_AV_INFO); the surface follows
+# each change (free first). Run-ahead's hidden frames record at the old setting and the next shown frame applies the
+# change: hidden N x sprite frames, and with the BIOS's VDP1 drawing (not STAND_IN) hidden VDP1 N x passes.
+set(nx_toggles --internal-resolution 2 --set-option-at 80 brimir_vdp1_upscaling=disabled
+               --set-option-at 120 brimir_vdp1_upscaling=enabled --set-option-at 160 brimir_internal_resolution=4
+               --set-option-at 200 brimir_vdp1_upscaling=disabled --set-option-at 240 brimir_internal_resolution=3
+               --set-option-at 260 brimir_vdp1_upscaling=enabled)
+run_vkhost(vdp1_nx_toggle_weave --opengl --hash-sample 1 --option brimir_deinterlace_mode=none ${nx_toggles})
+run_vkhost(vdp1_nx_toggle_runahead --opengl --hash-sample 1 --runahead ${nx_toggles})
+check_run(vdp1_nx_toggle_weave 300 REFERENCE software_weave)
+check_run(vdp1_nx_toggle_runahead 300 REFERENCE software_runahead)
+foreach(name IN ITEMS vdp1_nx_toggle_weave vdp1_nx_toggle_runahead)
+    check_gl_counters(${name})
+    check_gl_renderer(${name})
+    require_log(${name} "SET_SYSTEM_AV_INFO calls 0, SET_GEOMETRY calls 3")
+    string(REGEX MATCHALL "VDP1 upscaling: sprite surface at [0-9]x \\([0-9]+ MiB\\)" nx_surfaces "${${name}_err}")
+    set(want "VDP1 upscaling: sprite surface at 2x (20 MiB);VDP1 upscaling: sprite surface at 2x (20 MiB);")
+    string(APPEND want "VDP1 upscaling: sprite surface at 4x (80 MiB);VDP1 upscaling: sprite surface at 3x (45 MiB)")
+    if(NOT "${nx_surfaces}" STREQUAL "${want}")
+        fail(${name} "sprite surfaces '${nx_surfaces}', expected 2x, 2x (off and on), 4x, 3x (off, 3x, on)")
+    endif()
+    check_scales(${name} 2x 4x 3x)
+endforeach()
+require_log(vdp1_nx_toggle_weave "waits for option changes [1-9]")
+require_log(vdp1_nx_toggle_runahead "second instance ran 0 frames, 0 hardware frames, context none")
+require_log(vdp1_nx_toggle_runahead "second instance declined to load 2 times")
+set(hidden_passes "[1-9]")
+if(STAND_IN)
+    set(hidden_passes "[0-9]")
+endif()
+set(want "N x sprite frames shown [1-9][0-9]*, hidden [1-9][0-9]*; N x VDP1 passes shown [1-9][0-9]*, ")
+string(APPEND want "hidden ${hidden_passes}")
+require_log(vdp1_nx_toggle_runahead "${want}")
+message(STATUS "vdp1_nx_toggle: live VDP1 upscaling off/on and 2x -> 4x -> 3x with weave and run-ahead, identical to "
+               "software at the sample points, no SET_SYSTEM_AV_INFO")
+
+# vdp1_nx_toggle_1x (Vulkan's): VDP1 upscaling toggled at 1x: no N x resources either way, so the changes wait for
+# nothing.
+run_vkhost(vdp1_nx_toggle_1x --opengl --set-option-at 80 brimir_vdp1_upscaling=disabled
+           --set-option-at 120 brimir_vdp1_upscaling=enabled --set-option-at 160 brimir_vdp1_upscaling=disabled)
+check_run(vdp1_nx_toggle_1x 300)
+check_gl_counters(vdp1_nx_toggle_1x)
+check_gl_renderer(vdp1_nx_toggle_1x)
+forbid_log(vdp1_nx_toggle_1x "sprite surface at")
+require_log(vdp1_nx_toggle_1x "waits for option changes 0, fallbacks 0([^0-9]|$)")
+
+# runahead_live (no Vulkan check; plan 4a's final review, M5): a live 1x -> 2x during run-ahead (hidden frames, the
+# second instance declining to load across the change), VDP1 upscaling on from the change. Vulkan's
+# vdp1_nx_toggle_runahead combines run-ahead with live changes too.
+run_vkhost(runahead_live --opengl --runahead --hash-sample 1 --set-option-at 100 brimir_internal_resolution=2)
+check_run(runahead_live 300 REFERENCE software_runahead)
+check_gl_counters(runahead_live)
+check_gl_renderer(runahead_live)
+require_log(runahead_live "second instance declined to load 2 times")
+require_log(runahead_live "VDP1 upscaling: sprite surface at 2x \\(20 MiB\\)")
+check_scales(runahead_live 1x 2x)
 
 # compare_scale2 (vkhost_checks.cmake's --compare at 2x): the host's compare at 2x through the sample points, the
 # OpenGL run required to present every frame at 2x. compare_vulkan_scale2: OpenGL's 2x frames against Vulkan's, whole
-# frames, VDP1 upscaling off on both (D2, D8); skipped as compare_vk is.
+# frames, VDP1 upscaling at its default (enabled) on both sides (D8, plan 4b); skipped as compare_vk is.
 execute_process(COMMAND "${VKHOST}" ${common_args} --compare opengl --internal-resolution 2 --hash-sample 2
                 OUTPUT_VARIABLE compare_out ERROR_VARIABLE compare_err RESULT_VARIABLE compare_code)
 if(NOT compare_code EQUAL 0 OR NOT compare_out MATCHES "compare: OK, 300 frames identical")
@@ -1226,7 +1445,6 @@ if(NOT VULKAN)
     message(STATUS "compare_vulkan_scale2: skipped (built without Vulkan)")
 else()
     execute_process(COMMAND "${VKHOST}" ${common_args} --compare opengl-vulkan --internal-resolution 2
-                            --option brimir_vdp1_upscaling=disabled
                     OUTPUT_VARIABLE compare_vk_out ERROR_VARIABLE compare_vk_err RESULT_VARIABLE compare_vk_code)
     if(compare_vk_code EQUAL 4)
         if("$ENV{BRIMIR_REQUIRE_VULKAN}" STREQUAL "1")

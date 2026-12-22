@@ -324,11 +324,11 @@ jobs:
             echo "the scenes with VDP1 on the GPU: expected no skipped case: ${summary:-no summary line}"; exit 1
           fi
 
-  # The [gl] tests once more on plain OpenGL 4.3 (split off gl-llvmpipe by plan 4b, Task 7: that job took 41.0 min of
-  # its 60 in CI run 50983739329, this run 12.4 of them): Mesa's llvmpipe with GL_ARB_buffer_storage hidden
-  # and the version capped at 4.3, in the same build as gl-llvmpipe's (Vulkan off, OpenGL on). It has no Mesa on-disk
-  # shader cache, so its programs are compiled under 4.3, not taken from an earlier run's cache. The plain 4.3 scenes
-  # stay in gl-llvmpipe's second step.
+  # The [gl] tests once more on plain OpenGL 4.3 (split off gl-llvmpipe by plan 4b, Task 7: in CI run 50983739329
+  # gl-llvmpipe took 41.0 min of its 60, 12.4 of them this plain-4.3 [gl] run): Mesa's llvmpipe with
+  # GL_ARB_buffer_storage hidden and the version capped at 4.3, in the same build as gl-llvmpipe's (Vulkan off, OpenGL
+  # on). It has no Mesa on-disk shader cache, so its programs are compiled under 4.3, not taken from an earlier run's
+  # cache. The plain 4.3 scenes stay in gl-llvmpipe's second step.
   gl-llvmpipe-43:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -457,9 +457,11 @@ jobs:
       # frontend situations (refused context, other driver, older contexts, reinits, context loss, hidden frames,
       # run-ahead, rollback, states across renderers, saves refused off the core's context, a failed fence wait) with
       # VDP1 on the GPU and the host's GL counters at 0, and internal resolution 2x-4x (plan 4a: live changes,
-      # allocation faults, fallbacks and restores; no BIOS picture needed). BRIMIR_REQUIRE_GL=1: no context fails; the
-      # stand-in is there, so the script must not report a skip. The limit is 15 min: the step took 409 s of the
-      # earlier 10 (CI run 50684868739, plan 4a's checks), and plan 4b adds the VDP1 upscaling checks.
+      # allocation faults, fallbacks and restores; no BIOS picture needed) and VDP1 upscaling (plan 4b: its mirrors of
+      # the Vulkan checks; STAND_IN=ON: the stand-in draws no VDP1, so the VDP1 N x passes of hidden frames are not
+      # required). BRIMIR_REQUIRE_GL=1: no context fails; the stand-in is there, so the script must not report a skip.
+      # The limit is 15 min: the step took 409 s of the earlier 10 (CI run 50684868739, plan 4a's checks), 353 s in CI
+      # run 50996889477 (plan 4b, Task 7), and plan 4b's Task 8 adds the VDP1 upscaling checks.
       - name: The host checks, stand-in BIOS
         timeout-minutes: 15
         env:
@@ -468,7 +470,7 @@ jobs:
         run: |
           set -o pipefail
           cmake -DVKHOST=build/bin/brimir_vkhost -DSTATE_DIFF=build/bin/brimir_state_diff \
-            -DBIOS="$RUNNER_TEMP/stand-in/mpr-17933.bin" -P tests/gl_checks.cmake 2>&1 | tee gl-checks.log
+            -DBIOS="$RUNNER_TEMP/stand-in/mpr-17933.bin" -DSTAND_IN=ON -P tests/gl_checks.cmake 2>&1 | tee gl-checks.log
           if grep -q 'GL_CHECKS_SKIPPED' gl-checks.log; then
             echo "tests/gl_checks.cmake skipped with the stand-in BIOS present"; exit 1
           fi

@@ -105,8 +105,10 @@ enum class GlOutputMode {
 //   (AbandonContext, logged once; the neutral bindings first when a sync submit since the last reset left the
 //   core's), checked in BeginRun, FinishRun and around every record call: RendererLost() (and
 //   AttachRenderer refused) until the next ContextReset, and the caller continues with the software renderer.
-// - At every detach of a renderer that had VDP1 on the GPU the two VDP1 statistics lines (gpu/common/
-//   vdp1_sync_summary.hpp) with this output's ops-only records and refusals since the attach; none at an abandon.
+// - At every detach of a renderer that had VDP1 on the GPU the three VDP1 statistics lines (gpu/common/
+//   vdp1_sync_summary.hpp) with this output's ops-only records and refusals since the attach, and its N x work since
+//   the attach (D13: shown frames' record calls, and hidden ones' with FinishRun's ops-only records); none at an
+//   abandon.
 //
 // Internal resolution (plan 4a, decisions D3-D5; VulkanOutput's live changes with the frame output texture for the
 // output images): the renderer renders at N and the frame output presents N x frames. The texture of the new scale is

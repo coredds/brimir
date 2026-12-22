@@ -142,6 +142,10 @@ struct GlOutput::Impl {
     uint32_t nextContext = 0;
     uint64_t opsOnlyRecords = 0;
     uint64_t refusedSyncSubmits = 0;
+    // Diagnostics (brimir_vkhost checks; logged at the detach, D13): VulkanOutput's N x counts, of the record calls
+    // since the attach, a shown frame's (PresentRenderer) or a hidden one's (SubmitHidden, and FinishRun's ops-only
+    // records): those whose VDP2 work decoded the N x sprite surface, and the VDP1 N x passes they carried
+    gpu::NxFrameCounts nxShown, nxHidden;
     // The renderer's sync recordings at this run's last neutral reset: one since then left the core's bindings
     uint64_t syncRecordsAtReset = 0;
     // The renderer was dropped after a failed fence wait (until the next ContextReset)
@@ -185,6 +189,13 @@ struct GlOutput::Impl {
     // NotIssued after a recording that failed): each may leave the core's bindings behind.
     uint64_t SyncRecords() const { return renderer ? renderer->SyncRecordCalls() : 0; }
 
+    // The N x work of the record call just made (VulkanOutput::Impl::CountNx's, after a submit)
+    void CountNx(gpu::NxFrameCounts &counts) const {
+        const auto s = renderer->LastNxRecordStats();
+        counts.frames += s.spritePasses != 0 ? 1 : 0;
+        counts.vdp1Passes += s.vdp1Passes;
+    }
+
     // The bindings of the core's GL work reset (no framebuffer bound): what the renderer recorded so far is covered.
     void ResetBindings() {
         gpu::gl::ResetBindingsToNeutral(gl, true);
@@ -207,12 +218,16 @@ struct GlOutput::Impl {
         }
         if (gpuVdp1) {
             // Diagnostics (brimir_vkhost checks, tools/perf): the VDP1 work since the renderer was created, with this
-            // output's ops-only records and refusals since the attach (gpu/common/vdp1_sync_summary.hpp)
+            // output's ops-only records and refusals since the attach, and its N x work since the attach
+            // (gpu/common/vdp1_sync_summary.hpp)
             const gpu::Vdp1SyncStats &stats = renderer->Vdp1Sync();
             Log(RETRO_LOG_INFO,
                 gpu::FormatVdp1SyncSummary(opsOnlyRecords, refusedSyncSubmits, renderer->Vdp1SyncSubmits(), stats));
             Log(RETRO_LOG_INFO, gpu::FormatVdp1StateLoads(stats));
+            Log(RETRO_LOG_INFO, gpu::FormatNxRecordCounts(nxShown, nxHidden));
         }
+        nxShown = {};
+        nxHidden = {};
         renderer->SetSyncSubmitGate(nullptr);
         renderer = nullptr;
         compositeValid = false;
@@ -666,6 +681,9 @@ bool GlOutput::AttachRenderer(gpu::gl::GlVDPRenderer &renderer, std::string &err
     m.nextContext = 0;
     m.opsOnlyRecords = 0;
     m.refusedSyncSubmits = 0;
+    // A renderer forgotten (a context loss, a failed fence wait) logged none of its counts
+    m.nxShown = {};
+    m.nxHidden = {};
     // Before the attach: an attach over an attached renderer leaves Gpu VDP1 mode with a sync submit
     Impl *impl = &m;
     renderer.SetSyncSubmitGate([impl] {
@@ -821,6 +839,7 @@ bool GlOutput::PresentRenderer(uint32_t w, uint32_t h, const GlFrameSettings &se
     if (m.renderer->RecordPendingFrame(m.NextContext())) {
         m.compositeValid = true;
     }
+    m.CountNx(m.nxShown);
     if (m.DropIfFenceFailed()) {
         m.ResetBindings();
         error = kRendererDroppedText;
@@ -935,6 +954,7 @@ bool GlOutput::SubmitHidden(std::string &error) {
     }
     m.TakeFrontendErrors();
     const bool recorded = m.renderer->RecordPendingFrame(m.NextContext());
+    m.CountNx(m.nxHidden);
     // Bindings only: nothing was drawn, and the frontend's framebuffer stays as it is
     m.ResetBindings();
     if (m.DropIfFenceFailed()) {
@@ -986,6 +1006,7 @@ bool GlOutput::FinishRun(std::string &error) {
         const bool recorded = m.renderer->RecordPendingVdp1Work(m.NextContext());
         if (recorded || m.renderer->RecordedVdp1Work()) {
             ++m.opsOnlyRecords; // issued, so submitted (a partial failure too)
+            m.CountNx(m.nxHidden);
         }
         reset = true;
         if (!recorded) {

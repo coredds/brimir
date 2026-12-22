@@ -43,4 +43,9 @@ std::string FormatVdp1StateLoads(const Vdp1SyncStats &s) {
            Count(s.loadUploadedSlices) + ", kept " + Count(s.loadKeptSlices);
 }
 
+std::string FormatNxRecordCounts(const NxFrameCounts &shown, const NxFrameCounts &hidden) {
+    return "VDP1 upscaling: N x sprite frames shown " + Count(shown.frames) + ", hidden " + Count(hidden.frames) +
+           "; N x VDP1 passes shown " + Count(shown.vdp1Passes) + ", hidden " + Count(hidden.vdp1Passes);
+}
+
 } // namespace brimir::gpu
