@@ -389,7 +389,8 @@ jobs:
   # mechanics and the counters (the renderer lines, the VDP1 statistics lines, serialize waits and refused saves,
   # reinits, context losses and the fence-failure drop), not the VDP1 pictures and paths, which are checked locally
   # with the BIOS (ctest brimir_vkhost_opengl). Measured with internal resolution 2x-4x (plan 4a, CI run 50684868739):
-  # the host checks step 409 s (6 min 49 s; its limit 15 min).
+  # the host checks step 409 s (6 min 49 s). With plan 4b's VDP1 upscaling mirrors (Task 8, CI run 51020656905): this
+  # job 16.4 min of its 60, the host checks step 668 s (11 min 8 s; its limit 20 min).
   gl-llvmpipe-host:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -460,10 +461,11 @@ jobs:
       # allocation faults, fallbacks and restores; no BIOS picture needed) and VDP1 upscaling (plan 4b: its mirrors of
       # the Vulkan checks; STAND_IN=ON: the stand-in draws no VDP1, so the VDP1 N x passes of hidden frames are not
       # required). BRIMIR_REQUIRE_GL=1: no context fails; the stand-in is there, so the script must not report a skip.
-      # The limit is 15 min: the step took 409 s of the earlier 10 (CI run 50684868739, plan 4a's checks), 353 s in CI
-      # run 50996889477 (plan 4b, Task 7), and plan 4b's Task 8 adds the VDP1 upscaling checks.
+      # The limit is 20 min: the step took 409 s (CI run 50684868739, plan 4a's checks), 353 s in CI run 50996889477
+      # (plan 4b, Task 7) and 668 s with plan 4b's VDP1 upscaling checks (Task 8, CI run 51020656905), 74 % of the 15
+      # min it had.
       - name: The host checks, stand-in BIOS
-        timeout-minutes: 15
+        timeout-minutes: 20
         env:
           BRIMIR_REQUIRE_GL: 1
           LIBGL_ALWAYS_SOFTWARE: 1
