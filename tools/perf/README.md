@@ -4,9 +4,10 @@ The scripts that every speed-up and every renderer branch uses. Three run the so
 the windows of the performance recon (`docs/superpowers/records/2026-11-11-perf-recon/report.md`, "Content and
 windows"): build the base (`baseline.ps1`), prove the output is byte-identical (`prove.ps1`), measure the gain
 (`measure.ps1`). Two run the Vulkan renderer with `brimir_vkhost`: `gpu_hash_runs.ps1` hashes its frames (described in
-`gpu_hash_runs.md`) and `gpu_measure.ps1` times it. `regression_gate.ps1` runs all five as one gate with a pass/fail
-verdict: see "The bar for a renderer branch" below. The results of audits and gate runs are recorded in
-`regression_gate.md`.
+`gpu_hash_runs.md`) and `gpu_measure.ps1` times it (and the OpenGL and software renderers with `-Api`);
+`gpu_probe.ps1` collects the GPU times of the Vulkan and OpenGL renderers. `regression_gate.ps1` runs the first five as
+one gate with a pass/fail verdict: see "The bar for a renderer branch" below. The results of audits and gate runs are
+recorded in `regression_gate.md`.
 
 | window | BIOS | content | warmup |
 |---|---|---|---|
@@ -175,28 +176,31 @@ tools\perf\gpu_measure.ps1 -A <bin dir> -B <bin dir> -Games 'vf2,burning' -Scale
   maps 0-3 spacers, further copies of the core mapped as images (`LoadLibraryEx` with
   `LOAD_LIBRARY_AS_IMAGE_RESOURCE`: nothing in them runs), their number drawn from a random generator whose seed
   `gpu_measure.md` gives. The copy runs; then the spacers are released and the directory removed (no `copies`
-  directory is left; without `-FreshCopies` the script never touches one). Every run so loads its own image of the
-  core, on new physical pages, at a base set by its spacer count. A host too old to log its core's base has it read
-  from the process (`Invoke-PerfPinnedRun -ModuleName`). `gpu_measure.md` counts the distinct bases of each side's
-  used runs. The verdicts are then the median's alone (`Get-PerfMedianVerdict`): `SLOWER` for a median B/A above 1,
-  `faster` below, `noise` at exactly 1, no 80 % same-sign rule; the 2 % rule, the outputs and the exit codes are as
-  above, and `gpu_measure.md` states the method.
+  directory is left; without `-FreshCopies` the script never touches one). A spacer that cannot be copied or mapped
+  ends the script with an error, after the spacers already mapped are released. Every run so loads its own image of
+  the core, on new physical pages, at a base set by its spacer count. A host too old to log its core's base has it
+  read from the process (`Invoke-PerfPinnedRun -ModuleName`). `gpu_measure.md` counts the distinct bases of each
+  side's used runs per game x scale case. The verdicts are then the median's alone (`Get-PerfMedianVerdict`):
+  `SLOWER` for a median B/A above 1, `faster` below, `noise` at exactly 1, no 80 % same-sign rule; the 2 % rule, the
+  outputs and the exit codes are as above, and `gpu_measure.md` states the method.
 - Time: a gh run at 1x takes about 15 s; the default (6 rounds x 6 games x 2 scales x 2 builds, with the self-check:
   162 runs) took 56 min as the gate's `vk-speed` on 2026-12-13.
 - **OpenGL** (`-Api`, default `vulkan`): `-Api opengl` runs both sides on the OpenGL renderer, `-Api vulkan,opengl`
   A on Vulkan and B on OpenGL (A and B may be the same bin directory: the B/A ratio is then OpenGL against Vulkan).
   An OpenGL run is `--opengl --no-validation` in place of `--vulkan --gpu-vdp1 --no-validation` (`--no-validation`:
-  a context without the debug flag, as a frontend's); the OpenGL renderer draws VDP2 and VDP1 on the GPU (stage 3) at
-  1x only, so `-Api` with `opengl` needs `-Scales 1`. A valid OpenGL run shows one OpenGL VDP renderer on the compute
-  frame output with VDP1 on the GPU (its `OpenGL VDP1 renderer active (VDP1 on the GPU)` line and one `VDP1 on the
-  GPU: ...` statistics line, no `VDP1 on the GPU unavailable`), every frame a hardware frame, at 1x
-  (`Get-PerfGlFallback` in `common.ps1`; `-SoftwareVdp1` judges a `--software-vdp1` case, which shows neither VDP1
-  line). The self-check runs A's API. Without `-Api` the runs, the outputs and the exit codes are unchanged (the gate's
-  `vk-speed`; Pester pins the host arguments and the report text, `Get-GpuMeasureHostArgs` and
-  `Get-GpuMeasureApiText` in `common.ps1`); with it `gpu_measure.md` names each side's API (`provenance.json`'s `api`
-  field always does). With two different APIs the slowdown rule still decides the verdicts, the FAIL column and the
-  exit code, across two different renderers: not a regression verdict, read the table (`gpu_measure.md` and the
-  console say so, and that the self-check covers A's API only).
+  a context without the debug flag, as a frontend's), with `--internal-resolution <N>` above 1x as on Vulkan; the
+  OpenGL renderer draws VDP2 and VDP1 on the GPU at 1x-4x, with VDP1 upscaling at the core's default, on (stage 4b).
+  D14's speed record is `-Api vulkan,opengl -Scales 1,4`. A valid OpenGL run shows one OpenGL VDP renderer on the
+  compute frame output with VDP1 on the GPU (its `OpenGL VDP1 renderer active (VDP1 on the GPU)` line and one `VDP1
+  on the GPU: ...` statistics line, no `VDP1 on the GPU unavailable`), every frame a hardware frame, frames at the
+  case's scale only and no VDP1 upscaling switched off (`VDP1 upscaling off at ...`, `VDP1 upscaling: the Nx sprite
+  surface could not be allocated`) (`Get-PerfGlFallback -Scale` in `common.ps1`; `-SoftwareVdp1` judges a
+  `--software-vdp1` case, which shows neither VDP1 line). The self-check runs A's API. Without `-Api` the runs, the
+  outputs and the exit codes are unchanged (the gate's `vk-speed`; Pester pins the host arguments and the report
+  text, `Get-GpuMeasureHostArgs` and `Get-GpuMeasureApiText` in `common.ps1`); with it `gpu_measure.md` names each
+  side's API (`provenance.json`'s `api` field always does). With two different APIs the slowdown rule still decides
+  the verdicts, the FAIL column and the exit code, across two different renderers: not a regression verdict, read the
+  table (`gpu_measure.md` and the console say so, and that the self-check covers A's API only).
 - **`-Api software`** times the software renderer through the same `brimir_libretro.dll` instead, the path of a
   frontend without Vulkan (RetroArch's `gl` or `d3d` drivers): the host offers no hardware context
   (`--bios <bios> --fixed-date --hash --game <rom> --load-state <state> --warmup <warmup> --frames <Frames>`), so the
@@ -207,6 +211,45 @@ tools\perf\gpu_measure.ps1 -A <bin dir> -B <bin dir> -Games 'vf2,burning' -Scale
   runs are the Vulkan runs above, unchanged (`Get-GpuMeasureHostArgs`). Time: a software run takes 9 to 14 s (gh, sfz3,
   vf2); `-Games gh,vf2,sfz3 -SelfCheck` is 46 runs, about 9 min. `software` combines with the other APIs as above
   (`-Api vulkan,software`: A on Vulkan, B on the software renderer, at 1x).
+
+## gpu_probe.ps1 - the GPU times of one build (D14)
+
+```powershell
+tools\perf\gpu_probe.ps1 -Bin <bin dir> -Passes          # Vulkan and OpenGL, 6 games, 1x-4x, 1200 frames
+tools\perf\gpu_probe.ps1 -Bin <bin dir> -Api opengl -Games gh -Scales '1,4' -Frames 600
+```
+
+- **A run** per API (`-Api`, `vulkan,opengl`) x game (`-Games`, the six of `gpu_measure.ps1`) x internal resolution
+  (`-Scales`, 1-4): `gpu_measure.ps1`'s host arguments (`Get-GpuMeasureHostArgs`; VDP1 upscaling at the core's
+  default, on) plus `--probe`, pinned at High priority on a quiet machine (`Invoke-PerfPinnedRun`). With `-Passes`,
+  each Vulkan case has a second run with `--probe-passes` in place of `--probe`. One discarded run per API comes
+  first. A gh run takes about 15 s, so the default with `-Passes` (6 games x 4 scales x 3 runs, 74 runs with the
+  warm-ups) should take about 20 min (an estimate, not yet timed).
+- **The figures**, from the host's summary lines (`Get-PerfProbeStat`, `Get-PerfPassStat` in `common.ps1`): mean and
+  99th percentile over the recorded frames, in microseconds.
+  - `vdp1_gpu_us` (`vkhost: probe: vdp1_gpu_us`): VDP1's GPU time per VDP2 frame, from GPU timestamps around its
+    record calls, on both APIs.
+  - `frame_gpu_us` (`vkhost: probe: frame_gpu_us`, OpenGL only): the GPU wall time between two GL timestamps, one
+    before a shown frame's record and one after its draw (`GlOutput`'s frame probe). The GPU writes a timestamp when
+    it reaches it, so on GL the span includes any time the GPU sat idle inside it while the CPU was still recording.
+    It is therefore an upper bound for the frame's GPU time, and D14's bar judged on it is conservative.
+  - `all_total` (`vkhost: passes: all_total`, Vulkan with `-Passes`): every VDP1 and VDP2 pass of a frame added up,
+    no frame output pass, measured with a timestamp after each pass (which perturbs the timing a little).
+  - `cpu`: the probe run's own ms/frame without the host readback, with the probe on. Context only: D14's `cpu`
+    figures are `gpu_measure.ps1 -Api vulkan,opengl -Scales 1,4`'s.
+- **Vulkan has no whole-frame GPU time** (plan 4b, correction 2): its `vdp1_gpu_us` and `all_total` measure other spans
+  than OpenGL's `frame_gpu_us`. They are recorded beside it with that caveat (R-4b-3), and D14's bar is judged on
+  OpenGL's own figures only (`cpu` at 1x and 4x, `frame_gpu_us` at 1x-4x).
+- **A rejected run** (its reason in the `rejected` column, its figures empty): no exit 0 with a timing line; a log
+  that does not show the whole run on the GPU renderer with VDP1 on the GPU at the case's scale and VDP1 upscaling
+  never switched off (`Get-PerfGpuFallback`, `Get-PerfGlFallback -Scale`); a core that logged no GPU timestamps; or no
+  summary line for a figure the run is for.
+- Output (`-Out`, default `%TEMP%\opencode\perf-gpu-probe\<timestamp>`; its earlier outputs there are deleted first):
+  `gpu_probe.md` (the table, with what each figure is and the caveats above in its header), `provenance.json`,
+  `logs\` (each run's stderr) and `gpu_probe.csv`, whose columns are
+  `api,game,scale,cpu,vdp1_gpu_mean,vdp1_gpu_p99,frame_gpu_mean,frame_gpu_p99,passes_mean,passes_p99,rejected`.
+- **Exit codes.** 0: every run gave its figures. 2: a script error, a missing ROM, BIOS, state or `brimir_vkhost.exe`
+  (all checked before the first run), or a rejected run.
 
 ## regression_gate.ps1 - the gate of a renderer branch
 
@@ -262,12 +305,14 @@ runs beside another check):
   `gpu_measure.csv`). At most one re-measure per check; any other result (two games, a metric not measured, an error,
   a self-check that failed) stands as before.
 - **The re-measure decides only when the core's load address varied per run.** It may turn the failure into a pass
-  only when its own `coreBase` column shows 3 or more distinct bases on each side over the used runs
-  (`Get-GateCoreBases`); then the check takes the re-measure's status (`pass`, `fail`, `NOT MEASURED` or `ERROR`).
-  Otherwise the first failure stands, and the line says so. The line in `gate.md` always gives both results and the
-  bases: `<first result>; re-measured: <game> on fresh copies of both builds, 11 rounds, by the median: <status>
-  (<result>); core bases A: n distinct (...), B: m distinct (...)`, and when they did not vary
-  `; re-measure inconclusive: core bases did not vary (A: n distinct, B: m distinct)` (`Get-GateRemeasuredStatus`).
+  only when its own `coreBase` column shows 3 or more distinct bases on each side in every game x scale case, over
+  that case's used runs (`Get-GateCoreBases`: counted per case, since a case is judged on its own runs; bases pooled
+  over the scales could reach 3 with fewer in each); then the check takes the re-measure's status (`pass`, `fail`,
+  `NOT MEASURED` or `ERROR`). Otherwise the first failure stands, and the line says so. The line in `gate.md` always
+  gives both results and the bases: `<first result>; re-measured: <game> on fresh copies of both builds, 11 rounds, by
+  the median: <status> (<result>); core bases <case>: A: n distinct (...), B: m distinct (...); <case>: ...`, and when
+  a case did not vary `; re-measure inconclusive: core bases did not vary (<case>: A: n distinct, B: m distinct)` for
+  each such case (`Get-GateRemeasuredStatus`).
   Why: with A and B at one shared base, where the two builds' code sits against that base can favour B, and a real
   slowdown could read as `faster` and pass. Fresh copies alone do not vary the base (every copy of a sequence loaded
   at one base in the stage 4b smokes), so `gpu_measure.ps1 -FreshCopies` maps 0-3 spacer images of the core before
@@ -321,11 +366,11 @@ runs beside another check):
   the gate says so after the builds, still runs its checks, and ends with
   `GATE: INCOMPLETE (nothing to compare: base and tree are the same commit)` and exit 3, unless a check failed or
   ended with an error (two builds of one source that differ are a finding: `GATE: FAIL`). This is what `-Base master`
-  gives on `master`, or
-  after the branch is merged. A tree with a change to a tracked file is a real comparison with its HEAD and can pass;
-  `gate.md` then says in a line of its own that it compared the commit with the tree's uncommitted changes, which says
-  nothing about a branch. `-Base` must be the commit the branch started from. A branch whose commit differs from its
-  base is compared like any other, also when its binaries equal the base's (docs or scripts only).
+  gives on `master`, or after the branch is merged. A tree with a change to a tracked file is a real comparison with
+  its HEAD and can pass; `gate.md` then says in a line of its own that it compared the commit with the tree's
+  uncommitted changes, which says nothing about a branch. `-Base` must be the commit the branch started from. A branch
+  whose commit differs from its base is compared like any other, also when its binaries equal the base's (docs or
+  scripts only).
 - **Exit codes.** 0: every check passed (`GATE: PASS`, or `GATE: PASS (reduced: ...)`). 1: a check failed or was not
   measured (`GATE: FAIL`). 2: a build or a check ended with an error (`GATE: FAIL`), or the gate stopped before its
   report and wrote no `gate.md`: a wrong parameter value, an unknown argument, or an error of the gate itself outside a

@@ -1,8 +1,8 @@
-# Shared by baseline.ps1, prove.ps1, measure.ps1, gpu_measure.ps1, gpu_hash_runs.ps1 and regression_gate.ps1
-# (dot-sourced; gate_lib.ps1 and tests\perf.Tests.ps1 use it too): the recon windows, scratch system directories, build
-# provenance, the timing pieces (CPU load, affinity mask, the pinned run on a quiet machine, paired verdict, the
-# slowdown rule), brimir_vkhost's arguments and the check that its run stayed on the GPU or the software renderer. See
-# tools/perf/README.md.
+# Shared by baseline.ps1, prove.ps1, measure.ps1, gpu_measure.ps1, gpu_probe.ps1, gpu_hash_runs.ps1 and
+# regression_gate.ps1 (dot-sourced; gate_lib.ps1 and tests\perf.Tests.ps1 use it too): the recon windows, scratch system
+# directories, build provenance, the timing pieces (CPU load, affinity mask, the pinned run on a quiet machine, paired
+# verdict, the slowdown rule), brimir_vkhost's arguments, the check that its run stayed on the GPU or the software
+# renderer and the figures of its --probe and --probe-passes summaries. See tools/perf/README.md.
 
 # Decimal points in CSV and markdown whatever the host locale.
 [cultureinfo]::CurrentCulture = [cultureinfo]::InvariantCulture
@@ -255,18 +255,22 @@ function Get-PerfGpuFallback([string]$Log, [int]$Scale) {
 }
 
 # Why the log (stderr) of a brimir_vkhost --opengl run does not show the whole run on the OpenGL VDP renderer with VDP1
-# on the GPU and the compute frame output at 1x (stage 3; 1x only); '' when it does. A run that fell back (software
-# frames through the frontend's framebuffer, the draw-only output, no context, VDP1 in software) still exits 0 with a
-# timing line. The core logs "OpenGL frame output ready", "OpenGL VDP2 renderer active" and "OpenGL VDP1 renderer
-# active (VDP1 on the GPU)" once per context (two: a context reset), its VDP1 statistics line "VDP1 on the GPU: ..."
-# when such a renderer detaches, one of the degraded lines below when it leaves the compute path or VDP1 on the GPU,
-# and "Internal resolution: frames at 1x (requested 1x)"; the host logs "recorded N frames (H hardware)".
-# -SoftwareVdp1: a --software-vdp1 case (VDP1 in software inside the OpenGL VDP renderer, as gpu_hash_runs.ps1's
-# Vulkan cases of that name, which Get-PerfGpuFallback does not judge), which must show neither VDP1 line.
-function Get-PerfGlFallback([string]$Log, [switch]$SoftwareVdp1) {
+# on the GPU and the compute frame output at $Scale; '' when it does. A run that fell back (software frames through the
+# frontend's framebuffer, the draw-only output, no context, VDP1 in software) still exits 0 with a timing line. The
+# core logs "OpenGL frame output ready", "OpenGL VDP2 renderer active" and "OpenGL VDP1 renderer active (VDP1 on the
+# GPU)" once per context (two: a context reset), its VDP1 statistics line "VDP1 on the GPU: ..." when such a renderer
+# detaches, one of the degraded lines below when it leaves the compute path or VDP1 on the GPU, and "Internal
+# resolution: frames at Mx (requested Nx)" for each scale its frames have; the host logs "recorded N frames (H
+# hardware)". Above 1x (plan 4b) a run whose VDP1 upscaling went off keeps its "frames at Nx" with VDP1 drawn at 1x,
+# so the core's "VDP1 upscaling off at ..." and "VDP1 upscaling: the Nx sprite surface could not be allocated ..."
+# lines reject it, as in Get-PerfGpuFallback. -SoftwareVdp1: a --software-vdp1 case (VDP1 in software inside the
+# OpenGL VDP renderer, as gpu_hash_runs.ps1's Vulkan cases of that name, which Get-PerfGpuFallback does not judge),
+# which must show neither VDP1 line.
+function Get-PerfGlFallback([string]$Log, [switch]$SoftwareVdp1, [int]$Scale = 1) {
     $left = [regex]::Match($Log, '(falling back to software|frontend video driver is not OpenGL|OpenGL context unusable|' +
         'using draw-only frame output|OpenGL frame output failed|OpenGL context still live|' +
-        'OpenGL VDP2 renderer (unavailable|off)|VDP1 on the GPU unavailable)[^\r\n]*')
+        'OpenGL VDP2 renderer (unavailable|off)|VDP1 on the GPU unavailable|' +
+        'VDP1 upscaling(: the \d+x sprite surface could not be allocated| off at))[^\r\n]*')
     if ($left.Success) { return $left.Value }
     foreach ($line in 'OpenGL frame output ready', 'OpenGL VDP2 renderer active') {
         $n = [regex]::Matches($Log, [regex]::Escape($line)).Count
@@ -285,9 +289,27 @@ function Get-PerfGlFallback([string]$Log, [switch]$SoftwareVdp1) {
     if ($frames.Groups[1].Value -ne $frames.Groups[2].Value) { return "$($frames.Value): not every frame a hardware frame" }
     $scales = @([regex]::Matches($Log, 'Internal resolution: frames at (\d+)x \(requested (\d+)x\)'))
     if (-not $scales.Count) { return "no 'Internal resolution: frames at' line" }
-    $other = $scales | Where-Object { $_.Groups[1].Value -ne '1' -or $_.Groups[2].Value -ne '1' } | Select-Object -First 1
-    if ($other) { return "$($other.Value), not 1x" }
+    $other = $scales | Where-Object { $_.Groups[1].Value -ne "$Scale" -or $_.Groups[2].Value -ne "$Scale" } |
+        Select-Object -First 1
+    if ($other) { return "$($other.Value), not ${Scale}x" }
     return ''
+}
+
+# The mean and 99th percentile ({mean, p99}, doubles) of a brimir_vkhost --probe summary line
+# ('vkhost: probe: <name> median .. max .. mean M p99 P'); $null without the line.
+function Get-PerfProbeStat([string]$Log, [string]$Name) {
+    $m = [regex]::Match($Log, 'vkhost: probe: ' + [regex]::Escape($Name) +
+        ' +median [\d.]+ max [\d.]+ mean ([\d.]+) p99 ([\d.]+)')
+    if (-not $m.Success) { return $null }
+    return [pscustomobject]@{ mean = [double]$m.Groups[1].Value; p99 = [double]$m.Groups[2].Value }
+}
+
+# The same from a brimir_vkhost --probe-passes summary line ('vkhost: passes: <name> mean M median .. p99 P ...').
+function Get-PerfPassStat([string]$Log, [string]$Name) {
+    $m = [regex]::Match($Log, 'vkhost: passes: ' + [regex]::Escape($Name) +
+        ' +mean ([\d.]+) median [\d.]+ p99 ([\d.]+)')
+    if (-not $m.Success) { return $null }
+    return [pscustomobject]@{ mean = [double]$m.Groups[1].Value; p99 = [double]$m.Groups[2].Value }
 }
 
 # Why the log (stderr) of a brimir_vkhost run without --vulkan does not show the whole run on the software renderer;
@@ -303,9 +325,10 @@ function Get-PerfSwFallback([string]$Log) {
 }
 
 # gpu_measure.ps1's brimir_vkhost arguments for one timed run on $HostApi: vulkan (the Vulkan renderer with VDP1 on the
-# GPU at internal resolution $Scale; those the script always ran, the gate's vk-speed), opengl (the OpenGL renderer,
-# 1x) or software (no hardware context offered, so the core runs its software renderer, which has no internal
-# resolution). In game from $State after $Warmup frames, $Frames recorded.
+# GPU at internal resolution $Scale; those the script always ran, the gate's vk-speed), opengl (the OpenGL renderer
+# with VDP1 on the GPU at internal resolution $Scale, VDP1 upscaling at the core's default) or software (no hardware
+# context offered, so the core runs its software renderer, which has no internal resolution). In game from $State
+# after $Warmup frames, $Frames recorded.
 function Get-GpuMeasureHostArgs([string]$HostApi, [string]$Bios, [string]$Rom, [string]$State, [int]$Warmup, [int]$Frames, [int]$Scale = 1) {
     if ($HostApi -notin 'vulkan', 'opengl', 'software') { throw "Unknown API '$HostApi' (vulkan, opengl, software)" }
     if ($HostApi -eq 'software' -and $Scale -ne 1) { throw "The software renderer has no internal resolution (scale $Scale)" }
@@ -339,12 +362,15 @@ function Get-GpuMeasureApiText([string]$CommitA, [string]$CommitB, [string]$ApiA
     if ($ApiA -ne $ApiB) {
         $mixed = "Mixed APIs: the verdicts, the FAIL column and the exit code apply the gate's slowdown rule across two different renderers (A $ApiA, B $ApiB); they are not a regression verdict, read the table. A self-check (-SelfCheck) covers A's API ($ApiA) only."
     }
-    $valid = 'its log shows the whole run on the GPU renderer (Vulkan: VDP1 on the GPU at the case''s scale; OpenGL: the VDP2 renderer on the compute frame output, every frame a hardware frame at 1x)'
+    $gpuValid = 'Vulkan: VDP1 on the GPU at the case''s scale; OpenGL: the VDP2 renderer on the compute frame ' +
+        'output, every frame a hardware frame at the case''s scale'
+    $valid = "its log shows the whole run on the GPU renderer ($gpuValid)"
     if ($ApiA -eq 'software' -and $ApiB -eq 'software') {
         $valid = 'its log shows the software renderer and no hardware frame'
         $metric = "total = cpu = ms/frame of the recorded frames (no GPU readback on the software renderer); the host's means"
     } elseif ($ApiA -eq 'software' -or $ApiB -eq 'software') {
-        $valid = 'its log shows the whole run on its side''s renderer (Vulkan: VDP1 on the GPU at the case''s scale; OpenGL: the VDP2 renderer on the compute frame output, every frame a hardware frame at 1x; software: the software renderer and no hardware frame)'
+        $valid = "its log shows the whole run on its side's renderer ($gpuValid; software: the software renderer and " +
+            'no hardware frame)'
     }
     return [pscustomobject]@{
         title = "# gpu_measure: A $CommitA ($ApiA) vs B $CommitB ($ApiB)"

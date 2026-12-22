@@ -22,13 +22,15 @@
   Exit 0 no case fails; 1 a case fails by the slowdown rule and every case was measured; 2 a script error, a missing
   ROM, BIOS, state or brimir_vkhost.exe, or a case with too few valid pairs (whatever the other cases show); 3 the
   self-check failed.
-  -Api opengl runs a side on the OpenGL renderer instead (VDP2 and VDP1 on the GPU, 1x only, so -Scales 1):
+  -Api opengl runs a side on the OpenGL renderer instead (VDP2 and VDP1 on the GPU at the case's internal resolution,
+  VDP1 upscaling at the core's default, on; plan 4b):
     brimir_vkhost --bios <bios> --fixed-date --opengl --no-validation --hash --game <rom> --load-state <state>
-        --warmup <the window's> --frames <Frames>
+        --warmup <the window's> --frames <Frames> [--internal-resolution <N>]
   (--no-validation: a context without the debug flag, as a frontend's). -Api takes one API (both builds) or two (A's,
   B's) of vulkan, opengl and software: -Api vulkan,opengl times A on Vulkan and B on OpenGL (A and B may be one
-  build). A run on OpenGL is valid when its log shows the OpenGL VDP renderer with VDP1 on the GPU on the
-  compute frame output, every frame a hardware frame at 1x (Get-PerfGlFallback). With two different APIs the
+  build; D14's speed record: -Api vulkan,opengl -Scales 1,4). A run on OpenGL is valid when its log shows the OpenGL
+  VDP renderer with VDP1 on the GPU on the compute frame output, every frame a hardware frame at the case's scale and
+  VDP1 upscaling never switched off (Get-PerfGlFallback -Scale). With two different APIs the
   verdicts, the FAIL column and the exit code still apply the gate's slowdown rule, across two different renderers:
   they are not a regression verdict (read the table; gpu_measure.md and the console say so), and the self-check covers
   A's API only. Without -Api (vulkan) the runs, outputs and exit codes are those of the Vulkan timing above.
@@ -40,18 +42,18 @@
   and the directory removed. A case is then SLOWER when its median B/A is above 1 and faster below
   (Get-PerfMedianVerdict: no 80 % same-sign rule); the slowdown rule and the exit codes are as above. gpu_measure.csv
   gains spacers and, last, coreBase: the core's module base of the run ('vkhost: core module base 0x...', or read
-  from the process for a host too old to log it); gpu_measure.md counts the distinct bases per side.
+  from the process for a host too old to log it); gpu_measure.md counts the distinct bases per case and side.
 .EXAMPLE
   tools\perf\gpu_measure.ps1 -A <base bin> -B <new bin> -SelfCheck
   tools\perf\gpu_measure.ps1 -A <base bin> -B <new bin> -Games vf2,burning -Scales 4 -Rounds 10
-  tools\perf\gpu_measure.ps1 -A <bin> -B <bin> -Api vulkan,opengl -Scales 1 -SelfCheck
+  tools\perf\gpu_measure.ps1 -A <bin> -B <bin> -Api vulkan,opengl -Scales 1,4 -SelfCheck
   tools\perf\gpu_measure.ps1 -A <base bin> -B <new bin> -Api software -Games gh,vf2,sfz3 -SelfCheck
 #>
 param(
     [Parameter(Mandatory)][string]$A,
     [Parameter(Mandatory)][string]$B,
     [string[]]$Games = @('rally', 'vf2', 'pdz', 'burning', 'gh', 'sfz3'),
-    [string[]]$Scales = @('1', '4'),   # internal resolutions (1-4); 1 with -Api software or opengl
+    [string[]]$Scales = @('1', '4'),   # internal resolutions (1-4); 1 with -Api software
     [int]$Rounds = 6,
     [int]$Frames = 1200,
     [double]$FailPercent = 2,          # a case SLOWER by this much or more (total or cpu) fails
@@ -69,7 +71,7 @@ param(
     [string]$Roms = 'F:\OneDrive\Roms\saturn',
     [string]$BiosDir = '',             # default: <repo>\tests\fixtures
     [string]$Out = '',
-    [string[]]$Api = @('vulkan'),      # vulkan, opengl or software for both builds, or two: A's and B's (opengl, software: 1x only; software: no hardware context, the core's software renderer)
+    [string[]]$Api = @('vulkan'),      # vulkan, opengl or software for both builds, or two: A's and B's (software: 1x only, no hardware context, the core's software renderer)
     [switch]$FreshCopies               # every run on a new copy of its build, verdicts by the median
 )
 $ErrorActionPreference = 'Stop'
@@ -117,9 +119,6 @@ try {
     if ($apiList -contains 'software') {
         if (-not $PSBoundParameters.ContainsKey('Scales')) { $scaleList = @(1) }
         if (@($scaleList | Where-Object { $_ -ne 1 }).Count) { throw "The software renderer has no internal resolution: -Scales $($scaleList -join ',') (1 only)" }
-    }
-    if ($apiList -contains 'opengl' -and @($scaleList | Where-Object { $_ -ne 1 }).Count) {
-        throw 'The OpenGL renderer renders at 1x only: -Api opengl needs -Scales 1'
     }
     # The renderer a run must stay on, for the rejection notes: GPU (Vulkan, OpenGL) or software.
     $rendererNames = @{ vulkan = 'GPU'; opengl = 'GPU'; software = 'software' }
@@ -228,16 +227,21 @@ public static class PerfSpacer {
         if (-not $n -or -not $spacerCore[$Exe]) { return [pscustomobject]@{ count = 0; handles = $held } }
         $sp = Join-Path $Dir 'spacers'
         New-Item -ItemType Directory -Force $sp | Out-Null
-        for ($k = 0; $k -lt $n; $k++) {
-            $f = Join-Path $sp "spacer$k.dll"
-            Copy-Item -LiteralPath $spacerCore[$Exe] -Destination $f
-            $h = [PerfSpacer]::Map($f)
-            if ($h -eq [IntPtr]::Zero) {
-                $why = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
-                foreach ($x in $held) { [void][PerfSpacer]::FreeLibrary($x) }
-                throw "Cannot map the spacer $f (error $why)"
+        try {
+            for ($k = 0; $k -lt $n; $k++) {
+                $f = Join-Path $sp "spacer$k.dll"
+                Copy-Item -LiteralPath $spacerCore[$Exe] -Destination $f
+                $h = [PerfSpacer]::Map($f)
+                if ($h -eq [IntPtr]::Zero) {
+                    $why = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+                    throw "Cannot map the spacer $f (error $why)"
+                }
+                $held.Add($h)
             }
-            $held.Add($h)
+        } catch {
+            # A copy or a map that failed: the spacers held so far are released before the error goes on.
+            foreach ($x in $held) { [void][PerfSpacer]::FreeLibrary($x) }
+            throw
         }
         return [pscustomobject]@{ count = $n; handles = $held }
     }
@@ -279,7 +283,7 @@ public static class PerfSpacer {
         if (-not $coreBase) { $coreBase = $run.moduleBase }
         $m = [regex]::Match($run.stderr, 'vkhost: timing: ([\d.]+) ms/frame \(([\d.]+) without the host readback\)')
         $fallback = if ($run.exit -ne 0 -or -not $m.Success) { '' }
-            elseif ($HostApi -eq 'opengl') { Get-PerfGlFallback $run.stderr }
+            elseif ($HostApi -eq 'opengl') { Get-PerfGlFallback $run.stderr -Scale $Scale }
             elseif ($HostApi -eq 'software') { Get-PerfSwFallback $run.stderr }
             else { Get-PerfGpuFallback $run.stderr $Scale }
         $log = $run.stderr
@@ -474,11 +478,17 @@ public static class PerfSpacer {
                 "the core (its own section and physical pages; gpu_measure.csv's spacers and coreBase give the " +
                 'spacers and the base of each run). The flip fixed per DLL image within a session (R-4a-3) is so ' +
                 'no longer fixed per build, and the median follows the code''s effect.'), '')
-        foreach ($side in 'A', 'B') {
-            $bases = @($rows | Where-Object { $_.build -eq $side -and $_.status -eq 'used' -and $_.coreBase } |
-                    ForEach-Object coreBase | Sort-Object -Unique)
-            $list = if ($bases.Count) { " ($($bases -join ', '))" } else { '' }
-            $md += "Core bases of ${side}'s used runs: $($bases.Count) distinct$list"
+        # Per game x scale case, as the gate's re-measure counts them (Get-GateCoreBases).
+        $md += 'Core bases of the used runs, per case:'
+        foreach ($g in $gameList) {
+            foreach ($sc in $scaleList) {
+                $seen = foreach ($side in 'A', 'B') {
+                    $bases = @($rows | Where-Object { $_.game -eq $g -and $_.scale -eq $sc -and $_.build -eq $side -and
+                            $_.status -eq 'used' -and $_.coreBase } | ForEach-Object coreBase | Sort-Object -Unique)
+                    "${side}: $($bases.Count) distinct$(if ($bases.Count) { " ($($bases -join ', '))" })"
+                }
+                $md += "- $g ${sc}x: $($seen -join ', ')"
+            }
         }
         $md += ''
     }

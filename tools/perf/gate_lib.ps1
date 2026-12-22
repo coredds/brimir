@@ -171,34 +171,51 @@ function Get-GateRemeasureGame($Rows, [string[]]$Metrics, [double]$FailPercent) 
     return $games[0]
 }
 
-# The distinct core bases of each side's used runs in a gpu_measure.csv (its rows: build, status, coreBase), sorted:
-# @{ A = @(...); B = @(...) }. A run without a base adds none.
-function Get-GateCoreBases($RunRows) {
-    $bases = @{}
-    foreach ($side in 'A', 'B') {
-        $bases[$side] = @($RunRows | Where-Object { $null -ne $_ -and $_.build -eq $side -and $_.status -eq 'used' -and
-                    $_.coreBase } | ForEach-Object { [string]$_.coreBase } | Sort-Object -Unique)
+# The distinct core bases of each side's used runs in a gpu_measure.csv (its rows: game, scale, build, status,
+# coreBase), per game x scale case: one entry per case of $Cases ('<game> <scale>', Get-GateCaseName; without $Cases
+# the cases of the rows, sorted), each @{ case; A = @(...); B = @(...) } with the bases sorted. A run without a base
+# adds none, and a case without runs has none.
+function Get-GateCoreBases($RunRows, [string[]]$Cases) {
+    $used = @($RunRows | Where-Object { $null -ne $_ -and $_.status -eq 'used' })
+    if (-not $Cases) { $Cases = @($used | ForEach-Object { Get-GateCaseName $_ } | Sort-Object -Unique) }
+    foreach ($case in $Cases) {
+        $entry = [ordered]@{ case = $case }
+        foreach ($side in 'A', 'B') {
+            $entry[$side] = @($used | Where-Object { $_.build -eq $side -and $_.coreBase -and
+                    (Get-GateCaseName $_) -eq $case } | ForEach-Object { [string]$_.coreBase } | Sort-Object -Unique)
+        }
+        [pscustomobject]$entry
     }
-    return [pscustomobject]$bases
 }
 
 # A timing check's status after its re-measure ($Second, of $Game alone on fresh copies of both builds, by the median;
-# $Bases, Get-GateCoreBases of its runs). The re-measure decides only when the core's load address varied per run on
-# both sides, at least 3 distinct bases each: with one base shared by A and B, an effect of where the two layouts sit
+# $Bases, Get-GateCoreBases of its runs: one entry per case, or one without a case for the runs as a whole). The
+# re-measure decides only when the core's load address varied per run on both sides in every case, at least 3
+# distinct bases each over that case's runs: with one base shared by A and B, an effect of where the two layouts sit
 # against that base can favour B, and a real slowdown would pass. Otherwise the first status stands and the detail
-# says the re-measure was inconclusive. The detail always holds both results and the bases seen.
+# says the re-measure was inconclusive, naming the cases short of bases. The detail always holds both results and the
+# bases seen.
 function Get-GateRemeasuredStatus($First, $Second, [string]$Game, $Bases) {
     $again = "$($Second.status)$(if ($Second.detail) { " ($($Second.detail))" })"
     $how = "re-measured: $Game on fresh copies of both builds, 11 rounds, by the median"
-    $n = @{}
-    $seen = foreach ($side in 'A', 'B') {
-        $list = @($Bases.$side | Where-Object { $_ })
-        $n[$side] = $list.Count
-        "${side}: $($list.Count) distinct$(if ($list.Count) { " ($($list -join ', '))" })"
+    $entries = @($Bases | Where-Object { $null -ne $_ })
+    if (-not $entries.Count) { $entries = @([pscustomobject]@{ A = @(); B = @() }) }
+    $seen = @()
+    $short = @()
+    foreach ($e in $entries) {
+        $label = if ($e.case) { "$($e.case): " } else { '' }
+        $n = @{}
+        $parts = foreach ($side in 'A', 'B') {
+            $list = @($e.$side | Where-Object { $_ })
+            $n[$side] = $list.Count
+            "${side}: $($list.Count) distinct$(if ($list.Count) { " ($($list -join ', '))" })"
+        }
+        $seen += "$label$($parts -join ', ')"
+        if ($n.A -lt 3 -or $n.B -lt 3) { $short += "${label}A: $($n.A) distinct, B: $($n.B) distinct" }
     }
-    $detail = "$($First.detail); ${how}: $again; core bases $($seen -join ', ')"
-    if ($n.A -ge 3 -and $n.B -ge 3) { return [pscustomobject]@{ status = $Second.status; detail = $detail } }
-    $why = "re-measure inconclusive: core bases did not vary (A: $($n.A) distinct, B: $($n.B) distinct)"
+    $detail = "$($First.detail); ${how}: $again; core bases $($seen -join '; ')"
+    if (-not $short.Count) { return [pscustomobject]@{ status = $Second.status; detail = $detail } }
+    $why = "re-measure inconclusive: core bases did not vary ($($short -join '; '))"
     return [pscustomobject]@{ status = $First.status; detail = "$detail; $why" }
 }
 
@@ -217,7 +234,7 @@ function Resolve-GateSpeedCheck($First, $Rows, [string[]]$Cases, [string[]]$Metr
     $gameCases = @($Cases | Where-Object { ($_ -split ' ')[0] -eq $game })
     $judge = @{ Metrics = $Metrics; FailPercent = $FailPercent; ResultCodes = @(0, 1) }
     $second = Get-GateSpeedStatus -Exit $m.exit -Rows $m.rows -Cases $gameCases @judge
-    $s = Get-GateRemeasuredStatus $First $second $game (Get-GateCoreBases $m.runs)
+    $s = Get-GateRemeasuredStatus $First $second $game @(Get-GateCoreBases $m.runs $gameCases)
     return [pscustomobject]@{ status = $s.status; detail = $s.detail; game = $game; run = $m.run }
 }
 
