@@ -705,12 +705,12 @@ counts with run-ahead), `vdp1_nx_toggle_1x` (toggled at 1x: no surface, no wait)
 2x during run-ahead). `gl_probe` (the Vulkan entry's `gpu_vdp1_probe`; `--probe` at 2x): the `vdp1_gpu_us` and
 `frame_gpu_us` means above 0 from GL timestamps, unless the context has none (`VDP1 probe: no GPU timestamps`).
 `-DSTAND_IN=ON` (CI, below) drops the requirements only the BIOS menu's VDP1 drawing can meet: the hidden VDP1 N x
-passes of `vdp1_nx_hidden` and `vdp1_nx_toggle_runahead`, and `gl_probe`'s `vdp1_gpu_us` above 0. Every run with a
-context needs
-the debug output on, and every run with the renderer on the compute output 0 hidden frames without GL work. The
-draw-only and no-context runs use `--fake-gl-version` rather than `MESA_GL_VERSION_OVERRIDE`, which would take the
-host's own 4.3 context away. It prints `GL_CHECKS_SKIPPED` (ctest: skipped) without the BIOS or when the host exits
-4 (no OpenGL 4.3 core context); `BRIMIR_REQUIRE_GL=1` makes the latter fail.
+passes of `vdp1_nx_hidden` and `vdp1_nx_toggle_runahead` (`gl_probe`'s `vdp1_gpu_us` stays required above 0: VDP1's
+record calls do GPU work without VDP1 drawing). Every run with a context needs the debug output on, and every run
+with the renderer on the compute output 0 hidden frames without GL work. The draw-only and no-context runs use
+`--fake-gl-version` rather than `MESA_GL_VERSION_OVERRIDE`, which would take the host's own 4.3 context away. It
+prints `GL_CHECKS_SKIPPED` (ctest: skipped) without the BIOS or when the host exits 4 (no OpenGL 4.3 core context);
+`BRIMIR_REQUIRE_GL=1` makes the latter fail.
 
 The checks on the BIOS menu need the BIOS (copyrighted, not in the repository), so they run locally, with the BIOS in
 `tests/fixtures` (and at a stage's exit check); in CI the ctest entry skips. CI's `gl-llvmpipe-host` job runs the same

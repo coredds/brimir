@@ -17,8 +17,7 @@
 # counters at 0 (debug-output errors, GL calls outside retro_run and the context callbacks, draws into and binds of the
 # frontend's framebuffer in hidden frames, unwrapped functions, GL 4.x calls under an older fake version).
 # STAND_IN=ON (CI's gl-llvmpipe-host): BIOS is tests/stub_ipl.py's stand-in, which draws no VDP1, so the counts only
-# the menu's VDP1 drawing makes (the VDP1 N x passes of hidden frames, gl_probe's VDP1 GPU time) are not required;
-# everything else is.
+# the menu's VDP1 drawing makes (the VDP1 N x passes of hidden frames) are not required; everything else is.
 # Prints GL_CHECKS_SKIPPED (ctest reports the test as skipped) when the BIOS or a GL 4.3 core context is missing (the
 # host exits 4); with BRIMIR_REQUIRE_GL=1 a missing context fails instead.
 
@@ -1442,7 +1441,8 @@ check_scales(runahead_live 1x 2x)
 # the VDP2 probe line, VDP1's GPU time from GL timestamps around its record calls, and the shown frames' GPU time
 # (GlOutput's frame probe, "OpenGL probe: frame_gpu_us" lines the host collects into the summary's frame_gpu_us). Both
 # means above 0 unless the context has no timestamps (the core's "VDP1 probe: no GPU timestamps" line, with the
-# output's own and no frame_gpu_us). STAND_IN: the stand-in draws no VDP1, so VDP1's GPU time may be 0.
+# output's own and no frame_gpu_us). Under STAND_IN too: the stand-in draws no VDP1, but VDP1's record calls (the
+# FBRAM upload, the readbacks, the N x rebuild) still do GPU work (1548.4 us on llvmpipe, plan 4b Task 9).
 run_vkhost(gl_probe --opengl --probe --internal-resolution 2 --hash-sample 2)
 check_run(gl_probe 300)
 check_gl_counters(gl_probe)
@@ -1456,7 +1456,7 @@ else()
     forbid_log(gl_probe "OpenGL probe: no GPU timestamps")
     string(REGEX MATCH "probe: vdp1_gpu_us +median [0-9.]+ max [0-9.]+ mean ([0-9.]+)" ignored "${gl_probe_err}")
     set(vdp1_gpu_mean "${CMAKE_MATCH_1}")
-    if(vdp1_gpu_mean STREQUAL "" OR (NOT STAND_IN AND vdp1_gpu_mean STREQUAL "0.0"))
+    if(vdp1_gpu_mean STREQUAL "" OR vdp1_gpu_mean STREQUAL "0.0")
         fail(gl_probe "vdp1_gpu_us is not above 0 ('${vdp1_gpu_mean}') and the core did not log missing timestamps")
     endif()
     string(REGEX MATCH "vkhost: probe: frame_gpu_us   median [0-9.]+ max [0-9.]+ mean ([0-9.]+) p99 [0-9.]+"
