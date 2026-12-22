@@ -12,7 +12,10 @@
 // Gpu mode makes none and forgets it, sync submits answer Completed, NotIssued and IssuedIncomplete (a fence wait that
 // fails, through the faulting table) without replaying any op, a context below VDP1's storage block size keeps VDP1 in
 // software, a context identified by its thread only (no handle) works on that thread and makes no GL call on another,
-// and Software VDP1 mode is unchanged.
+// and Software VDP1 mode is unchanged. Then VDP1 upscaling (stage 4b): VDP2's N x sprite layers per surface and scale,
+// the N x surface and layers per N, the N x sprite pass and compose in a frame (on a replicated surface, equal to the
+// native sprite layers'), a scale change with the rebuild pending, the refusals (memory, a program build), the order
+// of the destruction, and an abandon with them live.
 #include "catch_amalgamated.hpp"
 
 #include "gl_counting_table.hpp"
@@ -356,15 +359,17 @@ void DrawSprites(Vdp2SceneWriter &w, std::mt19937 &rng, uint32_t count) {
 }
 
 // A renderer attached in Gpu VDP1 mode on `gl` (its writer attached first, as VDP::InstallRenderer does before the
-// frontend's context arrives), with `frameContexts` frame contexts and the one-NBG scene's VDP2 state.
+// frontend's context arrives), with `frameContexts` frame contexts and the one-NBG scene's VDP2 state; VDP1 upscaling
+// requested before the attach when `upscaling`.
 struct GpuRig {
     Renderer r;
     Vdp2SceneWriter writer;
 
-    explicit GpuRig(const GlFunctions &gl, uint32_t frameContexts = 1) {
+    explicit GpuRig(const GlFunctions &gl, uint32_t frameContexts = 1, bool upscaling = false) {
         writer.Attach(*r.state, *r.renderer);
         BitmapNBGScene().setup(writer);
         r.renderer->SetVdp1Mode(Vdp1Mode::Gpu);
+        r.renderer->SetVdp1Upscaling(upscaling);
         std::string error;
         const bool attached = r.renderer->AttachContext(gl, frameContexts, error);
         INFO(error);
@@ -502,6 +507,87 @@ TEST_CASE("GL renderer: VDP2 scale resources per N, the candidates at creation, 
             CHECK(logs.empty());
         }
         g_faults.allocationLimit = 0;
+        for (const std::string &line : logs) {
+            UNSCOPED_INFO(line);
+        }
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// Plan 4b (Vdp2VulkanBackend::SetSpriteSurfaceNx's semantics): the N x sprite layer and attribute images exist only
+// for an N x surface at a scale above 1x, are kept for the same surface (no allocation), are freed by a scale change
+// and by no surface, and an allocation that fails (the test hook, or a GPU short of memory) leaves none, logged.
+TEST_CASE("GL VDP2 back half: the N x sprite layers follow the surface and the scale", "[gl]") {
+    using brimir::gpu::gl::Vdp2GlBackend;
+    namespace vdp2 = brimir::gpu::vdp2;
+    // Sprite layers and attributes (2 layers of 4 bytes each) per N x pixel of 704 x 512, as on Vulkan.
+    for (uint32_t n = 1; n <= 4; ++n) {
+        CAPTURE(n);
+        CHECK(Vdp2GlBackend::SpriteNxImageBytes(n) == uint64_t{704 * n} * (512 * n) * 16);
+    }
+    auto context = OpenGlContext();
+    const GlObjectQueries queries(*context);
+    const GlFunctions &gl = context->Gl();
+    const GlFunctions faulting = FaultingTable(gl);
+    {
+        std::vector<std::string> logs;
+        // A name standing for the VDP1 back half's N x surface (the back half only binds it, in Record)
+        GLuint surface = 0;
+        gl.glGenBuffers(1, &surface);
+        const std::array<GLuint, 2> none{};
+        {
+            Vdp2GlBackend backend(faulting, [&](const std::string &text) { logs.push_back(text); });
+            REQUIRE(backend.Ok());
+            CHECK_FALSE(backend.SetSpriteSurfaceNx(surface)); // 1x
+            CHECK(backend.SpriteSurfaceNx() == 0);
+            CHECK(backend.SpriteNxTexturesForTest() == none);
+            CHECK(backend.SetSpriteSurfaceNx(0));
+
+            REQUIRE(backend.SetScale(2));
+            CHECK(backend.SetSpriteSurfaceNx(surface));
+            CHECK(backend.SpriteSurfaceNx() == surface);
+            const std::array<GLuint, 2> textures = backend.SpriteNxTexturesForTest();
+            CHECK(queries.ArraySize(gl, textures[0]) == std::array<GLint, 3>{1408, 1024, 2});
+            CHECK(queries.ArraySize(gl, textures[1]) == std::array<GLint, 3>{1408, 1024, 2});
+            const uint32_t gens = g_faults.genTexturesCalls;
+            CHECK(backend.SetSpriteSurfaceNx(surface)); // the same surface: kept
+            CHECK(g_faults.genTexturesCalls == gens);
+            CHECK(backend.SpriteNxTexturesForTest() == textures);
+
+            g_faults.deletions.clear();
+            REQUIRE(backend.SetScale(3));
+            CHECK(backend.SpriteSurfaceNx() == 0);
+            CHECK(backend.SpriteNxTexturesForTest() == none);
+            CHECK(std::count(g_faults.deletions.begin(), g_faults.deletions.end(), std::pair{'t', textures[0]}) == 1);
+            CHECK(std::count(g_faults.deletions.begin(), g_faults.deletions.end(), std::pair{'t', textures[1]}) == 1);
+            CHECK(logs.empty());
+
+            backend.FailSpriteNxAllocationForTest(true);
+            CHECK_FALSE(backend.SetSpriteSurfaceNx(surface));
+            CHECK(backend.SpriteSurfaceNx() == 0);
+            CHECK(backend.SpriteNxTexturesForTest() == none);
+            REQUIRE(logs.size() == 1);
+            CHECK(logs[0] == "VDP1 upscaling: the 3x sprite layers (49 MiB) could not be allocated (GL_OUT_OF_MEMORY)");
+            backend.FailSpriteNxAllocationForTest(false);
+
+            // A GPU short of memory: the 3x sprite layers (2112 x 1536 x 2 x 4 bytes) refused, nothing kept
+            g_faults.allocationLimit = 20 * kMiB;
+            CHECK_FALSE(backend.SetSpriteSurfaceNx(surface));
+            CHECK(backend.SpriteSurfaceNx() == 0);
+            CHECK(backend.SpriteNxTexturesForTest() == none);
+            REQUIRE(logs.size() == 2);
+            CHECK(logs[1] == logs[0]);
+            g_faults.allocationLimit = 0;
+
+            CHECK(backend.SetSpriteSurfaceNx(surface));
+            CHECK(queries.ArraySize(gl, backend.SpriteNxTexturesForTest()[0]) == std::array<GLint, 3>{2112, 1536, 2});
+            CHECK(backend.SetSpriteSurfaceNx(0)); // none: freed
+            CHECK(backend.SpriteSurfaceNx() == 0);
+            CHECK(backend.SpriteNxTexturesForTest() == none);
+            CHECK(backend.Ok());
+            CHECK(backend.Scale() == 3);
+        }
+        gl.glDeleteBuffers(1, &surface);
         for (const std::string &line : logs) {
             UNSCOPED_INFO(line);
         }
@@ -2097,6 +2183,380 @@ TEST_CASE("GL renderer: Software VDP1 mode is unchanged", "[gl]") {
             });
         REQUIRE(frames.size() == 2);
         CHECK(DistinctColors(frames.back(), 0, frames.back().height) >= 16);
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// -----------------------------------------------------------------------------
+// VDP1 upscaling (stage 4b): the renderer's N x hooks on the VDP1 back half's N x surface and the VDP2 back half's N x
+// sprite layers (VulkanVDPRenderer's).
+
+namespace {
+
+constexpr uint32_t kMiBytes = 1024 * 1024;
+
+// The N x surface of `renderer` is its GPU FBRAM replicated (every native word's N x N block holds that word): the
+// first difference, empty when it is (after glFinish).
+std::string SurfaceReplicatesFbram(const GlFunctions &gl, GlVDPRenderer &renderer, uint32_t n) {
+    namespace v1 = brimir::gpu::vdp1;
+    gl.glFinish();
+    const std::vector<uint8_t> surface = renderer.Vdp1Backend()->ReadNxSurfaceForTest();
+    if (surface.size() != v1::Vdp1NxFbramBufferSize(n)) {
+        return "the N x surface read back has " + std::to_string(surface.size()) + " bytes";
+    }
+    const std::vector<uint32_t> words = ReadGlComposite(gl, renderer.Backend()->SpriteFBBuffer(), kFbram / 4);
+    if (words.size() != kFbram / 4) {
+        return "the GPU FBRAM could not be read";
+    }
+    const auto *fbram = reinterpret_cast<const uint8_t *>(words.data());
+    for (uint32_t slice = 0; slice < v1::kFbramSliceCount; ++slice) {
+        for (uint32_t w = 0; w < kSlice / 2; ++w) {
+            const uint8_t *native = fbram + size_t{slice} * kSlice + size_t{w} * 2;
+            for (uint32_t sub = 0; sub < n * n; ++sub) {
+                const uint8_t *nx = surface.data() + v1::Vdp1NxFbramByteAddress(slice, w * n * n + sub, n);
+                if (nx[0] != native[0] || nx[1] != native[1]) {
+                    return "slice " + std::to_string(slice) + " word " + std::to_string(w) + " sub-texel " +
+                           std::to_string(sub) + " differs";
+                }
+            }
+        }
+    }
+    return {};
+}
+
+} // namespace
+
+// Mirrors Vulkan's: VDP1 upscaling at every internal resolution above 1x allocates the N x surface (logged with its
+// size) and VDP2's N x sprite layers on it, both at that N; turned off, both go. The N x programs' compile line is
+// information (Task 3 review: the info log, not the failures').
+TEST_CASE("GL renderer: VDP1 upscaling at 2x-4x: the surface and the N x sprite layers follow the scale", "[gl]") {
+    namespace v1 = brimir::gpu::vdp1;
+    namespace vdp2 = brimir::gpu::vdp2;
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    const GlObjectQueries queries(*context);
+    {
+        std::vector<std::string> info;
+        Renderer r;
+        r.renderer->SetInfoLog([&info](const std::string &text) { info.push_back(text); });
+        Vdp2SceneWriter writer;
+        writer.Attach(*r.state, *r.renderer);
+        BitmapNBGScene().setup(writer);
+        r.renderer->SetVdp1Mode(Vdp1Mode::Gpu);
+        r.renderer->SetVdp1Upscaling(true);
+        std::string error;
+        REQUIRE(r.renderer->AttachContext(gl, 1, error));
+        REQUIRE(r.renderer->GpuVdp1());
+        CHECK(r.renderer->Vdp1UpscaleScale() == 0); // 1x: nothing to upscale
+        CHECK_FALSE(r.renderer->Vdp2NxSprites());
+        CHECK(RecordFrame(r, writer));
+
+        for (const auto &[n, mib] : {std::pair{2u, 20u}, std::pair{3u, 45u}, std::pair{4u, 80u}}) {
+            CAPTURE(n);
+            REQUIRE(r.renderer->SetInternalScale(n));
+            CHECK(r.renderer->Vdp1UpscaleScale() == n);
+            CHECK(r.renderer->Vdp2NxSprites());
+            const GLuint surface = r.renderer->Vdp1Backend()->NxSurfaceBuffer();
+            CHECK(surface != 0);
+            CHECK(r.renderer->Backend()->SpriteSurfaceNx() == surface);
+            CHECK(queries.BufferSize(gl, surface) == v1::Vdp1NxFbramBufferSize(n));
+            for (const GLuint texture : r.renderer->Backend()->SpriteNxTexturesForTest()) {
+                CHECK(queries.ArraySize(gl, texture) ==
+                      std::array<GLint, 3>{GLint(vdp2::ScaledResH(n)), GLint(vdp2::ScaledResV(n)), 2});
+            }
+            CHECK(r.renderer->Vdp1Backend()->NxMemoryBytes() / kMiBytes == mib);
+            CHECK(r.LinesWith("VDP1 upscaling: sprite surface at " + std::to_string(n) + "x (" + std::to_string(mib) +
+                              " MiB)") == 1);
+            CHECK(RecordFrame(r, writer));
+            CHECK(r.renderer->LastNxRecordStats().spritePasses == 1);
+        }
+        CHECK(std::count_if(info.begin(), info.end(), [](const std::string &line) {
+                  return line.rfind("OpenGL VDP1: the 11 VDP1 upscaling programs compiled in ", 0) == 0;
+              }) == 1);
+        CHECK(r.LinesWith("VDP1 upscaling programs compiled") == 0);
+
+        r.renderer->SetVdp1Upscaling(false);
+        CHECK(r.renderer->Vdp1UpscaleScale() == 0);
+        CHECK_FALSE(r.renderer->Vdp2NxSprites());
+        CHECK(r.renderer->Backend()->SpriteSurfaceNx() == 0);
+        CHECK(r.renderer->Backend()->SpriteNxTexturesForTest() == std::array<GLuint, 2>{});
+        CHECK(r.renderer->Vdp1Backend()->NxMemoryBytes() == 0);
+        CHECK(RecordFrame(r, writer));
+        CHECK(r.renderer->LastNxRecordStats().spritePasses == 0);
+        CHECK(r.renderer->InternalScale() == 4);
+        CHECK(r.LinesWith("VDP1 upscaling off") == 0);
+        CHECK(r.LinesWith("could not be allocated") == 0);
+        r.renderer->DetachContext(false);
+        for (const std::string &line : r.log) {
+            UNSCOPED_INFO(line);
+        }
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// A frame recorded at 2x with VDP1 upscaling: the N x sprite pass after the native one and compose on the N x sprite
+// layers, once per batch (the frame has one), and VDP1 passes at N x; with VDP2's N x sprites off (the native sprite
+// layers), neither.
+TEST_CASE("GL renderer: a frame at N x with upscaling runs the N x sprite pass and compose", "[gl]") {
+    auto context = OpenGlContext();
+    {
+        GpuRig rig(context->Gl(), 1, true);
+        GlVDPRenderer &renderer = rig.renderer();
+        REQUIRE(renderer.SetInternalScale(2));
+        REQUIRE(renderer.Vdp1UpscaleScale() == 2);
+        std::mt19937 rng{53};
+        DrawSprites(rig.writer, rng, 8);
+        rig.writer.RunFrame();
+        REQUIRE(renderer.RecordPendingFrame(0));
+        CHECK(renderer.LastNxRecordStats().spritePasses == 1);
+        CHECK(renderer.LastNxRecordStats().vdp1Passes > 0);
+        CHECK(renderer.Backend()->LastRecordStatsForTest().nxSpritePasses == 1);
+        CHECK(renderer.Backend()->LastRecordStatsForTest().nxComposes == 1);
+
+        renderer.SetVdp2NxSpritesForTest(false);
+        CHECK_FALSE(renderer.Vdp2NxSprites());
+        CHECK(renderer.Vdp1UpscaleScale() == 2); // VDP1 still draws at N x
+        DrawSprites(rig.writer, rng, 8);
+        rig.writer.RunFrame();
+        REQUIRE(renderer.RecordPendingFrame(0));
+        CHECK(renderer.LastNxRecordStats().spritePasses == 0);
+        CHECK(renderer.LastNxRecordStats().vdp1Passes > 0);
+        CHECK(renderer.Backend()->LastRecordStatsForTest().nxSpritePasses == 0);
+        CHECK(renderer.Backend()->LastRecordStatsForTest().nxComposes == 0);
+        renderer.DetachContext(false);
+        rig.ShowLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// Decision 6 of plan 4b (the objects of the N x sprite pass and of compose, by binding): with the N x surface the GPU
+// FBRAM replicated (random framebuffers uploaded by the attach, no VDP1 draw), the N x sprite layers hold the native
+// sprite layers' pixels in every N x N block, so a frame on VDP2's N x sprites equals the same frame on the native
+// sprite layers, at 2x and 4x. The sprites (every priority above NBG0's) cover most of the frame.
+TEST_CASE("GL renderer: with the surface the replicated FBRAM, N x sprites equal the native sprite layers", "[gl]") {
+    constexpr uint32_t SPCTL = 0x0E0, PRISA = 0x0F0, PRISD = 0x0F6;
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    for (const uint32_t n : {2u, 4u}) {
+        CAPTURE(n);
+        Renderer r;
+        std::mt19937 rng{67 + n};
+        for (auto &fb : r.state->mem1.FBRAM) {
+            for (auto &byte : fb) {
+                byte = static_cast<uint8_t>(rng());
+            }
+        }
+        Vdp2SceneWriter writer;
+        writer.Attach(*r.state, *r.renderer);
+        BitmapNBGScene().setup(writer);
+        writer.Reg(SPCTL, 0x0020); // sprite type 0, palette and RGB words
+        for (uint32_t reg = PRISA; reg <= PRISD; reg += 2) {
+            writer.Reg(reg, 0x0707);
+        }
+        r.renderer->SetVdp1Mode(Vdp1Mode::Gpu);
+        r.renderer->SetVdp1Upscaling(true);
+        REQUIRE(r.renderer->SetInternalScale(n)); // detached: the attach's
+        std::string error;
+        REQUIRE(r.renderer->AttachContext(gl, 1, error));
+        REQUIRE(r.renderer->Vdp2NxSprites());
+        const auto composite = [&] {
+            Frame frame;
+            frame.width = r.renderer->Backend()->CompositeWidth() * n;
+            frame.height = r.renderer->Backend()->CompositeHeight() * n;
+            frame.pixels = ReadGlComposite(gl, r.renderer->CompositeBuffer(), frame.width * frame.height);
+            return frame;
+        };
+        REQUIRE(RecordFrame(r, writer));
+        CHECK(r.renderer->Backend()->LastRecordStatsForTest().nxComposes == 1);
+        const Frame nxSprites = composite();
+        r.renderer->SetVdp2NxSpritesForTest(false);
+        REQUIRE(RecordFrame(r, writer));
+        CHECK(r.renderer->Backend()->LastRecordStatsForTest().nxComposes == 0);
+        const Frame native = composite();
+        REQUIRE(nxSprites.width == 320 * n);
+        REQUIRE(native.pixels.size() == nxSprites.pixels.size());
+        uint32_t diffs = 0;
+        for (size_t i = 0; i < native.pixels.size(); ++i) {
+            diffs += (native.pixels[i] & 0xFFFFFF) != (nxSprites.pixels[i] & 0xFFFFFF) ? 1 : 0;
+        }
+        CHECK(diffs == 0);
+        // The sprites hidden (priority 0): NBG0 alone differs from most of the frame
+        for (uint32_t reg = PRISA; reg <= PRISD; reg += 2) {
+            writer.Reg(reg, 0);
+        }
+        REQUIRE(RecordFrame(r, writer));
+        const Frame hidden = composite();
+        REQUIRE(hidden.pixels.size() == native.pixels.size());
+        size_t covered = 0;
+        for (size_t i = 0; i < native.pixels.size(); ++i) {
+            covered += (native.pixels[i] & 0xFFFFFF) != (hidden.pixels[i] & 0xFFFFFF) ? 1 : 0;
+        }
+        CHECK(covered > native.pixels.size() / 2);
+        r.renderer->DetachContext(false);
+        for (const std::string &line : r.log) {
+            UNSCOPED_INFO(line);
+        }
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// Review Focus 1 of plan 4b: a scale change while the new surface's rebuild is pending (the attach's FBRAM upload still
+// queued too, or after a frame at 2x) frees the 2x surface, allocates the 4x one and rebuilds it with the next record
+// call: the surface is the GPU FBRAM replicated at 4x.
+TEST_CASE("GL renderer: a scale change while the new surface's rebuild is pending rebuilds at the new scale", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        // Random non-zero main framebuffers, uploaded by the attach
+        Renderer r;
+        std::mt19937 rng{59};
+        for (auto &fb : r.state->mem1.FBRAM) {
+            for (auto &byte : fb) {
+                byte = static_cast<uint8_t>(rng() | 1u);
+            }
+        }
+        Vdp2SceneWriter writer;
+        writer.Attach(*r.state, *r.renderer);
+        BitmapNBGScene().setup(writer);
+        GlVDPRenderer &renderer = *r.renderer;
+        renderer.SetVdp1Mode(Vdp1Mode::Gpu);
+        renderer.SetVdp1Upscaling(true);
+        std::string error;
+        REQUIRE(renderer.AttachContext(gl, 1, error));
+        REQUIRE(renderer.SetInternalScale(2));
+        REQUIRE(renderer.Vdp1UpscaleScale() == 2);
+        REQUIRE(renderer.Vdp1Backend()->HasPendingWork());
+        SECTION("the attach's upload pending") {}
+        SECTION("after a frame at 2x") {
+            writer.RunFrame();
+            REQUIRE(renderer.RecordPendingFrame(0));
+            CHECK_FALSE(renderer.Vdp1Backend()->HasPendingWork());
+            CHECK(SurfaceReplicatesFbram(gl, renderer, 2) == "");
+        }
+        REQUIRE(renderer.SetInternalScale(4));
+        CHECK(renderer.Vdp1UpscaleScale() == 4);
+        CHECK(renderer.Vdp1Backend()->NxScale() == 4);
+        CHECK(renderer.Vdp1Backend()->HasPendingWork());
+        CHECK(renderer.HasPendingVdp1Work());
+        CHECK(renderer.RecordPendingVdp1Work(0));
+        CHECK_FALSE(renderer.Vdp1Backend()->HasPendingWork());
+        CHECK(SurfaceReplicatesFbram(gl, renderer, 4) == "");
+        renderer.DetachContext(false);
+        for (const std::string &line : r.log) {
+            UNSCOPED_INFO(line);
+        }
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// Mirrors Vulkan's "GPU VDP1 N x: a surface that cannot be allocated turns VDP1 upscaling off at that scale": an N x
+// program the driver does not link, or N x resources above the test limit (24 MiB: 2x's 20 MiB fits, 3x's 45 MiB does
+// not; kept across back halves), keep VDP1 native on the GPU at that scale, logged with the cause; frames still record.
+TEST_CASE("GL renderer: VDP1 upscaling refused for memory or a failed program build keeps VDP1 native", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions faulting = FaultingTable(context->Gl());
+    {
+        GpuRig rig(faulting, 1, true);
+        GlVDPRenderer &renderer = rig.renderer();
+        const std::string off = "; VDP1 upscaling off at this internal resolution";
+
+        g_faults.failLinkFrom = static_cast<uint32_t>(g_faults.programs.size()) + 2; // the second N x program
+        REQUIRE(renderer.SetInternalScale(2));
+        CHECK(renderer.InternalScale() == 2);
+        CHECK(renderer.Vdp1UpscaleScale() == 0);
+        CHECK_FALSE(renderer.Vdp2NxSprites());
+        CHECK(renderer.GpuVdp1());
+        const std::string linkFailure = renderer.Vdp1Backend()->NxFailure();
+        CAPTURE(linkFailure);
+        CHECK(linkFailure.find("link failed") != std::string::npos);
+        CHECK(rig.r.LinesWith("VDP1 upscaling: the 2x sprite surface could not be allocated (" + linkFailure + ")" +
+                              off) == 1);
+        CHECK(RecordFrame(rig.r, rig.writer));
+        g_faults.failLinkFrom = 0;
+
+        renderer.SetVdp1NxAllocationLimitForTest(24 * kMiBytes);
+        renderer.SetVdp1Upscaling(true); // tried again
+        CHECK(renderer.Vdp1UpscaleScale() == 2);
+        CHECK(rig.r.LinesWith("VDP1 upscaling: sprite surface at 2x (20 MiB)") == 1);
+        const std::string refused3x = "VDP1 upscaling: the 3x sprite surface could not be allocated (GL_OUT_OF_MEMORY)";
+        REQUIRE(renderer.SetInternalScale(3));
+        CHECK(renderer.InternalScale() == 3);
+        CHECK(renderer.Vdp1UpscaleScale() == 0);
+        CHECK_FALSE(renderer.Vdp2NxSprites());
+        CHECK(renderer.GpuVdp1());
+        CHECK(rig.r.LinesWith(refused3x + off) == 1);
+        CHECK(RecordFrame(rig.r, rig.writer));
+
+        // Kept across back halves: a new attach at 3x is refused again, 2x fits
+        renderer.DetachContext(false);
+        std::string error;
+        REQUIRE(renderer.AttachContext(faulting, 1, error));
+        CHECK(renderer.GpuVdp1());
+        CHECK(renderer.InternalScale() == 3);
+        CHECK(renderer.Vdp1UpscaleScale() == 0);
+        CHECK(rig.r.LinesWith(refused3x + off) == 2);
+        REQUIRE(renderer.SetInternalScale(2));
+        CHECK(renderer.Vdp1UpscaleScale() == 2);
+        CHECK(RecordFrame(rig.r, rig.writer));
+        renderer.DetachContext(false);
+        rig.ShowLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// The core destroys the VDP1 back half first (Vdp1DestroyBackend): VDP2's N x sprite layers go before the N x surface
+// they are made for (Vulkan's order), so VDP2 never holds layers of a deleted surface.
+TEST_CASE("GL renderer: the VDP1 back half's destruction drops VDP2's N x sprite layers first", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions faulting = FaultingTable(context->Gl());
+    {
+        GpuRig rig(faulting, 1, true);
+        GlVDPRenderer &renderer = rig.renderer();
+        REQUIRE(renderer.SetInternalScale(2));
+        REQUIRE(renderer.Vdp2NxSprites());
+        CHECK(RecordFrame(rig.r, rig.writer));
+        const std::array<GLuint, 2> textures = renderer.Backend()->SpriteNxTexturesForTest();
+        const GLuint surface = renderer.Vdp1Backend()->NxSurfaceBuffer();
+        g_faults.deletions.clear();
+        renderer.DetachContext(false);
+        const auto at = [](char kind, GLuint name) {
+            return std::find(g_faults.deletions.begin(), g_faults.deletions.end(), std::pair{kind, name}) -
+                   g_faults.deletions.begin();
+        };
+        const auto end = static_cast<std::ptrdiff_t>(g_faults.deletions.size());
+        CHECK(at('t', textures[0]) < end);
+        CHECK(at('t', textures[1]) < end);
+        CHECK(at('b', surface) < end);
+        CHECK(at('t', textures[0]) < at('b', surface));
+        CHECK(at('t', textures[1]) < at('b', surface));
+        rig.ShowLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// Review Focus 2 of plan 4b: abandoned with the N x surface and VDP2's N x sprite layers live (a frame recorded at 2x),
+// the renderer makes no GL call, at the abandon or at its destruction.
+TEST_CASE("GL renderer: abandoned with VDP1 upscaling on, it makes no GL call", "[gl]") {
+    auto context = OpenGlContext();
+    const GlFunctions counting = CountingTable(context->Gl());
+    {
+        GpuRig rig(counting, 1, true);
+        GlVDPRenderer &renderer = rig.renderer();
+        REQUIRE(renderer.SetInternalScale(2));
+        REQUIRE(renderer.Vdp2NxSprites());
+        std::mt19937 rng{61};
+        DrawSprites(rig.writer, rng, 8);
+        CHECK(RecordFrame(rig.r, rig.writer));
+
+        g_glCalls = 0;
+        renderer.AbandonContext();
+        CHECK(g_glCalls == 0);
+        CHECK_FALSE(renderer.Attached());
+        CHECK(renderer.Vdp1UpscaleScale() == 0);
+        rig.r.renderer.reset();
+        CHECK(g_glCalls == 0);
+        CHECK(rig.r.LinesWith("without a current GL context") == 0); // nothing was left to forget
+        rig.ShowLog();
     }
     CloseAndCheckGlErrors(context);
 }

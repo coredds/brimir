@@ -75,6 +75,8 @@ struct Faults {
     uint32_t genBuffersCalls = 0, genTexturesCalls = 0;
     // The fences created (glFenceSync), deleted (glDeleteSync) and asked about (glClientWaitSync), in call order
     std::vector<GLsync> syncs, deletedSyncs, waitedSyncs;
+    // The buffers ('b') and textures ('t') deleted (glDeleteBuffers, glDeleteTextures; names 0 left out), in call order
+    std::vector<std::pair<char, GLuint>> deletions;
 };
 inline Faults g_faults;
 
@@ -149,6 +151,24 @@ inline void BRIMIR_GL_APIENTRY FaultingGenTextures(GLsizei n, GLuint *textures) 
     g_faults.textures.insert(g_faults.textures.end(), textures, textures + n);
 }
 
+inline void BRIMIR_GL_APIENTRY FaultingDeleteBuffers(GLsizei n, const GLuint *buffers) {
+    for (GLsizei i = 0; i < n; ++i) {
+        if (buffers[i] != 0) {
+            g_faults.deletions.emplace_back('b', buffers[i]);
+        }
+    }
+    Counted<PFNGLDELETEBUFFERSPROC, glDeleteBuffersTag>::Call(n, buffers);
+}
+
+inline void BRIMIR_GL_APIENTRY FaultingDeleteTextures(GLsizei n, const GLuint *textures) {
+    for (GLsizei i = 0; i < n; ++i) {
+        if (textures[i] != 0) {
+            g_faults.deletions.emplace_back('t', textures[i]);
+        }
+    }
+    Counted<PFNGLDELETETEXTURESPROC, glDeleteTexturesTag>::Call(n, textures);
+}
+
 inline GLuint BRIMIR_GL_APIENTRY FaultingCreateProgram() {
     const GLuint program = Counted<PFNGLCREATEPROGRAMPROC, glCreateProgramTag>::Call();
     g_faults.programs.push_back(program);
@@ -199,6 +219,8 @@ inline gpu::gl::GlFunctions FaultingTable(const gpu::gl::GlFunctions &real) {
     faulting.glGetInteger64v = FaultingGetInteger64v;
     faulting.glGenBuffers = FaultingGenBuffers;
     faulting.glGenTextures = FaultingGenTextures;
+    faulting.glDeleteBuffers = FaultingDeleteBuffers;
+    faulting.glDeleteTextures = FaultingDeleteTextures;
     faulting.glCreateProgram = FaultingCreateProgram;
     faulting.glGetProgramiv = FaultingGetProgramiv;
     faulting.glFenceSync = FaultingFenceSync;

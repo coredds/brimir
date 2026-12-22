@@ -37,6 +37,12 @@ constexpr GlTextureSpec BGLayersSpec(uint32_t n) {
     spec.height = static_cast<GLsizei>(ScaledResV(n));
     return spec;
 }
+// VDP1 upscaling: the N x sprite layer and attribute textures at internal resolution n (the native ones' formats)
+constexpr std::array<GlTextureSpec, 2> SpriteNxSpecs(uint32_t n) {
+    const auto width = static_cast<GLsizei>(ScaledResH(n)), height = static_cast<GLsizei>(ScaledResV(n));
+    return {{{GL_TEXTURE_2D_ARRAY, GL_RGBA8UI, width, height, kSpriteLayerImageLayers},
+             {GL_TEXTURE_2D_ARRAY, GL_R32UI, width, height, kSpriteAttrImageLayers}}};
+}
 constexpr std::array<const char *, Vdp2GlBackend::kTextureCount> kTextureNames{
     "sprite layers", "sprite attributes", "RBG line colours", "colour calculation window", "background layers"};
 
@@ -163,6 +169,7 @@ void Vdp2GlBackend::Destroy() {
     m_buffers.fill(0);
     m_gl.glDeleteTextures(kTextureCount, m_textures.data());
     m_textures.fill(0);
+    DestroySpriteNx();
     m_gl.glDeleteBuffers(1, &m_rescaleSource.composite);
     m_rescaleSource = {};
     m_pending.rescale = false;
@@ -177,6 +184,8 @@ void Vdp2GlBackend::Abandon() {
     }
     m_buffers.fill(0);
     m_textures.fill(0);
+    m_spriteNxTextures.fill(0);
+    m_spriteSurfaceNx = 0;
     m_rescaleSource = {};
     m_pending.rescale = false;
     m_error = "abandoned (its GL context was lost)";
@@ -186,6 +195,8 @@ bool Vdp2GlBackend::HoldsObjects() const {
     return std::any_of(m_programs.begin(), m_programs.end(), [](const auto &program) { return program != nullptr; }) ||
            std::any_of(m_buffers.begin(), m_buffers.end(), [](GLuint buffer) { return buffer != 0; }) ||
            std::any_of(m_textures.begin(), m_textures.end(), [](GLuint texture) { return texture != 0; }) ||
+           std::any_of(m_spriteNxTextures.begin(), m_spriteNxTextures.end(),
+                       [](GLuint texture) { return texture != 0; }) ||
            m_rescaleSource.composite != 0;
 }
 
@@ -226,8 +237,9 @@ bool Vdp2GlBackend::SetScale(uint32_t n) {
             "), taken");
     }
     // Nothing uses the old resources any more but work already issued, which keeps them (the GL deletes an object once
-    // no work uses it). The old layers go first (the largest allocation; a GPU short of memory can then still take a
-    // lower scale); the old composite stays for the rescale.
+    // no work uses it). The N x sprite layers belong to the old scale: freed first. The old layers go next (the largest
+    // allocation; a GPU short of memory can then still take a lower scale); the old composite stays for the rescale.
+    DestroySpriteNx();
     m_gl.glDeleteTextures(1, &m_textures[kBGLayers]);
     m_textures[kBGLayers] = 0;
     GLuint layers = 0, composite = 0;
@@ -270,6 +282,68 @@ bool Vdp2GlBackend::SetScale(uint32_t n) {
     return true;
 }
 
+uint64_t Vdp2GlBackend::SpriteNxImageBytes(uint32_t n) {
+    return uint64_t{ScaledResH(n)} * ScaledResV(n) * (4 * kSpriteLayerImageLayers + 4 * kSpriteAttrImageLayers);
+}
+
+void Vdp2GlBackend::DestroySpriteNx() {
+    if (m_spriteNxTextures[0] != 0 || m_spriteNxTextures[1] != 0) {
+        m_gl.glDeleteTextures(2, m_spriteNxTextures.data()); // names 0 are ignored
+    }
+    m_spriteNxTextures.fill(0);
+    m_spriteSurfaceNx = 0;
+}
+
+bool Vdp2GlBackend::SetSpriteSurfaceNx(GLuint surface) {
+    if (!Ok()) {
+        return false;
+    }
+    if (surface == m_spriteSurfaceNx) {
+        return surface == 0 || m_spriteNxTextures[0] != 0;
+    }
+    // Free first: nothing uses the old textures any more but work already issued, which keeps them
+    DestroySpriteNx();
+    if (surface == 0) {
+        return true;
+    }
+    if (m_scale <= 1) {
+        return false;
+    }
+    std::string error = "GL_OUT_OF_MEMORY"; // the test hook's failure
+    if (!m_failSpriteNx) {
+        // Error flags left set before the allocation are the caller's (as at the creation): taken now, so the check
+        // after it sees only its own.
+        std::string stale;
+        TakeGlErrors(m_gl, &stale);
+        if (!stale.empty()) {
+            Log("OpenGL VDP2 back half: GL error flags left set before the N x sprite layers' allocation (" + stale +
+                "), taken");
+        }
+        const std::array<GlTextureSpec, 2> specs = SpriteNxSpecs(m_scale);
+        error = AllocateGlStorage(m_gl, {}, {}, specs, m_spriteNxTextures);
+    }
+    if (!error.empty()) {
+        DestroySpriteNx();
+        Log("VDP1 upscaling: the " + std::to_string(m_scale) + "x sprite layers (" +
+            std::to_string(SpriteNxImageBytes(m_scale) >> 20) + " MiB) could not be allocated (" + error + ")");
+        return false;
+    }
+    m_spriteSurfaceNx = surface;
+    return true;
+}
+
+void Vdp2GlBackend::DropSpriteSurfaceNx() {
+    m_spriteSurfaceNx = 0;
+    if (m_spriteNxTextures[0] == 0 && m_spriteNxTextures[1] == 0) {
+        return;
+    }
+    if (DeleteOnOwnContext(m_context, m_log, "OpenGL VDP2 back half's N x sprite layers")) {
+        DestroySpriteNx();
+    } else {
+        m_spriteNxTextures.fill(0); // forgotten: their context's destruction frees them
+    }
+}
+
 void Vdp2GlBackend::Info(const std::string &text) const {
     if (m_infoLog) {
         m_infoLog(text);
@@ -278,9 +352,16 @@ void Vdp2GlBackend::Info(const std::string &text) const {
     }
 }
 
-void Vdp2GlBackend::BindPass(Program program, GLintptr paramsOffset) const {
+void Vdp2GlBackend::BindPass(Program program, GLintptr paramsOffset, bool nx) const {
     const GlProgram &glProgram = *m_programs[program];
     glProgram.Use();
+    // With nx the sprite layer and attribute images and textures are the N x ones (the native targets and formats)
+    const auto name = [&](Texture texture) {
+        if (nx && (texture == kSpriteLayers || texture == kSpriteAttrs)) {
+            return m_spriteNxTextures[texture == kSpriteLayers ? 0 : 1];
+        }
+        return m_textures[texture];
+    };
     const shaders::GlProgramSource &source = glProgram.Source();
     for (uint32_t i = 0; i < source.bindingCount; ++i) {
         const shaders::GlBinding &b = source.bindings[i];
@@ -306,9 +387,10 @@ void Vdp2GlBackend::BindPass(Program program, GLintptr paramsOffset) const {
             case kBindingRescaleSource: buffer = m_rescaleSource.composite; break;
             case kBindingNBGChars:
             case kBindingNBGCharsOut: buffer = m_buffers[kNBGChars]; break;
-            // 23: the sprite framebuffer, as in Vulkan's sets without N x sprites (the shader never reads it then)
-            case kBindingSpriteFB:
-            case kBindingSpriteFBNx: buffer = m_buffers[kSpriteFB]; break;
+            case kBindingSpriteFB: buffer = m_buffers[kSpriteFB]; break;
+            // 23: the N x surface, else the sprite framebuffer, as in Vulkan's sets without N x sprites (the shader
+            // never reads it then)
+            case kBindingSpriteFBNx: buffer = nx ? m_spriteSurfaceNx : m_buffers[kSpriteFB]; break;
             default: assert(false && "a storage buffer the VDP2 back half does not have"); continue;
             }
             glProgram.BindStorageBuffer(b.vulkanBinding, buffer, offset, size);
@@ -327,7 +409,7 @@ void Vdp2GlBackend::BindPass(Program program, GLintptr paramsOffset) const {
             default: assert(false && "an image the VDP2 back half does not have"); continue;
             }
             const GlTextureSpec &desc = kTextures[texture];
-            glProgram.BindImage(b.vulkanBinding, m_textures[texture], 0,
+            glProgram.BindImage(b.vulkanBinding, name(texture), 0,
                                 desc.target == GL_TEXTURE_2D_ARRAY ? GL_TRUE : GL_FALSE, access, desc.format);
             break;
         }
@@ -341,7 +423,7 @@ void Vdp2GlBackend::BindPass(Program program, GLintptr paramsOffset) const {
             case kBindingSpriteLayerIn: texture = kSpriteLayers; break;
             default: assert(false && "a texture the VDP2 back half does not have"); continue;
             }
-            glProgram.BindTexture(b.vulkanBinding, m_textures[texture], kTextures[texture].target);
+            glProgram.BindTexture(b.vulkanBinding, name(texture), kTextures[texture].target);
             // A sampler object on the unit (a frontend's) would replace the texture's NEAREST filters, and an integer
             // texture with LINEAR ones is incomplete.
             m_gl.glBindSampler(b.unit, 0);
@@ -353,13 +435,13 @@ void Vdp2GlBackend::BindPass(Program program, GLintptr paramsOffset) const {
 
 void Vdp2GlBackend::Dispatch(Program program, GLintptr paramsOffset, const VDP2CommonRenderParams &common,
                              uint32_t startY, uint32_t lines, uint32_t groupsX, uint32_t groupsZ, uint32_t outputSize,
-                             uint32_t scale, uint32_t spriteScale) const {
+                             uint32_t scale, uint32_t spriteScale, bool nx) const {
     VDP2CommonRenderParams push = common;
     push.startY = startY;
     push.outputSize = outputSize;
     push.renderScale = scale;
     push.spriteScale = spriteScale;
-    BindPass(program, paramsOffset);
+    BindPass(program, paramsOffset, nx);
     m_programs[program]->SetPush(&push, sizeof(push));
     m_gl.glDispatchCompute(groupsX, lines, groupsZ);
 }
@@ -530,6 +612,8 @@ bool Vdp2GlBackend::Record(const Vdp2FrameRecord &frame) {
     // shader's access). A clear of `words` native words (whole native rows, pitch HRes) is N^2 times that at internal
     // resolution N (the same rows, pitch N * HRes).
     const uint32_t scale = m_scale;
+    // VDP1 upscaling: the N x sprite layers of this frame (none without an N x surface)
+    const bool nxSprites = m_spriteSurfaceNx != 0 && scale > 1;
     size_t nextClear = 0;
     const auto clearsBefore = [&](size_t batchIndex) {
         for (; nextClear < frame.clears.size() && frame.clears[nextClear].beforeBatch <= batchIndex; ++nextClear) {
@@ -578,7 +662,14 @@ bool Vdp2GlBackend::Record(const Vdp2FrameRecord &frame) {
             const uint32_t spriteLayers = batch.common.enhancements.transparentMeshes ? 2 : 1;
             Dispatch(kSprite, layerOffset, batch.common, batch.layerStartY, batch.layerLines, groupsX, spriteLayers,
                      outputSize, 1);
-            // The sprite images it stored, then the fetch, bgs and compose passes' texelFetch of them (later image
+            if (nxSprites) {
+                // VDP1 upscaling: the N x sprite pass (the native one above still feeds the sprite windows). It stores
+                // only the N x sprite images, which the native pass does not touch: no barrier between the two.
+                Dispatch(kSprite, layerOffset, batch.common, batch.layerStartY, batch.layerLines * scale,
+                         scaledGroupsX, spriteLayers, outputSize, scale, scale, true);
+                ++stats.nxSpritePasses;
+            }
+            // The sprite images they stored, then the fetch, bgs and compose passes' texelFetch of them (later image
             // stores of them wait for the bgs or compose barrier)
             m_gl.glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
             if (batch.needsFetchPass) {
@@ -597,8 +688,10 @@ bool Vdp2GlBackend::Record(const Vdp2FrameRecord &frame) {
         }
         if (batch.composeLines > 0) {
             assert(arenaRangeOk(batch.composeParamsOffset, sizeof(VDP2ComposeParams)));
+            // With N x sprites, on the N x sprite layers at the N x pixel
             Dispatch(kCompose, arenaBase + batch.composeParamsOffset, batch.common, batch.composeStartY,
-                     batch.composeLines * scale, scaledGroupsX, 1, outputSize, scale, 0);
+                     batch.composeLines * scale, scaledGroupsX, 1, outputSize, scale, nxSprites ? scale : 0, nxSprites);
+            stats.nxComposes += nxSprites ? 1 : 0;
             // The composite it stored, then the next compose pass's stores; its texelFetch of the layer images before
             // the next sprite and bgs passes' image stores
             m_gl.glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);

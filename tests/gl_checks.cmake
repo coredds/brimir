@@ -848,7 +848,7 @@ endif()
 # after the Vulkan check it mirrors, with the differences stated. The runs hash the sample points (--hash-sample: the
 # native image of the N x frame's sample points, the scale followed from the core's "frames at Nx" line); the menu is
 # low-res and progressive, so --hash-sample 1 of a software run is its plain hash. VDP1 upscaling stays at its default
-# (enabled), which OpenGL refuses (D2: VDP1 at 1x; plan 4b adds it), so VDP1 is on the GPU at 1x in every run.
+# (enabled; plan 4b) unless a run states otherwise, so VDP1 is drawn on the GPU at the internal resolution.
 run_vkhost(software_sampled --hash-sample 1)
 check_software_reference(software_sampled)
 if(NOT "${software_sampled_hashes}" STREQUAL "${software_hashes}")
@@ -856,8 +856,8 @@ if(NOT "${software_sampled_hashes}" STREQUAL "${software_hashes}")
 endif()
 
 # scale2 (Vulkan's scale2): 2x from the start, N x the native size reported with SET_GEOMETRY (the maximum, 2816
-# square, declared at load), every 2 x 2 block constant (--sharpness: the menu has no sub-pixel content). D2: the
-# VDP1 upscaling requested at 2x is refused and logged (plan 4b removes that line). D12: no "needs the OpenGL VDP2
+# square, declared at load), every 2 x 2 block constant (--sharpness: the menu has no sub-pixel content). VDP1
+# upscaling at 2x (plan 4b): the 2x sprite surface logged, nothing turned off. D12: no "needs the OpenGL VDP2
 # renderer" note with the renderer attached.
 run_vkhost(scale2 --opengl --internal-resolution 2 --hash-sample 2 --sharpness 2)
 check_run(scale2 300)
@@ -870,9 +870,8 @@ require_log(scale2 "SET_SYSTEM_AV_INFO calls 0,")
 require_log(scale2 "hash-sample: sampled 21504000 of 21504000 points over 300 frames \\(100.0%\\)")
 require_log(scale2
     "sharpness: 300 frames \\(300 at more than 1x\\), mean non-constant blocks 0.00%, mean abs diff 0.0000")
-set(refused "VDP1 upscaling: the 2x sprite surface could not be allocated \\(no VDP1 upscaling on OpenGL\\); ")
-string(APPEND refused "VDP1 upscaling off at this internal resolution")
-require_log(scale2 "${refused}")
+require_log(scale2 "VDP1 upscaling: sprite surface at 2x \\(20 MiB\\)")
+forbid_log(scale2 "VDP1 upscaling off")
 forbid_log(scale2 "Internal resolution [2-4]x needs the OpenGL VDP2 renderer")
 
 # scale2_transformed (Vulkan's): rotated 90 and cropped, the output's crop (decided natively, offsets N * (crop / 2))
@@ -898,8 +897,11 @@ endforeach()
 
 # live_bob, live_none (Vulkan's): live changes 1x -> 2x -> 4x -> 1x (as from RetroArch's Quick Menu), each frame at its
 # scale, only SET_GEOMETRY (never SET_SYSTEM_AV_INFO), deinterlacing on and off (weave: the composite keeps the other
-# field through the rescale). OpenGL's debug output stands in for Vulkan's synchronization validation, and each change
-# is applied with one glFinish (D5): 3 waits, no fallback.
+# field through the rescale; the menu is progressive, so the rescale in weave is pinned by the scene "Scene: a live
+# internal resolution change keeps the woven field at the sample points" and the pipelined GL pins "Scene (GL,
+# pipelined): the rescale's writes come before the frame's compose writes" and "Scene (GL, pipelined): the rescale
+# comes before a pending composite clear"). OpenGL's debug output stands in for Vulkan's synchronization validation,
+# and each change is applied with one glFinish (D5): 3 waits, no fallback.
 run_vkhost(software_weave --option brimir_deinterlace_mode=none)
 check_software_reference(software_weave)
 foreach(deinterlacing IN ITEMS bob none)
@@ -921,7 +923,7 @@ foreach(deinterlacing IN ITEMS bob none)
         fail(${name} "SET_GEOMETRY sequence '${geometries}', expected 320x224, 640x448, 1280x896, 320x224")
     endif()
     check_scales(${name} 1x 2x 4x 1x)
-    require_log(${name} "waits for option changes 3, fallbacks 0")
+    require_log(${name} "waits for option changes 3, fallbacks 0([^0-9]|$)")
 endforeach()
 
 # live_hidden (Vulkan's deferred_hidden, without the late reads, which OpenGL has no counterpart of; Review Focus 1):

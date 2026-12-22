@@ -2303,9 +2303,9 @@ TEST_CASE("GL output: a scale change waits for a shown frame and applies it with
     CloseAndCheckGlErrors(context);
 }
 
-// D2: VDP1 upscaling changes alone at 1x touch no N x resources (no wait); at 2x the back half refuses the N x sprite
-// surface and the core logs it once.
-TEST_CASE("GL output: an upscaling change at 1x does not wait; at 2x it is refused and logged", "[gl]") {
+// D2: VDP1 upscaling changes alone at 1x touch no N x resources (no wait); at 2x (plan 4b) it applies with the scale,
+// in the change's one wait: the N x sprite surface logged once, nothing turned off.
+TEST_CASE("GL output: an upscaling change at 1x does not wait; at 2x it applies with the scale", "[gl]") {
     auto context = OpenGlContext();
     const GlFunctions &gl = context->Gl();
     {
@@ -2336,9 +2336,11 @@ TEST_CASE("GL output: an upscaling change at 1x does not wait; at 2x it is refus
         CHECK(output.InternalScale() == 2);
         CHECK(output.PresentedScale() == 2);
         CHECK(r.renderer->Vdp1UpscalingRequested());
-        CHECK(r.renderer->Vdp1UpscaleScale() == 0);
+        CHECK(r.renderer->Vdp1UpscaleScale() == 2);
+        CHECK(r.renderer->Vdp2NxSprites());
         CHECK(g_frontend.finishCalls == finishes + 1);
-        CHECK(LinesEndingWith("VDP1 upscaling off at this internal resolution") == 1);
+        CHECK(LinesEndingWith("VDP1 upscaling: sprite surface at 2x (20 MiB)") == 1);
+        CHECK(g_frontend.LinesWith("VDP1 upscaling off") == 0);
         output.ContextDestroy();
         PrintLog();
     }

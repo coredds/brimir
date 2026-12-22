@@ -221,8 +221,8 @@ public:
     // context's storage block cap, ContextReset). A change waits for the next PresentRenderer with a VDP2 frame to
     // record (hidden frames never apply one) and the restore attempts start over; an attach takes it at once.
     void SetInternalScale(uint32_t n);
-    // VDP1 upscaling (brimir_vdp1_upscaling), applied as an internal resolution change (refused by the OpenGL back
-    // half: no N x sprite surface yet, logged by the renderer).
+    // VDP1 upscaling (brimir_vdp1_upscaling), applied as an internal resolution change (with VDP1 on the GPU, the N x
+    // sprite surface at the internal resolution above 1x; GlVDPRenderer).
     void SetVdp1Upscaling(bool enabled);
     // The attached renderer's internal resolution, else 1.
     uint32_t InternalScale() const;

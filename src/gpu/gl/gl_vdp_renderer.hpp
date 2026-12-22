@@ -1,10 +1,10 @@
 #pragma once
 
-// The OpenGL VDP renderer (stages 2b, 3a and 4a): VDP2 on the GPU through the GL back half (Vdp2GlBackend) at
-// internal resolution 1x-4x, VDP1 in software or on the GPU (Vdp1GlBackend) at native resolution. An External renderer
-// (VDP::UseExternalRenderer) as VulkanVDPRenderer is: the libretro core installs it (CoreWrapper::InstallGlRenderer)
-// and attaches it to the frontend's context through GlOutput (src/libretro/libretro_gl.hpp) while that context's
-// compute frame output is live (stage 2c).
+// The OpenGL VDP renderer (stages 2b, 3a, 4a and 4b): VDP2 on the GPU through the GL back half (Vdp2GlBackend) at
+// internal resolution 1x-4x, VDP1 in software or on the GPU (Vdp1GlBackend), there with VDP1 upscaling at the internal
+// resolution (the core's SetVdp1Upscaling). An External renderer (VDP::UseExternalRenderer) as VulkanVDPRenderer is:
+// the libretro core installs it (CoreWrapper::InstallGlRenderer) and attaches it to the frontend's context through
+// GlOutput (src/libretro/libretro_gl.hpp) while that context's compute frame output is live (stage 2c).
 //
 // The API-neutral part (the front halves, the work queue, the CPU shadow, save states, scales, the order of the attach
 // and of the detach) is GpuVdpRendererCore; this class implements its back-half hooks for GL, an API that executes
@@ -30,8 +30,11 @@
 //   later sync submits).
 // - Internal resolution (the core's scales): the attach creates the VDP2 back half at the requested scale, capped by
 //   AttachContext's maxScale, else at the previous effective one, else 1x (Vdp2GlBackend's candidates); a change while
-//   attached is the back half's SetScale (a failure keeps the scale, or loses the back half: BackHalfLost). No VDP1
-//   upscaling: there are no N x sprite images and no N x sprite surface (the core logs the refusal).
+//   attached is the back half's SetScale (a failure keeps the scale, or loses the back half: BackHalfLost).
+// - VDP1 upscaling (Gpu VDP1 mode; VulkanVDPRenderer's hooks): the core's N x scale is the VDP1 back half's N x
+//   surface (Vdp1GlBackend::SetNxScale; its rebuild is the pending work of the next record call), which the VDP2 back
+//   half's N x sprite layers decode (Vdp2GlBackend::SetSpriteSurfaceNx). The VDP1 back half's destruction drops those
+//   layers first (deleted on their own context, else forgotten), so VDP2 never holds layers of a deleted surface.
 //
 // The GL table: the back halves keep their own copies of AttachContext's `gl`, and so does the renderer for its fences
 // (Gpu mode), so the caller's table need not outlive the call. GL is called by AttachContext, DetachContext and the
@@ -123,9 +126,12 @@ public:
     // The persistent composite (0 while detached): the frame size FrameReady reports, pitch HRes.
     GLuint CompositeBuffer() const;
 
-    // Where the back half logs information rather than failures (its upload path, with its first Record): SetLog's
-    // sink when unset. Kept across attaches.
+    // Where the back halves log information rather than failures (VDP2's upload path, with its first Record; VDP1's
+    // N x programs' compile time, at the first N > 1): SetLog's sink when unset. Kept across attaches.
     void SetInfoLog(std::function<void(const std::string &)> log);
+    // Test hook: the VDP1 back half's N x resources fail to allocate above `bytes` (0: no limit;
+    // Vdp1GlBackend::SetNxAllocationLimitForTest), kept across back halves.
+    void SetVdp1NxAllocationLimitForTest(uint64_t bytes);
 
     // The back half, for tests (nullptr while detached).
     Vdp2GlBackend *Backend() { return m_backend.get(); }
@@ -210,6 +216,7 @@ private:
     bool m_begun = false;           // the back half's BeginContext succeeded in the current record call
     bool m_blockSizeLogged = false; // the storage block size refusal is logged once per renderer
     bool m_contextUnknownLogged = false; // so is an identity without a handle (the creating thread's)
+    uint64_t m_vdp1NxAllocationLimit = 0; // SetVdp1NxAllocationLimitForTest
     std::function<bool()> m_syncSubmitGate;
     std::chrono::milliseconds m_fenceTimeout{10000};
     bool m_fenceWaitFailed = false; // sticky until the next AttachContext

@@ -451,7 +451,7 @@ frame the core outputs.
 | `--dump-frame I` | with `--dump-dir`: write only recorded frame I |
 | `--dump-every N` | with `--dump-dir`: write only recorded frames 0, N, 2N, ... (a usage error together with `--dump-frame`) |
 | `--dump-vdp1-ops F <dir>` | with `--vulkan` and VDP1 on the GPU: sets `BRIMIR_VDP1_DUMP_OPS` so the core captures the VDP1 work of its VDP2 frame F (1 or more, counted from the renderer's attach: about frame F counting warmup frames from 0) into `<dir>/vdp1ops_<F>.bin` (`src/gpu/vdp1/vdp1_op_dump.hpp`): the op lists taken during the frame, all eight FBRAM slices before and after them (two Dump syncs), VDP1 VRAM, the VDP2 registers and the CRAM colours. Exit 2 when the file was not written (the core logs why, for example an FBRAM upload during the frame). Games drawing at 30 fps have frames without VDP1 work: capture the next one. Read by the N x VDP1 reference tests (`tests/unit/test_vdp1_nx_*.cpp`) |
-| `--internal-resolution N` | the same as `--option brimir_internal_resolution=N` (1-4). With `brimir_vdp1_upscaling` enabled (the default; GPU stage 3) VDP1 is drawn at N x too and VDP2 shows it (logs `VDP1 upscaling: sprite surface at Nx (M MiB)`, and at the end `VDP1 upscaling: N x sprite frames shown S, hidden H; N x VDP1 passes shown s, hidden h`); `--option brimir_vdp1_upscaling=disabled` keeps the sprites native. With `--opengl` the OpenGL VDP2 renderer renders at N x and refuses VDP1 upscaling (plan 4b adds it; with VDP1 on the GPU, the default, it logs `VDP1 upscaling: the Nx sprite surface could not be allocated (no VDP1 upscaling on OpenGL); VDP1 upscaling off at this internal resolution`) |
+| `--internal-resolution N` | the same as `--option brimir_internal_resolution=N` (1-4). With `brimir_vdp1_upscaling` enabled (the default; GPU stage 3) VDP1 is drawn at N x too and VDP2 shows it (logs `VDP1 upscaling: sprite surface at Nx (M MiB)`, and at the end `VDP1 upscaling: N x sprite frames shown S, hidden H; N x VDP1 passes shown s, hidden h`); `--option brimir_vdp1_upscaling=disabled` keeps the sprites native. With `--opengl` the OpenGL VDP2 renderer renders at N x and, with VDP1 on the GPU (the default), VDP1 upscaling applies as on Vulkan (plan 4b; the same `VDP1 upscaling: sprite surface at Nx (M MiB)` line) |
 | `--set-option-at F key=value` | a live option change before frame F (counting warmup frames from 0, as `--reset-at`), reported to the core by the next `GET_VARIABLE_UPDATE` (repeatable); with `--compare` both runs get it |
 | `--dump-view-at F OFFSET LEN` | after frame F (counting warmup frames from 0) print LEN bytes of the core's `RETRO_MEMORY_SYSTEM_RAM` (`retro_get_memory_data`: what RetroArch's cheats, memory viewer and achievements read) from OFFSET (decimal or `0x` hex) on stdout as `view frame F offset 0xOFFSET: xx xx ...` (repeatable). The first one also logs the size, whether the core declared achievements and where each memory map descriptor points (`vkhost: memory map N: flags ... start ... len ... -> RETRO_MEMORY_SYSTEM_RAM + 0x...`). Brimir's view is Beetle Saturn's layout: Work RAM Low at 0, High at 0x100000, the bytes of each 16-bit word swapped on little-endian hosts (Saturn address A in High RAM is view byte `0x100000 + ((A - 0x06000000) ^ 1)`; a 16-bit little-endian read at an even offset is the Saturn word) |
 | `--write-view-at F OFFSET HEX` | before frame F write the bytes HEX (`ab01...`) into `RETRO_MEMORY_SYSTEM_RAM` at OFFSET, as a frontend's cheat or memory editor does (repeatable). The core applies them to work RAM before the frame; `--dump-view-at` after a later frame shows whether they stuck (vkhost check `ram_view`) |
@@ -661,24 +661,25 @@ both, and `fence_failed` (`--save-state-at 100 --fail-serialize-waits`: the save
 renderer is dropped once at the next run's start and the core goes on with the software renderer and every frame
 presented). Internal resolution 2x-4x (plan 4a): the mirrors of the Vulkan entry's checks, each named after the one it
 mirrors, every run at N compared with software through `--hash-sample N` and VDP1 upscaling left at its default
-(enabled, which OpenGL refuses) unless stated: `scale2` (2x from the start: `SET_GEOMETRY 640x448` within the 2816 x
-2816 maximum, no `SET_SYSTEM_AV_INFO`, `--sharpness 2` all-constant, the VDP1 upscaling refusal logged and no `needs
-the OpenGL VDP2 renderer` note), `scale2_transformed` and `scale4_transformed` (rotated 90 and cropped, at 2x and 4x),
-`live_bob` and `live_none` (live 1x -> 2x -> 4x -> 1x with deinterlacing on and off: `SET_GEOMETRY` N x native, each
-frame at its scale, `waits for option changes 3, fallbacks 0`), `live_hidden` (hidden frames and weave, live 1x -> 4x
--> 2x), `runahead_scale2`, `hidden_scale2`, `reset_in_run_scale2`, `reset_in_run_live` (a live 1x -> 4x in the run of
-a reinit, which the host makes before the core reads the change: one wait), `context_loss_scale2` (2x kept on the new
-context; the loss window as above), `draw_only_scale4` (`--fake-gl-version 3.3` at 4x: native frames and the note
-`Internal resolution 4x needs the OpenGL VDP2 renderer; frames stay native with the draw-only frame output`),
-`alloc_fail` (`--fail-alloc-above 64` at 4x: 1x at load, a live 2x works, a live 4x stays at 2x), `lowvram_base` and
-`lowvram_c` (`--fail-alloc-total-above` 40 MiB below a 4x run's memory: a lower scale with VDP1 still on the GPU;
-Vulkan's `lowvram_a`, `lowvram_b` and `lowvram_on_short` need VDP1 upscaling, plan 4b), `memory_scale4` (4x takes
-147-150 MiB more than 1x), `scale_restore_lost` and `scale_restore_lost_later` (`--fail-alloc-above 30` in run 150 of
-a live 2x -> 4x: the back half lost and attached again at 1x with one repeated frame; 4x restored 600 runs later),
-`output_images_fail` (`--fail-output-images-above 3`: a live 2x -> 4x stays at 2x, a live 3x works) and
-`output_images_fail_load` (4x at load with `--fail-output-images-above 2`: attached at 2x), `output_images_backoff` and
-`output_images_backoff_4x` (every texture failing in runs 100-159 across a size change: tried again after 1, 2, 4 ...
-32 runs, the frames between repeating the last one; at 4x each scale backed off on its own, 6 fallbacks),
+(enabled) unless stated: `scale2` (2x from the start: `SET_GEOMETRY 640x448` within the 2816 x 2816 maximum, no
+`SET_SYSTEM_AV_INFO`, `--sharpness 2` all-constant, `VDP1 upscaling: sprite surface at 2x (20 MiB)` logged, no `VDP1
+upscaling off` and no `needs the OpenGL VDP2 renderer` note), `scale2_transformed` and `scale4_transformed` (rotated
+90 and cropped, at 2x and 4x), `live_bob` and `live_none` (live 1x -> 2x -> 4x -> 1x with deinterlacing on and off:
+`SET_GEOMETRY` N x native, each frame at its scale, `waits for option changes 3, fallbacks 0`), `live_hidden` (hidden
+frames and weave, live 1x -> 4x -> 2x), `runahead_scale2`, `hidden_scale2`, `reset_in_run_scale2`, `reset_in_run_live`
+(a live 1x -> 4x in the run of a reinit, which the host makes before the core reads the change: one wait),
+`context_loss_scale2` (2x kept on the new context; the loss window as above), `draw_only_scale4` (`--fake-gl-version
+3.3` at 4x: native frames and the note `Internal resolution 4x needs the OpenGL VDP2 renderer; frames stay native with
+the draw-only frame output`), `alloc_fail` (`--fail-alloc-above 64` at 4x: 1x at load, a live 2x works, a live 4x
+stays at 2x), `lowvram_base` (a 4x run with VDP1 upscaling disabled) and `lowvram_c` (`--fail-alloc-total-above` 40
+MiB below `lowvram_base`'s memory: a lower scale with VDP1 still on the GPU; Vulkan's `lowvram_a`, `lowvram_b` and
+`lowvram_on_short` need VDP1 upscaling, plan 4b), `memory_scale4` (4x takes 147-150 MiB more than 1x),
+`scale_restore_lost` and `scale_restore_lost_later` (`--fail-alloc-above 30` in run 150 of a live 2x -> 4x: the back
+half lost and attached again at 1x with one repeated frame; 4x restored 600 runs later), `output_images_fail`
+(`--fail-output-images-above 3`: a live 2x -> 4x stays at 2x, a live 3x works) and `output_images_fail_load` (4x at
+load with `--fail-output-images-above 2`: attached at 2x), `output_images_backoff` and `output_images_backoff_4x`
+(every texture failing in runs 100-159 across a size change: tried again after 1, 2, 4 ... 32 runs, the frames between
+repeating the last one; at 4x, VDP1 upscaling disabled, each scale backed off on its own, 6 fallbacks),
 `restore_after_fallback` (4x falls back to 3x at a size change and is restored 600 runs later, `restores tried 1,
 succeeded 1`), `attach_fail` and `attach_fail_native` (`--fail-alloc-above 8`: the software renderer on the compute
 output, the note `... frames stay native with the software renderer (the OpenGL VDP2 renderer is unavailable)` at 2x

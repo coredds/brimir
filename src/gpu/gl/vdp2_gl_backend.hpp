@@ -5,7 +5,8 @@
 // half (vdp2_front.hpp) with the four VDP2 programs (sprite, NBG fetch, bgs, compose; GlProgram) and the rescale
 // program. The frame lands in the persistent composite buffer (packed XBGR, pitch N * HRes). Internal resolution N
 // (1 to kMaxRenderScale, stage 4a): the background layer texture and the composite are N x (the scaled resources,
-// ScaledResourceBytes), the other resources native; no N x sprite layers (VDP1 upscaling).
+// ScaledResourceBytes), the other resources native. VDP1 upscaling (stage 4b, SetSpriteSurfaceNx): an N x sprite pass
+// also decodes the VDP1 back half's N x surface into N x sprite layer and attribute textures, which compose reads.
 //
 // Every GL call goes through the back half's own copy of the GlFunctions table it was created with (the caller's
 // table need not outlive the constructor) and needs that table's context current, except at the end (below).
@@ -86,11 +87,35 @@ public:
     // back half that is not Ok; true for the current n. When even the previous scale's layers cannot be allocated
     // again (logged), the back half is no longer Ok: it records nothing, and the owner must replace it
     // (GpuVdpRendererCore::BackHalfLost). Needs the back half's context current; error flags left set before the call
-    // are taken first (logged), as at the creation, so a stale GL_OUT_OF_MEMORY fails no change.
+    // are taken first (logged), as at the creation, so a stale GL_OUT_OF_MEMORY fails no change. The N x sprite layers,
+    // if any (SetSpriteSurfaceNx), are freed first (the caller sets them up again for n).
     bool SetScale(uint32_t n);
     uint32_t Scale() const { return m_scale; }
     // GPU memory the scaled resources take at internal resolution n (Vdp2VulkanBackend::ScaledResourceBytes).
     static uint64_t ScaledResourceBytes(uint32_t n);
+
+    // VDP1 upscaling (Vdp2VulkanBackend::SetSpriteSurfaceNx): `surface` is the N x VDP1 surface
+    // (Vdp1GlBackend::NxSurfaceBuffer at N = Scale() > 1). From the next Record on, every batch with layer lines also
+    // runs the N x sprite pass, which decodes it into the N x sprite layer and attribute textures (RGBA8UI and R32UI,
+    // 704N x 512N, 2 layers each), and compose reads those at the N x pixel (spriteScale N); the native sprite pass
+    // still runs and feeds the sprite window of bgs and the fetch pass. 0 frees the N x textures: compose reads the
+    // native sprite layers again. The textures are allocated here (the old ones freed first) and checked
+    // (GL_OUT_OF_MEMORY); on failure nothing N x is left, the failure is logged ("VDP1 upscaling: the Nx sprite layers
+    // (M MiB) could not be allocated (...)") and false returned. The same surface again: true while its textures exist
+    // (nothing allocated). Also false at Scale() 1 or for a back half that is not Ok. Needs the back half's context
+    // current; error flags left set before the allocation are taken first (logged).
+    bool SetSpriteSurfaceNx(GLuint surface);
+    // The N x VDP1 surface the N x sprite pass decodes (0: none, native sprite layers).
+    GLuint SpriteSurfaceNx() const { return m_spriteSurfaceNx; }
+    // GPU memory of the N x sprite layer and attribute textures at internal resolution n.
+    static uint64_t SpriteNxImageBytes(uint32_t n);
+    // The N x surface dies (the VDP1 back half's destruction): the N x textures are deleted while the back half's own
+    // context is current, else forgotten (logged; their context's destruction frees them), with no surface after.
+    void DropSpriteSurfaceNx();
+    // Test hook: SetSpriteSurfaceNx's allocations fail (as GL_OUT_OF_MEMORY).
+    void FailSpriteNxAllocationForTest(bool fail) { m_failSpriteNx = fail; }
+    // The N x sprite layer and attribute textures, for tests (0: none).
+    std::array<GLuint, 2> SpriteNxTexturesForTest() const { return m_spriteNxTextures; }
 
     // Replays the frame into the composite (see the top of this file); the work is issued, and later GL commands see
     // the composite complete (shader and buffer reads). False when nothing was issued (not Ok, a parameter snapshot at
@@ -144,11 +169,13 @@ public:
     // A rescale of the previous composite will be issued by the next Record.
     bool RescalePendingForTest() const { return m_pending.rescale; }
     // What the last successful Record did: its internal resolution, whether it rescaled the previous composite and
-    // whether it issued a pending composite clear.
+    // whether it issued a pending composite clear; with VDP1 upscaling its N x sprite passes and the compose
+    // dispatches that read the N x sprite layers.
     struct RecordStatsForTest {
         uint32_t scale = 0;
         bool rescaled = false;
         bool pendingClear = false;
+        uint32_t nxSpritePasses = 0, nxComposes = 0;
     };
     const RecordStatsForTest &LastRecordStatsForTest() const { return m_lastStats; }
 
@@ -183,13 +210,17 @@ private:
     // empty, else what failed (AllocateGlStorage's answer), with neither left.
     std::string CreateScaledResources(uint32_t n, GLuint &layers, GLuint &composite);
     // Sets what pass `program` reads and writes, from its binding table: the program, its storage buffers (the
-    // parameter snapshot at `paramsOffset` in the arena), images and textures (no sampler object on their units).
-    void BindPass(Program program, GLintptr paramsOffset) const;
+    // parameter snapshot at `paramsOffset` in the arena), images and textures (no sampler object on their units). With
+    // `nx` (the N x sprite pass and the compose that reads its output; Vulkan's N x sets, by binding): 23 is the N x
+    // surface and the sprite layer and attribute images and textures (9/17, 14/22) are the N x ones.
+    void BindPass(Program program, GLintptr paramsOffset, bool nx = false) const;
     // Vdp2VulkanBackend::Dispatch: the push block is the batch's common parameters with startY, outputSize (native),
-    // renderScale and spriteScale set; dispatches (groupsX, lines, groupsZ).
+    // renderScale and spriteScale set; dispatches (groupsX, lines, groupsZ). `nx`: BindPass's.
     void Dispatch(Program program, GLintptr paramsOffset, const vdp2::VDP2CommonRenderParams &common, uint32_t startY,
                   uint32_t lines, uint32_t groupsX, uint32_t groupsZ, uint32_t outputSize, uint32_t scale,
-                  uint32_t spriteScale = 0) const;
+                  uint32_t spriteScale = 0, bool nx = false) const;
+    // Deletes the N x sprite textures (names 0 are ignored), with no surface after.
+    void DestroySpriteNx();
     // Vdp2VulkanBackend::DispatchNBGFetch: native, one workgroup per row and NBG (lines, 1, kNBGFetchDispatchZ).
     void DispatchNBGFetch(GLintptr paramsOffset, const vdp2::VDP2CommonRenderParams &common, uint32_t startY,
                           uint32_t lines, uint32_t outputSize) const;
@@ -212,6 +243,11 @@ private:
     std::array<GLuint, kBufferCount> m_buffers{};
     std::array<GLuint, kTextureCount> m_textures{};
     uint32_t m_scale = 1;
+    // VDP1 upscaling (SetSpriteSurfaceNx): the N x VDP1 surface (not owned) and the N x sprite layer and attribute
+    // textures (RGBA8UI and R32UI 704Nx512N, 2 layers each)
+    GLuint m_spriteSurfaceNx = 0;
+    std::array<GLuint, 2> m_spriteNxTextures{};
+    bool m_failSpriteNx = false;
 
     // One-time work for the next Record: a new back half clears its composite to black and zeroes the sprite
     // framebuffer (not an external one: SetSpriteFBExternal); after a scale change the previous composite is

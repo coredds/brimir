@@ -172,6 +172,16 @@ void GlVDPRenderer::SetInfoLog(std::function<void(const std::string &)> log) {
     if (m_backend) {
         m_backend->SetInfoLog(m_infoLog);
     }
+    if (m_vdp1Backend) {
+        m_vdp1Backend->SetInfoLog(m_infoLog);
+    }
+}
+
+void GlVDPRenderer::SetVdp1NxAllocationLimitForTest(uint64_t bytes) {
+    m_vdp1NxAllocationLimit = bytes;
+    if (m_vdp1Backend) {
+        m_vdp1Backend->SetNxAllocationLimitForTest(bytes);
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -216,15 +226,21 @@ bool GlVDPRenderer::Vdp2SetScale(uint32_t n) {
     return m_backend->SetScale(n);
 }
 
-// No N x sprite images (no VDP1 upscaling on OpenGL): nothing to release, nothing shown.
-void GlVDPRenderer::Vdp2ReleaseSpriteSurfaceNx() {}
+void GlVDPRenderer::Vdp2ReleaseSpriteSurfaceNx() {
+    m_backend->SetSpriteSurfaceNx(0);
+}
 
 bool GlVDPRenderer::Vdp2ShowSpriteSurfaceNx(bool show) {
-    return !show; // only "none" (no N x surface on OpenGL: both VDP1 modes ask for it), which changes nothing
+    // Shown only in Gpu VDP1 mode with an N x surface (the core asks for none otherwise)
+    const GLuint surface = show ? m_vdp1Backend->NxSurfaceBuffer() : 0;
+    if (m_backend->SpriteSurfaceNx() == surface) {
+        return true;
+    }
+    return m_backend->SetSpriteSurfaceNx(surface);
 }
 
 bool GlVDPRenderer::Vdp2ShowsNxSprites() const {
-    return false;
+    return m_backend->SpriteSurfaceNx() != 0;
 }
 
 // -----------------------------------------------------------------------------
@@ -248,6 +264,10 @@ GpuVdpRendererCore::BackendCreateResult GlVDPRenderer::Vdp1CreateBackend(uint32_
         // Logged by the back half; nothing of it is left
         return backend->OutOfMemory() ? BackendCreateResult::OutOfMemory : BackendCreateResult::Failed;
     }
+    // The N x programs' compile line is information; the test limit is only stored (used from the N x surface on,
+    // which the core's BeginGpuVdp1 sets up after this)
+    backend->SetInfoLog(m_infoLog);
+    backend->SetNxAllocationLimitForTest(m_vdp1NxAllocationLimit);
     m_vdp1Backend = std::move(backend);
     m_gl = *m_attachGl;
     m_ourContext = CurrentGlContextId();
@@ -295,29 +315,27 @@ const uint8_t *GlVDPRenderer::Vdp1ReadbackData(uint32_t context, uint32_t slice)
 }
 
 bool GlVDPRenderer::Vdp1NxWorkPending() const {
-    return false;
+    return m_vdp1Backend->HasPendingWork();
 }
 
 bool GlVDPRenderer::Vdp1RecordNxWork(uint32_t context) {
-    (void)context;
-    assert(false && "no VDP1 upscaling on OpenGL"); // called only with an N x surface (Vdp1NxScale() != 0)
-    return false;
+    return m_vdp1Backend->RecordPendingWork(context);
 }
 
 uint32_t GlVDPRenderer::Vdp1NxScale() const {
-    return 0;
+    return m_vdp1Backend ? m_vdp1Backend->NxScale() : 0;
 }
 
 bool GlVDPRenderer::Vdp1SetNxScale(uint32_t scale) {
-    return scale == 0;
+    return m_vdp1Backend->SetNxScale(scale);
 }
 
 std::string GlVDPRenderer::Vdp1NxFailureName() const {
-    return "no VDP1 upscaling on OpenGL";
+    return m_vdp1Backend->NxFailure();
 }
 
 uint64_t GlVDPRenderer::Vdp1NxMemoryBytes() const {
-    return 0;
+    return m_vdp1Backend->NxMemoryBytes();
 }
 
 bool GlVDPRenderer::Vdp1EnableTimestamps() {
@@ -329,6 +347,11 @@ double GlVDPRenderer::Vdp1TakeGpuSeconds() {
 }
 
 void GlVDPRenderer::Vdp1DestroyBackend() {
+    if (m_backend) {
+        // The N x surface dies with the VDP1 back half: VDP2's N x sprite layers go first (deleted on their context,
+        // else forgotten)
+        m_backend->DropSpriteSurfaceNx();
+    }
     // Deleted on our context; with no context or another one current, forgotten: their context's destruction frees
     // them (the VDP1 back half logs it, once)
     if (OurContextCurrent()) {
@@ -350,8 +373,15 @@ void GlVDPRenderer::Vdp1DestroyBackend() {
 // GpuVdpRendererCore hooks: both halves
 
 GpuVdpRendererCore::NxRecordStats GlVDPRenderer::CollectNxRecordStats(bool frameRecorded) const {
-    (void)frameRecorded;
-    return {};
+    NxRecordStats stats{};
+    if (frameRecorded && m_backend) {
+        stats.spritePasses = m_backend->LastRecordStatsForTest().nxSpritePasses;
+    }
+    if (m_vdp1Backend && m_vdp1Backend->NxScale() != 0) {
+        const auto &s = m_vdp1Backend->StatsForTest();
+        stats.vdp1Passes = s.nxSubBatches + s.nxErases + s.nxFbWriteRuns + s.nxRebuilds;
+    }
+    return stats;
 }
 
 void GlVDPRenderer::BackendsFrameDropped(bool vdp2FrameRecorded) {
