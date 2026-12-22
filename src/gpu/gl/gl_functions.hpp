@@ -100,6 +100,13 @@ using GlGetProcAddress = void *(*)(const char *name);
     X(PFNGLGETSYNCIVPROC, glGetSynciv, 33)                                                                           \
     X(PFNGLFLUSHPROC, glFlush, 33)                                                                                   \
     X(PFNGLFINISHPROC, glFinish, 33)                                                                                 \
+    /* Timer queries: GPU timestamps (GlTimestamps, gl_timestamps.hpp: --probe diagnostics) */                       \
+    X(PFNGLGENQUERIESPROC, glGenQueries, 33)                                                                         \
+    X(PFNGLDELETEQUERIESPROC, glDeleteQueries, 33)                                                                   \
+    X(PFNGLQUERYCOUNTERPROC, glQueryCounter, 33)                                                                     \
+    X(PFNGLGETQUERYIVPROC, glGetQueryiv, 33)                                                                         \
+    X(PFNGLGETQUERYOBJECTIVPROC, glGetQueryObjectiv, 33)                                                             \
+    X(PFNGLGETQUERYOBJECTUI64VPROC, glGetQueryObjectui64v, 33)                                                       \
     /* Framebuffers and draws: the presentation pass into the frontend's framebuffer */                              \
     X(PFNGLGENFRAMEBUFFERSPROC, glGenFramebuffers, 33)                                                               \
     X(PFNGLDELETEFRAMEBUFFERSPROC, glDeleteFramebuffers, 33)                                                         \

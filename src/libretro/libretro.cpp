@@ -614,14 +614,20 @@ static void sync_gpu_output(void) {
     }
 }
 
-// Diagnostics: with the environment variable BRIMIR_VDP2_PROBE set (brimir_vkhost --probe), the GPU VDP renderer
-// (Vulkan or OpenGL) logs one debug line per VDP2 frame with the front half's feature counters and CPU time.
-static void set_vdp2_probe(brimir::gpu::GpuVdpRendererCore& renderer) {
+// Diagnostics: the environment variable BRIMIR_VDP2_PROBE is set (brimir_vkhost --probe; read once).
+static bool vdp2_probe_requested(void) {
     static const bool requested = [] {
         const char* env = std::getenv("BRIMIR_VDP2_PROBE");
         return env != nullptr && *env != '\0' && std::strcmp(env, "0") != 0;
     }();
-    if (!requested) {
+    return requested;
+}
+
+// Diagnostics: with BRIMIR_VDP2_PROBE set, the GPU VDP renderer (Vulkan or OpenGL) logs one debug line per VDP2 frame
+// with the front half's feature counters and CPU time (and VDP1's times; its GPU time from timestamps). The OpenGL
+// output also logs each shown frame's GPU time (GlOutput::SetFrameProbe, set where it is created).
+static void set_vdp2_probe(brimir::gpu::GpuVdpRendererCore& renderer) {
+    if (!vdp2_probe_requested()) {
         return;
     }
     renderer.FrameProbe = [](const brimir::gpu::vdp2::Vdp2FeatureCounters& f, double frontSeconds,
@@ -1042,6 +1048,9 @@ static void RETRO_CALLCONV gl_context_reset(void) {
     if (!g_glOutput) {
         g_glOutput = std::make_unique<brimir::libretro::GlOutput>();
         GpuWorkScope::Apply();
+        if (vdp2_probe_requested()) {
+            g_glOutput->SetFrameProbe(true); // diagnostics: "OpenGL probe: frame_gpu_us" per shown frame
+        }
     }
     g_glOutput->SetInternalScale(requested_internal_resolution());
     g_glOutput->SetVdp1Upscaling(vdp1_upscaling_requested());

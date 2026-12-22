@@ -153,17 +153,20 @@ void PrintUsage(std::FILE* out) {
         "                copy-only)\n"
         "  --no-validation  with --vulkan/--compare: do not load the validation layer (timing runs); with --opengl:\n"
         "                a context without the debug flag and no debug output, as a frontend's (timing runs)\n"
-        "  --probe       collect per-frame counters while recording and print a summary. With --vulkan, the\n"
-        "                Vulkan VDP renderer's VDP2 counters (sets BRIMIR_VDP2_PROBE for the core): per feature the\n"
-        "                frames using it, batches, arena and copy bytes per frame (median, maximum) and the\n"
-        "                front half's CPU time per frame. With a core built with -DBRIMIR_VDP1_PROBE=ON (any\n"
+        "  --probe       collect per-frame counters while recording and print a summary. With --vulkan or --opengl,\n"
+        "                the VDP renderer's VDP2 counters (sets BRIMIR_VDP2_PROBE for the core): per feature the\n"
+        "                frames using it, batches, arena and copy bytes per frame (median, maximum), the front\n"
+        "                half's CPU time per frame and VDP1's CPU and GPU times (GPU timestamps); with --opengl also\n"
+        "                each shown frame's GPU time from its record to its draw (frame_gpu_us; GL timestamps,\n"
+        "                read as they become available). With a core built with -DBRIMIR_VDP1_PROBE=ON (any\n"
         "                renderer; sets BRIMIR_VDP1_PROBE), per retro_run the software VDP1 work: commands, lines,\n"
         "                pixel writes, VDP1SyncFB calls (and those after a draw or erase), CPU framebuffer writes\n"
         "                and erases, and the GPU VDP1 front half's draw batches by end reason (zero until the\n"
         "                renderer runs the front half) (median, maximum, mean). Times also give the 99th percentile\n"
         "  --probe-passes  with --vulkan: the GPU time of every VDP1 and VDP2 pass kind per VDP2 frame (sets\n"
         "                BRIMIR_GPU_PASS_PROFILE; a timestamp after each pass, so it perturbs the timing a little):\n"
-        "                mean, median, 99th percentile and maximum per kind, and the VDP1 total\n"
+        "                mean, median, 99th percentile and maximum per kind, the VDP1 total, the N x total and\n"
+        "                the total of every kind (all_total; no frame output pass)\n"
         "  --gpu-vdp1    with --vulkan, --opengl or --compare (the GPU run only): VDP1 on the GPU in the Vulkan or\n"
         "                OpenGL VDP renderer (the core's default; sets BRIMIR_VDP1_GPU=1)\n"
         "  --software-vdp1  with --vulkan, --opengl or --compare (the GPU run only): VDP1 in software inside the\n"
@@ -1122,7 +1125,8 @@ size_t Percentile99Index(size_t n) {
 }
 
 // --probe-passes summary: per pass kind with any time, mean, median, p99 and max microseconds per VDP2 frame; then the
-// VDP1 total (every vdp1_* and nx_* kind) and the N x part.
+// VDP1 total (every vdp1_* and nx_* kind), the N x part and the total of every kind (all_total: the VDP1 and VDP2
+// passes, no frame output pass; D14's nearest Vulkan figure to OpenGL's frame_gpu_us).
 void PrintPassSummary(const std::vector<std::string>& names, const std::vector<vkhost::PassFrame>& frames) {
     std::fprintf(stderr, "vkhost: passes: %zu VDP2 frames\n", frames.size());
     if (frames.empty()) {
@@ -1149,13 +1153,14 @@ void PrintPassSummary(const std::vector<std::string>& names, const std::vector<v
                      values[Percentile99Index(values.size())], values.back(), active,
                      sum / static_cast<double>(active));
     };
-    std::vector<double> vdp1(frames.size()), nx(frames.size());
+    std::vector<double> vdp1(frames.size()), nx(frames.size()), all(frames.size());
     for (size_t k = 0; k < names.size(); ++k) {
         std::vector<double> values;
         values.reserve(frames.size());
         for (size_t i = 0; i < frames.size(); ++i) {
             const double v = k < frames[i].micros.size() ? frames[i].micros[k] : 0;
             values.push_back(v);
+            all[i] += v;
             if (names[k].rfind("vdp1_", 0) == 0 || names[k].rfind("nx_", 0) == 0) {
                 vdp1[i] += v;
             }
@@ -1167,11 +1172,13 @@ void PrintPassSummary(const std::vector<std::string>& names, const std::vector<v
     }
     print("vdp1_total", std::move(vdp1));
     print("nx_total", std::move(nx));
+    print("all_total", std::move(all));
     std::fprintf(stderr, "vkhost: passes: overflow %llu\n", static_cast<unsigned long long>(overflow));
 }
 
-// --probe summary: one line per measure.
-void PrintProbeSummary(const std::vector<vkhost::ProbeFrame>& frames) {
+// --probe summary: one line per measure; on OpenGL, when any was collected, the shown frames' GPU time (frame_gpu_us,
+// GlOutput's frame probe).
+void PrintProbeSummary(const std::vector<vkhost::ProbeFrame>& frames, const std::vector<double>& frameGpuMicros) {
     std::fprintf(stderr, "vkhost: probe: %zu VDP2 frames\n", frames.size());
     if (frames.empty()) {
         return;
@@ -1205,6 +1212,17 @@ void PrintProbeSummary(const std::vector<vkhost::ProbeFrame>& frames) {
     printStats("vdp1_front_us", &vkhost::ProbeFrame::vdp1FrontMicroseconds);
     printStats("vdp1_record_us", &vkhost::ProbeFrame::vdp1RecordMicroseconds);
     printStats("vdp1_gpu_us", &vkhost::ProbeFrame::vdp1GpuMicroseconds);
+    if (!frameGpuMicros.empty()) {
+        std::vector<double> values = frameGpuMicros;
+        std::sort(values.begin(), values.end());
+        double sum = 0;
+        for (double v : values) {
+            sum += v;
+        }
+        std::fprintf(stderr, "vkhost: probe: %-14s median %.1f max %.1f mean %.1f p99 %.1f\n", "frame_gpu_us",
+                     values[values.size() / 2], values.back(), sum / static_cast<double>(values.size()),
+                     values[Percentile99Index(values.size())]);
+    }
     const auto printFeature = [&](const char* name, uint32_t vkhost::ProbeFrame::*member) {
         size_t usingFrames = 0;
         uint64_t total = 0;
@@ -1456,7 +1474,7 @@ int main(int argc, char** argv) {
     sink.PrintSharpnessSummary();
     if (args.config.probe) {
         if (args.config.vulkan || args.config.opengl) {
-            PrintProbeSummary(report.probeFrames);
+            PrintProbeSummary(report.probeFrames, report.frameGpuMicros);
         }
         PrintVdp1ProbeSummary(report.vdp1ProbeFrames);
     }

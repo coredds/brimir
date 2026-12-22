@@ -13,6 +13,7 @@ add_library(brimir-gl STATIC
     gl_frame_output.cpp
     gl_blit.cpp
     gl_state.cpp
+    gl_timestamps.cpp
 )
 
 # Consumers include "gpu/gl/...", and through gl_functions.hpp the Khronos <GL/glcorearb.h>

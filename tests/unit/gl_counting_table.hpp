@@ -70,6 +70,11 @@ struct Faults {
     // When not 0, glGetProgramiv(GL_LINK_STATUS) answers GL_FALSE for the programs created (`programs`) from this
     // 1-based index on (a link the driver refuses)
     uint32_t failLinkFrom = 0;
+    // When not -1, what glGetQueryiv answers for GL_QUERY_COUNTER_BITS of GL_TIMESTAMP (0: a context without
+    // timestamps)
+    GLint timestampBits = -1;
+    // The glGetQueryiv and glQueryCounter calls (every use of GPU timestamps starts with one)
+    uint32_t timestampCalls = 0;
     std::vector<GLuint> buffers, textures, programs;
     // The glGenBuffers and glGenTextures calls
     uint32_t genBuffersCalls = 0, genTexturesCalls = 0;
@@ -208,6 +213,19 @@ inline GLenum BRIMIR_GL_APIENTRY FaultingClientWaitSync(GLsync sync, GLbitfield 
     return Counted<PFNGLCLIENTWAITSYNCPROC, glClientWaitSyncTag>::Call(sync, flags, timeout);
 }
 
+inline void BRIMIR_GL_APIENTRY FaultingGetQueryiv(GLenum target, GLenum pname, GLint *params) {
+    ++g_faults.timestampCalls;
+    Counted<PFNGLGETQUERYIVPROC, glGetQueryivTag>::Call(target, pname, params);
+    if (g_faults.timestampBits >= 0 && target == GL_TIMESTAMP && pname == GL_QUERY_COUNTER_BITS) {
+        *params = g_faults.timestampBits;
+    }
+}
+
+inline void BRIMIR_GL_APIENTRY FaultingQueryCounter(GLuint id, GLenum target) {
+    ++g_faults.timestampCalls;
+    Counted<PFNGLQUERYCOUNTERPROC, glQueryCounterTag>::Call(id, target);
+}
+
 // CountingTable(real) with g_faults' faults (none yet: reset here).
 inline gpu::gl::GlFunctions FaultingTable(const gpu::gl::GlFunctions &real) {
     g_faults = {};
@@ -226,6 +244,8 @@ inline gpu::gl::GlFunctions FaultingTable(const gpu::gl::GlFunctions &real) {
     faulting.glFenceSync = FaultingFenceSync;
     faulting.glDeleteSync = FaultingDeleteSync;
     faulting.glClientWaitSync = FaultingClientWaitSync;
+    faulting.glGetQueryiv = FaultingGetQueryiv;
+    faulting.glQueryCounter = FaultingQueryCounter;
     return faulting;
 }
 

@@ -34,6 +34,7 @@
 #include <cmath>
 #include <cstring>
 #include <string>
+#include <utility>
 
 namespace brimir::gpu::gl {
 
@@ -263,6 +264,7 @@ bool Vdp1GlBackend::RecordPendingWork(uint32_t context) {
     if (!Ok() || context >= m_contexts || !HasPendingWork()) {
         return false;
     }
+    const GlTimestampScope timed(m_timestamps, m_gl); // the GPU time (--probe): Vulkan's span, Prologue to Epilogue
     Prologue();
     UnbindCopyAndIndirect();
     WorkBarrier(); // Epilogue
@@ -374,6 +376,7 @@ void Vdp1GlBackend::Destroy() {
     m_gl.glDeleteBuffers(1, &m_arena);
     m_arena = 0;
     m_arenaSize = 0;
+    m_timestamps.Delete(m_gl);
 }
 
 void Vdp1GlBackend::Abandon() {
@@ -397,6 +400,7 @@ void Vdp1GlBackend::Abandon() {
     }
     m_arena = 0;
     m_arenaSize = 0;
+    m_timestamps.Forget();
     m_error = "abandoned (its GL context was lost)";
 }
 
@@ -408,7 +412,7 @@ bool Vdp1GlBackend::HoldsObjects() const {
            std::any_of(m_nxBuffers.begin(), m_nxBuffers.end(), [](GLuint buffer) { return buffer != 0; }) ||
            std::any_of(m_readbacks.begin(), m_readbacks.end(),
                        [](const Readback &readback) { return readback.buffer != 0; }) ||
-           m_arena != 0;
+           m_arena != 0 || m_timestamps.HoldsObjects();
 }
 
 bool Vdp1GlBackend::SpecifyArena(GLsizeiptr size) {
@@ -545,6 +549,10 @@ bool Vdp1GlBackend::BeginContext(uint32_t context) {
     // needs it unmapped.
     Unmap(context);
     m_stats = {};
+    // The GPU time (--probe) of the record calls whose spans have completed (no wait; none without timestamps)
+    for (const double seconds : m_timestamps.Collect(m_gl)) {
+        m_gpuSeconds += seconds;
+    }
     return true;
 }
 
@@ -654,6 +662,7 @@ bool Vdp1GlBackend::Record(const Vdp1OpList &ops, uint32_t context) {
         return offset;
     };
 
+    const GlTimestampScope timed(m_timestamps, m_gl); // the GPU time (--probe): Vulkan's span, Prologue to Epilogue
     Prologue();
     for (size_t i = 0; i < ops.ops.size(); ++i) {
         const Vdp1Op &op = ops.ops[i];
@@ -863,6 +872,7 @@ bool Vdp1GlBackend::RecordFbramUpload(std::span<const uint8_t> slices, uint32_t 
     }
     // Prologue: the shader writes of FBRAM before (earlier VDP1 passes) and its reads (the VDP2 sprite pass) before the
     // copies overwrite it; a new N x surface's rebuild from the FBRAM before them
+    const GlTimestampScope timed(m_timestamps, m_gl); // the GPU time (--probe): Vulkan's span, Prologue to Epilogue
     Prologue();
     taken = 0;
     for (uint32_t slice = 0; slice < kFbramSliceCount; ++slice) {
@@ -915,6 +925,7 @@ bool Vdp1GlBackend::RecordReadback(uint32_t context, uint32_t mask) {
     // Vulkan's barrier before the copy (compute and transfer writes before transfer reads): the shader writes of FBRAM
     // before the copy reads it. Its barrier after the copy (transfer writes before host reads) is the map in
     // ReadbackData, which waits for the copy, after the owner's fence.
+    const GlTimestampScope timed(m_timestamps, m_gl); // the GPU time (--probe): Vulkan's span, the barrier and copies
     m_gl.glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
     m_gl.glBindBuffer(GL_COPY_READ_BUFFER, m_fbram);
     m_gl.glBindBuffer(GL_COPY_WRITE_BUFFER, readback.buffer);
@@ -948,6 +959,21 @@ const uint8_t *Vdp1GlBackend::ReadbackData(uint32_t context, uint32_t slice) con
         }
     }
     return readback.mapped + size_t{slice} * kFbramSliceSize;
+}
+
+bool Vdp1GlBackend::EnableTimestamps() {
+    if (m_timestamps.Enabled()) {
+        return true;
+    }
+    if (!Ok() || m_timestampsUnavailable) {
+        return false;
+    }
+    m_timestampsUnavailable = !m_timestamps.Enable(m_gl);
+    return !m_timestampsUnavailable;
+}
+
+double Vdp1GlBackend::TakeGpuSeconds() {
+    return std::exchange(m_gpuSeconds, 0.0);
 }
 
 Vdp1GlBackend::TestBuffer Vdp1GlBackend::BufferForTest(uint32_t index) const {

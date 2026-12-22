@@ -11,13 +11,14 @@
 # renderers (Vulkan's too with -DVULKAN=ON and a Vulkan device, which also compares the frames with the Vulkan
 # renderer's: --compare opengl-vulkan), and internal resolution 2x-4x (plan 4a: the mirrors of vkhost_checks.cmake's
 # internal resolution checks: live changes, allocation faults, fallbacks and restores), and VDP1 upscaling (plan 4b: the
-# mirrors of vkhost_checks.cmake's VDP1 upscaling checks). The OpenGL VDP renderer runs VDP1 on the GPU (plan 3b; one
-# run keeps VDP1 in software, --software-vdp1), and its statistics lines give the sync submits and the N x work of each
-# run. Every OpenGL run must end with the host's GL counters at 0 (debug-output errors, GL calls outside retro_run and
-# the context callbacks, draws into and binds of the frontend's framebuffer in hidden frames, unwrapped functions, GL
-# 4.x calls under an older fake version).
+# mirrors of vkhost_checks.cmake's VDP1 upscaling checks, and --probe's GPU times from GL timestamps, gl_probe). The
+# OpenGL VDP renderer runs VDP1 on the GPU (plan 3b; one run keeps VDP1 in software, --software-vdp1), and its
+# statistics lines give the sync submits and the N x work of each run. Every OpenGL run must end with the host's GL
+# counters at 0 (debug-output errors, GL calls outside retro_run and the context callbacks, draws into and binds of the
+# frontend's framebuffer in hidden frames, unwrapped functions, GL 4.x calls under an older fake version).
 # STAND_IN=ON (CI's gl-llvmpipe-host): BIOS is tests/stub_ipl.py's stand-in, which draws no VDP1, so the counts only
-# the menu's VDP1 drawing makes (the VDP1 N x passes of hidden frames) are not required; everything else is.
+# the menu's VDP1 drawing makes (the VDP1 N x passes of hidden frames, gl_probe's VDP1 GPU time) are not required;
+# everything else is.
 # Prints GL_CHECKS_SKIPPED (ctest reports the test as skipped) when the BIOS or a GL 4.3 core context is missing (the
 # host exits 4); with BRIMIR_REQUIRE_GL=1 a missing context fails instead.
 
@@ -1436,6 +1437,36 @@ check_gl_renderer(runahead_live)
 require_log(runahead_live "second instance declined to load 2 times")
 require_log(runahead_live "VDP1 upscaling: sprite surface at 2x \\(20 MiB\\)")
 check_scales(runahead_live 1x 2x)
+
+# gl_probe (vkhost_checks.cmake's gpu_vdp1_probe; plan 4b, D9): --probe at 2x with VDP1 upscaling. The VDP1 times of
+# the VDP2 probe line, VDP1's GPU time from GL timestamps around its record calls, and the shown frames' GPU time
+# (GlOutput's frame probe, "OpenGL probe: frame_gpu_us" lines the host collects into the summary's frame_gpu_us). Both
+# means above 0 unless the context has no timestamps (the core's "VDP1 probe: no GPU timestamps" line, with the
+# output's own and no frame_gpu_us). STAND_IN: the stand-in draws no VDP1, so VDP1's GPU time may be 0.
+run_vkhost(gl_probe --opengl --probe --internal-resolution 2 --hash-sample 2)
+check_run(gl_probe 300)
+check_gl_counters(gl_probe)
+check_gl_renderer(gl_probe)
+require_log(gl_probe "probe: vdp1_front_us +median [0-9.]+ max [0-9.]+ mean [0-9.]+")
+if("${gl_probe_err}" MATCHES "VDP1 probe: no GPU timestamps")
+    require_log(gl_probe "OpenGL probe: no GPU timestamps on this context")
+    forbid_log(gl_probe "probe: frame_gpu_us")
+    message(STATUS "gl_probe: no GPU timestamps on this context (logged); vdp1_gpu_us and frame_gpu_us not measured")
+else()
+    forbid_log(gl_probe "OpenGL probe: no GPU timestamps")
+    string(REGEX MATCH "probe: vdp1_gpu_us +median [0-9.]+ max [0-9.]+ mean ([0-9.]+)" ignored "${gl_probe_err}")
+    set(vdp1_gpu_mean "${CMAKE_MATCH_1}")
+    if(vdp1_gpu_mean STREQUAL "" OR (NOT STAND_IN AND vdp1_gpu_mean STREQUAL "0.0"))
+        fail(gl_probe "vdp1_gpu_us is not above 0 ('${vdp1_gpu_mean}') and the core did not log missing timestamps")
+    endif()
+    string(REGEX MATCH "vkhost: probe: frame_gpu_us   median [0-9.]+ max [0-9.]+ mean ([0-9.]+) p99 [0-9.]+"
+           ignored "${gl_probe_err}")
+    set(frame_gpu_mean "${CMAKE_MATCH_1}")
+    if(frame_gpu_mean STREQUAL "" OR frame_gpu_mean STREQUAL "0.0")
+        fail(gl_probe "frame_gpu_us is not above 0 ('${frame_gpu_mean}') and the core did not log missing timestamps")
+    endif()
+    message(STATUS "gl_probe: GPU time means (timestamps) at 2x: VDP1 ${vdp1_gpu_mean} us, frame ${frame_gpu_mean} us")
+endif()
 
 # compare_scale2 (vkhost_checks.cmake's --compare at 2x): the host's compare at 2x through the sample points, the
 # OpenGL run required to present every frame at 2x. compare_vulkan_scale2: OpenGL's 2x frames against Vulkan's, whole

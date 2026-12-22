@@ -118,6 +118,8 @@ struct FakeFrontend {
     GLsizei failTextureWiderThan = 0;
     bool lateOutOfMemory = false;
     uint32_t finishCalls = 0;
+    // ... and the glGetQueryiv and glQueryCounter calls (every use of GPU timestamps starts with one)
+    uint32_t timestampCalls = 0;
     std::vector<std::string> log;
 
     size_t LinesWith(const std::string &text) const {
@@ -199,6 +201,8 @@ PFNGLTEXSTORAGE3DPROC g_realTexStorage3D = nullptr;
 PFNGLTEXIMAGE2DPROC g_realTexImage2D = nullptr;
 PFNGLGETERRORPROC g_realGetError = nullptr;
 PFNGLFINISHPROC g_realFinish = nullptr;
+PFNGLGETQUERYIVPROC g_realGetQueryiv = nullptr;
+PFNGLQUERYCOUNTERPROC g_realQueryCounter = nullptr;
 bool g_allocationRefused = false;
 
 // An allocation of `bytes` (`width` wide) the fake frontend refuses: not made, GL_OUT_OF_MEMORY raised.
@@ -256,6 +260,16 @@ void BRIMIR_GL_APIENTRY FaultFinish() {
     g_realFinish();
 }
 
+void BRIMIR_GL_APIENTRY CountGetQueryiv(GLenum target, GLenum pname, GLint *params) {
+    ++g_frontend.timestampCalls;
+    g_realGetQueryiv(target, pname, params);
+}
+
+void BRIMIR_GL_APIENTRY CountQueryCounter(GLuint id, GLenum target) {
+    ++g_frontend.timestampCalls;
+    g_realQueryCounter(id, target);
+}
+
 // The fault wrapper of `name` at `real` (`real` itself for a function the faults leave alone).
 void *FaultAddress(const char *name, void *real) {
     const auto wrap = [&](const char *fn, auto &realPointer, auto wrapper) -> void * {
@@ -271,7 +285,9 @@ void *FaultAddress(const char *name, void *real) {
                           wrap("glTexStorage3D", g_realTexStorage3D, &FaultTexStorage3D),
                           wrap("glTexImage2D", g_realTexImage2D, &FaultTexImage2D),
                           wrap("glGetError", g_realGetError, &FaultGetError),
-                          wrap("glFinish", g_realFinish, &FaultFinish)}) {
+                          wrap("glFinish", g_realFinish, &FaultFinish),
+                          wrap("glGetQueryiv", g_realGetQueryiv, &CountGetQueryiv),
+                          wrap("glQueryCounter", g_realQueryCounter, &CountQueryCounter)}) {
         if (wrapped != nullptr) {
             return wrapped;
         }
@@ -2948,6 +2964,59 @@ TEST_CASE("GL output: FinishRun's ops-only records count as hidden VDP1 N x pass
         CHECK(std::sscanf(line->c_str() + prefix.size(), "%llu, hidden %llu", &shown, &hidden) == 2);
         CHECK(shown >= 2);
         CHECK(hidden >= 2);
+        PrintLog();
+    }
+    CloseAndCheckGlErrors(context);
+}
+
+// D9 (plan 4b decision 8): with the frame probe on, PresentRenderer stamps a span from before its record to after the
+// draw, and each span collected (by the next frame, or by the context's destruction) is logged as "OpenGL probe:
+// frame_gpu_us N" (DEBUG). Off: no line and no timestamp call (the renderer's FrameProbe is not set here, so its VDP1
+// spans stay off too). A context without timestamps (llvmpipe may have none) says so once and logs no time.
+TEST_CASE("GL output: with the frame probe, one frame_gpu_us line per collected frame", "[gl]") {
+    const bool probe = GENERATE(true, false);
+    CAPTURE(probe);
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        GLint bits = 0;
+        gl.glGetQueryiv(GL_TIMESTAMP, GL_QUERY_COUNTER_BITS, &bits);
+        CAPTURE(bits);
+        TestFramebuffer target(gl, 704, 704);
+        ConnectFrontend(*context, target.framebuffer);
+        GlOutput output;
+        std::string reason;
+        REQUIRE(output.ContextReset(reason));
+        output.SetFrameProbe(probe);
+        Renderer r;
+        AttachGpu(output, r);
+        std::mt19937 rng{151};
+        for (uint32_t run = 0; run < 4; ++run) {
+            REQUIRE(RunWithSprites(output, r, rng));
+            gl.glFinish();
+        }
+        const std::string prefix = "[Brimir] OpenGL probe: frame_gpu_us ";
+        const size_t whileRunning = g_frontend.LinesWith(prefix);
+        output.ContextDestroy();
+        if (probe && bits != 0) {
+            // Frames 1-3 collected by frames 2-4, frame 4 by the destruction (after its glFinish)
+            CHECK(whileRunning >= 3);
+            CHECK(g_frontend.LinesWith(prefix) == 4);
+            for (const std::string &line : g_frontend.log) {
+                if (line.rfind(prefix, 0) == 0) {
+                    double us = 0;
+                    CHECK(std::sscanf(line.c_str() + prefix.size(), "%lf", &us) == 1);
+                    CHECK(us > 0.0);
+                }
+            }
+            CHECK(g_frontend.LinesWith("OpenGL probe: no GPU timestamps") == 0);
+        } else if (probe) {
+            CHECK(g_frontend.LinesWith(prefix) == 0);
+            CHECK(g_frontend.LinesWith("OpenGL probe: no GPU timestamps") == 1);
+        } else {
+            CHECK(g_frontend.LinesWith("OpenGL probe") == 0);
+            CHECK(g_frontend.timestampCalls == 0);
+        }
         PrintLog();
     }
     CloseAndCheckGlErrors(context);

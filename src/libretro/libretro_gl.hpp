@@ -236,6 +236,13 @@ public:
     // the frame's texture before the blit (never into the emulated frame or the composite). At most two; an empty span
     // draws none.
     void SetCrosshairs(std::span<const brimir::Crosshair> crosshairs);
+    // Diagnostics (D9: brimir_vkhost --probe, BRIMIR_VDP2_PROBE; off by default): while on, PresentRenderer stamps a
+    // span of GPU timestamps (gpu::gl::GlTimestamps) from before its record to after the draw, on every return, and
+    // each span collected (no wait: by a later PresentRenderer, or by ContextDestroy after its glFinish) is logged at
+    // DEBUG as "OpenGL probe: frame_gpu_us N" (microseconds). A context without timestamps logs that once ("OpenGL
+    // probe: no GPU timestamps on this context; ..."). ContextDestroy deletes the queries, a context loss forgets them.
+    // Off, no GL call is made for it.
+    void SetFrameProbe(bool enabled);
 
 private:
     struct Impl;

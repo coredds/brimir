@@ -226,6 +226,8 @@ if(BRIMIR_OPENGL)
         unit/test_gl_programs.cpp
         # The shared GL helpers: error flags, the end on the own context, allocations
         unit/test_gl_resources.cpp
+        # GPU timestamps (--probe): spans read once available, without waiting; none when off
+        unit/test_gl_timestamps.cpp
         # The frame output pass on GL against the software bridge and the N x reference
         unit/test_gl_frame_output.cpp
         # GlVDPRenderer and its VDP2 back half: the attach (1x, VDP1 in software), the textures, no GL call without a

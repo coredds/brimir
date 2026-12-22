@@ -51,6 +51,7 @@
 #include "gl_functions.hpp"
 #include "gl_program.hpp"
 #include "gl_resources.hpp"
+#include "gl_timestamps.hpp"
 
 #include "gpu/vdp1/vdp1_front.hpp"
 #include "gpu/vdp1/vdp1_nx_front.hpp"
@@ -190,6 +191,14 @@ public:
     // logged).
     uint64_t MalformedTotal() const { return m_malformedTotal; }
 
+    // GPU time (diagnostics: --probe's vdp1_gpu_us; Vdp1VulkanBackend's): EnableTimestamps turns GPU timestamps on
+    // (GlTimestamps; false for a back half that is not Ok() or a context without timestamps, which is not asked again).
+    // Then each record call (Record, RecordFbramUpload, RecordReadback, RecordPendingWork) is a span, and BeginContext
+    // collects the spans whose results are available (no wait). TakeGpuSeconds: the seconds collected since the last
+    // call. Never enabled, the spans make no GL call.
+    bool EnableTimestamps();
+    double TakeGpuSeconds();
+
     // The owned buffers, for tests: what buffer `index` (below kBufferCount) holds, its name and the size it was
     // specified with.
     struct TestBuffer {
@@ -328,6 +337,11 @@ private:
 
     RecordStats m_stats;
     uint64_t m_malformedTotal = 0;
+
+    // GPU time (EnableTimestamps): the record calls' spans, the context has none, the seconds collected
+    GlTimestamps m_timestamps;
+    bool m_timestampsUnavailable = false;
+    double m_gpuSeconds = 0.0;
 
     // N x (SetNxScale)
     uint32_t m_nxScale = 0;

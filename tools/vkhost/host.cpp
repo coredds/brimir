@@ -207,6 +207,10 @@ void RETRO_CALLCONV LogCallback(enum retro_log_level level, const char* fmt, ...
         g_hosts[Slot]->Vdp1ProbeLine(text)) {
         return;
     }
+    if (std::strstr(text, "OpenGL probe: frame_gpu_us ") != nullptr && g_hosts[Slot] != nullptr &&
+        g_hosts[Slot]->FrameGpuLine(text)) {
+        return;
+    }
     if (std::strstr(text, "GPU passes: ") != nullptr && g_hosts[Slot] != nullptr && g_hosts[Slot]->PassLine(text)) {
         return;
     }
@@ -331,6 +335,7 @@ bool LibretroHost::Load(const HostConfig& config, const std::string& systemDir, 
     m_frameIndex = 0;
     m_probeFrames.clear();
     m_vdp1ProbeFrames.clear();
+    m_frameGpuMicros.clear();
     m_passNames.clear();
     m_passFrames.clear();
     if (config.probePasses) {
@@ -1194,6 +1199,18 @@ bool LibretroHost::Vdp1ProbeLine(const char* text) {
     return true;
 }
 
+bool LibretroHost::FrameGpuLine(const char* text) {
+    const char* line = std::strstr(text, "OpenGL probe: frame_gpu_us ");
+    double micros = 0;
+    if (std::sscanf(line, "OpenGL probe: frame_gpu_us %lf", &micros) != 1) {
+        return false;
+    }
+    if (m_sink != nullptr) {
+        m_frameGpuMicros.push_back(micros);
+    }
+    return true;
+}
+
 bool LibretroHost::PassLine(const char* text) {
     // "GPU passes: name value name value ... overflow N"
     std::istringstream in(std::strstr(text, "GPU passes: ") + std::strlen("GPU passes: "));
@@ -1246,6 +1263,7 @@ void LibretroHost::FillReport(RunReport& report) const {
     report.unserializeSeconds += m_unserializeSeconds;
     report.probeFrames.insert(report.probeFrames.end(), m_probeFrames.begin(), m_probeFrames.end());
     report.vdp1ProbeFrames.insert(report.vdp1ProbeFrames.end(), m_vdp1ProbeFrames.begin(), m_vdp1ProbeFrames.end());
+    report.frameGpuMicros.insert(report.frameGpuMicros.end(), m_frameGpuMicros.begin(), m_frameGpuMicros.end());
     if (report.passNames.empty() || report.passNames == m_passNames) {
         if (report.passNames.empty()) {
             report.passNames = m_passNames;

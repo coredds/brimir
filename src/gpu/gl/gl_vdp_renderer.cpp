@@ -339,11 +339,11 @@ uint64_t GlVDPRenderer::Vdp1NxMemoryBytes() const {
 }
 
 bool GlVDPRenderer::Vdp1EnableTimestamps() {
-    return false;
+    return m_vdp1Backend != nullptr && m_vdp1Backend->EnableTimestamps();
 }
 
 double GlVDPRenderer::Vdp1TakeGpuSeconds() {
-    return 0.0;
+    return m_vdp1Backend != nullptr ? m_vdp1Backend->TakeGpuSeconds() : 0.0;
 }
 
 void GlVDPRenderer::Vdp1DestroyBackend() {

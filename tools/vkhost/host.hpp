@@ -273,6 +273,7 @@ struct RunReport {
     uint64_t geometryCalls = 0;     // SET_GEOMETRY
     std::vector<ProbeFrame> probeFrames; // --probe: the VDP2 frames that ended while recording
     std::vector<Vdp1ProbeFrame> vdp1ProbeFrames; // --probe: the recorded retro_run calls' VDP1 counters
+    std::vector<double> frameGpuMicros;          // --probe on OpenGL: the shown frames' GPU times collected (us)
     std::vector<std::string> passNames;          // --probe-passes: the pass kinds of the core's lines
     std::vector<PassFrame> passFrames;           // --probe-passes: the VDP2 frames that ended while recording
     // --opengl (gl_provider.hpp): context_reset calls without a context_destroy before them (--reset-context-at), the
@@ -372,6 +373,9 @@ public:
     bool ProbeLine(const char* text);
     // A "VDP1 probe:" log line (--probe); kept only while recording. False if it does not parse.
     bool Vdp1ProbeLine(const char* text);
+    // An "OpenGL probe: frame_gpu_us" log line (--probe on OpenGL: GlOutput's frame GPU time); kept only while
+    // recording. False if it does not parse.
+    bool FrameGpuLine(const char* text);
     // A "GPU passes:" log line (--probe-passes); kept only while recording. False if it does not parse.
     bool PassLine(const char* text);
     // A core log line; follows "Internal resolution: frames at Nx" (HostFrame::scale).
@@ -531,6 +535,7 @@ private:
     double m_readbackSeconds = 0;
     std::vector<ProbeFrame> m_probeFrames;
     std::vector<Vdp1ProbeFrame> m_vdp1ProbeFrames;
+    std::vector<double> m_frameGpuMicros;
     std::vector<std::string> m_passNames;
     std::vector<PassFrame> m_passFrames;
 };

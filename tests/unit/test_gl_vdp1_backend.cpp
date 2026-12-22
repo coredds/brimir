@@ -1657,3 +1657,59 @@ TEST_CASE("GL VDP1 back half: abandoned with an N x surface, it makes no GL call
     }
     CloseAndCheckGlErrors(context);
 }
+
+// D9 (plan 4b decision 8; Vdp1VulkanBackend's spans): with timestamps on, every record call (an FBRAM upload, a Record,
+// a readback, the pending work of a new N x surface) is a span; BeginContext collects the available ones and
+// TakeGpuSeconds hands their sum out once. Never enabled (no --probe), the record calls make no timestamp call
+// (Faults::timestampCalls: glGetQueryiv and glQueryCounter) and the time stays 0. A context without timestamps
+// (llvmpipe may have none) answers EnableTimestamps false and measures nothing.
+TEST_CASE("GL VDP1 back half: timestamps add up the record calls' GPU time", "[gl]") {
+    const bool enable = GENERATE(true, false);
+    auto context = OpenGlContext();
+    const GlFunctions &gl = context->Gl();
+    {
+        Log log, info; // the N x programs' compile line in info
+        const GLuint fbram = CreateZeroedBuffer(gl, v1::kFbramBufferSize);
+        const std::vector<uint8_t> slices(v1::kFbramBufferSize, 0x5A);
+        const v1::Vdp1OpList draws = vs::HandSpanLists();
+        GLint bits = 0;
+        gl.glGetQueryiv(GL_TIMESTAMP, GL_QUERY_COUNTER_BITS, &bits);
+        CAPTURE(enable, bits);
+        {
+            const GlFunctions faulting = FaultingTable(gl);
+            Vdp1GlBackend vdp1(faulting, 2, fbram, log.Sink());
+            INFO(vdp1.Error());
+            REQUIRE(vdp1.Ok());
+            vdp1.SetInfoLog(info.Sink());
+            const bool timed = enable && bits != 0;
+            if (enable) {
+                CHECK(vdp1.EnableTimestamps() == timed);
+                CHECK(vdp1.EnableTimestamps() == timed); // on already, or the context has none
+            }
+            REQUIRE(vdp1.BeginContext(0));
+            REQUIRE(vdp1.RecordFbramUpload(slices, 0xFF, 0));
+            REQUIRE(vdp1.Record(draws, 0));
+            REQUIRE(vdp1.RecordReadback(0, 0xFF));
+            REQUIRE(vdp1.SetNxScale(2));
+            REQUIRE(vdp1.BeginContext(1));
+            REQUIRE(vdp1.RecordPendingWork(1));
+            gl.glFinish();
+            REQUIRE(vdp1.BeginContext(0));
+            const double seconds = vdp1.TakeGpuSeconds();
+            if (timed) {
+                CHECK(seconds > 0.0);
+                CHECK(seconds < 1.0);
+            } else {
+                CHECK(seconds == 0.0);
+            }
+            CHECK(vdp1.TakeGpuSeconds() == 0.0);
+            if (!enable) {
+                CHECK(g_faults.timestampCalls == 0);
+            }
+        }
+        gl.glDeleteBuffers(1, &fbram);
+        log.Show();
+        CHECK(log.lines.empty());
+    }
+    CloseAndCheckGlErrors(context);
+}

@@ -12,6 +12,7 @@
 #include <gpu/gl/gl_functions.hpp>
 #include <gpu/gl/gl_resources.hpp>
 #include <gpu/gl/gl_state.hpp>
+#include <gpu/gl/gl_timestamps.hpp>
 #include <gpu/gl/gl_vdp_renderer.hpp>
 #include <gpu/gl/gl_version.hpp>
 #include <gpu/vdp2/vdp2_bindings.hpp>
@@ -175,6 +176,12 @@ struct GlOutput::Impl {
     uint64_t optionChangeWaits = 0;
     uint64_t fallBackWaits = 0;
     uint64_t texturesCreatedBefore = 0;
+    // Diagnostics (SetFrameProbe, D9): the frame probe is on; its spans on this context; this context has no
+    // timestamps (not asked again until the next one), said once per output
+    bool frameProbe = false;
+    gpu::gl::GlTimestamps frameTimestamps;
+    bool frameTimestampsUnavailable = false;
+    bool frameTimestampsLogged = false;
 
     bool HoldsAnything() const { return mode != GlOutputMode::None || renderer || frameOutput || blit; }
     bool Compute() const { return mode == GlOutputMode::Compute; }
@@ -274,9 +281,38 @@ struct GlOutput::Impl {
         return true;
     }
 
+    // The frame probe's spans collected so far (no wait), one DEBUG line each. No GL call without a span waiting.
+    void LogFrameSpans() {
+        for (const double seconds : frameTimestamps.Collect(gl)) {
+            char text[64];
+            std::snprintf(text, sizeof(text), "OpenGL probe: frame_gpu_us %.1f", seconds * 1e6);
+            Log(RETRO_LOG_DEBUG, text);
+        }
+    }
+
+    // Before a frame's work: with the frame probe on, the timestamps turned on (the first time on this context) and
+    // the earlier frames' spans logged; true when this frame is to be stamped. Off: false, no GL call.
+    bool FrameProbeReady() {
+        if (!frameProbe) {
+            return false;
+        }
+        if (!frameTimestamps.Enabled() && !frameTimestampsUnavailable) {
+            frameTimestampsUnavailable = !frameTimestamps.Enable(gl);
+            if (frameTimestampsUnavailable && !frameTimestampsLogged) {
+                frameTimestampsLogged = true;
+                Log(RETRO_LOG_WARN, "OpenGL probe: no GPU timestamps on this context (GL_QUERY_COUNTER_BITS 0); the "
+                                    "frame GPU time is not measured");
+            }
+        }
+        LogFrameSpans();
+        return frameTimestamps.Enabled();
+    }
+
     // Forgets every object without a GL call: the renderer's back half first, then the output's own.
     void Forget() {
         ForgetRenderer();
+        frameTimestamps.Forget();
+        frameTimestampsUnavailable = false;
         gpu::gl::SetGlContextProbeProcAddress(nullptr);
         if (frameOutput) {
             frameOutput->Abandon();
@@ -630,6 +666,10 @@ void GlOutput::ContextDestroy() {
     if (m.Compute()) {
         m.LogOutputCounts();
     }
+    // The frame probe's last spans (complete after the glFinish), then its queries
+    m.LogFrameSpans();
+    m.frameTimestamps.Delete(m.gl);
+    m.frameTimestampsUnavailable = false;
     if (m.frameOutput) {
         m.texturesCreatedBefore += m.frameOutput->TexturesCreated();
     }
@@ -833,6 +873,8 @@ bool GlOutput::PresentRenderer(uint32_t w, uint32_t h, const GlFrameSettings &se
             return false;
         }
     }
+    // The frame probe (D9, --probe): the GPU time of the frame's work from its record to the draw, on every return
+    const gpu::gl::GlTimestampScope frameSpan(m.frameTimestamps, m.gl, m.FrameProbeReady());
     // This retro_run's VDP2 frame, if one ended (with VDP1 on the GPU the pending VDP1 work around it, with or
     // without a frame); else the composite as it is (the last frame). A failed record keeps the composite's earlier
     // frame (the next record uploads everything again); after a scale change there is none (compositeValid false).
@@ -1060,6 +1102,10 @@ void GlOutput::SetCrosshairs(std::span<const brimir::Crosshair> crosshairs) {
     Impl &m = *m_impl;
     m.crosshairCount = static_cast<uint32_t>(std::min(crosshairs.size(), m.crosshairs.size()));
     std::copy_n(crosshairs.begin(), m.crosshairCount, m.crosshairs.begin());
+}
+
+void GlOutput::SetFrameProbe(bool enabled) {
+    m_impl->frameProbe = enabled;
 }
 
 } // namespace brimir::libretro
