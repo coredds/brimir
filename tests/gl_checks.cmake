@@ -600,7 +600,7 @@ forbid_log(software_gl_driver "OpenGL renderer requested")
 string(REGEX MATCH "Device report: [^\r\n]*" software_gl_driver_report "${software_gl_driver_err}")
 message(STATUS "software_gl_driver: ${software_gl_driver_report}")
 
-# The same on RetroArch's legacy gl driver (GET_PREFERRED_HW_RENDER answers OPENGL, not OPENGL_CORE): the same form.
+# The same on RetroArch's legacy gl driver (GET_PREFERRED_HW_RENDER answers OPENGL, not OPENGL_CORE).
 run_vkhost(software_gl_legacy --opengl --preferred-hw gl --option brimir_renderer=software)
 check_run(software_gl_legacy 0)
 check_gl_counters(software_gl_legacy NO_CONTEXT)

@@ -2172,8 +2172,8 @@ The controller's ruling: the stage 4a gate is recorded as **`PASS`**, composed f
 - Settled in stage 4b: the gate re-measures a lone game's slowdown on fresh copies at varied bases, by the median and,
   after the stage 4b review, the lower quartiles (`tools/perf/README.md`).
 - Stage 4b's re-measure (`sfz3` 1x) showed the flip on one side only: A slow in 5 of 11 runs, B in none, 4 of A's 5
-  slow runs with 3 spacers; the load-address hypothesis is weakened (the stage 4b entry). The mechanism stays an
-  investigation item.
+  slow runs with 3 spacers; the load-address hypothesis is weakened (the stage 4b gate entry, "The re-measure of
+  `sfz3`"). The mechanism stays an investigation item.
 
 #### Tests
 
