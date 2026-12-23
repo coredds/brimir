@@ -2310,6 +2310,15 @@ measurement the tree's B runs were 5.27 to 5.31 ms at `0x7ffa97110000` and `0x7f
 to 5.22 at `0x7ffa97110000`: the same base, two speeds. So the base alone does not set the mode; that fits the
 page-driven model of the flip (plan 4b decision 1, Task 1's ruling), not the load-address one of R-4a-3.
 
+**The `vk-speed` PASS stands under the stricter rule** (added after the stage 4b final review, I1: a re-measure now
+overturns a failure only when the lower quartiles pass too; `tools/perf/README.md`). The flip struck A only here (slow
+in 5 of 11 1x runs, B in none; 4 of A's 5 slow runs had 3 spacers), which pulled 1x's `cpu` median to -1.26 %. From
+the recorded runs (the re-measure's `gpu_measure.csv`, computed with the gate's functions): B's lower quartile over
+A's is 0.999 at 1x `cpu` (A 5.1885, B 5.1835 ms; -0.10 %), -0.05 % at 1x `total`, -0.18 % at 4x `cpu` and -0.01 % at
+4x `total`, all below 2 %; and in the six rounds where A was in the fast mode (A at or below 5.26 ms) the median of
+1x's `cpu` B/A is 1.0028 (+0.28 %). So the first measurement's +2.02 % is not the code. With every B run 3 % slower
+the 1x `cpu` median would be +1.71 % (a pass by the median alone) and its lower quartiles +2.9 % (a failure).
+
 #### What the result is
 
 - **`sfz3`: not the code**, by the guard: the first measurement's +2.02 % is the flip; on fresh copies with varied

@@ -313,32 +313,55 @@ runs beside another check):
   only when its own `coreBase` column shows 3 or more distinct bases on each side in every game x scale case, over
   that case's used runs (`Get-GateCoreBases`: counted per case, since a case is judged on its own runs; bases pooled
   over the scales could reach 3 with fewer in each); then the check takes the re-measure's status (`pass`, `fail`,
-  `NOT MEASURED` or `ERROR`). Otherwise the first failure stands, and the line says so. The line in `gate.md` always
-  gives both results and the bases: `<first result>; re-measured: <game> on fresh copies of both builds, 11 rounds, by
-  the median: <status> (<result>); core bases <case>: A: n distinct (...), B: m distinct (...); <case>: ...`, and when
-  a case did not vary `; re-measure inconclusive: core bases did not vary (<case>: A: n distinct, B: m distinct)` for
-  each such case (`Get-GateRemeasuredStatus`).
+  `NOT MEASURED` or `ERROR`), but a `pass` only when the lower quartiles pass too (below). Otherwise the first failure
+  stands, and the line says so. The line in `gate.md` always gives both results, both figures and the bases:
+  `<first result>; re-measured: <game> on fresh copies of both builds, 11 rounds, by the median and the lower
+  quartiles: <status> (<result>); figures <case> <metric> median x %, lower quartile y %; ...; core bases <case>: A: n
+  distinct (...), B: m distinct (...); <case>: ...`, and when a case did not vary `; re-measure inconclusive: core
+  bases did not vary (<case>: A: n distinct, B: m distinct)` for each such case (`Get-GateRemeasuredStatus`).
+- **A pass by the median needs the lower quartiles too** (added after the stage 4b review, I1). For every case and
+  metric each side's 25th percentile of its used runs in `gpu_measure.csv` is taken (`Get-PerfQuantile`, linear
+  between the closest ranks), and B's over A's must be below `-FailPercent`, as the median must
+  (`Get-PerfLowerQuartileChange`, `Get-GateRemeasureFigures`). If one fails, or cannot be computed, the first failure
+  stands, marked `; lower quartiles not passed: <case> <metric> y % (B's over A's, 2 % or more fails)`. Why: the flip
+  can strike one side only. In the stage 4b gate's re-measure (Task 13, sfz3 1x) A was slow in 5 of 11 runs
+  (5.375-5.398 ms cpu against 5.175-5.258) and B in none (5.169-5.218), and 4 of A's 5 slow runs had 3 spacers (the
+  spacer layout may itself put a copy into a mode). The slow A runs pulled the median of 1x's cpu B/A down to -1.26 %;
+  with every B run 3 % slower it is +1.71 %, which the median alone passes, while B's lower quartile over A's is
+  +2.9 % and fails. A one-sided slow mode cannot pull a side's lower quartile down while that side has 4 or more fast
+  runs of 11.
   Why: with A and B at one shared base, where the two builds' code sits against that base can favour B, and a real
   slowdown could read as `faster` and pass. Fresh copies alone do not vary the base (every copy of a sequence loaded
   at one base in the stage 4b smokes), so `gpu_measure.ps1 -FreshCopies` maps 0-3 spacer images of the core before
   each run; in its smokes the base followed the spacer count on both builds (11 rounds: 5 distinct bases on one side,
   4 on the other; two builds of different sizes, each its own bases). Should a re-measure still show fewer
   than 3 bases on a side, the gate keeps the failure and stops for the maintainer.
-- **What the re-measure can tell.** On fresh copies at varied bases the flip is no longer fixed per build, so a code
-  change shifts every round's B/A alike and the median of 11 rounds follows it: the flip alone (`1.037, 1, 1, 0.963,
-  1, 1, 1.037, 1, 0.963, 1, 1`) reads 0 % and passes, a real +2 % with the flip (`1.057, 1.02, 1.02, 0.983, 1.02,
-  1.057, 1.02, 0.983, 1.02, 1.02, 1.02`) reads +2 % (`Get-PerfMedianVerdict`'s cases in `tests\perf.Tests.ps1`). A
-  real slowdown clearly above `-FailPercent` fails; one at the limit is a coin toss. The odds of the re-measure
-  passing, from the stage 4b review's Monte Carlo for the page-driven model of the flip (11 rounds, the median):
+- **What the re-measure can tell.** On fresh copies at varied bases the flip is no longer fixed per build. When it
+  strikes both sides alike, a code change shifts every round's B/A alike and the median of 11 rounds follows it: the
+  flip alone (`1.037, 1, 1, 0.963, 1, 1, 1.037, 1, 0.963, 1, 1`) reads 0 % and passes, a real +2 % with the flip
+  (`1.057, 1.02, 1.02, 0.983, 1.02, 1.057, 1.02, 0.983, 1.02, 1.02, 1.02`) reads +2 % (`Get-PerfMedianVerdict`'s cases
+  in `tests\perf.Tests.ps1`). But the flip can strike one side only (Task 13's re-measure: A slow 5/11, B 0/11), and
+  then the median alone is not enough: slow A runs pull it down, and on Task 13's own 1x cpu figures a real slowdown
+  of up to about +3.3 % would have passed it. The odds of the re-measure passing, from a Monte Carlo of 11 rounds
+  (each run of a side slow by +3.7 % with the probability given, per-run noise 0.3 %, 20000 trials; the pass rules
+  are `Get-PerfMedianVerdict`'s and `Get-PerfLowerQuartileChange`'s at 2 %; the script is kept with plan 4b's fix-wave
+  evidence, outside the repository):
 
-  | real effect | the re-measure passes |
-  |---|---|
-  | 0 % (the flip alone) | about 96 % |
-  | +2 % | about 50 % |
-  | +2.5 % | 9-26 % |
-  | +3 % | 3-12 % |
-  | +4 % | about 3.5 % |
+  | real effect | both sides, slow half the time: median alone | the same: median and lower quartiles | A only, slow 45 %: median alone | the same: median and lower quartiles | A only, slow 60 %: median alone | the same: median and lower quartiles |
+  |---|---|---|---|---|---|---|
+  | 0 % (the flip alone) | 97 % | 94 % | 100 % | 100 % | 100 % | 100 % |
+  | +2 % | 49 % | 37 % | 94 % | 81 % | 99 % | 92 % |
+  | +2.5 % | 9 % | 5 % | 55 % | 13 % | 85 % | 40 % |
+  | +3 % | 4 % | 2 % | 38 % | 6 % | 76 % | 29 % |
+  | +4 % | 3 % | 1 % | 37 % | 4 % | 75 % | 19 % |
+  | +5.5 % | 1 % | 0.2 % | 12 % | 1 % | 33 % | 7 % |
 
+  The first two columns are the page-driven model the stage 4b review's table assumed (it gave 96 %, 50 %, 9-26 %,
+  3-12 % and 3.5 %); the next two are about Task 13's re-measure. The lower quartiles cost little when the flip
+  strikes both sides (identical builds fail 6 % of re-measures instead of 3 %), and cut a one-sided mix's passes of a
+  real +3 % from 38 % to 6 %. They do not help once a side is slow in most of its runs (A slow 60 %: still 29 %): a
+  re-measure whose runs show a one-sided mode in most of one side's runs is for the maintainer to read, whatever its
+  status. Why the flip struck A only there is R-4a-3's open investigation item (the spacers, the pages or the layout).
   The base check above is what keeps a layout x base effect from passing a real slowdown; the table does not cover
   that case. The 80 % same-sign rule is not used in the re-measure: with per-run noise of +-3.7 % it would read a real
   +2 % as `noise`. The gate's own runs keep the cached builds and the same-sign rule (fresh copies in every gate would

@@ -16,10 +16,14 @@
   when its median B/A is above 1) into <Out>\<check>-remeasure, logs\<check>-remeasure.log. Its result decides only
   when in every game x scale case each side's runs saw 3 or more distinct core bases (gpu_measure.csv's coreBase);
   otherwise the failure stands, marked 're-measure inconclusive: core bases did not vary (<case>: A: n distinct, B: m
-  distinct)' for each case short of bases. The check's line gives both results and the bases per case. sfz3's time
-  through the DLL flips by about +-3.7 % per session with identical builds (the stage 4a gate, R-4a-3); a real
-  slowdown clearly above -FailPercent still fails, one at the limit about half the time (tools/perf/README.md). Any
-  other result of a check stands as it is.
+  distinct)' for each case short of bases. Its pass by the median counts only when the lower quartiles pass too: in
+  every case and metric B's 25th percentile of its runs over A's below -FailPercent; otherwise the failure stands,
+  marked 'lower quartiles not passed: <case> <metric> <change> %'. The check's line gives both results, the median
+  and the lower-quartile figure of every case and metric, and the bases per case. sfz3's time through the DLL flips
+  by about +-3.7 % per session with identical builds (the stage 4a gate, R-4a-3), and may strike one side's runs only
+  (the stage 4b gate's re-measure), which the median alone does not survive; a real slowdown clearly above
+  -FailPercent still fails, one at the limit about half the time (tools/perf/README.md). Any other result of a check
+  stands as it is.
   Each script runs in a child PowerShell, so the exit code read is its own; a check's status is decided in gate_lib.ps1
   from that exit code and the rows of the script's result, and a result without a row for every case the check asked
   for is an error. Writes <Out>\gate.md: the two builds, the parameters that are not at their defaults, one line per
@@ -151,9 +155,10 @@ try {
 
     # sw-dll-speed and vk-speed: gpu_measure.ps1 -SelfCheck on $GameList x $ScaleList ($ApiArgs: its -Api), judged on
     # $Cases. A failure whose slowdowns are all of one game, with every case measured, is re-measured once: that game
-    # alone on fresh copies of both builds, 11 rounds, by the median (Resolve-GateSpeedCheck). The re-measure decides
-    # only when the core's base varied per run on both sides in every case (3 or more distinct each); else the failure
-    # stands and the re-measure is evidence (Get-GateRemeasuredStatus). sfz3's time through the DLL flips by about
+    # alone on fresh copies of both builds, 11 rounds, by the median and the lower quartiles (Resolve-GateSpeedCheck).
+    # The re-measure decides only when the core's base varied per run on both sides in every case (3 or more distinct
+    # each), and passes only when the lower quartiles pass too; else the failure stands and the re-measure is evidence
+    # (Get-GateRemeasuredStatus). sfz3's time through the DLL flips by about
     # +-3.7 % per session with identical builds (R-4a-3). Every other result stands as it is.
     function Invoke-GateGpuSpeed([string]$Name, [string[]]$ApiArgs, [string[]]$GameList, [string[]]$ScaleList,
         [string[]]$Cases) {

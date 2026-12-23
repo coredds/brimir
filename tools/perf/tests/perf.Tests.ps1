@@ -70,6 +70,39 @@ Describe 'Get-PerfMedianVerdict' {
         $v.min | Should Be 1; $v.max | Should Be 3; $v.spread | Should Be 2; $v.sameSign | Should Be '2/2'
     }
 }
+Describe 'Get-PerfQuantile' {
+    It 'is linear between the two closest ranks, the median at 0.5' {
+        $v = [double[]]@(5, 1, 4, 2, 3)
+        Get-PerfQuantile $v 0.25 | Should Be 2
+        Get-PerfQuantile $v 0.5 | Should Be (Get-PerfMedian $v)
+        Get-PerfQuantile ([double[]]@(1, 2, 3, 4)) 0.25 | Should Be 1.75
+        Get-PerfQuantile ([double[]]@(1, 2, 3, 4)) 0 | Should Be 1
+        Get-PerfQuantile ([double[]]@(1, 2, 3, 4)) 1 | Should Be 4
+        Get-PerfQuantile ([double[]]@(7)) 0.25 | Should Be 7
+    }
+    It 'leaves NaN out, and is NaN without values' {
+        Get-PerfQuantile ([double[]]@(1, [double]::NaN, 2, 3, 4)) 0.25 | Should Be 1.75
+        [double]::IsNaN((Get-PerfQuantile ([double[]]@()) 0.25)) | Should Be $true
+    }
+}
+Describe 'Get-PerfLowerQuartileChange' {
+    It "gives each side's 25th percentile and B's over A's as a change in percent" {
+        $q = Get-PerfLowerQuartileChange ([double[]]@(10, 10, 10, 10, 11)) ([double[]]@(10.3, 10.3, 10.3, 10.3, 9))
+        $q.a | Should Be 10; $q.b | Should Be 10.3; $q.change | Should Be 3
+    }
+    It "is not pulled down by a slow mode on A's side only, where the median of the ratios is" {
+        # 6 of 11 A runs slow by 4 %, B 2.5 % slower than A's fast runs: the median passes, the quartiles do not
+        $a = [double[]]@(1.04, 1.04, 1, 1, 1.04, 1, 1.04, 1, 1.04, 1.04, 1)
+        $b = [double[]]@(1..11 | ForEach-Object { 1.025 })
+        $ratios = [double[]]@(0..10 | ForEach-Object { $b[$_] / $a[$_] })
+        (Get-PerfMedianVerdict $ratios).change | Should BeLessThan 2
+        (Get-PerfLowerQuartileChange $a $b).change | Should Be 2.5
+    }
+    It 'is NaN when a side has no value' {
+        [double]::IsNaN((Get-PerfLowerQuartileChange ([double[]]@()) ([double[]]@(1, 2))).change) | Should Be $true
+        [double]::IsNaN((Get-PerfLowerQuartileChange ([double[]]@(1, 2)) ([double[]]@())).change) | Should Be $true
+    }
+}
 Describe 'Get-PerfCoreBase' {
     It "reads the base of brimir_vkhost's core module" {
         $log = "vkhost: core module base 0x7ffb12340000`r`nvkhost: core Brimir 0.1`r`n"
@@ -1038,63 +1071,101 @@ Describe 'Get-GateCoreBases' {
 }
 Describe 'Get-GateRemeasuredStatus' {
     $first = [pscustomobject]@{ status = 'fail'; detail = 'sfz3 1 total 3.9 %' }
-    $how = 're-measured: sfz3 on fresh copies of both builds, 11 rounds, by the median'
+    $how = 're-measured: sfz3 on fresh copies of both builds, 11 rounds, by the median and the lower quartiles'
     $varied = [pscustomobject]@{ A = @('0x1', '0x2', '0x3'); B = @('0x4', '0x5', '0x6', '0x7') }
     $seen = 'core bases A: 3 distinct (0x1, 0x2, 0x3), B: 4 distinct (0x4, 0x5, 0x6, 0x7)'
     $pass = [pscustomobject]@{ status = 'pass'; detail = '1 case, none SLOWER by 2 % or more in total or cpu' }
-    It 'passes when the re-measure passes and the bases varied on both sides, with both results and the bases' {
-        $s = Get-GateRemeasuredStatus $first $pass 'sfz3' $varied
+    $fig = { param($case, $metric, $median, $quartile)
+        [pscustomobject]@{ case = $case; metric = $metric; median = $median; quartile = $quartile } }
+    # The lower quartiles pass: B's over A's below 2 %
+    $figs = @((& $fig 'sfz3 1' total -0.95 -0.05), (& $fig 'sfz3 1' cpu -1.26 -0.1))
+    $figText = ('figures sfz3 1 total median -0.95 %, lower quartile -0.05 %; sfz3 1 cpu median -1.26 %, lower ' +
+        'quartile -0.1 %')
+    It 'passes when the re-measure passes by the median and the lower quartiles and the bases varied on both sides' {
+        $s = Get-GateRemeasuredStatus $first $pass 'sfz3' $varied $figs 2
         $s.status | Should Be 'pass'
-        $s.detail | Should Be "sfz3 1 total 3.9 %; ${how}: pass ($($pass.detail)); $seen"
+        $s.detail | Should Be "sfz3 1 total 3.9 %; ${how}: pass ($($pass.detail)); $figText; $seen"
     }
     It 'fails a real slowdown the re-measure confirms' {
         $second = [pscustomobject]@{ status = 'fail'; detail = 'sfz3 1 total 2.3 %' }
-        $s = Get-GateRemeasuredStatus $first $second 'sfz3' $varied
+        $s = Get-GateRemeasuredStatus $first $second 'sfz3' $varied $figs 2
         $s.status | Should Be 'fail'
-        $s.detail | Should Be "sfz3 1 total 3.9 %; ${how}: fail (sfz3 1 total 2.3 %); $seen"
+        $s.detail | Should Be "sfz3 1 total 3.9 %; ${how}: fail (sfz3 1 total 2.3 %); $figText; $seen"
     }
     It 'takes a re-measure that was not measured or ended with an error as it is, when the bases varied' {
         $nm = [pscustomobject]@{ status = 'not-measured'; detail = 'sfz3 1 cpu not measured' }
-        (Get-GateRemeasuredStatus $first $nm 'sfz3' $varied).status | Should Be 'not-measured'
+        (Get-GateRemeasuredStatus $first $nm 'sfz3' $varied $figs 2).status | Should Be 'not-measured'
         $err = [pscustomobject]@{ status = 'error'; detail = 'no exit code' }
-        $s = Get-GateRemeasuredStatus $first $err 'sfz3' $varied
+        $s = Get-GateRemeasuredStatus $first $err 'sfz3' $varied $figs 2
         $s.status | Should Be 'error'
-        $s.detail | Should Be "sfz3 1 total 3.9 %; ${how}: error (no exit code); $seen"
-        $s = Get-GateRemeasuredStatus $first ([pscustomobject]@{ status = 'error'; detail = '' }) 'sfz3' $varied
-        $s.detail | Should Be "sfz3 1 total 3.9 %; ${how}: error; $seen"
+        $s.detail | Should Be "sfz3 1 total 3.9 %; ${how}: error (no exit code); $figText; $seen"
+        $s = Get-GateRemeasuredStatus $first ([pscustomobject]@{ status = 'error'; detail = '' }) 'sfz3' $varied $figs 2
+        $s.detail | Should Be "sfz3 1 total 3.9 %; ${how}: error; $figText; $seen"
     }
     It 'keeps the failure when a side saw fewer than 3 bases: one shared base can favour B' {
         $one = [pscustomobject]@{ A = @('0x1'); B = @('0x1') }
-        $s = Get-GateRemeasuredStatus $first $pass 'sfz3' $one
+        $s = Get-GateRemeasuredStatus $first $pass 'sfz3' $one $figs 2
         $s.status | Should Be 'fail'
-        $s.detail | Should Be ("sfz3 1 total 3.9 %; ${how}: pass ($($pass.detail)); core bases A: 1 distinct (0x1), " +
-            'B: 1 distinct (0x1); re-measure inconclusive: core bases did not vary (A: 1 distinct, B: 1 distinct)')
-        $s = Get-GateRemeasuredStatus $first $pass 'sfz3' ([pscustomobject]@{ A = $varied.A; B = @('0x4', '0x5') })
+        $s.detail | Should Be ("sfz3 1 total 3.9 %; ${how}: pass ($($pass.detail)); $figText; core bases A: 1 " +
+            'distinct (0x1), B: 1 distinct (0x1); re-measure inconclusive: core bases did not vary (A: 1 ' +
+            'distinct, B: 1 distinct)')
+        $two = [pscustomobject]@{ A = $varied.A; B = @('0x4', '0x5') }
+        $s = Get-GateRemeasuredStatus $first $pass 'sfz3' $two $figs 2
         $s.status | Should Be 'fail'
         $s.detail | Should Match 'core bases did not vary \(A: 3 distinct, B: 2 distinct\)$'
     }
     It 'keeps the failure without bases, whatever the re-measure says' {
         $none = [pscustomobject]@{ A = @(); B = @() }
-        $s = Get-GateRemeasuredStatus $first $pass 'sfz3' $none
+        $s = Get-GateRemeasuredStatus $first $pass 'sfz3' $none $figs 2
         $s.status | Should Be 'fail'
         $s.detail | Should Match 'core bases A: 0 distinct, B: 0 distinct; re-measure inconclusive: .*\(A: 0 distinct'
         $err = [pscustomobject]@{ status = 'error'; detail = 'no exit code' }
-        (Get-GateRemeasuredStatus $first $err 'sfz3' $null).status | Should Be 'fail'
+        (Get-GateRemeasuredStatus $first $err 'sfz3' $null $figs 2).status | Should Be 'fail'
+    }
+    It 'keeps the failure when the median passes but a lower quartile does not, naming it' {
+        # The flip on A's side only pulls the median down; B's lower quartile over A's still shows the slowdown
+        $slow = @((& $fig 'sfz3 1' total 1.2 0.4), (& $fig 'sfz3 1' cpu 1.7 2.9))
+        $s = Get-GateRemeasuredStatus $first $pass 'sfz3' $varied $slow 2
+        $s.status | Should Be 'fail'
+        $s.detail | Should Be ("sfz3 1 total 3.9 %; ${how}: pass ($($pass.detail)); figures sfz3 1 total median " +
+            '1.2 %, lower quartile 0.4 %; sfz3 1 cpu median 1.7 %, lower quartile 2.9 %; ' + $seen +
+            "; lower quartiles not passed: sfz3 1 cpu 2.9 % (B's over A's, 2 % or more fails)")
+        $at = @((& $fig 'sfz3 1' cpu 1.7 2))
+        (Get-GateRemeasuredStatus $first $pass 'sfz3' $varied $at 2).status | Should Be 'fail'
+        (Get-GateRemeasuredStatus $first $pass 'sfz3' $varied $at 2.5).status | Should Be 'pass'
+    }
+    It 'keeps the failure when a lower quartile was not measured, or there are no figures' {
+        $nan = @((& $fig 'sfz3 1' total -0.95 -0.05), (& $fig 'sfz3 1' cpu -1.26 ([double]::NaN)))
+        $s = Get-GateRemeasuredStatus $first $pass 'sfz3' $varied $nan 2
+        $s.status | Should Be 'fail'
+        $s.detail | Should Match "lower quartile n/a; .*; lower quartiles not passed: sfz3 1 cpu n/a \(B's over A's"
+        $s = Get-GateRemeasuredStatus $first $pass 'sfz3' $varied @() 2
+        $s.status | Should Be 'fail'
+        $s.detail | Should Match "; figures none; .*; lower quartiles not passed: none measured "
+        (Get-GateRemeasuredStatus $first $pass 'sfz3' $varied $null 2).status | Should Be 'fail'
+    }
+    It 'names both reasons when the bases did not vary and a lower quartile failed' {
+        $one = [pscustomobject]@{ A = @('0x1'); B = @('0x1') }
+        $s = Get-GateRemeasuredStatus $first $pass 'sfz3' $one @((& $fig 'sfz3 1' cpu 1.7 2.9)) 2
+        $s.status | Should Be 'fail'
+        $s.detail | Should Match ('; re-measure inconclusive: core bases did not vary \(A: 1 distinct, B: 1 ' +
+            'distinct\); lower quartiles not passed: sfz3 1 cpu 2\.9 %')
     }
     $case = { param($name, $a, $b) [pscustomobject]@{ case = $name; A = $a; B = $b } }
     It 'gives the bases per case, and decides on them when every case varied on both sides' {
         $bases = @((& $case 'sfz3 1' @('0x1', '0x2', '0x3') @('0x4', '0x5', '0x6')),
             (& $case 'sfz3 4' @('0x1', '0x2', '0x7') @('0x4', '0x5', '0x8')))
-        $s = Get-GateRemeasuredStatus $first $pass 'sfz3' $bases
+        $s = Get-GateRemeasuredStatus $first $pass 'sfz3' $bases $figs 2
         $s.status | Should Be 'pass'
-        $s.detail | Should Be ("sfz3 1 total 3.9 %; ${how}: pass ($($pass.detail)); core bases sfz3 1: A: 3 distinct " +
-            '(0x1, 0x2, 0x3), B: 3 distinct (0x4, 0x5, 0x6); sfz3 4: A: 3 distinct (0x1, 0x2, 0x7), B: 3 distinct ' +
-            '(0x4, 0x5, 0x8)')
+        $s.detail | Should Be ("sfz3 1 total 3.9 %; ${how}: pass ($($pass.detail)); $figText; core bases sfz3 1: " +
+            'A: 3 ' +
+            'distinct (0x1, 0x2, 0x3), B: 3 distinct (0x4, 0x5, 0x6); sfz3 4: A: 3 distinct (0x1, 0x2, 0x7), B: 3 ' +
+            'distinct (0x4, 0x5, 0x8)')
     }
     It 'keeps the failure when one case saw fewer than 3 bases on a side, naming that case' {
         $bases = @((& $case 'sfz3 1' @('0x1', '0x2', '0x3') @('0x4', '0x5', '0x6')),
             (& $case 'sfz3 4' @('0x1', '0x2') @('0x4', '0x5', '0x6')))
-        $s = Get-GateRemeasuredStatus $first $pass 'sfz3' $bases
+        $s = Get-GateRemeasuredStatus $first $pass 'sfz3' $bases $figs 2
         $s.status | Should Be 'fail'
         $s.detail |
             Should Match '; re-measure inconclusive: core bases did not vary \(sfz3 4: A: 2 distinct, B: 3 distinct\)$'
@@ -1107,11 +1178,12 @@ Describe 'Resolve-GateSpeedCheck' {
         [pscustomobject]@{ game = $game; scale = $scale; total_verdict = $total; total_change = $totalChange
             cpu_verdict = $cpu; cpu_change = $cpuChange } }
     # The re-measure's gpu_measure.csv rows: sfz3 at 1x and 4x, each case's runs at the bases given (-A4, -B4: 4x's
-    # own, else the same as 1x's).
+    # own, else the same as 1x's), every run's total and cpu 5 ms (the lower quartiles pass).
     $runs = { param([string[]]$a, [string[]]$b, [string[]]$a4 = $a, [string[]]$b4 = $b)
         foreach ($c in @(@(1, 'A', $a), @(1, 'B', $b), @(4, 'A', $a4), @(4, 'B', $b4))) {
             foreach ($base in $c[2]) {
-                [pscustomobject]@{ game = 'sfz3'; scale = $c[0]; build = $c[1]; status = 'used'; coreBase = $base }
+                [pscustomobject]@{ game = 'sfz3'; scale = $c[0]; build = $c[1]; status = 'used'; coreBase = $base
+                    total = '5'; cpu = '5' }
             }
         } }
     $cases = 'gh 1', 'gh 4', 'sfz3 1', 'sfz3 4'
@@ -1187,6 +1259,76 @@ Describe 'Resolve-GateSpeedCheck' {
             $s.calls | Should Be ''
             $s.status | Should Be $f.status
         }
+    }
+    # The stage 4b gate's vk-speed re-measure (Task 13, regression_gate.md): sfz3's cpu per round on fresh copies of
+    # both builds, as its gpu_measure.csv recorded them. A was slow in 5 of its 11 1x runs (5.375-5.398 ms), B in none.
+    $task13 = @'
+round,scale,cpuA,baseA,cpuB,baseB
+1,1,5.385,0x7ffa95a90000,5.169,0x7ffa97110000
+2,1,5.38,0x7ffa95a90000,5.18,0x7ffa97110000
+3,1,5.258,0x7ffa973b0000,5.192,0x7ffa95b10000
+4,1,5.184,0x7ffa96b50000,5.188,0x7ffa86760000
+5,1,5.193,0x7ffa96b50000,5.208,0x7ffa86760000
+6,1,5.375,0x7ffa95a90000,5.187,0x7ffa95b10000
+7,1,5.193,0x7ffa973b0000,5.218,0x7ffa97110000
+8,1,5.175,0x7ffa973b0000,5.207,0x7ffa96610000
+9,1,5.175,0x7ffa962f0000,5.189,0x7ffa86760000
+10,1,5.397,0x7ffa95a90000,5.206,0x7ffa95b10000
+11,1,5.398,0x7ffa973b0000,5.173,0x7ffa97110000
+1,4,5.777,0x7ffa962f0000,5.765,0x7ffa95b10000
+2,4,5.786,0x7ffa973b0000,5.743,0x7ffa97110000
+3,4,5.804,0x7ffa973b0000,5.773,0x7ffa95b10000
+4,4,5.751,0x7ffa96b50000,5.773,0x7ffa95b10000
+5,4,5.728,0x7ffa96b50000,5.783,0x7ffa96610000
+6,4,5.792,0x7ffa973b0000,5.76,0x7ffa96610000
+7,4,5.791,0x7ffa962f0000,5.729,0x7ffa95b10000
+8,4,5.963,0x7ffa95a90000,5.766,0x7ffa97110000
+9,4,5.757,0x7ffa96b50000,5.752,0x7ffa95b10000
+10,4,5.772,0x7ffa96b50000,5.744,0x7ffa86760000
+11,4,5.737,0x7ffa973b0000,5.727,0x7ffa95b10000
+'@ | ConvertFrom-Csv
+    # The re-measure of $Scales with every B run's cpu times $BScale: its runs and its summary rows, the median of the
+    # rounds' B/A ratios as gpu_measure.ps1 -FreshCopies makes them.
+    $task13Remeasure = { param([double]$BScale, [string[]]$Scales)
+        $rounds = @($task13 | Where-Object { $Scales -contains $_.scale })
+        $runs = foreach ($r in $rounds) {
+            foreach ($side in 'A', 'B') {
+                $cpu = [double]$r."cpu$side" * $(if ($side -eq 'B') { $BScale } else { 1 })
+                [pscustomobject]@{ game = 'sfz3'; scale = $r.scale; round = $r.round; build = $side; status = 'used'
+                    cpu = "$cpu"; coreBase = $r."base$side" }
+            }
+        }
+        $rows = foreach ($sc in $Scales) {
+            $ratios = [double[]]@($rounds | Where-Object scale -eq $sc |
+                    ForEach-Object { [double]$_.cpuB * $BScale / [double]$_.cpuA })
+            $v = Get-PerfMedianVerdict $ratios
+            [pscustomobject]@{ game = 'sfz3'; scale = $sc; cpu_verdict = $v.verdict; cpu_change = $v.change }
+        }
+        @{ exit = 0; rows = @($rows); runs = @($runs) }
+    }
+    $cpuRow = { param($scale, $verdict, $change)
+        [pscustomobject]@{ game = 'sfz3'; scale = $scale; cpu_verdict = $verdict; cpu_change = $change } }
+    It "passes Task 13's re-measure as recorded: the medians and the lower quartiles below 2 %" {
+        $c = 'sfz3 1', 'sfz3 4'
+        $rows = @((& $cpuRow 1 SLOWER 2.02), (& $cpuRow 4 SLOWER 1.3))
+        $f = Get-GateSpeedStatus -Exit 1 -Rows $rows -Cases $c -Metrics cpu -FailPercent 2 -ResultCodes 0, 1
+        $result = & $task13Remeasure 1 @('1', '4')
+        $s = Resolve-GateSpeedCheck $f $rows $c @('cpu') 2 { param($game) $result }.GetNewClosure()
+        $s.status | Should Be 'pass'
+        $s.detail | Should Match '; figures sfz3 1 cpu median -1\.26 %, lower quartile -0\.1 %; sfz3 4 cpu median '
+    }
+    It "fails Task 13's 1x re-measure with every B 3 % slower: the median passes, the lower quartile does not" {
+        # The flip on A's side pulls the median of the cpu B/A ratios to +1.71 %, below the 2 % rule; B's lower quartile
+        # over A's is +2.9 %
+        $c = @('sfz3 1')
+        $rows = @((& $cpuRow 1 SLOWER 2.02))
+        $f = Get-GateSpeedStatus -Exit 1 -Rows $rows -Cases $c -Metrics cpu -FailPercent 2 -ResultCodes 0, 1
+        $result = & $task13Remeasure 1.03 @('1')
+        $result.rows[0].cpu_change | Should BeLessThan 2
+        $s = Resolve-GateSpeedCheck $f $rows $c @('cpu') 2 { param($game) $result }.GetNewClosure()
+        $s.status | Should Be 'fail'
+        $s.detail | Should Match ': pass \(1 case, none SLOWER by 2 % or more in cpu\); figures sfz3 1 cpu median 1\.71'
+        $s.detail | Should Match "; lower quartiles not passed: sfz3 1 cpu 2\.9 % \(B's over A's, 2 % or more fails\)$"
     }
 }
 Describe 'Get-GateExitCode' {

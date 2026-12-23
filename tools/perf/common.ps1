@@ -142,6 +142,17 @@ function Get-PerfMedian([double[]]$Values) {
     return ($s[$s.Count / 2 - 1] + $s[$s.Count / 2]) / 2
 }
 
+# The $P quantile (0 to 1) of $Values without their NaNs, linear between the two closest ranks (R's type 7, Excel's
+# PERCENTILE.INC: 0.5 is Get-PerfMedian's); NaN without values.
+function Get-PerfQuantile([double[]]$Values, [double]$P) {
+    $s = @($Values | Where-Object { -not [double]::IsNaN($_) } | Sort-Object)
+    if ($s.Count -eq 0) { return [double]::NaN }
+    $h = ($s.Count - 1) * $P
+    $lo = [int][math]::Floor($h)
+    $hi = [math]::Min($lo + 1, $s.Count - 1)
+    return $s[$lo] + ($h - $lo) * ($s[$hi] - $s[$lo])
+}
+
 if (-not ('PerfCpu' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
@@ -428,7 +439,8 @@ function Get-PerfRatioVerdict([double[]]$Ratios) {
 # has its own image of the core, so the sfz3 flip (about +-3.7 %, fixed per DLL image within a session: R-4a-3) is no
 # longer fixed per build; with it as per-run noise the 80 % same-sign rule would call even a real 2 % noise, while the
 # median of 11 rounds follows the code's effect: a real slowdown clearly above the limit still fails, one at the limit
-# only about half the time (the odds are in tools/perf/README.md).
+# only about half the time (the odds are in tools/perf/README.md). That holds while the flip strikes both sides alike;
+# when it strikes one side only the median is pulled, so the gate's re-measure also needs Get-PerfLowerQuartileChange.
 function Get-PerfMedianVerdict([double[]]$Ratios) {
     $v = Get-PerfRatioVerdict $Ratios
     $med = Get-PerfMedian $Ratios
@@ -437,6 +449,19 @@ function Get-PerfMedianVerdict([double[]]$Ratios) {
         elseif ($med -lt 1) { 'faster' }
         else { 'noise' }
     return $v
+}
+
+# The lower-quartile ratio of runs on fresh copies of two builds (the gate's re-measure): each side's 25th percentile
+# (Get-PerfQuantile) of its runs' $A and $B values, and B's over A's as a change in percent rounded as
+# Get-PerfRatioVerdict's change (NaN when a side has no value). The sfz3 flip can strike one side's runs only (the
+# stage 4b gate's re-measure: A slow in 5 of 11 runs, B in none), which pulls the median of the rounds' B/A ratios
+# down by about half the flip; each side's fast runs, and so its lower quartile, stay where they are.
+function Get-PerfLowerQuartileChange([double[]]$A, [double[]]$B) {
+    $qa = Get-PerfQuantile $A 0.25
+    $qb = Get-PerfQuantile $B 0.25
+    $change = if ([double]::IsNaN($qa) -or [double]::IsNaN($qb) -or $qa -le 0) { [double]::NaN }
+        else { [math]::Round(100 * ($qb / $qa - 1), 2) }
+    return [pscustomobject]@{ a = $qa; b = $qb; change = $change }
 }
 
 # The core's module base a brimir_vkhost run logs ('vkhost: core module base 0x...'), as written; '' without the line.
