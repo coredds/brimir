@@ -13,7 +13,7 @@ DLLs in `bin/` and shared libraries in `lib/`).
 | `libretro-build-windows-x64` | MXE, MinGW-w64 GCC 16 (`libretro-build-mxe-win-cross-cores:gcc16`) | The C++ runtime and winpthreads are linked in (`CMakeLists.txt`, `MINGW`): the DLL imports only Windows DLLs |
 | `libretro-build-linux-x64` | GCC 14 on Ubuntu 18.04 (`libretro-build-amd64-ubuntu:backports`) | The default image's GCC 9 cannot build C++20. The C++ runtime is linked in, so the core needs only glibc 2.27 or later |
 | `libretro-build-linux-aarch64` | GCC 14 on Ubuntu 24.04 (`libretro-build-aarch64-ubuntu:latest`) | The copy on Docker Hub is older (CMake 3.25, no GCC 14): [`aarch64.Dockerfile`](aarch64.Dockerfile) rebuilds the current toolchain |
-| `libretro-build-osx-arm64` | libretro's Apple Silicon runners | `MACOSX_DEPLOYMENT_TARGET` 14.0, as Brimir's releases |
+| `libretro-build-osx-arm64` | off (2026-12-23): no macOS builds until the maintainer says so; commented out in `.gitlab-ci.yml` | `MACOSX_DEPLOYMENT_TARGET` 14.0 when on |
 | `android-arm64-v8a` | NDK 29 (`libretro-build-android:latest`) | API level 26, as Brimir's releases |
 
 On Linux and Android (`src/libretro/libretro_exports.map`) and macOS (`-exported_symbol`) the core exports the libretro API only.
