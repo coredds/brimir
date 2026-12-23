@@ -600,6 +600,18 @@ forbid_log(software_gl_driver "OpenGL renderer requested")
 string(REGEX MATCH "Device report: [^\r\n]*" software_gl_driver_report "${software_gl_driver_err}")
 message(STATUS "software_gl_driver: ${software_gl_driver_report}")
 
+# The same on RetroArch's legacy gl driver (GET_PREFERRED_HW_RENDER answers OPENGL, not OPENGL_CORE): the same form.
+run_vkhost(software_gl_legacy --opengl --preferred-hw gl --option brimir_renderer=software)
+check_run(software_gl_legacy 0)
+check_gl_counters(software_gl_legacy NO_CONTEXT)
+check_software_renderer(software_gl_legacy)
+check_device_report(software_gl_legacy "Device report: renderer software; GPU \"none\"; OpenGL \"none\" \\(renderer \
+needs 4\\.3\\); host threads [1-9][0-9]*; fallback \"none\"")
+forbid_log(software_gl_legacy "SET_HW_RENDER")
+forbid_log(software_gl_legacy "OpenGL renderer requested")
+string(REGEX MATCH "Device report: [^\r\n]*" software_gl_legacy_report "${software_gl_legacy_err}")
+message(STATUS "software_gl_legacy: ${software_gl_legacy_report}")
+
 # A Vulkan run switched to OpenGL mid-game (it applies at the next load), then to 2x: Vulkan's note and reason, true for
 # this run (the copy-only frame output). Where this build has Vulkan and the host a Vulkan device, as vulkan_loads.
 if(NOT VULKAN)
