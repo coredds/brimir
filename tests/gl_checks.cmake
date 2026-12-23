@@ -578,13 +578,37 @@ require_log(preferred_vulkan "OpenGL renderer selected but the frontend video dr
 check_device_report(preferred_vulkan "Device report: renderer software; GPU \"none\"; OpenGL \"none\" [^\r\n]*; fallback \"the frontend's video driver is not OpenGL")
 forbid_log(preferred_vulkan "SET_HW_RENDER")
 
-# The same at 2x: the no-op note names the renderer chosen (OpenGL's), not Vulkan's, whatever the video driver.
+# The same at 2x: the no-op note names the renderer chosen (OpenGL's), not Vulkan's, whatever the video driver; the
+# plain reason (the line ends there: the OpenGL renderer was never requested, so it is not "unavailable").
 run_vkhost(noop_gl_chooser --opengl --preferred-hw vulkan --internal-resolution 2)
 check_run(noop_gl_chooser 0)
 check_software_renderer(noop_gl_chooser)
 require_log(noop_gl_chooser "Internal resolution 2x needs the OpenGL VDP2 renderer; frames stay native with the \
-software renderer")
+software renderer[\r\n]")
 forbid_log(noop_gl_chooser "needs the Vulkan VDP2 renderer")
+
+# A Vulkan run switched to OpenGL mid-game (it applies at the next load), then to 2x: Vulkan's note and reason, true for
+# this run (the copy-only frame output). Where this build has Vulkan and the host a Vulkan device, as vulkan_loads.
+if(NOT VULKAN)
+    message(STATUS "noop_vulkan_run: skipped (built without Vulkan)")
+else()
+    run_vkhost(noop_vulkan_run --vulkan --fake-api 1.1 --set-option-at 100 brimir_renderer=opengl
+               --set-option-at 150 brimir_internal_resolution=2)
+    if(noop_vulkan_run_code EQUAL 4)
+        if("$ENV{BRIMIR_REQUIRE_VULKAN}" STREQUAL "1")
+            fail(noop_vulkan_run "no usable Vulkan device and BRIMIR_REQUIRE_VULKAN=1")
+        endif()
+        message(STATUS "noop_vulkan_run: skipped (no usable Vulkan device)")
+    else()
+        check_run(noop_vulkan_run 300)
+        require_log(noop_vulkan_run "using copy-only frame output")
+        require_log(noop_vulkan_run "Renderer 'opengl' applies when content is next loaded")
+        require_log(noop_vulkan_run "Internal resolution 2x needs the Vulkan VDP2 renderer; frames stay native with \
+the copy-only frame output[\r\n]")
+        forbid_log(noop_vulkan_run "needs the OpenGL VDP2 renderer")
+        message(STATUS "noop_vulkan_run: a Vulkan run switched to OpenGL, then to 2x: Vulkan's note")
+    endif()
+endif()
 
 # A context older than 4.3 (the host's --fake-gl-version: GL_VERSION and GL_MAJOR/MINOR_VERSION answer 3.3 while its own
 # context stays 4.3; MESA_GL_VERSION_OVERRIDE would take the host's 4.3 context away too). The GL 4.x functions are

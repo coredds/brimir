@@ -643,19 +643,20 @@ and a device; a Vulkan child left on software fails it, and a host built without
 `--software-vdp1` (VDP1 in software inside the OpenGL renderer: no VDP1 renderer, no statistics line), `--refuse-hw`
 and `--preferred-hw vulkan` (software, the reason logged and in the device report, no context: no GL call and the
 debug output off), an OpenGL chooser on the Vulkan driver at 2x (`--preferred-hw vulkan --internal-resolution 2`: the
-no-op line names OpenGL), `--fake-gl-version 3.3` (draw-only frame output; also with hidden frames and a context
-loss, where every hidden frame is without GL work) and `2.1` (no usable context: 0 frames presented, logged, no GL
-call in `retro_run`), `--reset-at 120`, `--reset-in-run 150`, `--reset-in-present 150` (one repeated frame, as with
-Vulkan), each reinit with two contexts and the frame output and renderer ready on both, `--hide-every 2`, `--runahead`,
-`--rollback`, `--state-roundtrip 1` (each save waits for the VDP1 readbacks' fences and maps them: core GL calls in
-`retro_serialize`), `serialize_released` and `serialize_other` (`--save-state-at 100` with `--serialize-context
-released` or `other`: no context or another one current in `retro_serialize`, so with VDP1 on the GPU the save is
-refused, exit 3, the core's refusal line logged once and 0 core GL calls in `retro_serialize`), a generated PAL and
-NTSC data disc (30 frames each, no frame comparison: 50 and 59.94 fps from `retro_get_system_av_info` after the load,
-no `SET_SYSTEM_AV_INFO`), and states across renderers: software to OpenGL and back, and, where the build has Vulkan
-and a device, Vulkan to OpenGL and back (else only that part is skipped). Three runs lose the VDP1 readbacks not yet
-merged, so their frames may differ from software's in a loss window: at most 4 contiguous recorded frames from the
-loss frame, every other frame identical (`check_loss_window` prints the window measured): `--reset-context-at 120`
+no-op line names OpenGL), a `--vulkan` run on the copy-only output switched to OpenGL, then to 2x (the no-op line stays
+Vulkan's; where the build has Vulkan and a device), `--fake-gl-version 3.3` (draw-only frame output; also with hidden
+frames and a context loss, where every hidden frame is without GL work) and `2.1` (no usable context: 0 frames
+presented, logged, no GL call in `retro_run`), `--reset-at 120`, `--reset-in-run 150`, `--reset-in-present 150` (one
+repeated frame, as with Vulkan), each reinit with two contexts and the frame output and renderer ready on both,
+`--hide-every 2`, `--runahead`, `--rollback`, `--state-roundtrip 1` (each save waits for the VDP1 readbacks' fences and
+maps them: core GL calls in `retro_serialize`), `serialize_released` and `serialize_other` (`--save-state-at 100` with
+`--serialize-context released` or `other`: no context or another one current in `retro_serialize`, so with VDP1 on the
+GPU the save is refused, exit 3, the core's refusal line logged once and 0 core GL calls in `retro_serialize`), a
+generated PAL and NTSC data disc (30 frames each, no frame comparison: 50 and 59.94 fps from `retro_get_system_av_info`
+after the load, no `SET_SYSTEM_AV_INFO`), and states across renderers: software to OpenGL and back, and, where the build
+has Vulkan and a device, Vulkan to OpenGL and back (else only that part is skipped). Three runs lose the VDP1 readbacks
+not yet merged, so their frames may differ from software's in a loss window: at most 4 contiguous recorded frames from
+the loss frame, every other frame identical (`check_loss_window` prints the window measured): `--reset-context-at 120`
 (and 101 with `--hide-every 2`), each a context loss with two contexts and the frame output and renderer ready on
 both, and `fence_failed` (`--save-state-at 100 --fail-serialize-waits`: the save's fence wait fails, exit 3, the
 renderer is dropped once at the next run's start and the core goes on with the software renderer and every frame
