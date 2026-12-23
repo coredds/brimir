@@ -5,6 +5,7 @@
 #include "options.hpp"
 #include <brimir/core_wrapper.hpp>
 #include <cstring>
+#include <initializer_list>
 #include <string>
 #include <utility>
 #include <vector>
@@ -627,9 +628,6 @@ TEST_CASE("Core options include the internal resolution option (GPU renderer bui
     // Both GPU renderers use it (D12): the label names neither
     CHECK(std::strcmp(found->desc, "Internal Resolution") == 0);
     REQUIRE(found->info != nullptr);
-    CHECK(std::strstr(found->info, "Renderer = Vulkan or OpenGL") != nullptr);
-    CHECK(std::strstr(found->info, "Used by the GPU renderers (Renderer = Vulkan or OpenGL); ignored by the software "
-                                   "renderer and by the copy-only and draw-only outputs.") != nullptr);
     REQUIRE(found->category_key != nullptr);
     CHECK(std::strcmp(found->category_key, "video") == 0);
     REQUIRE(found->default_value != nullptr);
@@ -715,8 +713,6 @@ TEST_CASE("Core options include the VDP1 upscaling option (GPU renderer builds)"
     CHECK(std::strcmp(found->desc, "VDP1 Upscaling") == 0);
     REQUIRE(found->info != nullptr);
     CHECK(std::strstr(found->info, "polygons and sprites (VDP1) at the internal resolution") != nullptr);
-    CHECK(std::strstr(found->info, "Only used with Renderer = Vulkan or OpenGL at Internal Resolution 2x or more.") !=
-          nullptr);
     CHECK(std::strstr(found->info, "artefacts") != nullptr);
     REQUIRE(found->category_key != nullptr);
     CHECK(std::strcmp(found->category_key, "video") == 0);
@@ -733,6 +729,65 @@ TEST_CASE("Core options include the VDP1 upscaling option (GPU renderer builds)"
     }
     CHECK(found->values[2].value == nullptr);
 }
+
+// The GPU option texts name only the renderers this build has (plan 4c decision 1)
+#if defined(BRIMIR_VULKAN) && defined(BRIMIR_OPENGL)
+TEST_CASE("The GPU option texts name Vulkan and OpenGL (builds with both)", "[options][libretro]") {
+    const retro_core_option_v2_definition* resolution = FindOption("brimir_internal_resolution");
+    const retro_core_option_v2_definition* upscaling = FindOption("brimir_vdp1_upscaling");
+    REQUIRE(resolution != nullptr);
+    REQUIRE(upscaling != nullptr);
+    REQUIRE(resolution->info != nullptr);
+    REQUIRE(upscaling->info != nullptr);
+    CHECK(std::strstr(resolution->info, "Renderer = Vulkan or OpenGL") != nullptr);
+    CHECK(std::strstr(resolution->info, "Used by the GPU renderers (Renderer = Vulkan or OpenGL); ignored by the "
+                                        "software renderer and by the copy-only and draw-only outputs.") != nullptr);
+    CHECK(std::strstr(upscaling->info, "Only used with Renderer = Vulkan or OpenGL at Internal Resolution 2x or "
+                                       "more.") != nullptr);
+}
+#elif defined(BRIMIR_VULKAN)
+TEST_CASE("The GPU option texts name only Vulkan (Vulkan-only builds: Android)", "[options][libretro]") {
+    const retro_core_option_v2_definition* renderer = FindOption("brimir_renderer");
+    const retro_core_option_v2_definition* resolution = FindOption("brimir_internal_resolution");
+    const retro_core_option_v2_definition* upscaling = FindOption("brimir_vdp1_upscaling");
+    REQUIRE(renderer != nullptr);
+    REQUIRE(resolution != nullptr);
+    REQUIRE(upscaling != nullptr);
+    REQUIRE(renderer->info != nullptr);
+    REQUIRE(resolution->info != nullptr);
+    REQUIRE(upscaling->info != nullptr);
+    CHECK(std::strstr(resolution->info, "Used by the Vulkan renderer (Renderer = Vulkan); ignored by the software "
+                                        "renderer and by the copy-only output.") != nullptr);
+    CHECK(std::strstr(upscaling->info, "Only used with Renderer = Vulkan at Internal Resolution 2x or more.") !=
+          nullptr);
+    for (const retro_core_option_v2_definition* option : {renderer, resolution, upscaling}) {
+        INFO(option->key);
+        CHECK(std::strstr(option->info, "OpenGL") == nullptr);
+        CHECK(std::strstr(option->info, "draw-only") == nullptr);
+    }
+}
+#elif defined(BRIMIR_OPENGL)
+TEST_CASE("The GPU option texts name only OpenGL (OpenGL-only builds)", "[options][libretro]") {
+    const retro_core_option_v2_definition* renderer = FindOption("brimir_renderer");
+    const retro_core_option_v2_definition* resolution = FindOption("brimir_internal_resolution");
+    const retro_core_option_v2_definition* upscaling = FindOption("brimir_vdp1_upscaling");
+    REQUIRE(renderer != nullptr);
+    REQUIRE(resolution != nullptr);
+    REQUIRE(upscaling != nullptr);
+    REQUIRE(renderer->info != nullptr);
+    REQUIRE(resolution->info != nullptr);
+    REQUIRE(upscaling->info != nullptr);
+    CHECK(std::strstr(resolution->info, "Used by the OpenGL renderer (Renderer = OpenGL); ignored by the software "
+                                        "renderer and by the draw-only output.") != nullptr);
+    CHECK(std::strstr(upscaling->info, "Only used with Renderer = OpenGL at Internal Resolution 2x or more.") !=
+          nullptr);
+    for (const retro_core_option_v2_definition* option : {renderer, resolution, upscaling}) {
+        INFO(option->key);
+        CHECK(std::strstr(option->info, "Vulkan") == nullptr);
+        CHECK(std::strstr(option->info, "copy-only") == nullptr);
+    }
+}
+#endif
 #else
 TEST_CASE("Core options have no internal resolution option without a GPU renderer", "[options][libretro]") {
     const struct retro_core_options_v2* options = brimir_get_core_options_v2();

@@ -7,6 +7,23 @@
 #include <cstdlib>
 #include <cstring>
 
+#ifdef BRIMIR_GPU_RENDERER
+// The GPU renderers this build has, as the texts name them (D12; plan 4c decision 1)
+#if defined(BRIMIR_VULKAN) && defined(BRIMIR_OPENGL)
+#define BRIMIR_RENDERER_CHOICE "Renderer = Vulkan or OpenGL"
+#define BRIMIR_RENDERERS_USING "the GPU renderers (Renderer = Vulkan or OpenGL)"
+#define BRIMIR_NATIVE_OUTPUTS "the copy-only and draw-only outputs"
+#elif defined(BRIMIR_VULKAN)
+#define BRIMIR_RENDERER_CHOICE "Renderer = Vulkan"
+#define BRIMIR_RENDERERS_USING "the Vulkan renderer (Renderer = Vulkan)"
+#define BRIMIR_NATIVE_OUTPUTS "the copy-only output"
+#else
+#define BRIMIR_RENDERER_CHOICE "Renderer = OpenGL"
+#define BRIMIR_RENDERERS_USING "the OpenGL renderer (Renderer = OpenGL)"
+#define BRIMIR_NATIVE_OUTPUTS "the draw-only output"
+#endif
+#endif
+
 // Core option definitions using libretro API v2
 static struct retro_core_option_v2_category option_cats[] = {
     {
@@ -98,9 +115,9 @@ static struct retro_core_option_v2_definition option_defs[] = {
         "Internal Resolution",
         nullptr,
         "Renders at a multiple of the Saturn resolution: backgrounds (VDP2) always, rotating and zoomed ones getting "
-        "sharper, and polygons and sprites (VDP1) when VDP1 Upscaling is on. Used by the GPU renderers (Renderer = "
-        "Vulkan or OpenGL); ignored by the software renderer and by the copy-only and draw-only outputs. Applies "
-        "immediately. 3x and 4x of high-resolution modes exceed 1080p."
+        "sharper, and polygons and sprites (VDP1) when VDP1 Upscaling is on. Used by " BRIMIR_RENDERERS_USING "; "
+        "ignored by the software renderer and by " BRIMIR_NATIVE_OUTPUTS ". Applies immediately. 3x and 4x of "
+        "high-resolution modes exceed 1080p."
 #if defined(__ANDROID__)
         " Internal resolutions above 1x are not available on Android yet (they can freeze some phone GPUs)."
 #endif
@@ -127,7 +144,7 @@ static struct retro_core_option_v2_definition option_defs[] = {
         "Draws polygons and sprites (VDP1) at the internal resolution: smoother 3D edges and distant/shrunk "
         "textures (magnified textures stay blocky and unscaled 2D sprites look as at native resolution). "
         "Disable it for a game that shows artefacts (gaps, seams or misplaced lines) at higher internal resolutions; "
-        "sprites then stay at native resolution. Only used with Renderer = Vulkan or OpenGL at Internal Resolution 2x "
+        "sprites then stay at native resolution. Only used with " BRIMIR_RENDERER_CHOICE " at Internal Resolution 2x "
         "or more. Applies immediately.",
         nullptr,
         "video",
