@@ -232,7 +232,9 @@ tools\perf\gpu_probe.ps1 -Bin <bin dir> -Api opengl -Games gh -Scales '1,4' -Fra
   - `frame_gpu_us` (`vkhost: probe: frame_gpu_us`, OpenGL only): the GPU wall time between two GL timestamps, one
     before a shown frame's record and one after its draw (`GlOutput`'s frame probe). The GPU writes a timestamp when
     it reaches it, so on GL the span includes any time the GPU sat idle inside it while the CPU was still recording.
-    It is therefore an upper bound for the frame's GPU time, and D14's bar judged on it is conservative. A span is
+    It is the GPU time of the shown frame's record and draw (an upper bound for that work); VDP1 work recorded in sync
+    submits is in `vdp1_gpu_us`, which covers every VDP1 record call, so the conservative bound for a frame's GPU time
+    is `frame_gpu_us + vdp1_gpu_us` (the stage 4 speed record in `regression_gate.md` gives it). A span is
     logged when a later frame finds its result available, and the host keeps the lines logged while it records: the
     first recorded frame logs the last warmup frame's span, and the last frame's span, logged at `context_destroy`,
     is dropped. The figures are shifted, usually by one frame, which does not matter for the means.

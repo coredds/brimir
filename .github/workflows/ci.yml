@@ -1,7 +1,7 @@
 name: CI
 
 on:
-  # Every branch push, so feature branches get Windows/Linux/macOS results before
+  # Every branch push, so feature branches get Windows/Linux/Android results before
   # being merged locally (no PR needed). Tags are not matched; releases use release.yml.
   push:
     branches: ['**']
@@ -660,7 +660,8 @@ jobs:
     # macos-14 is retired on 2026-11-02 (deprecated since 2026-07-06, with brownouts that
     # leave jobs queued or failing). Builds keep targeting macOS 14 as before.
     # Off for now (2026-12-23): GitHub's macOS runners rarely get a machine, so the job sat queued or was
-    # cancelled after 15 minutes on most runs. Remove the `if` to turn it back on; release.yml still builds macOS.
+    # cancelled after 15 minutes on most runs. Remove the `if` to turn it back on, only when the maintainer says so;
+    # release.yml's macOS build is off too (see its build-macos-arm64).
     if: false
     runs-on: macos-15
     steps:

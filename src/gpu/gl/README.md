@@ -705,7 +705,8 @@ never holds a deleted surface. `AbandonContext` forgets all of it with no GL cal
 upload space with upscaling active (a driver's late `GL_OUT_OF_MEMORY`; `TakeVdp1RecordFailed`), `PresentRenderer`,
 before anything of the next frame is recorded, waits (`glFinish`, counted in `fallbacks`) and calls
 `SuspendVdp1Upscaling`: `VDP1 upscaling off at Nx: the GPU is short of memory`, the internal resolution kept.
-Upscaling stays off at that scale until the internal resolution or VDP1 upscaling option changes. A texture that
+Upscaling stays off at that scale until the internal resolution or VDP1 upscaling option changes, or the renderer is
+attached again (a context reset: `AttachRenderer`'s `SetInternalScale` clears the suspension). A texture that
 cannot be made at the renderer's scale frees VDP1 upscaling first too (`FallBackOutput`: `Internal resolution Nx:
 <reason>; using Nx without VDP1 upscaling`). At 4x the N x surface buffers and sprite layers take about 168 MiB
 (`gl_checks`' `vdp1_nx_memory`: 168.2 MiB over the same 4x run with upscaling disabled, `lowvram_base`).
@@ -723,10 +724,12 @@ after its draw, and logs each collected span at DEBUG as `OpenGL probe: frame_gp
 available, the rest at `context_destroy` after its `glFinish` (`OpenGL probe: no GPU timestamps on this context
 (GL_QUERY_COUNTER_BITS 0); the frame GPU time is not measured` once per output without timestamps). Hidden frames and
 `FinishRun`'s record are not stamped. The span is GPU wall time, so it includes any time the GPU sat idle inside it
-while the CPU was still recording: an upper bound for the frame's GPU time. `brimir_vkhost` prints the spans logged
-while it records as `vkhost: probe: frame_gpu_us ...`: the first recorded frame logs the last warmup frame's span, and
-the last frame's, logged at `context_destroy`, is dropped, a shift (usually of one frame) that does not matter for
-means. Without the probe no query is made.
+while the CPU was still recording: it is the GPU time of the shown frame's record and draw (an upper bound for that
+work). VDP1 work recorded in sync submits (and in hidden frames and `FinishRun`) is outside it and in `vdp1_gpu_us`,
+so `frame_gpu_us + vdp1_gpu_us` is the conservative bound for a frame's GPU time. `brimir_vkhost` prints the spans
+logged while it records as `vkhost: probe: frame_gpu_us ...`: the first recorded frame logs the last warmup frame's
+span, and the last frame's, logged at `context_destroy`, is dropped, a shift (usually of one frame) that does not
+matter for means. Without the probe no query is made.
 
 **Tests.** `[gl]`: the back half's N x cases (`test_gl_vdp1_backend.cpp`: the resources, the lazy programs, the
 rebuild, `Record` at N x against the CPU N x reference, uploads, erase, an abandon with no GL call); the N x pass

@@ -2693,41 +2693,48 @@ No used run started above the 5 % load limit.
 
 **GPU times, the bar's GPU side** (`gpu_probe.ps1`; mean and p99 over the 1200 frames of one run, microseconds; `cpu`
 is the probe run's own, ms per frame, the probe on, context only). OpenGL's `frame_gpu_us` is the GPU wall time from
-before a shown frame's record to after its draw: VDP2, VDP1 and the frame output, and any time the GPU sat idle inside
-the span while the CPU recorded, so an upper bound for the frame's GPU time. Vulkan has no whole-frame figure: its
-`vdp1_gpu_us` is VDP1 alone and `all_total` every VDP1 and VDP2 pass with a timestamp after each, no frame output pass.
+before a shown frame's record to after its draw: VDP2, the VDP1 work recorded with it and the frame output, and any
+time the GPU sat idle inside the span while the CPU recorded. It is the GPU time of the shown frame's record and draw
+(an upper bound for that work); VDP1 work recorded in sync submits is in `vdp1_gpu_us` (the stage 4b final review,
+I3: `burning` made 434 sync submits over 1320 frames, outside the span). `vdp1_gpu_us` covers every VDP1 record call,
+sync submits included, so `frame_gpu_us + vdp1_gpu_us` (counting the VDP1 work of the shown frame's record twice) is
+a conservative bound for the frame's GPU time: its column, in ms, is computed from the two means. Vulkan has no
+whole-frame figure: its `vdp1_gpu_us` is VDP1 alone and `all_total` every VDP1 and VDP2 pass with a timestamp after
+each, no frame output pass.
 
-| game | scale | OpenGL frame_gpu_us mean | p99 | OpenGL vdp1_gpu_us mean | p99 | Vulkan vdp1_gpu_us mean | p99 | Vulkan all_total mean | p99 | OpenGL cpu | Vulkan cpu |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| rally | 1x | 531.4 | 1377.0 | 392.4 | 1226.1 | 467.3 | 1609.4 | 582.4 | 1744.8 | 5.375 | 5.486 |
-| rally | 2x | 1423.7 | 4151.3 | 1121.6 | 3799.8 | 1267.0 | 4758.0 | 1527.5 | 5192.2 | 5.665 | 5.717 |
-| rally | 3x | 2399.1 | 6825.5 | 1822.0 | 6246.7 | 1870.2 | 6381.1 | 2366.5 | 6860.7 | 5.946 | 5.973 |
-| rally | 4x | 4851.5 | 15233.1 | 3734.4 | 13713.4 | 3216.8 | 11192.8 | 4110.0 | 12163.2 | 6.202 | 6.233 |
-| vf2 | 1x | 864.1 | 1104.7 | 541.6 | 783.9 | 537.3 | 807.3 | 784.5 | 1106.4 | 6.783 | 6.834 |
-| vf2 | 2x | 2690.9 | 4194.9 | 1359.8 | 2445.5 | 1201.8 | 1854.7 | 2212.2 | 2854.1 | 7.548 | 7.521 |
-| vf2 | 3x | 5312.0 | 7855.2 | 2456.8 | 4515.2 | 1993.1 | 3423.4 | 4039.9 | 5804.1 | 8.333 | 8.238 |
-| vf2 | 4x | 8493.6 | 14378.3 | 3647.9 | 8414.7 | 3045.5 | 6289.4 | 6493.6 | 9790.2 | 9.265 | 9.072 |
-| pdz | 1x | 381.9 | 761.6 | 242.6 | 613.3 | 232.3 | 607.5 | 331.3 | 713.7 | 5.991 | 6.065 |
-| pdz | 2x | 975.0 | 2254.3 | 672.5 | 1931.7 | 658.3 | 1915.3 | 917.5 | 2190.4 | 6.224 | 6.243 |
-| pdz | 3x | 1491.5 | 3247.9 | 906.8 | 2598.4 | 885.1 | 2674.1 | 1393.0 | 3198.3 | 6.396 | 6.450 |
-| pdz | 4x | 2552.4 | 5422.9 | 1401.9 | 3836.7 | 1155.3 | 3356.5 | 2067.7 | 4320.1 | 6.662 | 6.696 |
-| burning | 1x | 381.5 | 1308.7 | 286.0 | 1143.2 | 289.2 | 1195.7 | 411.9 | 1306.2 | 7.481 | 7.599 |
-| burning | 2x | 1049.0 | 4181.4 | 829.9 | 3788.2 | 844.9 | 3865.0 | 1123.4 | 4115.8 | 7.836 | 7.846 |
-| burning | 3x | 1795.2 | 8046.5 | 1322.2 | 7456.8 | 1341.5 | 7409.7 | 1855.4 | 7865.4 | 8.165 | 8.066 |
-| burning | 4x | 3451.5 | 12638.1 | 2502.4 | 11584.7 | 2512.8 | 11706.1 | 3415.8 | 12635.1 | 8.598 | 8.373 |
-| gh | 1x | 578.3 | 736.7 | 449.2 | 619.8 | 426.3 | 606.0 | 511.6 | 704.2 | 5.089 | 5.120 |
-| gh | 2x | 1601.4 | 2171.8 | 1356.6 | 1929.2 | 1325.1 | 1915.9 | 1533.7 | 2130.0 | 5.167 | 5.210 |
-| gh | 3x | 2194.5 | 2571.8 | 1716.1 | 2092.8 | 1654.5 | 2013.8 | 2059.0 | 2427.5 | 5.354 | 5.379 |
-| gh | 4x | 2920.9 | 3411.3 | 2167.3 | 2654.5 | 2119.1 | 2580.0 | 2771.3 | 3239.4 | 5.536 | 5.584 |
-| sfz3 | 1x | 574.3 | 630.2 | 384.8 | 440.1 | 365.2 | 405.7 | 513.7 | 568.7 | 5.225 | 5.332 |
-| sfz3 | 2x | 1532.7 | 1624.4 | 1151.2 | 1292.5 | 1125.1 | 1236.2 | 1486.5 | 1612.8 | 5.465 | 5.481 |
-| sfz3 | 3x | 2295.5 | 2415.8 | 1585.6 | 1761.2 | 1537.4 | 1711.1 | 2163.5 | 2298.5 | 5.658 | 5.667 |
-| sfz3 | 4x | 3336.1 | 3508.7 | 2097.9 | 2357.5 | 2044.2 | 2287.0 | 3128.4 | 3310.5 | 5.906 | 5.903 |
+| game | scale | OpenGL frame_gpu_us mean | p99 | OpenGL vdp1_gpu_us mean | p99 | OpenGL frame_gpu_us + vdp1_gpu_us mean, ms | Vulkan vdp1_gpu_us mean | p99 | Vulkan all_total mean | p99 | OpenGL cpu | Vulkan cpu |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| rally | 1x | 531.4 | 1377.0 | 392.4 | 1226.1 | 0.92 | 467.3 | 1609.4 | 582.4 | 1744.8 | 5.375 | 5.486 |
+| rally | 2x | 1423.7 | 4151.3 | 1121.6 | 3799.8 | 2.55 | 1267.0 | 4758.0 | 1527.5 | 5192.2 | 5.665 | 5.717 |
+| rally | 3x | 2399.1 | 6825.5 | 1822.0 | 6246.7 | 4.22 | 1870.2 | 6381.1 | 2366.5 | 6860.7 | 5.946 | 5.973 |
+| rally | 4x | 4851.5 | 15233.1 | 3734.4 | 13713.4 | 8.59 | 3216.8 | 11192.8 | 4110.0 | 12163.2 | 6.202 | 6.233 |
+| vf2 | 1x | 864.1 | 1104.7 | 541.6 | 783.9 | 1.41 | 537.3 | 807.3 | 784.5 | 1106.4 | 6.783 | 6.834 |
+| vf2 | 2x | 2690.9 | 4194.9 | 1359.8 | 2445.5 | 4.05 | 1201.8 | 1854.7 | 2212.2 | 2854.1 | 7.548 | 7.521 |
+| vf2 | 3x | 5312.0 | 7855.2 | 2456.8 | 4515.2 | 7.77 | 1993.1 | 3423.4 | 4039.9 | 5804.1 | 8.333 | 8.238 |
+| vf2 | 4x | 8493.6 | 14378.3 | 3647.9 | 8414.7 | 12.14 | 3045.5 | 6289.4 | 6493.6 | 9790.2 | 9.265 | 9.072 |
+| pdz | 1x | 381.9 | 761.6 | 242.6 | 613.3 | 0.62 | 232.3 | 607.5 | 331.3 | 713.7 | 5.991 | 6.065 |
+| pdz | 2x | 975.0 | 2254.3 | 672.5 | 1931.7 | 1.65 | 658.3 | 1915.3 | 917.5 | 2190.4 | 6.224 | 6.243 |
+| pdz | 3x | 1491.5 | 3247.9 | 906.8 | 2598.4 | 2.40 | 885.1 | 2674.1 | 1393.0 | 3198.3 | 6.396 | 6.450 |
+| pdz | 4x | 2552.4 | 5422.9 | 1401.9 | 3836.7 | 3.95 | 1155.3 | 3356.5 | 2067.7 | 4320.1 | 6.662 | 6.696 |
+| burning | 1x | 381.5 | 1308.7 | 286.0 | 1143.2 | 0.67 | 289.2 | 1195.7 | 411.9 | 1306.2 | 7.481 | 7.599 |
+| burning | 2x | 1049.0 | 4181.4 | 829.9 | 3788.2 | 1.88 | 844.9 | 3865.0 | 1123.4 | 4115.8 | 7.836 | 7.846 |
+| burning | 3x | 1795.2 | 8046.5 | 1322.2 | 7456.8 | 3.12 | 1341.5 | 7409.7 | 1855.4 | 7865.4 | 8.165 | 8.066 |
+| burning | 4x | 3451.5 | 12638.1 | 2502.4 | 11584.7 | 5.95 | 2512.8 | 11706.1 | 3415.8 | 12635.1 | 8.598 | 8.373 |
+| gh | 1x | 578.3 | 736.7 | 449.2 | 619.8 | 1.03 | 426.3 | 606.0 | 511.6 | 704.2 | 5.089 | 5.120 |
+| gh | 2x | 1601.4 | 2171.8 | 1356.6 | 1929.2 | 2.96 | 1325.1 | 1915.9 | 1533.7 | 2130.0 | 5.167 | 5.210 |
+| gh | 3x | 2194.5 | 2571.8 | 1716.1 | 2092.8 | 3.91 | 1654.5 | 2013.8 | 2059.0 | 2427.5 | 5.354 | 5.379 |
+| gh | 4x | 2920.9 | 3411.3 | 2167.3 | 2654.5 | 5.09 | 2119.1 | 2580.0 | 2771.3 | 3239.4 | 5.536 | 5.584 |
+| sfz3 | 1x | 574.3 | 630.2 | 384.8 | 440.1 | 0.96 | 365.2 | 405.7 | 513.7 | 568.7 | 5.225 | 5.332 |
+| sfz3 | 2x | 1532.7 | 1624.4 | 1151.2 | 1292.5 | 2.68 | 1125.1 | 1236.2 | 1486.5 | 1612.8 | 5.465 | 5.481 |
+| sfz3 | 3x | 2295.5 | 2415.8 | 1585.6 | 1761.2 | 3.88 | 1537.4 | 1711.1 | 2163.5 | 2298.5 | 5.658 | 5.667 |
+| sfz3 | 4x | 3336.1 | 3508.7 | 2097.9 | 2357.5 | 5.43 | 2044.2 | 2287.0 | 3128.4 | 3310.5 | 5.906 | 5.903 |
 
 What this says, and what it does not:
 
 - **The bar: full speed at 1x to 4x on all six games.** OpenGL's largest `cpu` mean is 9.20 ms (`vf2` 4x; its slowest
   run 9.47), its largest `frame_gpu_us` mean 8.49 ms (`vf2` 4x), both about half of 16.7 ms. No mean is near the bar.
+  The bar holds on the conservative sum `frame_gpu_us + vdp1_gpu_us` too: its largest is 12.14 ms (`vf2` 4x), then
+  `rally` 4x 8.59 and `vf2` 3x 7.77 ms, every other case below 6 ms.
 - **p99, reported:** OpenGL's largest `frame_gpu_us` p99 is 15.2 ms (`rally` 4x, max 19.1 ms in one frame), then
   `vf2` 4x 14.4 and `burning` 4x 12.6 ms. These tails follow VDP1's own: OpenGL's `vdp1_gpu_us` p99 is 13.7 ms in
   `rally` 4x and Vulkan's 11.2 ms (`burning` 4x 11.6 and 11.7 ms, the two APIs alike), so they are the games' heavy
