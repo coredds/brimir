@@ -64,10 +64,11 @@ jobs:
             runner: ubuntu-24.04
             image: reallibretroretroarch/libretro-build-android:latest
             check: android
-          # libretro's macOS jobs run on its own Apple Silicon machines (no image): a GitHub macOS runner here
-          - job: libretro-build-osx-arm64
-            runner: macos-15
-            check: macos
+          # libretro's macOS jobs run on its own Apple Silicon machines (no image): a GitHub macOS runner here.
+          # Off for now (2026-12-23): GitHub's macOS runners rarely get a machine. Uncomment to turn it back on.
+          # - job: libretro-build-osx-arm64
+          #   runner: macos-15
+          #   check: macos
     steps:
       - uses: actions/checkout@v4
 
