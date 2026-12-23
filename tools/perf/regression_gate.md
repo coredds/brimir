@@ -2184,6 +2184,172 @@ The controller's ruling: the stage 4a gate is recorded as **`PASS`**, composed f
 CI on `6e60137` was green, first try: run 50693372318 (`CI`, 10 jobs) and run 50693372361 (`libretro buildbot`, 5
 jobs).
 
+### 2026-12-22, `feature/opengl-renderer` stage 4b (`632b917`) against `master` (`2832f88`)
+
+Stage 4b of the OpenGL renderer: VDP1 upscaling on OpenGL (the VDP1 back half at N x, VDP2's N x sprite layers, the
+renderer's hooks, the shared N x statistics line, GL timestamps for `--probe`), and the gate's guard against the
+`sfz3` flip (R-4b-2). Its 21 commits (`ddad30c..632b917`, 54 files) change `src/gpu/gl`, `src/libretro`,
+`tools/vkhost`, `tools/perf` and `tests`, and outside the build `.github/workflows/ci.yml`, `README.md` and
+`tools/README.md`. Code a Vulkan or software run passes through: `src/gpu/vdp1/vdp1_nx_path.hpp` (plan 4b decision
+2: `OverwriteKey` and `ClassifyNx` moved out of `vdp1_vulkan_backend.*` as `inline` functions; `ClassifyNx` stays in
+`.text$b1`, which `code_layout` checks), `gpu/common/vdp1_sync_summary.*` and `libretro_vulkan.cpp` (the shared N x
+statistics line, Vulkan's text byte for byte, logged once per run) and `libretro.cpp` (the probe switch, at load).
+Nothing under
+`src/core`, `src/bridge`, the shaders, `gpu_vdp_renderer_core.*`, `vdp2_vulkan_backend.*` or `vulkan_vdp_renderer.*`.
+This one gate also covers Task 2's move (ruling R-4b-1). The GPU driver is 32.0.32031.5009, stage 3's reference.
+
+Result: **`GATE: PASS`** in one run at the defaults, exit 0, with the guard's re-measure of `vk-speed`'s `sfz3`.
+
+- The output is identical on both renderers.
+- **`vk-speed`:** `sfz3` 1x `cpu` +2.02 % (6/6) in the first measurement, a `FAIL` by 0.02 %; the gate re-measured
+  `sfz3` alone on fresh copies with varied core bases (4 distinct per side in each case, so the re-measure decides,
+  R-4b-2 as narrowed): `cpu` -1.26 % at 1x and -0.49 % at 4x, `pass`. See "The re-measure of `sfz3`".
+- Below the limit, consistent slowdowns of 0.1 to 1.6 % in a few Vulkan, DLL and bench cells (listed under "What the
+  result is"); `burning`, watched since 4a (+1.35 % `cpu` at 4x), is +0.14 % (1x, 5/6) and +0.22 % (4x, 6/6).
+
+`tools\perf\regression_gate.ps1 -Base master` from `D:\projects\Brimir` with `BRIMIR_PERF_RECORDS` set to the recon
+records, 2026-12-22 20:04 to 22:00 (116 min), results in `%TEMP%\opencode\gate\20261222-200424` (logs also in
+`%TEMP%\opencode\4b-t13`). The two builds (SHA-256 in full; `gate.md` and `provenance.json` give the same):
+
+- base, commit `2832f88f2f9f995f11ab27d04e69c45b36b5e78c`, `git status --porcelain` at build: clean (the build of the
+  2026-12-17 entry, reused from `%TEMP%\opencode\perf-base-2832f88\build-lto`):
+  `brimir_bench.exe` `939CF69BE720E4793974B6B787775BEAADC2B46640508ADFB1B4F9D8EAFCF45D`,
+  `brimir_libretro.dll` `EBF3DECECBD33F3BDE304AC4A4BAF9D0CE605D6D9FD6C52B3C9B9BFD744E8862`,
+  `brimir_vkhost.exe` `EF3895FC7C3FF9296B72D76F282EE2D2C81421FBCC9C5725420A17E7B55539F3`
+- tree, commit `632b917ff31adc1622845faaacbac153f4c48a40`, `git status --porcelain` at build: `?? ocr_result.json`
+  (an untracked file outside the build; built by `baseline.ps1 -Tree .` at 18:47 in `D:\projects\Brimir\build-lto`,
+  before the speed record below, and found up to date by the gate):
+  `brimir_bench.exe` `A7203D7AD879119586F94F3689883D619CC7B6A6228A2EF925EF815A4A7F3BEC`,
+  `brimir_libretro.dll` `8790E7F922ADF7421074F0185478A90DF75FE97A2873190DC7771575661CA681`,
+  `brimir_vkhost.exe` `ADD67810A28D86320B418A12CEB2BF23B2151DC086D80019A45F71A24D3F7F21`
+
+Machine: Ryzen 7 5700G (8 cores, 16 logical), Radeon RX 9060 XT (driver 32.0.32031.5009), Balanced power plan; every
+timed run pinned to CPUs 2,4,6,8,10,12,14 (`0x5554`) at High priority. The machine was quiet (plan 4b Global
+Constraints; InventorySvc stopped, checked; six idle `msedgewebview2` processes and the `wslservice` service left),
+the maintainer not using the PC. No run rejected or re-run in any check, and no used run started above the 5 % load
+limit. The gate ran after the stage 4 speed record below (the same tree build), alone.
+
+| check | time | result |
+|---|---|---|
+| sw-output | 1.8 min | pass (18 window x mode pairs identical) |
+| vk-output | 20 min | pass (51 cases identical) |
+| sw-speed | 16.5 min | pass (6 cases, none `SLOWER` by 2 % or more in p50) |
+| sw-dll-speed | 7.1 min | pass (3 cases, none `SLOWER` by 2 % or more in total or cpu) |
+| vk-speed | 55.6 min, re-measure 14.5 min | pass (`sfz3` 1x cpu +2.02 %; re-measured: pass) |
+
+**Software renderer, the bench** (`sw-speed`). Self-check (`gh`, 4 rounds): `thr` -0.22 % [-0.35..-0.15], `unthr`
+0.07 % [-0.12..2.79]. The A and B columns are the median p50 ms/frame.
+
+| window | mode | A p50 | B p50 | p50 change % [min..max] | p50 verdict | SH-2 change % [min..max] | other change % [min..max] |
+|---|---|---|---|---|---|---|---|
+| gh | thr | 5.17 | 5.19 | 0.36 [0.10..0.52] | SLOWER (6/6) | 0.05 [-0.06..0.25] noise | 0.72 [0.46..1.15] SLOWER |
+| gh | unthr | 6.85 | 6.86 | 0.20 [-0.39..0.56] | noise (3/6) | -0.10 [-0.96..0.36] noise | 0.41 [-0.09..0.79] SLOWER |
+| vf2 | thr | 6.88 | 6.91 | 0.32 [-0.14..0.94] | SLOWER (5/6) | 0.40 [-0.43..0.58] SLOWER | 0.36 [-0.31..2.52] SLOWER |
+| vf2 | unthr | 16.18 | 16.25 | 0.61 [-0.22..0.80] | SLOWER (5/6) | 0.13 [-0.75..1.29] noise | 0.71 [-0.12..1.55] SLOWER |
+| sfz3 | thr | 4.93 | 4.93 | 0.11 [-0.12..0.28] | noise (4/6) | 0.03 [-0.09..0.35] noise | 0.25 [-0.50..0.69] SLOWER |
+| sfz3 | unthr | 7.50 | 7.48 | -0.28 [-0.70..0.11] | faster (5/6) | -0.42 [-1.20..-0.12] faster | -0.08 [-0.98..0.41] noise |
+
+**Software renderer through the DLL** (`sw-dll-speed`). Self-check (`gh` 1x, 4 rounds): 0.34 % [-0.47..1.63].
+
+| case | A | B | change % [min..max] | verdict |
+|---|---|---|---|---|
+| gh 1x | 4.93 | 4.96 | 0.48 [-0.82..1.56] | noise (4/6) |
+| vf2 1x | 7.28 | 7.28 | 0.08 [-0.85..1.21] | noise (4/6) |
+| sfz3 1x | 5.01 | 5.08 | 1.44 [-3.59..1.65] | SLOWER (5/6) |
+
+`sfz3`'s runs (ms/frame, rounds 1 to 6): A 5.045 5.019 4.982 4.983 5.270 5.007; B 5.122 5.099 5.064 5.050 5.081
+5.072 (B's core at `0x7ffa97750000` in every run; the base build's host does not log its base). One A run (round 5)
+sits 5 % above the others: the flip's slow mode, which gives the -3.59 % round.
+
+**Vulkan** (`vk-speed`, first measurement). Self-check (`gh`, 4 rounds): 1x `total` -0.05 % [-0.31..0.34], `cpu`
+-0.19 % [-0.67..-0.14]; 4x `total` 0.20 % [-0.25..0.85], `cpu` 0.68 % [-0.38..2.24]. The A and B columns are the
+median `total`.
+
+| case | A total | B total | total change % [min..max] | total verdict | cpu change % [min..max] | cpu verdict |
+|---|---|---|---|---|---|---|
+| rally 1x | 8.01 | 7.77 | -3.11 [-9.43..7.92] | noise (3/6) | 0.16 [-2.54..0.67] | noise (4/6) |
+| rally 4x | 13.29 | 13.27 | 0.04 [-0.51..0.42] | noise (3/6) | 0.01 [-0.53..2.81] | noise (3/6) |
+| vf2 1x | 9.40 | 9.46 | 0.14 [-0.82..0.85] | noise (3/6) | 0.26 [-0.29..3.67] | noise (3/6) |
+| vf2 4x | 24.40 | 24.43 | 0.06 [-0.07..0.23] | SLOWER (5/6) | 0.23 [0.01..0.60] | SLOWER (6/6) |
+| pdz 1x | 8.11 | 8.15 | 0.23 [-0.02..2.59] | noise (4/6) | 0.37 [0.02..3.43] | SLOWER (6/6) |
+| pdz 4x | 11.75 | 11.76 | 0.05 [-0.44..0.16] | noise (4/6) | 0.24 [-0.83..0.33] | noise (4/6) |
+| burning 1x | 9.53 | 9.54 | 0.04 [-0.62..0.49] | noise (3/6) | 0.14 [-0.67..0.64] | SLOWER (5/6) |
+| burning 4x | 14.73 | 14.74 | 0.22 [-0.12..0.45] | SLOWER (5/6) | 0.22 [0.10..0.51] | SLOWER (6/6) |
+| gh 1x | 7.16 | 7.20 | 0.56 [0.15..0.84] | SLOWER (6/6) | 0.97 [0.31..1.19] | SLOWER (6/6) |
+| gh 4x | 10.75 | 10.77 | 0.11 [-0.21..0.52] | SLOWER (5/6) | 0.36 [-0.22..1.09] | noise (4/6) |
+| sfz3 1x | 7.29 | 7.41 | 1.58 [0.85..4.24] | SLOWER (6/6) | 2.02 [1.33..6.20] | SLOWER (6/6), FAIL |
+| sfz3 4x | 11.58 | 11.66 | 0.73 [-0.11..1.01] | SLOWER (5/6) | 1.30 [0.90..2.15] | SLOWER (6/6) |
+
+`sfz3` 1x `cpu` (ms/frame, rounds 1 to 6): A 5.186 5.190 5.176 5.170 5.205 5.180; B 5.306 5.512 5.290 5.265 5.274
+5.270. B's core was at `0x7ffa97750000` (rounds 1 and 3), `0x7ffa85a90000` (round 2, the 6.20 % round) and
+`0x7ffa97110000` (rounds 4 to 6): in this check the tree's DLL loaded at six bases over its 72 runs, so the base was not
+fixed per session here.
+
+#### The re-measure of `sfz3`
+
+Every failing row was `sfz3`'s and every case was measured, so the gate re-ran `gpu_measure.ps1` for `sfz3` alone
+(`-Scales 1,4 -Rounds 11 -FreshCopies`, no self-check; spacer seed 853967668), 21:45 to 22:00. Each run had its own
+copy of its build, with 0 to 3 spacer images mapped first. The verdict is by the median alone.
+
+| case | A total | B total | total change % [min..max] | total verdict | cpu change % [min..max] | cpu verdict |
+|---|---|---|---|---|---|---|
+| sfz3 1x | 7.38 | 7.31 | -0.95 [-3.22..0.65] | faster (7/11) | -1.26 [-4.17..0.62] | faster (6/11) |
+| sfz3 4x | 11.62 | 11.60 | -0.14 [-1.59..0.24] | faster (8/11) | -0.49 [-3.30..0.96] | faster (9/11) |
+
+Core bases of the used runs (the same in both cases): A 4 distinct (`0x7ffa95a90000`, `0x7ffa962f0000`,
+`0x7ffa96b50000`, `0x7ffa973b0000`), B 4 distinct (`0x7ffa86760000`, `0x7ffa95b10000`, `0x7ffa96610000`,
+`0x7ffa97110000`): at least 3 on each side in each case, so the re-measure decides (R-4b-2 as narrowed by plan 4b
+Task 1's review) and `vk-speed` is `pass`.
+
+`sfz3` 1x `cpu` in the re-measure (ms/frame, rounds 1 to 11, the spacer count in brackets): A 5.385 (3) 5.380 (3)
+5.258 (0) 5.184 (1) 5.193 (1) 5.375 (3) 5.193 (0) 5.175 (0) 5.175 (2) 5.397 (3) 5.398 (0); B 5.169 5.180 5.192 5.188
+5.208 5.187 5.218 5.207 5.189 5.206 5.173. This time the base build showed the two modes (about 5.18 and 5.38 ms,
+3.9 % apart): slow in all four runs at `0x7ffa95a90000` and in one of four at `0x7ffa973b0000` (5.398, against 5.175
+to 5.258 in the other three there); the tree's build stayed in the fast one at all four of its bases. In the first
+measurement the tree's B runs were 5.27 to 5.31 ms at `0x7ffa97110000` and `0x7ffa97750000`, and in the re-measure 5.17
+to 5.22 at `0x7ffa97110000`: the same base, two speeds. So the base alone does not set the mode; that fits the
+page-driven model of the flip (plan 4b decision 1, Task 1's ruling), not the load-address one of R-4a-3.
+
+#### What the result is
+
+- **`sfz3`: not the code**, by the guard: the first measurement's +2.02 % is the flip; on fresh copies with varied
+  bases the tree is 1.26 % faster at 1x and 0.49 % at 4x.
+- **`SLOWER` below 2 %** (plan 2a ruling R9: listed and explained):
+  - Vulkan (first measurement): `gh` 1x `total` +0.56 % and `cpu` +0.97 % (6/6); `sfz3` 1x `total` +1.58 % (6/6) and
+    4x `total` +0.73 % (5/6), `cpu` +1.30 % (6/6), re-measured -0.95, -0.14 and -0.49 %; `pdz` 1x `cpu` +0.37 % (6/6);
+    `vf2` 4x `total` +0.06 % (5/6) and `cpu` +0.23 % (6/6); `burning` 1x `cpu` +0.14 % (5/6), 4x `total` +0.22 % (5/6)
+    and `cpu` +0.22 % (6/6); `gh` 4x `total` +0.11 % (5/6).
+  - **`burning`** (watched, R-4b-1): its `cpu` was +1.08 % (1x) and +1.35 % (4x) in the 4a gate, +0.79 / +0.51 % on
+    2026-12-17; here +0.14 % and +0.22 %, the smallest since the core code sections. Task 2's move of `ClassifyNx` did
+    not move it up; no attribution run was needed (no check failed after the guard).
+  - Software through the DLL: `sfz3` +1.44 % (5/6), with one A run in the flip's slow mode (above).
+  - The bench: p50 `gh` `thr` +0.36 % (6/6), `vf2` `thr` +0.32 % and `unthr` +0.61 % (5/6); in the split `gh` `thr`
+    other +0.72 % (6/6), `vf2` `thr` SH-2 +0.40 % (5/6). As in the 4a entry these sit within 1 % and the bench has
+    shown such leans in every gate (4a: `gh` `thr` other +1.07 %).
+  - What is known of their cause: the output is identical. Stage 4b's changes that a software or Vulkan run passes
+    through are the header move (decision 2; `ClassifyNx` still in `.text$b1`, `code_layout` checks it), the shared N
+    x statistics line (logged once at the end of a run, not per frame) and the probe switch at load; the rest is
+    OpenGL-only code in `.text$mn`, behind the Vulkan code. The branch's DLL carries the larger OpenGL renderer, so the
+    code after the fixed sections (the C runtime, the frontend) sits at other addresses than `master`'s, as in the 4a
+    entry. A placement effect fits; it is not shown, and part of it could be real.
+
+#### Tests
+
+2026-12-22, after the gate and the speed record (logs in `%TEMP%\opencode\4b-t13`):
+
+- `ctest --test-dir build` with `BRIMIR_REQUIRE_VULKAN=1` and `BRIMIR_REQUIRE_GL=1`: `100% tests passed out of 14`
+  (`brimir_vkhost_vulkan` 363 s, `brimir_vkhost_opengl` 196 s, `brimir_tests_gl_vdp1_upscaled` 227 s, `code_layout`
+  passed; 2442 s in all).
+- `ctest --test-dir build-novk` with `BRIMIR_REQUIRE_GL=1`: `100% tests passed out of 11` (`brimir_vkhost_opengl`
+  179 s, `code_layout` passed; 1687 s).
+- WSL, OpenGL only (`~/brimir-gl-build`, rebuilt first), `ctest -R "gl|vkhost_opengl"` with `BRIMIR_REQUIRE_GL=1
+  LIBGL_ALWAYS_SOFTWARE=1`: `100% tests passed, 0 tests failed out of 6` (the five GL suites and
+  `brimir_vkhost_opengl`, 553 s; 1201 s in all).
+- The Pester tests of `tools/perf`: `Passed: 214 Failed: 0`.
+
+CI on `632b917` was green: run 51152183679 (`CI`, 13 jobs) on its third attempt; the first two were cancelled only
+because `build-macos-arm64` got no runner.
+
 ## Stage 2 OpenGL speed
 
 The speed measurement that ends stage 2 (design question 1 of the OpenGL renderer: full speed, 60/50 fps, on the
@@ -2467,3 +2633,142 @@ driver finishes at its first use is not in this line.
     renderer 120 to 139 ms); with `MESA_SHADER_CACHE_DISABLE=true`: 477, 507, 479 ms.
   - warm, WSL's default cache (`~/.cache/mesa_shader_cache`, which earlier runs of this branch had filled): 146 and
     145 ms, then 84, 90 and 88 ms (VDP2 renderer 69 to 126 ms, VDP1 renderer 9 to 17 ms).
+
+## Stage 4 OpenGL speed
+
+The speed record of stage 4 (spec decision D14, plan 4b Task 13): the OpenGL renderer draws VDP2 and VDP1 on the GPU
+at 1x to 4x, with VDP1 upscaling on (the core's default), as the Vulkan renderer does. D14's bar: full speed at a scale
+means two means under 16.7 ms on every game, OpenGL's `cpu` (`gpu_measure.ps1`) and OpenGL's `frame_gpu_us` (GL
+timestamps, `gpu_probe.ps1`); p99 is reported, not held to the bar; either mean at or above 16.7 ms stops for the
+maintainer. `total` is recorded with its readback caveat, Vulkan's `vdp1_gpu_us` and `all_total` beside OpenGL's GPU
+figures with theirs (plan 4b open question 2, ruling R-4b-3).
+
+### 2026-12-22, `feature/opengl-renderer` stage 4b (`632b917`)
+
+One Release+LTO build (`baseline.ps1 -Tree .` on `632b917`, `git status --porcelain`: `?? ocr_result.json` only; the
+build the stage 4b gate above reused), both APIs in the same binaries:
+`brimir_vkhost.exe` `ADD67810A28D86320B418A12CEB2BF23B2151DC086D80019A45F71A24D3F7F21`,
+`brimir_libretro.dll` `8790E7F922ADF7421074F0185478A90DF75FE97A2873190DC7771575661CA681`.
+
+Machine: Ryzen 7 5700G (8 cores, 16 logical), Radeon RX 9060 XT (Windows driver 32.0.32031.5009, stage 3 decision
+19), Balanced power plan; every timed run pinned to CPUs 2,4,6,8,10,12,14 (`0x5554`) at High priority. The machine was
+quiet (plan 4b Global Constraints): InventorySvc stopped; Spotify, Edge, WhatsApp, Task Manager, RetroArch and WSL
+closed (six idle `msedgewebview2` processes and the `wslservice` service were left); the maintainer not using the PC.
+No used run started above the 5 % load limit.
+
+- **`cpu` and `total`:** `gpu_measure.ps1 -A <bin> -B <bin> -Api vulkan,opengl -Scales 1,4` (no self-check), 18:49 to
+  19:39 (50 min), exit 1, which only means OpenGL is slower than Vulkan by the gate's rule in a case (`rally` 4x and
+  `vf2` 4x `total`, `vf2` 4x `cpu`): a comparison of two renderers, not a regression verdict. No run rejected. The six
+  games from the recon states (the window's warmup, then 1200 frames), 6 paired rounds.
+- **GPU times:** `gpu_probe.ps1 -Bin <bin> -Api vulkan,opengl -Scales 1,2,3,4 -Passes`, 19:39 to 20:04 (24.1 min for
+  48 cases, 74 runs with the warm-ups; the README's estimate was 20 min), exit 0, no run rejected. One `--probe` run per
+  API x game x scale, a second `--probe-passes` run per Vulkan case; 1200 frames each. Every OpenGL log shows the N x
+  sprite surface at the case's scale, frames at that scale and no "upscaling off" line.
+
+**`cpu`, the bar's CPU side** (`gpu_measure.ps1`; the median of the 6 runs' means with [min..max], ms per frame):
+
+| game | scale | Vulkan cpu | OpenGL cpu | OpenGL/Vulkan cpu, paired | Vulkan total | OpenGL total |
+|---|---|---|---|---|---|---|
+| rally | 1x | 5.38 [5.36..5.40] | 5.34 [5.32..5.37] | -0.58 % [-1.11..-0.13] | 7.40 [7.16..7.51] | 6.18 [6.15..6.36] |
+| rally | 4x | 6.18 [6.14..6.20] | 6.14 [6.12..6.18] | -0.41 % [-1.29..0.05] | 13.10 [12.87..13.24] | 13.49 [13.15..13.85] |
+| vf2 | 1x | 6.76 [6.76..6.81] | 6.71 [6.68..6.73] | -0.82 % [-1.81..-0.37] | 9.33 [9.22..9.45] | 8.39 [8.31..8.45] |
+| vf2 | 4x | 8.98 [8.92..9.03] | 9.20 [9.15..9.47] | +2.75 % [1.85..5.12] | 24.26 [23.96..24.35] | 25.69 [25.48..26.14] |
+| pdz | 1x | 6.04 [5.99..6.09] | 5.93 [5.91..6.34] | -1.39 % [-2.84..5.07] | 8.12 [7.92..8.16] | 6.63 [6.59..7.06] |
+| pdz | 4x | 6.65 [6.62..6.70] | 6.56 [6.54..6.59] | -1.25 % [-2.08..-0.66] | 11.69 [11.51..11.79] | 11.61 [11.46..11.69] |
+| burning | 1x | 7.40 [7.38..7.54] | 7.44 [7.40..7.49] | +0.39 % [-1.15..1.20] | 9.38 [9.19..9.62] | 8.18 [8.10..8.23] |
+| burning | 4x | 8.32 [8.28..8.40] | 8.43 [8.40..8.47] | +1.40 % [0.82..1.63] | 14.64 [14.36..14.75] | 14.37 [14.11..14.74] |
+| gh | 1x | 5.06 [5.04..5.09] | 4.97 [4.94..5.08] | -1.95 % [-2.35..0.63] | 7.11 [6.96..7.20] | 5.84 [5.79..5.98] |
+| gh | 4x | 5.53 [5.49..5.57] | 5.49 [5.44..5.52] | -0.72 % [-1.91..0.04] | 10.76 [10.58..10.78] | 10.71 [10.54..10.77] |
+| sfz3 | 1x | 5.25 [5.23..5.28] | 5.18 [5.16..5.19] | -1.58 % [-1.65..-0.92] | 7.31 [7.18..7.41] | 6.10 [6.05..6.12] |
+| sfz3 | 4x | 5.84 [5.82..5.87] | 5.85 [5.82..5.86] | -0.05 % [-0.27..0.46] | 11.65 [11.45..11.67] | 11.78 [11.54..11.81] |
+
+**GPU times, the bar's GPU side** (`gpu_probe.ps1`; mean and p99 over the 1200 frames of one run, microseconds; `cpu`
+is the probe run's own, ms per frame, the probe on, context only). OpenGL's `frame_gpu_us` is the GPU wall time from
+before a shown frame's record to after its draw: VDP2, VDP1 and the frame output, and any time the GPU sat idle inside
+the span while the CPU recorded, so an upper bound for the frame's GPU time. Vulkan has no whole-frame figure: its
+`vdp1_gpu_us` is VDP1 alone and `all_total` every VDP1 and VDP2 pass with a timestamp after each, no frame output pass.
+
+| game | scale | OpenGL frame_gpu_us mean | p99 | OpenGL vdp1_gpu_us mean | p99 | Vulkan vdp1_gpu_us mean | p99 | Vulkan all_total mean | p99 | OpenGL cpu | Vulkan cpu |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| rally | 1x | 531.4 | 1377.0 | 392.4 | 1226.1 | 467.3 | 1609.4 | 582.4 | 1744.8 | 5.375 | 5.486 |
+| rally | 2x | 1423.7 | 4151.3 | 1121.6 | 3799.8 | 1267.0 | 4758.0 | 1527.5 | 5192.2 | 5.665 | 5.717 |
+| rally | 3x | 2399.1 | 6825.5 | 1822.0 | 6246.7 | 1870.2 | 6381.1 | 2366.5 | 6860.7 | 5.946 | 5.973 |
+| rally | 4x | 4851.5 | 15233.1 | 3734.4 | 13713.4 | 3216.8 | 11192.8 | 4110.0 | 12163.2 | 6.202 | 6.233 |
+| vf2 | 1x | 864.1 | 1104.7 | 541.6 | 783.9 | 537.3 | 807.3 | 784.5 | 1106.4 | 6.783 | 6.834 |
+| vf2 | 2x | 2690.9 | 4194.9 | 1359.8 | 2445.5 | 1201.8 | 1854.7 | 2212.2 | 2854.1 | 7.548 | 7.521 |
+| vf2 | 3x | 5312.0 | 7855.2 | 2456.8 | 4515.2 | 1993.1 | 3423.4 | 4039.9 | 5804.1 | 8.333 | 8.238 |
+| vf2 | 4x | 8493.6 | 14378.3 | 3647.9 | 8414.7 | 3045.5 | 6289.4 | 6493.6 | 9790.2 | 9.265 | 9.072 |
+| pdz | 1x | 381.9 | 761.6 | 242.6 | 613.3 | 232.3 | 607.5 | 331.3 | 713.7 | 5.991 | 6.065 |
+| pdz | 2x | 975.0 | 2254.3 | 672.5 | 1931.7 | 658.3 | 1915.3 | 917.5 | 2190.4 | 6.224 | 6.243 |
+| pdz | 3x | 1491.5 | 3247.9 | 906.8 | 2598.4 | 885.1 | 2674.1 | 1393.0 | 3198.3 | 6.396 | 6.450 |
+| pdz | 4x | 2552.4 | 5422.9 | 1401.9 | 3836.7 | 1155.3 | 3356.5 | 2067.7 | 4320.1 | 6.662 | 6.696 |
+| burning | 1x | 381.5 | 1308.7 | 286.0 | 1143.2 | 289.2 | 1195.7 | 411.9 | 1306.2 | 7.481 | 7.599 |
+| burning | 2x | 1049.0 | 4181.4 | 829.9 | 3788.2 | 844.9 | 3865.0 | 1123.4 | 4115.8 | 7.836 | 7.846 |
+| burning | 3x | 1795.2 | 8046.5 | 1322.2 | 7456.8 | 1341.5 | 7409.7 | 1855.4 | 7865.4 | 8.165 | 8.066 |
+| burning | 4x | 3451.5 | 12638.1 | 2502.4 | 11584.7 | 2512.8 | 11706.1 | 3415.8 | 12635.1 | 8.598 | 8.373 |
+| gh | 1x | 578.3 | 736.7 | 449.2 | 619.8 | 426.3 | 606.0 | 511.6 | 704.2 | 5.089 | 5.120 |
+| gh | 2x | 1601.4 | 2171.8 | 1356.6 | 1929.2 | 1325.1 | 1915.9 | 1533.7 | 2130.0 | 5.167 | 5.210 |
+| gh | 3x | 2194.5 | 2571.8 | 1716.1 | 2092.8 | 1654.5 | 2013.8 | 2059.0 | 2427.5 | 5.354 | 5.379 |
+| gh | 4x | 2920.9 | 3411.3 | 2167.3 | 2654.5 | 2119.1 | 2580.0 | 2771.3 | 3239.4 | 5.536 | 5.584 |
+| sfz3 | 1x | 574.3 | 630.2 | 384.8 | 440.1 | 365.2 | 405.7 | 513.7 | 568.7 | 5.225 | 5.332 |
+| sfz3 | 2x | 1532.7 | 1624.4 | 1151.2 | 1292.5 | 1125.1 | 1236.2 | 1486.5 | 1612.8 | 5.465 | 5.481 |
+| sfz3 | 3x | 2295.5 | 2415.8 | 1585.6 | 1761.2 | 1537.4 | 1711.1 | 2163.5 | 2298.5 | 5.658 | 5.667 |
+| sfz3 | 4x | 3336.1 | 3508.7 | 2097.9 | 2357.5 | 2044.2 | 2287.0 | 3128.4 | 3310.5 | 5.906 | 5.903 |
+
+What this says, and what it does not:
+
+- **The bar: full speed at 1x to 4x on all six games.** OpenGL's largest `cpu` mean is 9.20 ms (`vf2` 4x; its slowest
+  run 9.47), its largest `frame_gpu_us` mean 8.49 ms (`vf2` 4x), both about half of 16.7 ms. No mean is near the bar.
+- **p99, reported:** OpenGL's largest `frame_gpu_us` p99 is 15.2 ms (`rally` 4x, max 19.1 ms in one frame), then
+  `vf2` 4x 14.4 and `burning` 4x 12.6 ms. These tails follow VDP1's own: OpenGL's `vdp1_gpu_us` p99 is 13.7 ms in
+  `rally` 4x and Vulkan's 11.2 ms (`burning` 4x 11.6 and 11.7 ms, the two APIs alike), so they are the games' heavy
+  VDP1 frames at 4x, not idle time in the span. The 4.9 ms p99 of Task 10's smoke (`gh`, a busy machine, 120 frames)
+  is not seen here: `gh` 0.74 ms at 1x and 3.41 ms at 4x.
+- **`cpu`, OpenGL against Vulkan:** within 2 % in every case but `vf2` 4x, where OpenGL is 2.75 % higher (6/6); with
+  `burning` +0.4 to +1.4 % this repeats stage 3's pattern at 1x (`burning` higher on OpenGL, `gh` and `sfz3` lower).
+  The rest are -2.0 to -0.05 %.
+- **`total` is not a renderer comparison** (the hosts' readbacks differ: stage 2 and 3 above). At 4x `total` holds the
+  copy of a frame up to 2816 pixels wide: `vf2` 4x is 24.3 ms on Vulkan and 25.7 ms on OpenGL, above 16.7 ms on both,
+  which a frontend does not pay (D14). At 1x OpenGL's `total` is 9.9 to 17.5 % below Vulkan's, as before; at 4x the
+  two are within 0.6 % except `rally` (+2.2 % OpenGL), `vf2` (+6.2 %) and `sfz3` (+1.1 %), `burning` -2.1 %.
+- **OpenGL's GPU time against Vulkan's (one run each, so a rough comparison):** OpenGL's `vdp1_gpu_us` is within 6 %
+  of Vulkan's in most cases; lower in `rally` at 1x and 2x (-16 and -11 %); higher at 4x in `rally` (+16 %), `vf2`
+  (+20 %) and `pdz` (+21 %), and in `vf2` at 2x and 3x (+13 and +23 %). `frame_gpu_us` against Vulkan's `all_total`
+  (other spans: the frame output pass and the idle time on GL, a timestamp after each pass on Vulkan): -9 to +15 % in
+  most cases, +18 to +31 % in `rally` 4x, `pdz` 4x and `vf2` at 2x-4x (the hi-res game). Where OpenGL's extra GPU
+  time at high scales lies (VDP1's N x passes, VDP2's, the frame output) was not looked for; it is well inside the
+  budget.
+
+### Compile time of `context_reset` with VDP1 upscaling
+
+At an internal resolution above 1x with VDP1 upscaling on, the VDP1 back half compiles its 11 N x programs at the
+first N > 1 (plan 4b decision 4) and logs `OpenGL VDP1: the 11 VDP1 upscaling programs compiled in N ms`; they are in
+the VDP1 renderer's share of `OpenGL programs compiled in T ms (...)`. At 1x they are not compiled. Runs:
+`brimir_vkhost --bios mpr-17933.bin --opengl --internal-resolution 2 --frames 10 --no-validation`, the build above
+copied to a new directory, 2026-12-22 18:47 (before the timed runs). The caveat of stage 2 holds: a program the driver
+finishes at its first use is not in these lines.
+
+- **AMD RX 9060 XT** (driver above). The first run at the new path wrote a new cache file in
+  `%LOCALAPPDATA%\AMD\OglCache` (`28F768165A713B37...parc`); cold = that one file deleted before the run (the other
+  applications' files left alone), warm = the cache that cold run wrote. 3 cycles of one cold and three warm runs:
+  - cold: 5045, 4855, 4865 ms (frame output and blit 97 to 99 ms, VDP2 renderer 1157 to 1192 ms, VDP1 renderer 3588
+    to 3756 ms), of which the 11 N x programs 3205, 3041, 3055 ms; the first run at the new path: 5027 ms (N x
+    3024 ms). With the debug flag (no `--no-validation`), one cycle: cold 4892 ms (N x 3025 ms).
+  - warm: 316 to 370 ms over 9 runs (frame output and blit 61 to 64 ms, VDP2 renderer 65 to 83 ms, VDP1 renderer 188
+    to 234 ms), of which the N x programs 157 to 190 ms; with the debug flag 364 to 371 ms (N x 204 to 212 ms).
+  - **The N x programs take about 3.0 to 3.2 s cold, above D6's 1.5 s line**, so a first start with upscaling on now
+    takes about 4.9 to 5.0 s of compiling on this driver (stage 3's 1.68 s plus the N x programs). Reported for the
+    program-binary cache decision (D6: declined in stage 4, recorded here). The driver caches per executable path and
+    set of programs, so a user pays it once per frontend, core update or driver update, as stage 2c's ruling says.
+    Warm, the N x programs add about 160 ms. Plan 4b Task 3's 165 ms on AMD matches the warm figure (its cache state
+    was not recorded).
+- **llvmpipe** (WSL Ubuntu 24.04, Mesa 25.2.8, LLVM 20.1.2, 256 bits; the OpenGL-only GCC 14 build of the same
+  commit, `~/brimir-gl-build`, Release, not LTO; 2026-12-22 23:31, after every Windows run and test had ended; the
+  same arguments with `LIBGL_ALWAYS_SOFTWARE=1`):
+  - with `MESA_SHADER_CACHE_DISABLE=true`: 1311, 1164, 1162 ms (VDP2 renderer 377 to 461 ms, VDP1 renderer 777 to
+    843 ms), of which the N x programs 739, 676, 675 ms.
+  - cold, an empty private `MESA_SHADER_CACHE_DIR` under `/tmp` (not `/mnt/c`, stage 3's lesson): 1201, 1236, 1272 ms
+    (N x 696, 726, 720 ms) in 3 cycles.
+  - warm, the same directory, three runs after each cold one: 146 to 238 ms over 9 runs (VDP2 renderer 102 to 184
+    ms, VDP1 renderer 38 to 49 ms), of which the N x programs 29 to 37 ms.
+  - The N x programs add about 0.7 s cold to stage 3's 0.5 s here; plan 4b Task 3's 756 ms cold and 32 ms warm agree.
