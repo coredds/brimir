@@ -851,8 +851,8 @@ static const char* internal_resolution_noop_reason(void) {
 
 // brimir_internal_resolution above 1 only applies with a GPU VDP2 renderer (Vulkan's or OpenGL's) on its compute
 // output: with the software renderer, the copy-only or draw-only output or a renderer that could not be installed the
-// frames stay native (said once per content, naming the renderer requested: OpenGL's when OpenGL is, else Vulkan's).
-// Unknown (and silent) between the GPU request and the first context_reset.
+// frames stay native (said once per content, naming the renderer chosen: OpenGL's when Renderer is OpenGL, whatever the
+// video driver, else Vulkan's). Unknown (and silent) between the GPU request and the first context_reset.
 static void note_internal_resolution(void) {
     const unsigned n = requested_internal_resolution();
     if (n <= 1 || g_internalResolutionNoopLogged || g_loadingContent) {
@@ -861,7 +861,7 @@ static void note_internal_resolution(void) {
     if (const char* reason = internal_resolution_noop_reason(); reason != nullptr) {
         g_internalResolutionNoopLogged = true;
 #ifdef BRIMIR_OPENGL
-        if (g_glRequested) {
+        if (g_glRequested || g_options.renderer == "opengl") {
             brimir_log(RETRO_LOG_INFO,
                        "Internal resolution %ux needs the OpenGL VDP2 renderer; frames stay native with %s", n, reason);
             return;

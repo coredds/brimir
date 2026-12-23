@@ -578,6 +578,14 @@ require_log(preferred_vulkan "OpenGL renderer selected but the frontend video dr
 check_device_report(preferred_vulkan "Device report: renderer software; GPU \"none\"; OpenGL \"none\" [^\r\n]*; fallback \"the frontend's video driver is not OpenGL")
 forbid_log(preferred_vulkan "SET_HW_RENDER")
 
+# The same at 2x: the no-op note names the renderer chosen (OpenGL's), not Vulkan's, whatever the video driver.
+run_vkhost(noop_gl_chooser --opengl --preferred-hw vulkan --internal-resolution 2)
+check_run(noop_gl_chooser 0)
+check_software_renderer(noop_gl_chooser)
+require_log(noop_gl_chooser "Internal resolution 2x needs the OpenGL VDP2 renderer; frames stay native with the \
+software renderer")
+forbid_log(noop_gl_chooser "needs the Vulkan VDP2 renderer")
+
 # A context older than 4.3 (the host's --fake-gl-version: GL_VERSION and GL_MAJOR/MINOR_VERSION answer 3.3 while its own
 # context stays 4.3; MESA_GL_VERSION_OVERRIDE would take the host's 4.3 context away too). The GL 4.x functions are
 # still handed out, as by a real 3.3 driver, and each call to one is counted (exit 3): the draw-only frame output, the
