@@ -115,6 +115,12 @@ GlRequest RequestGlContext(retro_environment_t environment, retro_hw_context_res
     return GlRequest::Accepted;
 }
 
+bool FrontendPrefersGl(retro_environment_t environment) {
+    unsigned preferred = RETRO_HW_CONTEXT_NONE;
+    return environment && environment(RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER, &preferred) &&
+           (preferred == RETRO_HW_CONTEXT_OPENGL_CORE || preferred == RETRO_HW_CONTEXT_OPENGL);
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 
 struct GlOutput::Impl {

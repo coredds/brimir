@@ -46,6 +46,10 @@ enum class GlRequest {
 GlRequest RequestGlContext(retro_environment_t environment, retro_hw_context_reset_t contextReset,
                            retro_hw_context_reset_t contextDestroy, retro_log_printf_t log, std::string &reason);
 
+// True when GET_PREFERRED_HW_RENDER answers RETRO_HW_CONTEXT_OPENGL_CORE or _OPENGL (the frontend runs an OpenGL video
+// driver); false when it is unanswered, answers another context, or environment is null. No other environment call.
+bool FrontendPrefersGl(retro_environment_t environment);
+
 enum class GlOutputMode {
     None,     // no context, or none the core can draw with: nothing presented (the frontend repeats its frame)
     Compute,  // GL 4.3 core meeting gl_version.hpp's requirements: the renderer can attach; frames through the frame

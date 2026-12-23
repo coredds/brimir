@@ -851,9 +851,9 @@ static const char* internal_resolution_noop_reason(void) {
 
 // brimir_internal_resolution above 1 only applies with a GPU VDP2 renderer (Vulkan's or OpenGL's) on its compute
 // output: with the software renderer, the copy-only or draw-only output or a renderer that could not be installed the
-// frames stay native (said once per content, naming the renderer chosen: OpenGL's when Renderer is OpenGL, whatever the
-// video driver, unless this run requested Vulkan; else Vulkan's). Unknown (and silent) between the GPU request and the
-// first context_reset.
+// frames stay native (said once per content, naming the renderer chosen: OpenGL's when this run requested OpenGL, kept
+// after a live switch to Vulkan or software, or when Renderer is OpenGL, whatever the video driver, unless this run
+// requested Vulkan; else Vulkan's). Unknown (and silent) between the GPU request and the first context_reset.
 static void note_internal_resolution(void) {
     const unsigned n = requested_internal_resolution();
     if (n <= 1 || g_internalResolutionNoopLogged || g_loadingContent) {
@@ -2474,6 +2474,11 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game) {
         }
         g_deviceReport.openGl = true;
         g_deviceReport.fallbackReason = g_glRequested ? std::string() : reason;
+    }
+    // The software renderer on an OpenGL video driver: the line names the OpenGL context (none: none is asked for)
+    if (g_options.renderer != "opengl" && g_options.renderer != "vulkan" &&
+        brimir::libretro::FrontendPrefersGl(environ_cb)) {
+        g_deviceReport.openGl = true;
     }
 #endif
 #if defined(BRIMIR_VULKAN) && defined(BRIMIR_OPENGL)

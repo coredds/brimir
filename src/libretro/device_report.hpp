@@ -15,8 +15,8 @@ struct DeviceReport {
     uint32_t vulkanApiVersion = 0; // VK_MAKE_API_VERSION value; 0: none
     unsigned hostThreads = 0;      // std::thread::hardware_concurrency()
     std::string fallbackReason;    // empty: none
-    // OpenGL selected (brimir_renderer = opengl): the line names the OpenGL context in place of the Vulkan device, and
-    // gpuName is the context's GL_RENDERER
+    // OpenGL selected, or the software renderer on an OpenGL video driver: the line names the OpenGL context in place
+    // of the Vulkan device, and gpuName is the context's GL_RENDERER
     bool openGl = false;
     bool openGlRenderer = false; // the OpenGL renderer is the one drawing
     std::string glVersion;       // the context's GL_VERSION; empty: no context seen

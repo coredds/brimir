@@ -587,6 +587,19 @@ require_log(noop_gl_chooser "Internal resolution 2x needs the OpenGL VDP2 render
 software renderer[\r\n]")
 forbid_log(noop_gl_chooser "needs the Vulkan VDP2 renderer")
 
+# The software renderer on the glcore driver (the later --option wins over --opengl's brimir_renderer=opengl): no
+# context asked for, and the device report's OpenGL form, as RetroArch's log shows it there (plan 4c, D1).
+run_vkhost(software_gl_driver --opengl --option brimir_renderer=software)
+check_run(software_gl_driver 0)
+check_gl_counters(software_gl_driver NO_CONTEXT)
+check_software_renderer(software_gl_driver)
+check_device_report(software_gl_driver "Device report: renderer software; GPU \"none\"; OpenGL \"none\" \\(renderer \
+needs 4\\.3\\); host threads [1-9][0-9]*; fallback \"none\"")
+forbid_log(software_gl_driver "SET_HW_RENDER")
+forbid_log(software_gl_driver "OpenGL renderer requested")
+string(REGEX MATCH "Device report: [^\r\n]*" software_gl_driver_report "${software_gl_driver_err}")
+message(STATUS "software_gl_driver: ${software_gl_driver_report}")
+
 # A Vulkan run switched to OpenGL mid-game (it applies at the next load), then to 2x: Vulkan's note and reason, true for
 # this run (the copy-only frame output). Where this build has Vulkan and the host a Vulkan device, as vulkan_loads.
 if(NOT VULKAN)
@@ -609,6 +622,18 @@ the copy-only frame output[\r\n]")
         message(STATUS "noop_vulkan_run: a Vulkan run switched to OpenGL, then to 2x: Vulkan's note")
     endif()
 endif()
+
+# A software run switched to OpenGL mid-game (it applies at the next load), then to 2x: the note names the renderer
+# chosen (OpenGL's), with the plain reason (the OpenGL renderer was never requested in this run).
+run_vkhost(noop_software_switch --set-option-at 100 brimir_renderer=opengl
+           --set-option-at 150 brimir_internal_resolution=2)
+check_run(noop_software_switch 0)
+check_software_renderer(noop_software_switch)
+require_log(noop_software_switch "Renderer 'opengl' applies when content is next loaded")
+require_log(noop_software_switch "Internal resolution 2x needs the OpenGL VDP2 renderer; frames stay native with the \
+software renderer[\r\n]")
+forbid_log(noop_software_switch "needs the Vulkan VDP2 renderer")
+message(STATUS "noop_software_switch: a software run switched to OpenGL, then to 2x: OpenGL's note")
 
 # A context older than 4.3 (the host's --fake-gl-version: GL_VERSION and GL_MAJOR/MINOR_VERSION answer 3.3 while its own
 # context stays 4.3; MESA_GL_VERSION_OVERRIDE would take the host's 4.3 context away too). The GL 4.x functions are
