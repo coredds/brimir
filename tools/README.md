@@ -530,32 +530,41 @@ one, the operational exception "context destroyed during present"), `--vulkan --
 the device report in its Vulkan form), `--vulkan --fake-api 1.1` (software renderer, copy-only output),
 `--vulkan --grow-mask 100` (also around hidden frames, and with `--fail-compute-on-grow`: one repeated frame, then
 software with copy-only), `--hide-every 2` with deinterlacing on and off, `--state-roundtrip 37`, cross-renderer
-state loads (a software state loaded by Vulkan and a
-Vulkan state loaded by software, compared from recorded frame 2; the two states' renderer sections may differ only in
-`brimir_state_diff`'s allowlist of line-local fetcher caches, `tools/state_diff.cpp`) and `--vulkan --runahead`, plus `--compare` (identical runs pass, also with hidden frames and state
-round trips; a Vulkan run rotated 180 degrees exits 3 and names the first differing pixel), the internal resolution
-(2x from the start, also rotated and cropped, with `--sharpness 2` all-constant on the menu; live changes 1x -> 2x -> 4x
--> 1x with deinterlacing on and off under synchronization validation: SET_GEOMETRY N x native, no SET_SYSTEM_AV_INFO;
-`--hide-every 2` and `--reset-in-run 150` at 2x; the copy-only output at 4x stays native; `--fail-alloc-above 64` at 4x
-falls back to 1x, a live 2x works, a live 4x stays at 2x; `--fail-output-images-above 3` with a live 2x -> 4x stays at
-2x, a live 3x works, and at load 4x with `--fail-output-images-above 2` attaches at 1x; a mask growth at 4x with
-`--fail-output-images-above 2 --fail-output-images-on-grow` continues at 2x; `--defer-image-read` with live
-1x -> 4x -> 2x, also with hidden frames and weave, and across a reinit;
-`--compare --internal-resolution 2 --hash-sample 2`; `--state-roundtrip 1` at 2x with VDP1 upscaling, where every
-load keeps all six main and mesh slices (`uploaded 0`); every
-Vulkan run at N compared with software through `--hash-sample`), and requires identical
-frame hashes, the Vulkan VDP2 renderer active where the context allows it (and not where it does not), the
-validation layer on and zero validation errors, queue-lock violations and hidden-frame presentation calls, and at
-most one submit per `retro_run`. It also checks `rollback_deterministic`: 600 BIOS frames from boot (`--fixed-date`,
-software) with `--rollback` against a plain run, the frames one apart and every 60th state identical in every section
+state loads (a software state loaded by Vulkan and a Vulkan state loaded by software, compared from recorded frame 2;
+the two states' renderer sections may differ only in `brimir_state_diff`'s allowlist of line-local fetcher caches,
+`tools/state_diff.cpp`) and `--vulkan --runahead`, plus `--compare` (identical runs pass, also with hidden frames and
+state round trips; a Vulkan run rotated 180 degrees exits 3 and names the first differing pixel), the internal
+resolution (2x from the start, also rotated and cropped, with `--sharpness 2` all-constant on the menu; live changes 1x
+-> 2x -> 4x -> 1x with deinterlacing on and off under synchronization validation: SET_GEOMETRY N x native, no
+SET_SYSTEM_AV_INFO; `--hide-every 2` and `--reset-in-run 150` at 2x; the copy-only output at 4x stays native;
+`--fail-alloc-above 64` at 4x falls back to 1x, a live 2x works, a live 4x stays at 2x; `--fail-output-images-above 3`
+with a live 2x -> 4x stays at 2x, a live 3x works, and at load 4x with `--fail-output-images-above 2` attaches at 1x; a
+mask growth at 4x with `--fail-output-images-above 2 --fail-output-images-on-grow` continues at 2x; `--defer-image-read`
+with live 1x -> 4x -> 2x, also with hidden frames and weave, and across a reinit; `--compare --internal-resolution 2
+--hash-sample 2`; `--state-roundtrip 1` at 2x with VDP1 upscaling, where every load keeps all six main and mesh slices
+(`uploaded 0`); every Vulkan run at N compared with software through `--hash-sample`), and requires identical frame
+hashes, the Vulkan VDP2 renderer active where the context allows it (and not where it does not), the validation layer on
+and zero validation errors, queue-lock violations and hidden-frame presentation calls, and at most one submit per
+`retro_run`. It also checks `rollback_deterministic`: 600 BIOS frames from boot (`--fixed-date`, software) with
+`--rollback` against a plain run, the frames one apart and every 60th state identical in every section
 (`brimir_state_diff --strict`), and `ram_view` (before the Vulkan runs, so it also runs without a device): the 2 MiB
 work RAM view, the memory map's two descriptors into it, the achievements declaration, and that a `--write-view-at`
-write is still in the view 200 frames later (the view is republished from work RAM every frame, so it reached work
-RAM), `cheat_pins_ram` (`--cheat` codes on bytes the BIOS menu does not use: a 16-bit and an 8-bit write, a true and
-a false conditional, Low RAM, a master code, read back with `--dump-ram-at`; a pinned BIOS countdown differs from the
-run without cheats) and `cheats_rollback_deterministic` (the same cheats, `--rollback` against a plain run over 300
-frames, frames one apart and every 60th state identical) and `peripherals_rollback_deterministic` (every peripheral type on the two ports with `--input-pattern`: the input changes the BIOS frames, `--rollback` against a plain run over 200 frames with every 5th state identical, and plain states loaded into a fresh instance continuing with `--input-offset` identical 20 frames on, for the 3D pad and the Shuttle Mouse; the mouse runs at `brimir_mouse_sensitivity=35`, its movement must change the emulated state against a 5 % run, and as a negative control a plain state whose mouse movement built up was dropped (`brimir_state_diff --drop-mouse-movement IN OUT`, test only: exit 4 when there was none to drop) must not continue as the plain run, while the same state through `--reencode IN OUT` (decoded and encoded again, nothing dropped) must; the TH/TR handshake fields are covered by unit tests only) and `accuracy_rollback_deterministic` (`brimir_sh2_cache=enabled`, `brimir_scsp_granularity=3` and `brimir_cdblock_lle=enabled` without a CD Block ROM, whose high-level fallback must be logged: `--rollback` against a plain run over 300 frames, frames one apart and every 60th state identical). It is skipped without the BIOS or a Vulkan device
-(`BRIMIR_REQUIRE_VULKAN=1` fails instead; `BRIMIR_VKHOST_ALLOW_NO_VALIDATION=1` only warns without the layer).
+write is still in the view 200 frames later (the view is republished from work RAM every frame, so it reached work RAM),
+`cheat_pins_ram` (`--cheat` codes on bytes the BIOS menu does not use: a 16-bit and an 8-bit write, a true and a false
+conditional, Low RAM, a master code, read back with `--dump-ram-at`; a pinned BIOS countdown differs from the run
+without cheats) and `cheats_rollback_deterministic` (the same cheats, `--rollback` against a plain run over 300 frames,
+frames one apart and every 60th state identical) and `peripherals_rollback_deterministic` (every peripheral type on the
+two ports with `--input-pattern`: the input changes the BIOS frames, `--rollback` against a plain run over 200 frames
+with every 5th state identical, and plain states loaded into a fresh instance continuing with `--input-offset` identical
+20 frames on, for the 3D pad and the Shuttle Mouse; the mouse runs at `brimir_mouse_sensitivity=35`, its movement must
+change the emulated state against a 5 % run, and as a negative control a plain state whose mouse movement built up was
+dropped (`brimir_state_diff --drop-mouse-movement IN OUT`, test only: exit 4 when there was none to drop) must not
+continue as the plain run, while the same state through `--reencode IN OUT` (decoded and encoded again, nothing dropped)
+must; the TH/TR handshake fields are covered by unit tests only) and `accuracy_rollback_deterministic`
+(`brimir_sh2_cache=enabled`, `brimir_scsp_granularity=3` and `brimir_cdblock_lle=enabled` without a CD Block ROM, whose
+high-level fallback must be logged: `--rollback` against a plain run over 300 frames, frames one apart and every 60th
+state identical). It is skipped without the BIOS or a Vulkan device (`BRIMIR_REQUIRE_VULKAN=1` fails instead;
+`BRIMIR_VKHOST_ALLOW_NO_VALIDATION=1` only warns without the layer).
 A `video_refresh(NULL)` (dupe) is recorded as a repeat of the last frame.
 
 To compare against `brimir_bench` use the same BIOS, game, `--warmup` and `--frames`, and separate scratch system

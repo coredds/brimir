@@ -320,7 +320,13 @@ runs beside another check):
   `<first result>; re-measured: <game> on fresh copies of both builds, 11 rounds, by the median and the lower
   quartiles: <status> (<result>); figures <case> <metric> median x %, lower quartile y %; ...; core bases <case>: A: n
   distinct (...), B: m distinct (...); <case>: ...`, and when a case did not vary `; re-measure inconclusive: core
-  bases did not vary (<case>: A: n distinct, B: m distinct)` for each such case (`Get-GateRemeasuredStatus`).
+  bases did not vary (<case>: A: n distinct, B: m distinct)` for each such case (`Get-GateRemeasuredStatus`). Why: with
+  A and B at one shared base, where the two builds' code sits against that base can favour B, and a real slowdown could
+  read as `faster` and pass. Fresh copies alone do not vary the base (every copy of a sequence loaded at one base in the
+  stage 4b smokes), so `gpu_measure.ps1 -FreshCopies` maps 0-3 spacer images of the core before each run; in its smokes
+  the base followed the spacer count on both builds (11 rounds: 5 distinct bases on one side, 4 on the other; two builds
+  of different sizes, each its own bases). Should a re-measure still show fewer than 3 bases on a side, the gate keeps
+  the failure and stops for the maintainer.
 - **A pass by the median needs the lower quartiles too** (added after the stage 4b review, I1). For every case and
   metric each side's 25th percentile of its used runs in `gpu_measure.csv` is taken (`Get-PerfQuantile`, linear
   between the closest ranks), and B's over A's must be below `-FailPercent`, as the median must
@@ -330,14 +336,8 @@ runs beside another check):
   (5.375-5.398 ms cpu against 5.175-5.258) and B in none (5.169-5.218), and 4 of A's 5 slow runs had 3 spacers (the
   spacer layout may itself put a copy into a mode). The slow A runs pulled the median of 1x's cpu B/A down to -1.26 %;
   with every B run 3 % slower it is +1.71 %, which the median alone passes, while B's lower quartile over A's is
-  +2.9 % and fails. A one-sided slow mode cannot pull a side's lower quartile down while that side has 4 or more fast
-  runs of 11.
-  Why: with A and B at one shared base, where the two builds' code sits against that base can favour B, and a real
-  slowdown could read as `faster` and pass. Fresh copies alone do not vary the base (every copy of a sequence loaded
-  at one base in the stage 4b smokes), so `gpu_measure.ps1 -FreshCopies` maps 0-3 spacer images of the core before
-  each run; in its smokes the base followed the spacer count on both builds (11 rounds: 5 distinct bases on one side,
-  4 on the other; two builds of different sizes, each its own bases). Should a re-measure still show fewer
-  than 3 bases on a side, the gate keeps the failure and stops for the maintainer.
+  +2.9 % and fails. A one-sided slow mode cannot raise a side's lower quartile while that side has 4 or more fast runs
+  of 11 (the 25th percentile of 11 runs lies between the 3rd and 4th fastest, `Get-PerfQuantile`).
 - **What the re-measure can tell.** On fresh copies at varied bases the flip is no longer fixed per build. When it
   strikes both sides alike, a code change shifts every round's B/A alike and the median of 11 rounds follows it: the
   flip alone (`1.037, 1, 1, 0.963, 1, 1, 1.037, 1, 0.963, 1, 1`) reads 0 % and passes, a real +2 % with the flip
@@ -445,9 +445,9 @@ therefore has a fixed place at the start of `.text`, and the GPU code a Vulkan f
   - `.text$b1`: the Vulkan renderer (`brimir-gpu`; Vulkan builds only).
 - The GPU libraries got their sections because their code moved too: with the core fixed, every `brimir-gpu`,
   `brimir-gpu-common` and VDP front-end function still moved 27 to 74 KB in the DLL when the frontend and the OpenGL
-  renderer grew, and Vulkan `cpu` time on one game moved 0.6-1.3 % with it (`regression_gate.md` on
-  `feature/opengl-renderer`, the 2026-12-17 entry). A second graphics API's renderer stays in `.text$mn`, behind the
-  Vulkan code, so it does not move it either.
+  renderer grew, and Vulkan `cpu` time on one game moved 0.6-1.3 % with it (`regression_gate.md`, the entry "2026-12-17,
+  `feature/opengl-renderer` after the core code section"). A second graphics API's renderer stays in `.text$mn`, behind
+  the Vulkan code, so it does not move it either.
 - `.text$a0` holds the per-frame code: `sh2.cpp`, `saturn.cpp`, `memory.cpp`, `scu.cpp`, `scu_dsp.cpp`, `vdp.cpp`,
   `vdp_renderer_sw.cpp`, `scsp.cpp`, `scsp_slot.cpp`, `scsp_dsp.cpp`, `m68k.cpp`. Each is compiled through a generated
   unit (`<build>/src/core/code_seg_hot/<name>.cpp`) that includes `code_seg/hot.h` behind the precompiled header and

@@ -7,18 +7,18 @@ stage 2's, stage 3's and stage 4's decisions: `2026-12-13-opengl-stage2-decision
 no GL library; consumers get `BRIMIR_OPENGL=1` through it, as `brimir-gpu` gives `BRIMIR_VULKAN=1`. The two options
 are independent.
 
-**Stage.** Stage 4b: VDP1 upscaling (plan 4b; "VDP1 upscaling (stage 4b)", below), after stage 4a's VDP2 at internal
-resolution 2x-4x ("Internal resolution 2x-4x", below). `GlVDPRenderer` renders VDP2 on the GPU through the GL back half
-(`Vdp2GlBackend`) at internal resolution 1x-4x and, in Gpu mode, VDP1 on the GPU through the GL VDP1 back half
-(`Vdp1GlBackend`, below), at the internal resolution too with VDP1 upscaling (`brimir_vdp1_upscaling`, enabled by
-default), as on Vulkan. The core sets Gpu mode on OpenGL as on Vulkan (`sync_gl_vdp_renderer` in
+**Stage.** Released (plan 4c), with stage 4b's VDP1 upscaling (plan 4b; "VDP1 upscaling (stage 4b)", below) after stage
+4a's VDP2 at internal resolution 2x-4x ("Internal resolution 2x-4x", below). `GlVDPRenderer` renders VDP2 on the GPU
+through the GL back half (`Vdp2GlBackend`) at internal resolution 1x-4x and, in Gpu mode, VDP1 on the GPU through the GL
+VDP1 back half (`Vdp1GlBackend`, below), at the internal resolution too with VDP1 upscaling (`brimir_vdp1_upscaling`,
+enabled by default), as on Vulkan. The core sets Gpu mode on OpenGL as on Vulkan (`sync_gl_vdp_renderer` in
 `src/libretro/libretro.cpp`; "The core with VDP1 on the GPU", below); VDP1 stays in software with the debug override
 `BRIMIR_VDP1_GPU=0` or when the back half cannot be created. Since stage 2c the core runs the renderer in a libretro
 frontend: `brimir_renderer = opengl` asks for a GL 4.3 core context when the frontend's preferred context is
 `OPENGL_CORE` or `OPENGL` (RetroArch's `glcore` driver, the one to use, or its `gl` driver; never a driver switch),
 `CoreWrapper::InstallGlRenderer` installs the renderer (the same install path as Vulkan's), and `GlOutput`
-(`src/libretro/libretro_gl.*`) presents through the frontend's framebuffer. The core links `brimir-gl` but no GL
-library (CI checks the core's imports: `dumpbin /dependents` on Windows, `readelf -d` on Linux).
+(`src/libretro/libretro_gl.*`) presents through the frontend's framebuffer. The core links `brimir-gl` but no GL library
+(CI checks the core's imports: `dumpbin /dependents` on Windows, `readelf -d` on Linux).
 
 | File | Holds |
 |---|---|
@@ -328,6 +328,14 @@ a change at the next native size change or 600 runs after the drop (twice that a
 (`Internal resolution: trying Nx again (attempt i of 3)`, then `Internal resolution: restored Nx`; a live increase
 that succeeds is counted as a restore too, as on Vulkan).
 
+These waits, for an option change, a fallback and VDP1 upscaling's suspension ("VDP1 upscaling (stage 4b)", below),
+are `glFinish`, without a timeout, as Vulkan's `WaitOwnWork` waits without one (`vkWaitForFences` with `UINT64_MAX`).
+A GPU that hangs at that moment stalls there until the driver resets it (about 2 s on Windows); the fence wait that
+follows then fails and drops the renderer (plan 3b's drop, "The core with VDP1 on the GPU", above). That is two
+stalls, or three when a suspension, an apply and a fallback meet in one frame, instead of one. Accepted at the release
+(plan 4c, decision 4): it needs a hang to coincide with an option change, and a fenced wait would be a GL-only failure
+path no driver here can trigger.
+
 The counts line, at INFO at every `context_destroy` of a compute output (its counts since the output was made), has
 Vulkan's tail byte for byte, so one regex reads both: `OpenGL frame output: output textures created N, failed N,
 retries backed off N; internal resolution restores tried N, succeeded N; waits for option changes N, fallbacks N`.
@@ -621,7 +629,7 @@ with VDP1 work in flight equal software at the end" compares only at the end and
 while another context's VDP1 work runs (about 515 of 640 on an AMD RX 9060 XT). llvmpipe executes work at issue, so
 there it only reports the count. That is the evidence for the barriers across frames. The barrier use and that case's
 assumption of work in flight (a count above 0) are verified on AMD only (Windows, and WSLg's d3d12, AMD silicon too),
-not on NVIDIA or Intel: parked to stage 4 or the first run on such hardware.
+not on NVIDIA or Intel, which the release states (D15); a first run on such hardware is welcome.
 
 `gl-llvmpipe` runs the set in both of its steps, after the VDP2 scenes, each failing when the summary shows a skipped
 case (before plan 4b it expected exactly 2: the N 2 sections of two VDP1 state cases, which now run on GL). The host
@@ -725,11 +733,12 @@ available, the rest at `context_destroy` after its `glFinish` (`OpenGL probe: no
 (GL_QUERY_COUNTER_BITS 0); the frame GPU time is not measured` once per output without timestamps). Hidden frames and
 `FinishRun`'s record are not stamped. The span is GPU wall time, so it includes any time the GPU sat idle inside it
 while the CPU was still recording: it is the GPU time of the shown frame's record and draw (an upper bound for that
-work). VDP1 work recorded in sync submits (and in hidden frames and `FinishRun`) is outside it and in `vdp1_gpu_us`,
-so `frame_gpu_us + vdp1_gpu_us` is the conservative bound for a frame's GPU time. `brimir_vkhost` prints the spans
-logged while it records as `vkhost: probe: frame_gpu_us ...`: the first recorded frame logs the last warmup frame's
-span, and the last frame's, logged at `context_destroy`, is dropped, a shift (usually of one frame) that does not
-matter for means. Without the probe no query is made.
+work). VDP1 work recorded in sync submits, hidden frames and `FinishRun` is outside it and in `vdp1_gpu_us`; the VDP2
+work of hidden frames and of `FinishRun`'s record is in neither figure. So `frame_gpu_us + vdp1_gpu_us` is a
+conservative bound for a frame's GPU time in runs that show every frame (no run-ahead or hidden frames), as the speed
+record's runs did. `brimir_vkhost` prints the spans logged while it records as `vkhost: probe: frame_gpu_us ...`: the
+first recorded frame logs the last warmup frame's span, and the last frame's, logged at `context_destroy`, is dropped, a
+shift (usually of one frame) that does not matter for means. Without the probe no query is made.
 
 **Tests.** `[gl]`: the back half's N x cases (`test_gl_vdp1_backend.cpp`: the resources, the lazy programs, the
 rebuild, `Record` at N x against the CPU N x reference, uploads, erase, an abandon with no GL call); the N x pass
