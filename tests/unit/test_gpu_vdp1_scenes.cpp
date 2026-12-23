@@ -2353,7 +2353,8 @@ TEST_CASE("GPU VDP1 N x consistency: resets, a state load, a detach and attach r
                 if (f == 5) {
                     REQUIRE(renderer.Vdp1UpscaleScale() == renderer.InternalScale());
                     std::string error;
-                    const bool reattached = sceneGpu->Reattach(renderer, error);
+                    const bool reattached = sceneGpu->Reattach(
+                        renderer, error, [&renderer] { CHECK(renderer.Vdp1UpscaleScale() == 0); });
                     INFO(error);
                     REQUIRE(reattached);
                     REQUIRE(renderer.GpuVdp1());

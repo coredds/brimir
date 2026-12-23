@@ -273,11 +273,15 @@ void GlSceneGpu::SetNxFaults(gpu::GpuVdpRendererCore &renderer, uint64_t vdp1NxB
     }
 }
 
-bool GlSceneGpu::Reattach(gpu::GpuVdpRendererCore &renderer, std::string &error) {
+bool GlSceneGpu::Reattach(gpu::GpuVdpRendererCore &renderer, std::string &error,
+                          const std::function<void()> &detached) {
     gpu::gl::GlVDPRenderer &gl = Renderer(renderer);
     WaitUnwaited(std::nullopt); // as a frontend waits for its own submits before a detach
     m_unwaitedPending.clear();
     gl.DetachContext(false);
+    if (detached) {
+        detached();
+    }
     std::string reason;
     if (!gl.AttachContext(m_context->Gl(), m_frameContexts, reason)) {
         error = "AttachContext failed: " + reason;

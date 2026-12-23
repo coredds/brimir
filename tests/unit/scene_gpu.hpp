@@ -145,8 +145,10 @@ public:
     /// kept across back halves), and the VDP2 back half's N x sprite layers fail to allocate (`failVdp2SpriteNx`).
     virtual void SetNxFaults(gpu::GpuVdpRendererCore &renderer, uint64_t vdp1NxBytes, bool failVdp2SpriteNx) = 0;
     /// @brief A detach mid-game (with a sync, as Detach's Sync) and an attach again with Attach's frame contexts,
-    /// inside a RenderBoth run (from its hooks). False with `error` set when the attach failed.
-    virtual bool Reattach(gpu::GpuVdpRendererCore &renderer, std::string &error) = 0;
+    /// inside a RenderBoth run (from its hooks). `detached`, if set, runs between the detach and the attach. False with
+    /// `error` set when the attach failed.
+    virtual bool Reattach(gpu::GpuVdpRendererCore &renderer, std::string &error,
+                          const std::function<void()> &detached = {}) = 0;
     /// @brief Frees what Attach prepared and leaves the renderer as `how` says. Sync and Discard need the caller's
     /// unwaited submits completed (WaitUnwaited), as a frontend waits for its own before a detach.
     virtual void Detach(gpu::GpuVdpRendererCore &renderer, SceneDetach how) = 0;
@@ -193,7 +195,8 @@ public:
     std::vector<uint8_t> ReadNxSurface(gpu::GpuVdpRendererCore &renderer, uint32_t scale) override;
     SceneNxStats NxStats(gpu::GpuVdpRendererCore &renderer) override;
     void SetNxFaults(gpu::GpuVdpRendererCore &renderer, uint64_t vdp1NxBytes, bool failVdp2SpriteNx) override;
-    bool Reattach(gpu::GpuVdpRendererCore &renderer, std::string &error) override;
+    bool Reattach(gpu::GpuVdpRendererCore &renderer, std::string &error,
+                  const std::function<void()> &detached = {}) override;
     void Detach(gpu::GpuVdpRendererCore &renderer, SceneDetach how) override;
     void CloseAndCheck() override;
 
@@ -266,7 +269,8 @@ public:
     std::vector<uint8_t> ReadNxSurface(gpu::GpuVdpRendererCore &renderer, uint32_t scale) override;
     SceneNxStats NxStats(gpu::GpuVdpRendererCore &renderer) override;
     void SetNxFaults(gpu::GpuVdpRendererCore &renderer, uint64_t vdp1NxBytes, bool failVdp2SpriteNx) override;
-    bool Reattach(gpu::GpuVdpRendererCore &renderer, std::string &error) override;
+    bool Reattach(gpu::GpuVdpRendererCore &renderer, std::string &error,
+                  const std::function<void()> &detached = {}) override;
     void Detach(gpu::GpuVdpRendererCore &renderer, SceneDetach how) override;
     void CloseAndCheck() override;
 

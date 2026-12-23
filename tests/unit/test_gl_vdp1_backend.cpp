@@ -1687,6 +1687,8 @@ TEST_CASE("GL VDP1 back half: timestamps add up the record calls' GPU time", "[g
                 CHECK(vdp1.EnableTimestamps() == timed); // on already, or the context has none
             }
             REQUIRE(vdp1.BeginContext(0));
+            // The spans lie inside this wall time, so they cannot add up to more (a unit error is 1000x off)
+            const auto start = std::chrono::steady_clock::now();
             REQUIRE(vdp1.RecordFbramUpload(slices, 0xFF, 0));
             REQUIRE(vdp1.Record(draws, 0));
             REQUIRE(vdp1.RecordReadback(0, 0xFF));
@@ -1694,11 +1696,13 @@ TEST_CASE("GL VDP1 back half: timestamps add up the record calls' GPU time", "[g
             REQUIRE(vdp1.BeginContext(1));
             REQUIRE(vdp1.RecordPendingWork(1));
             gl.glFinish();
+            const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
             REQUIRE(vdp1.BeginContext(0));
             const double seconds = vdp1.TakeGpuSeconds();
+            CAPTURE(wall);
             if (timed) {
                 CHECK(seconds > 0.0);
-                CHECK(seconds < 1.0);
+                CHECK(seconds <= wall + 1e-3);
             } else {
                 CHECK(seconds == 0.0);
             }

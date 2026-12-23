@@ -360,6 +360,15 @@ if(BRIMIR_OPENGL)
     set_tests_properties(brimir_tests_gl_vdp1 PROPERTIES
         ENVIRONMENT "BRIMIR_SCENE_API=gl;BRIMIR_VDP1_MODE=gpu"
         SKIP_REGULAR_EXPRESSION "test cases: +[0-9]+ [|] +0 passed [|] +[0-9]+ skipped")
+    # ... and the VDP1 fuzz on the GL VDP1 back half (seeded random programs, and VDP1 upscaling's N x surface against
+    # the N x reference), without the hidden long and one-seed runs. Counted as skipped without a context, as above.
+    add_test(NAME brimir_tests_gl_vdp1_fuzz
+        COMMAND brimir_tests "[gpu][vdp1][fuzz]~[.]"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+    )
+    set_tests_properties(brimir_tests_gl_vdp1_fuzz PROPERTIES
+        ENVIRONMENT "BRIMIR_SCENE_API=gl;BRIMIR_VDP1_MODE=gpu"
+        SKIP_REGULAR_EXPRESSION "test cases: +[0-9]+ [|] +0 passed [|] +[0-9]+ skipped")
     # ... the same pipelined (no glFinish after each frame: a frame's work may still run when the next one is issued),
     # as evidence for the back halves' barriers across frames (the N x ones too: plan 4b decision 5).
     add_test(NAME brimir_tests_gl_vdp1_pipelined

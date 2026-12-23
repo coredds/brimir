@@ -10,6 +10,7 @@
 #include <gpu/gl/gl_functions.hpp>
 #include <gpu/gl/gl_timestamps.hpp>
 
+#include <chrono>
 #include <cstdint>
 #include <vector>
 
@@ -84,18 +85,22 @@ TEST_CASE("GL timestamps: spans are read once available, without waiting", "[gl]
             CHECK(timestamps.Enable(gl)); // on already
 
             // One span: collected right away (whatever is available then, never waited for), then after glFinish;
-            // read exactly once
+            // read exactly once. The span lies inside the wall time from Begin to glFinish, so it cannot be longer (a
+            // unit error is 1000x off)
+            const auto start = std::chrono::steady_clock::now();
             REQUIRE(timestamps.Begin(gl));
             CHECK_FALSE(timestamps.Begin(gl)); // one span open at a time
             Clear(gl, buffer, 1);
             timestamps.End(gl);
             std::vector<double> spans = timestamps.Collect(gl);
             gl.glFinish();
+            const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
             const std::vector<double> later = timestamps.Collect(gl);
             spans.insert(spans.end(), later.begin(), later.end());
             REQUIRE(spans.size() == 1);
+            CAPTURE(wall);
             CHECK(spans[0] > 0.0);
-            CHECK(spans[0] < 1.0);
+            CHECK(spans[0] <= wall + 1e-3);
             CHECK(timestamps.Collect(gl).empty());
 
             // kMaxPending spans waiting: the next Begin is refused; collected, there is room again

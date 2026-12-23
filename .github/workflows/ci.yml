@@ -216,7 +216,10 @@ jobs:
   # built). Then every VDP2 and VDP1 scene again with VDP1 on the GPU (BRIMIR_VDP1_MODE=gpu: the GL VDP1 back half,
   # stage 3a) against software's FBRAM and frames, the random tables on 10 seeds (llvmpipe counts as a CPU device), with
   # VDP1 upscaling's N x scenes ([nx], stage 4b: the N x VDP1 surface against the N x reference at 2x and 4x), again
-  # with no skipped case. Catch2 leaves zero columns out of the summary, so a run with no skip has no "skipped" in it.
+  # with no skipped case. Then the VDP1 fuzz on the GL VDP1 back half (ctest's brimir_tests_gl_vdp1_fuzz: the seeded
+  # random programs and VDP1 upscaling's N x surface against the N x reference; the hidden long runs left out), again
+  # with no skipped case: 6.0 min in WSL's llvmpipe with 4 threads and no shader cache (the stage 4b fix wave), on a
+  # job of 21 min before it. Catch2 leaves zero columns out of the summary, so a run with no skip has no "skipped" in it.
   # A context older than 4.3 (draw-only frame output for 3.3, no usable context below) is pinned by the [gl] cases
   # "GlOutput: GL 3.3, or no GL 4.x functions, is DrawOnly" and "GlOutput: GL 2.1 is None"
   # (tests/unit/test_libretro_gl.cpp, fake GL_VERSION strings), and through the host by brimir_vkhost --fake-gl-version
@@ -275,6 +278,13 @@ jobs:
           echo "summary: $summary"
           if [[ -z $summary || $summary == *skipped* ]]; then
             echo "the scenes with VDP1 on the GPU: expected no skipped case: ${summary:-no summary line}"; exit 1
+          fi
+          BRIMIR_SCENE_API=gl BRIMIR_VDP1_MODE=gpu \
+            ./build/bin/brimir_tests "[gpu][vdp1][fuzz]~[.]" 2>&1 | tee fuzz-gl-vdp1.log
+          summary=$(grep -m 1 -E '^(test cases:|All tests passed)' fuzz-gl-vdp1.log || true)
+          echo "summary: $summary"
+          if [[ -z $summary || $summary == *skipped* ]]; then
+            echo "the VDP1 fuzz on the GPU: expected no skipped case: ${summary:-no summary line}"; exit 1
           fi
 
       - name: Test plain OpenGL 4.3 (no GL_ARB_buffer_storage)

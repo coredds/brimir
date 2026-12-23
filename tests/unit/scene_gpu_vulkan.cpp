@@ -596,7 +596,8 @@ void VulkanSceneGpu::SetNxFaults(gpu::GpuVdpRendererCore &renderer, uint64_t vdp
     }
 }
 
-bool VulkanSceneGpu::Reattach(gpu::GpuVdpRendererCore &renderer, std::string &error) {
+bool VulkanSceneGpu::Reattach(gpu::GpuVdpRendererCore &renderer, std::string &error,
+                              const std::function<void()> &detached) {
     gpu::VulkanVDPRenderer &vulkan = Renderer(renderer);
     if (!m_run) {
         error = "Reattach outside a run";
@@ -604,6 +605,9 @@ bool VulkanSceneGpu::Reattach(gpu::GpuVdpRendererCore &renderer, std::string &er
     }
     WaitUnwaited(std::nullopt); // as a frontend waits for its own submits before a detach
     vulkan.DetachDevice();
+    if (detached) {
+        detached();
+    }
     vulkan.AttachDevice(*m_device, m_run->options->frameContexts);
     if (!vulkan.Attached()) {
         error = "AttachDevice failed";
