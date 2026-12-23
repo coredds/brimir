@@ -104,11 +104,11 @@ from boot and from a gameplay state, software and Vulkan renderers: every frame 
 run-ahead against a normal run on the BIOS menu with each controller type and each accuracy option (and on four games
 with the controllers).
 
-- **Run-ahead "Use Second Instance" works with the software renderer only.** When the Vulkan renderer is in use
-  (`brimir_renderer` = `vulkan` on RetroArch's `vulkan` video driver), RetroArch shows "Failed to create second
-  instance. Run-Ahead will now use only one instance." (once per content load) and runs run-ahead on one instance,
-  which is exact too. Otherwise the core runs the software renderer and the second instance works.
-  Single-instance run-ahead works with both renderers.
+- **Run-ahead "Use Second Instance" works with the software renderer only.** When a GPU renderer is in use
+  (`brimir_renderer` = `vulkan` on RetroArch's `vulkan` video driver, or `opengl` on `glcore`), RetroArch shows
+  "Failed to create second instance. Run-Ahead will now use only one instance." (once per content load) and runs
+  run-ahead on one instance, which is exact too. Otherwise the core runs the software renderer and the second instance
+  works. Single-instance run-ahead works with every renderer.
 - **RTC Mode** (System, applies when content is loaded): `Virtual` (default) runs the Saturn's clock on emulated time,
   so states replay the same date. It starts at your computer's local time and continues from the clock saved in the
   per-region RTC file in the system folder. A first boot with no RTC file skips the BIOS language and clock setup
@@ -139,8 +139,8 @@ with the controllers).
     VDP2 rendering on it is not always repeatable from boot (4 of 5 runs went one way). With both Threaded VDP options
     off it matches the other builds exactly. The cause is not found yet (ThreadSanitizer, Valgrind and bounds-checked
     arrays on the Linux build show nothing); RetroArch's netplay resynchronizes peers that drift apart.
-- **Vulkan at 2x-4x**: with VDP1 upscaling, the upscaled sprite detail of the first few frames after a load (1-5 in
-  the tests) can differ from the run that never stopped (GPU output only; the states are identical).
+- **Vulkan and OpenGL at 2x-4x**: with VDP1 upscaling, the upscaled sprite detail of the first few frames after a
+  load (1-5 in the tests) can differ from the run that never stopped (GPU output only; the states are identical).
 
 ## Cheats
 
@@ -232,8 +232,8 @@ The analog devices follow Beetle Saturn's mapping:
 | R3 | - | - | - | throttle latch (press to hold, again to release) |
 
 Gun Crosshair (Input, applies at once): `Cross` (default), `Dot` or `Off`; red for port 1, blue for port 2. It is
-drawn on the shown frame only (the game does not see it), with the software and the Vulkan renderer. A device change
-applies between frames, also with run-ahead, and a state saved with one device loads with another.
+drawn on the shown frame only (the game does not see it), with the software, Vulkan and OpenGL renderers. A device
+change applies between frames, also with run-ahead, and a state saved with one device loads with another.
 
 Analog Stick Deadzone and Trigger Deadzone (Input, apply at once; 15% by default, 0% reads the sticks and triggers as
 reported): the stick of the 3D Control Pad, Arcade Racer and Mission Stick reads centred within that share of its
@@ -536,9 +536,11 @@ drivers.
   research). The driver caches them per RetroArch executable and per set of shaders, so a core update that changes the
   shaders compiles them again (not measured).
 - With VDP1 Upscaling on (the default), the first time the internal resolution goes above 1x also compiles VDP1's
-  upscaling shaders: about 3 s on the test GPU. So the first start at 2x-4x after installing or updating the core or
-  the GPU driver takes about 5 s of compiling, and a first live change from 1x to 2x-4x then pauses about 3 s. Later
-  starts take about 0.3 s. (Measured with the developer's test host, not in RetroArch.)
+  upscaling shaders: about 3 s on the test GPU when the GPU driver has not cached them (after installing or updating
+  the core or the GPU driver). A start at 2x-4x compiles them at the start, so such a first start takes about 5 s of
+  compiling; later starts take about 0.3 s. Only a start at 1x followed by a first live change to 2x-4x compiles them
+  at that change, which then pauses for about that compile time, about 3 s (the compile was measured, not the pause).
+  (Measured with the developer's test host, not in RetroArch.)
 - GPU memory: at 4x, VDP2's scaled background layers and composite take about 154 MiB, and VDP1 Upscaling about
   168 MiB more.
 - VDP1 on the GPU needs a driver that allows 32 MiB shader storage blocks (`GL_MAX_SHADER_STORAGE_BLOCK_SIZE`); with
