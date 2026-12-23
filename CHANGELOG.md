@@ -21,9 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the OpenGL renderer for the software one (logged). It needs OpenGL 4.3; if the video driver gives the core OpenGL
   3.3 to 4.2 instead, it shows the software renderer's frames through OpenGL, and with any other video driver it
   runs the software renderer (it never switches drivers). The first start at 2x-4x with VDP1 Upscaling after
-  installing the core or updating the GPU driver compiles shaders for about 5 s on the test GPU. The core links no
-  OpenGL library. Tested on one GPU, an AMD Radeon RX 9060 XT, on Windows and under WSLg, and on Mesa's llvmpipe in
-  CI and under WSL; not tested on NVIDIA or Intel GPUs (README, OpenGL renderer, What was tested).
+  installing or updating the core or the GPU driver compiles shaders for about 5 s on the test GPU. The core links
+  no OpenGL library. Tested on one GPU, an AMD Radeon RX 9060 XT, on Windows and under WSLg, and on Mesa's llvmpipe
+  in CI and under WSL; not tested on NVIDIA or Intel GPUs (README, OpenGL renderer, What was tested).
 
 ### Changed
 - **Internal Resolution and VDP1 Upscaling** - the options' labels no longer end in "(Vulkan)": both GPU renderers
