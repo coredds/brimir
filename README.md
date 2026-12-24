@@ -105,7 +105,7 @@ run-ahead against a normal run on the BIOS menu with each controller type and ea
 with the controllers).
 
 - **Run-ahead "Use Second Instance" works with the software renderer only.** When a GPU renderer is in use
-  (`brimir_renderer` = `vulkan` on RetroArch's `vulkan` video driver, or `opengl` on `glcore`), RetroArch shows
+  (`brimir_renderer` = `vulkan` on RetroArch's `vulkan` video driver, or `opengl` on `glcore` or `gl`), RetroArch shows
   "Failed to create second instance. Run-Ahead will now use only one instance." (once per content load) and runs
   run-ahead on one instance, which is exact too. Otherwise the core runs the software renderer and the second instance
   works. Single-instance run-ahead works with every renderer.

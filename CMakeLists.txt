@@ -37,8 +37,8 @@ option(Brimir_ENABLE_IPO "Enable IPO/LTO for brimir-core" ${BRIMIR_LTO})
 option(BRIMIR_JIT_X64 "Build the SH-2 JIT x64 native backend (asmjit; x86-64 targets only)" ON)
 option(BRIMIR_VDP1_PROBE "Count VDP1 work per frame for brimir_vkhost --probe (diagnostic builds only)" OFF)
 
-# Vulkan GPU renderer (src/gpu). Default ON on the release targets: Windows x64, Linux x64/arm64, macOS arm64, Android
-# arm64-v8a (and x86_64, built for emulator testing only).
+# Vulkan GPU renderer (src/gpu). Default ON on the release targets (Windows x64, Linux x64/arm64, Android arm64-v8a), on
+# Android x86_64 (built for emulator testing only) and on macOS arm64 (not built or released at present).
 set(brimir_vulkan_default OFF)
 if(CMAKE_SIZEOF_VOID_P EQUAL 8)
     if(ANDROID AND ANDROID_ABI MATCHES "^(arm64-v8a|x86_64)$")

@@ -13,8 +13,8 @@ they cover.
 
 Which components are in which download
 --------------------------------------
-  All downloads (Windows x64, Linux x64, Linux arm64, macOS arm64, Android
-  arm64): sections 1 to 20, except where the section says otherwise.
+  All downloads (Windows x64, Linux x64, Linux arm64, Android arm64):
+  sections 1 to 20, except where the section says otherwise.
   x86-64 builds only (Windows x64, Linux x64): asmjit (section 21).
   Builds with the Vulkan renderer (all of the downloads above): volk, the
   Khronos Vulkan headers and libretro_vulkan.h (sections 22 to 24).

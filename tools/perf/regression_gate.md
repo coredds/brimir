@@ -2581,11 +2581,19 @@ log its base.
 - *Where the word is:* the input draws in slice 0 only, and slice 0 compared equal. The wrong word is in slice 1, which
   the input does not draw: its content comes from the upload of the initial framebuffer and the rebuild at 4x. The
   native framebuffer, compared next, was right.
-- *Attempts to repeat it, same day, same machine and commit: 0 mismatches.* The test alone, once; the unchanged
-  `brimir_tests` whole, with the failing run's seed, once; its `[gl]` tests, 19 times. With a diagnostic build that
-  loops the upload, rebuild, draw and comparison at 4x: 69,885 OpenGL runs (44,120 of the failing input on the overwrite
-  path, 22,906 on the ordered path, 2,859 over the test's 12 apex inputs) and 17,443 Vulkan runs of the failing input;
-  and 8,098 runs of the CPU reference alone.
+- *Attempts to repeat it, same day, same machine and commit: 0 mismatches,* but they cover less than their counts
+  suggest:
+  - The unchanged test ran 21 times: alone once, in 19 repeats of the `[gl]` tests of `build-novk`'s `brimir_tests`, and
+    in one repeat of that whole program with the failing run's seed. Of all the attempts only these re-create the N x
+    buffers at changing scales (2x, 3x, then 4x) and compare through the test's own `SurfaceFromBytes` and `CompareNx`.
+  - A diagnostic build looped the upload, rebuild, draw and read of the failing input alone: 44,120 OpenGL runs on the
+    overwrite path, 22,906 on the ordered path and 17,443 Vulkan runs; and the CPU reference alone, 8,098 runs. In the
+    test the failing input is the fifth at 4x, after four other apex scenes, so these runs do not bound that sequence.
+  - The same build looped the test's 12 apex inputs in the test's order, the only loop that repeats it: 2,859 OpenGL
+    runs, about 238 passes, a 95 % bound of about 1.3 % per pass.
+  - Every loop stays at 4x and compares raw bytes, not through the test's functions.
+  - A stray write by an earlier test is almost untested: the loops ran without the other tests, the 19 repeats ran the
+    `[gl]` tests only, and just the one whole repeat has the failing run's full history.
 - *By reading:* no race and no missing barrier was found in the two shaders or in the OpenGL calls on that path. Stage
   4c changed neither the renderer (`src/gpu`) nor this test.
 - *The cause is not known.* A hardware error, a driver fault and a stray write in the test process by an earlier test
@@ -2598,8 +2606,10 @@ CI on `abaab81` was green: run 51437481811 (`CI`, 11 jobs; `build-macos-arm64` s
 builds off). `libretro buildbot` did not run on it (no file of its paths changed); its last run on the branch,
 51427062992 on `32b200b`, was green.
 
-The commit that adds this entry changes two files, this one and `src/gpu/gl/README.md`: no code after the gated commit
-(`git diff --stat abaab81..HEAD`).
+After the gated commit only texts changed, in this entry's commit and the final review's fix wave. `git diff --stat
+abaab81..HEAD` names `CMakeLists.txt`, where the change is one comment (where `BRIMIR_VULKAN` is on by default), and
+otherwise documentation: this file, `README.md`, `CONTRIBUTING.md`, `THIRD_PARTY_NOTICES.txt`,
+`resources/info/brimir_libretro.info`, `src/gpu/gl/README.md` and `tools/perf/README.md`.
 
 ## Stage 2 OpenGL speed
 

@@ -380,8 +380,8 @@ runs beside another check):
   of code linked ahead of the emulator had moved the code behind it. The 2026-12-16 investigation measured 1 to 2.7 %
   for such moves of identical machine code, in the bench and in the DLL. Since then the core's code has a fixed place
   at the start of `.text` with MSVC ("Code layout" below), so code added ahead of it no longer moves it; the code
-  outside the core (the C runtime's `memcpy` and `memset` among it) still moves, and the Linux, Android and macOS
-  builds keep their layout. A consistent slowdown below the limit is listed in the gate run's record with what is
+  outside the core (the C runtime's `memcpy` and `memset` among it) still moves, and the builds without MSVC (Linux,
+  Android) keep their layout. A consistent slowdown below the limit is listed in the gate run's record with what is
   known of its cause (`regression_gate.md`, "Gate runs").
 - **`gate.md`** in `-Out` (default `%TEMP%\opencode\gate\<timestamp>`): the two builds (commit, `git status --porcelain`
   at build, `DIRTY` with its lines for uncommitted changes, the SHA-256 of bench, core and host), the parameters that
@@ -504,7 +504,8 @@ A branch that changes a renderer, or code a renderer shares, is ready to merge w
    whoever reads `gate.md` to see.
 2. `ctest --test-dir build` with `BRIMIR_REQUIRE_VULKAN=1` is 100 % green (with it a missing Vulkan device fails
    instead of skipping).
-3. CI is green on the pushed branch (lavapipe, the `BRIMIR_VULKAN=OFF` TSan job, Android, macOS).
+3. CI is green on the pushed branch (lavapipe, the `BRIMIR_VULKAN=OFF` TSan job, Android; its macOS job is off at
+   present).
 4. An intended output change is named, explained and approved by the maintainer before a baseline moves. The gate
    reports it as a `FAIL` of `sw-output` or `vk-output` like any other difference; it is not settled with `-Skip`.
 

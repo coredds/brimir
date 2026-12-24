@@ -350,8 +350,10 @@ of a frontend framebuffer of about 30 MiB (2816 x 2816 RGBA8) even at 1x.
 
 The option has no effect without the renderer, said once per content (D12): `Internal resolution Nx needs the OpenGL
 VDP2 renderer; frames stay native with the draw-only frame output`, or `... with the software renderer (the OpenGL
-VDP2 renderer is unavailable)`; nothing while the renderer is attached. With Vulkan requested, Vulkan's line is
-unchanged.
+VDP2 renderer is unavailable)`, or plain `... with the software renderer` when Renderer = OpenGL but this run has no
+OpenGL context requested (another video driver, a refused request, or a run loaded with the software renderer and
+switched to OpenGL live, which applies at the next load); nothing while the renderer is attached. With Vulkan
+requested, Vulkan's line is unchanged.
 
 With VDP1 on the GPU, VDP1 upscaling follows these changes (plan 4b): with `brimir_vdp1_upscaling` enabled, at each
 attach or live change to a scale above 1x the shared layer gives the VDP1 back half an N x sprite surface at that
@@ -753,6 +755,10 @@ compose reading the N x layers, the destruction order, refusals for memory or a 
 `NxStats`, `SetNxFaults`, `Reattach`; ctest's `brimir_tests_gl_vdp1_upscaled` runs the VDP2 scenes at 2x on the N x
 surface, pipelined, not in CI). `gl_checks` mirrors the Vulkan entry's VDP1 upscaling checks and adds its own
 (`vdp1_nx_memory`, `vdp1_nx_context_loss`, `opengl_loads_scale4`, `gl_probe`; `tools/README.md` lists them).
+
+One failure is unexplained: on 2026-12-23 `GL VDP1 back half: Record at N x draws the surface as the N x reference`
+failed once at 4x in `build-novk` on an AMD RX 9060 XT. It was not reproduced and its cause is unknown
+(`tools/perf/regression_gate.md`, the stage 4c gate entry, "Tests").
 
 ## The GLSL
 
