@@ -29,8 +29,12 @@ struct Vdp1SyncStats {
     std::array<uint64_t, kVdp1SyncKinds> syncSubmits{}; // a submit and a fence wait, by kind
     // A sync's wait for submitted work (no submit), by kind. Detach: the waits made when Gpu VDP1 mode is left and
     // before the frame contexts grow. The wait for a context's earlier work when the context is reused is no sync's
-    // (its owner would have made it): not counted, here or in waitSeconds.
+    // (its owner would have made it): counted in reuseWaits, not here or in waitSeconds.
     std::array<uint64_t, kVdp1SyncKinds> fenceWaits{};
+    // A record call's wait for its context's earlier work (the fence had not signaled when the context was reused),
+    // failed ones included; reuseWaitSeconds: those that succeeded, with their merges.
+    uint64_t reuseWaits = 0;
+    double reuseWaitSeconds = 0;
     uint64_t refusedSyncs = 0;    // a sync submit was needed but refused or failed (older data used)
     uint64_t incompleteSyncs = 0; // a sync submit was issued but its wait failed (older data used until it completes)
     uint64_t readbackSlices = 0;  // slices read back at the end of committed command buffers

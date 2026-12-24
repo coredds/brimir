@@ -49,6 +49,8 @@ struct CliArgs {
     vkhost::HostConfig config;
     bool hash = false;
     bool compare = false;
+    vkhost::CompareApi compareApi = vkhost::CompareApi::Vulkan; // --compare [vulkan|opengl|opengl-vulkan]
+    vkhost::CompareReference compareReference = vkhost::CompareReference::Software; // Vulkan: --compare opengl-vulkan
     int dumpFrame = -1; // --dump-frame I: with --dump-dir, write only recorded frame I
     int dumpEvery = 0;  // --dump-every N: with --dump-dir, write only recorded frames 0, N, 2N, ...
     std::vector<std::pair<std::string, std::string>> compareVulkanOptions;
@@ -99,9 +101,25 @@ void PrintUsage(std::FILE* out) {
         "  --vulkan      act as a Vulkan frontend: answer SET_HW_RENDER, run the context negotiation and read\n"
         "                back every set_image image (selects brimir_renderer=vulkan). Uses the validation layer\n"
         "                when installed; BRIMIR_VK_DEVICE picks the GPU\n"
+        "  --opengl      act as an OpenGL frontend (RetroArch's glcore driver): a GL 4.3 core debug context of its own,\n"
+        "                GET_PREFERRED_HW_RENDER answering OpenGL core, SET_HW_RENDER accepted for OpenGL, a framebuffer\n"
+        "                of the maximum geometry read back with glReadPixels at every hardware frame (selects\n"
+        "                brimir_renderer=opengl). Counts the core's GL calls outside retro_run and the context callbacks,\n"
+        "                its draws and frontend framebuffer binds in frames with video disabled, and debug-output errors\n"
         "  --refuse-hw   refuse SET_HW_RENDER, as RetroArch does on a gl/d3d driver without driver switching\n"
-        "  --reset-at F  with --vulkan: driver reinit before frame F (counting warmup frames from 0):\n"
-        "                context_destroy, a new device through the negotiation, context_reset\n"
+        "  --reset-at F  with --vulkan or --opengl: driver reinit before frame F (counting warmup frames from 0):\n"
+        "                context_destroy, a new device through the negotiation (OpenGL: a new context), context_reset\n"
+        "  --reset-context-at F  with --opengl: the context lost before frame F: a new context and context_reset\n"
+        "                without context_destroy first (the core must forget the old context's objects)\n"
+        "  --fake-gl-version X.Y  with --opengl: the core's glGetString(GL_VERSION) answers X.Y (3.3: the draw-only\n"
+        "                frame output; 2.1: no usable context)\n"
+        "  --serialize-context released|other  with --opengl: around every retro_serialize the host releases its\n"
+        "                context, or makes a second context of its own current (a threaded frontend's shared context);\n"
+        "                a core GL call made then is a problem. Refused with --refuse-hw; with --compare opengl it\n"
+        "                goes to the OpenGL run only\n"
+        "  --fail-serialize-waits  a test-only fault, with --opengl: the core's glClientWaitSync in retro_serialize\n"
+        "                answers GL_WAIT_FAILED without reaching GL (a hung GPU's fence; the core drops the OpenGL\n"
+        "                VDP renderer). Refused with --refuse-hw; with --compare opengl, the OpenGL run only\n"
         "  --reset-in-run F  the same reinit from inside frame F's retro_run (at the core's first environment\n"
         "                call), as RetroArch does inside a SET_SYSTEM_AV_INFO from retro_run; a SET_SYSTEM_AV_INFO\n"
         "                that changes the frame rate or maximum geometry also triggers one\n"
@@ -111,7 +129,7 @@ void PrintUsage(std::FILE* out) {
         "                frame with video disabled (not recorded; compare with a software run with the same N)\n"
         "  --state-roundtrip N  retro_serialize + retro_unserialize after every Nth frame\n"
         "  --save-state-at F <file>  retro_serialize after frame F (counting warmup frames from 0) into <file>; with\n"
-        "                --compare each child writes <file>.software or <file>.vulkan\n"
+        "                --compare each child writes <file>.software, <file>.vulkan or <file>.opengl\n"
         "  --save-state-every N <dir>  retro_serialize after every Nth recorded frame (recorded frames N-1, 2N-1, ...)\n"
         "                into <dir>/state_<recorded frame>.bin (not with --compare: see --compare-state)\n"
         "  --load-state <file>  retro_unserialize <file> before the first frame (after the context exists)\n"
@@ -123,36 +141,51 @@ void PrintUsage(std::FILE* out) {
         "                the recorded frame, retro_unserialize (the recorded frames run one frame ahead; compare with\n"
         "                a software --rollback run)\n"
         "  --preferred-hw gl  with --vulkan: GET_PREFERRED_HW_RENDER reports GL (RetroArch on the gl driver with\n"
-        "                driver switching allowed); SET_HW_RENDER would still be accepted\n"
+        "                driver switching allowed); SET_HW_RENDER would still be accepted. With --opengl: reports GL\n"
+        "                (the gl driver, which makes core contexts too)\n"
+        "  --preferred-hw vulkan  with --opengl: GET_PREFERRED_HW_RENDER reports Vulkan (RetroArch on the vulkan\n"
+        "                driver); SET_HW_RENDER would still be accepted\n"
         "  --fake-api X.Y  with --vulkan: vkGetPhysicalDeviceProperties tells the core the GPU supports only\n"
         "                Vulkan X.Y (for example 1.1: the core's copy-only output)\n"
         "  --grow-mask F  with --vulkan: sync index mask 0b1 until frame F, then 0b111 (device idle)\n"
         "  --fail-compute-on-grow  with --grow-mask: the core's vkCreateComputePipelines fails after the growth\n"
         "  --fail-compute-on-reset  with --vulkan: the same for every context after the first (a reinit ends in\n"
         "                copy-only)\n"
-        "  --no-validation  with --vulkan/--compare: do not load the validation layer (timing runs)\n"
-        "  --probe       collect per-frame counters while recording and print a summary. With --vulkan, the\n"
-        "                Vulkan VDP renderer's VDP2 counters (sets BRIMIR_VDP2_PROBE for the core): per feature the\n"
-        "                frames using it, batches, arena and copy bytes per frame (median, maximum) and the\n"
-        "                front half's CPU time per frame. With a core built with -DBRIMIR_VDP1_PROBE=ON (any\n"
+        "  --no-validation  with --vulkan/--compare: do not load the validation layer (timing runs); with --opengl:\n"
+        "                a context without the debug flag and no debug output, as a frontend's (timing runs)\n"
+        "  --probe       collect per-frame counters while recording and print a summary. With --vulkan or --opengl,\n"
+        "                the VDP renderer's VDP2 counters (sets BRIMIR_VDP2_PROBE for the core): per feature the\n"
+        "                frames using it, batches, arena and copy bytes per frame (median, maximum), the front\n"
+        "                half's CPU time per frame and VDP1's CPU and GPU times (GPU timestamps); with --opengl also\n"
+        "                each shown frame's GPU time from its record to its draw (frame_gpu_us; GL timestamps,\n"
+        "                read as they become available). With a core built with -DBRIMIR_VDP1_PROBE=ON (any\n"
         "                renderer; sets BRIMIR_VDP1_PROBE), per retro_run the software VDP1 work: commands, lines,\n"
         "                pixel writes, VDP1SyncFB calls (and those after a draw or erase), CPU framebuffer writes\n"
         "                and erases, and the GPU VDP1 front half's draw batches by end reason (zero until the\n"
         "                renderer runs the front half) (median, maximum, mean). Times also give the 99th percentile\n"
         "  --probe-passes  with --vulkan: the GPU time of every VDP1 and VDP2 pass kind per VDP2 frame (sets\n"
         "                BRIMIR_GPU_PASS_PROFILE; a timestamp after each pass, so it perturbs the timing a little):\n"
-        "                mean, median, 99th percentile and maximum per kind, and the VDP1 total\n"
-        "  --gpu-vdp1    with --vulkan/--compare: VDP1 on the GPU in the Vulkan VDP renderer (the core's default; sets\n"
-        "                BRIMIR_VDP1_GPU=1; its log says 'Vulkan VDP1 renderer active')\n"
-        "  --software-vdp1  with --vulkan/--compare: VDP1 in software inside the Vulkan VDP renderer, as in stage 1\n"
-        "                (sets BRIMIR_VDP1_GPU=0, the core's debug override)\n"
+        "                mean, median, 99th percentile and maximum per kind, the VDP1 total, the N x total and\n"
+        "                the total of every kind (all_total; no frame output pass)\n"
+        "  --gpu-vdp1    with --vulkan, --opengl or --compare (the GPU run only): VDP1 on the GPU in the Vulkan or\n"
+        "                OpenGL VDP renderer (the core's default; sets BRIMIR_VDP1_GPU=1)\n"
+        "  --software-vdp1  with --vulkan, --opengl or --compare (the GPU run only): VDP1 in software inside the\n"
+        "                Vulkan or OpenGL VDP renderer, as in stage 1 (sets BRIMIR_VDP1_GPU=0, the core's debug\n"
+        "                override)\n"
         "  --compare     run the same content on the software and the Vulkan renderer in two child processes and\n"
         "                compare the per-frame hashes; on the first difference report the frame, the first\n"
         "                differing pixel and both values and dump both frames as PPM (into --dump-dir, default a\n"
         "                kept temporary directory). Exit 3 on any difference, or when the Vulkan run did not use the\n"
         "                compute frame output and the Vulkan VDP2 renderer for every frame. Other flags go to both\n"
         "                runs\n"
-        "  --compare-vulkan-option key=value  with --compare: core option for the Vulkan run only\n"
+        "  --compare opengl  the same with the OpenGL renderer (--opengl) against software; exit 4 without an\n"
+        "                OpenGL 4.3 core context (--compare vulkan is plain --compare)\n"
+        "  --compare opengl-vulkan  the OpenGL renderer against the Vulkan renderer: the Vulkan run (--vulkan, with\n"
+        "                the software run's arguments) is the reference in the software run's place and must be on\n"
+        "                the compute output too; exit 4 without an OpenGL context or a Vulkan device. Needs a host\n"
+        "                built with both (a usage error otherwise)\n"
+        "  --compare-vulkan-option key=value  with --compare: core option for the GPU run only (Vulkan with\n"
+        "                --compare; OpenGL with --compare opengl and opengl-vulkan, not the Vulkan reference)\n"
         "  --compare-state N  with --compare (N <= --frames): both runs save a state after every Nth recorded frame and each pair is\n"
         "                diffed with brimir_state_diff (next to this executable): the VDP1 framebuffers (vdp.FBRAM,\n"
         "                displayFB) strictly, the renderer section (doubleV, mesh FBRAM, ...) up to its allowlist of\n"
@@ -209,17 +242,20 @@ void PrintUsage(std::FILE* out) {
         "                the sample points (tools/README.md), and a summary\n"
         "  --region x,y,w,h  with --sharpness: only these native output pixels\n"
         "  --fail-alloc-above MiB  with --vulkan: the core's vkAllocateMemory fails for larger allocations (fault\n"
-        "                injection: a GPU short of memory)\n"
-        "  --fail-alloc-total-above MiB  with --vulkan: ... fails when the core's live device memory would exceed this\n"
-        "                (a GPU with that much memory for the core)\n"
-        "  --fail-alloc-runs A B  with --vulkan and --fail-alloc-above: that limit applies only in runs A .. B-1\n"
-        "                (counting warmup frames from 0): memory pressure for a moment\n"
+        "                injection: a GPU short of memory); with --opengl its glBufferData, glTexStorage2D/3D and\n"
+        "                glTexImage2D are not made and its next glGetError answers GL_OUT_OF_MEMORY\n"
+        "  --fail-alloc-total-above MiB  with --vulkan or --opengl: ... fails when the core's live device memory\n"
+        "                would exceed this (a GPU with that much memory for the core)\n"
+        "  --fail-alloc-runs A B  with --vulkan or --opengl and --fail-alloc-above: that limit applies only in runs\n"
+        "                A .. B-1 (counting warmup frames from 0): memory pressure for a moment\n"
         "  --fail-output-images-above N  with --vulkan: the core's vkCreateImage fails for its output images\n"
-        "                (MUTABLE_FORMAT) wider than 352 x N (a low-res frame's maximum width at N x)\n"
+        "                (MUTABLE_FORMAT) wider than 352 x N (a low-res frame's maximum width at N x); with --opengl\n"
+        "                its glTexImage2D (the frame output's texture) of a texture that wide\n"
         "  --fail-output-images-on-grow  with --grow-mask and --fail-output-images-above: the limit applies only\n"
         "                once the mask has grown\n"
-        "  --fail-output-images-runs A B  with --vulkan: the output images fail only in runs A .. B-1 (counting\n"
-        "                warmup frames from 0): those above the --fail-output-images-above limit, or all of them\n"
+        "  --fail-output-images-runs A B  with --vulkan or --opengl: the output images fail only in runs A .. B-1\n"
+        "                (counting warmup frames from 0): those above the --fail-output-images-above limit, or all\n"
+        "                of them\n"
         "  --fail-submit-at F [--fail-submits N]  with --vulkan: the core's frame submit fails in runs F .. F+N-1\n"
         "                (counting warmup frames from 0; N defaults to 1): the core repeats the frontend's image\n"
         "  --defer-image-read N  with --vulkan: read each set_image image N (1-2) displayed frames later, as a\n"
@@ -229,7 +265,7 @@ void PrintUsage(std::FILE* out) {
         "\n"
         "Exit status: 0 ok, 1 usage, 2 error, 3 a check failed (queue lock, validation, presentation in a hidden\n"
         "frame, more than one submit in a retro_run, unreadable frames, state save/load; see the 'problem:' lines),\n"
-        "4 --vulkan without a usable Vulkan device.\n",
+        "4 --vulkan without a usable Vulkan device, --opengl without an OpenGL 4.3 core context.\n",
         out);
 }
 
@@ -241,6 +277,22 @@ bool ParseInt(const char* text, int& out) {
     }
     out = static_cast<int>(value);
     return true;
+}
+
+// "X.Y": one or two digits, a dot, one or two digits, nothing else (no sign, no space).
+bool ParseVersion(const char* text, unsigned& major, unsigned& minor) {
+    const auto digits = [&text](unsigned& value) {
+        value = 0;
+        int count = 0;
+        for (; *text >= '0' && *text <= '9' && count < 2; ++text, ++count) {
+            value = value * 10 + static_cast<unsigned>(*text - '0');
+        }
+        return count > 0;
+    };
+    if (!digits(major) || *text++ != '.' || !digits(minor)) {
+        return false;
+    }
+    return *text == '\0';
 }
 
 // Decimal or 0x-prefixed hexadecimal.
@@ -325,6 +377,10 @@ ParseResult ParseArgs(int argc, char** argv, CliArgs& args) {
             args.config.vulkan = true;
             continue;
         }
+        if (opt == "--opengl") {
+            args.config.opengl = true;
+            continue;
+        }
         if (opt == "--refuse-hw") {
             args.config.refuseHw = true;
             continue;
@@ -349,8 +405,15 @@ ParseResult ParseArgs(int argc, char** argv, CliArgs& args) {
             args.config.rollback = true;
             continue;
         }
-        if (opt == "--compare") {
+        if (opt == "--fail-serialize-waits") {
+            args.config.failSerializeWaits = true;
+            continue;
+        }
+        if (opt == "--compare") { // an optional value: the GPU child's API and the reference
             args.compare = true;
+            if (i + 1 < argc && vkhost::ParseCompareApi(argv[i + 1], args.compareApi, args.compareReference)) {
+                ++i;
+            }
             continue;
         }
         if (opt == "--no-validation") {
@@ -608,6 +671,28 @@ ParseResult ParseArgs(int argc, char** argv, CliArgs& args) {
                 std::fprintf(stderr, "Invalid --reset-in-present value: %s\n", value);
                 return ParseResult::Error;
             }
+        } else if (opt == "--reset-context-at") {
+            if (!ParseInt(value, args.config.resetContextAt)) {
+                std::fprintf(stderr, "Invalid --reset-context-at value: %s\n", value);
+                return ParseResult::Error;
+            }
+        } else if (opt == "--serialize-context") {
+            const std::string mode = value;
+            if (mode != "released" && mode != "other") {
+                std::fprintf(stderr, "Invalid --serialize-context value (released or other): %s\n", value);
+                return ParseResult::Error;
+            }
+            args.config.serializeContext =
+                mode == "released" ? vkhost::SerializeContext::Released : vkhost::SerializeContext::Other;
+        } else if (opt == "--fake-gl-version") {
+            unsigned major = 0;
+            unsigned minor = 0;
+            if (!ParseVersion(value, major, minor) || major < 1 || major > 4 || minor > 9) {
+                std::fprintf(stderr, "Invalid --fake-gl-version value (X.Y, 1.0 to 4.9): %s\n", value);
+                return ParseResult::Error;
+            }
+            args.config.fakeGlMajor = major;
+            args.config.fakeGlMinor = minor;
         } else if (opt == "--hide-every") {
             if (!ParseInt(value, args.config.hideEvery) || args.config.hideEvery == 0) {
                 std::fprintf(stderr, "Invalid --hide-every value (1 or more): %s\n", value);
@@ -632,10 +717,11 @@ ParseResult ParseArgs(int argc, char** argv, CliArgs& args) {
                 return ParseResult::Error;
             }
             args.config.preferGl = hw == "gl";
+            args.config.preferVulkan = hw == "vulkan";
         } else if (opt == "--fake-api") {
             unsigned major = 0;
             unsigned minor = 0;
-            if (std::sscanf(value, "%u.%u", &major, &minor) != 2 || major != 1 || minor > 9) {
+            if (!ParseVersion(value, major, minor) || major != 1 || minor > 9) {
                 std::fprintf(stderr, "Invalid --fake-api value (1.N): %s\n", value);
                 return ParseResult::Error;
             }
@@ -713,28 +799,51 @@ ParseResult ParseArgs(int argc, char** argv, CliArgs& args) {
         std::fprintf(stderr, "--bios or --system-dir is required\n");
         return ParseResult::Error;
     }
-    // With --compare the Vulkan child gets --vulkan and the software child drops the Vulkan-only flags.
-    const bool vulkanRun = args.config.vulkan || args.compare;
-    if ((args.config.preferGl || args.config.fakeApi != 0 || args.config.growMaskAt >= 0 ||
+    // With --compare the GPU child gets --vulkan (or --opengl) and the software child drops the GPU-only flags.
+    const bool vulkanRun = args.config.vulkan || (args.compare && args.compareApi == vkhost::CompareApi::Vulkan);
+    const bool openglRun = args.config.opengl || (args.compare && args.compareApi == vkhost::CompareApi::OpenGl);
+    if (args.config.vulkan && args.config.opengl) {
+        std::fprintf(stderr, "--vulkan and --opengl cannot be combined\n");
+        return ParseResult::Error;
+    }
+    if (args.compare && ((args.compareApi == vkhost::CompareApi::Vulkan && args.config.opengl) ||
+                         (args.compareApi == vkhost::CompareApi::OpenGl && args.config.vulkan))) {
+        std::fprintf(stderr, "--compare (vulkan) cannot be combined with --opengl, --compare opengl (or opengl-vulkan) "
+                             "with --vulkan\n");
+        return ParseResult::Error;
+    }
+#if !defined(BRIMIR_VULKAN) || !defined(BRIMIR_OPENGL)
+    // OpenGL against Vulkan: the reference child runs --vulkan, the other --opengl.
+    if (args.compare && args.compareReference == vkhost::CompareReference::Vulkan) {
+        std::fprintf(stderr, "--compare opengl-vulkan needs a brimir_vkhost built with both Vulkan and OpenGL\n");
+        return ParseResult::Error;
+    }
+#endif
+    if (((args.config.preferGl && !openglRun) || args.config.fakeApi != 0 || args.config.growMaskAt >= 0 ||
          args.config.failComputeOnGrow || args.config.failComputeOnReset) &&
         !vulkanRun) {
         std::fprintf(stderr, "--preferred-hw, --fake-api, --grow-mask and --fail-compute-on-grow need --vulkan\n");
         return ParseResult::Error;
     }
     if ((args.config.failAllocAboveMiB != 0 || args.config.failAllocTotalAboveMiB != 0 ||
-         args.config.failOutputImagesAbove != 0 || args.config.deferImageRead != 0 || args.config.failSubmitAt >= 0) &&
-        !vulkanRun) {
-        std::fprintf(stderr, "--fail-alloc-above, --fail-alloc-total-above, --fail-output-images-above, "
-                             "--fail-submit-at and --defer-image-read need --vulkan or --compare\n");
+         args.config.failOutputImagesAbove != 0) &&
+        !vulkanRun && !openglRun) {
+        std::fprintf(stderr, "--fail-alloc-above, --fail-alloc-total-above and --fail-output-images-above need "
+                             "--vulkan, --opengl or --compare\n");
         return ParseResult::Error;
     }
-    if (args.config.failAllocFirst >= 0 && (!args.config.vulkan || args.compare || args.config.failAllocAboveMiB == 0)) {
-        std::fprintf(stderr, "--fail-alloc-runs needs --vulkan and --fail-alloc-above (not --compare)\n");
+    if ((args.config.deferImageRead != 0 || args.config.failSubmitAt >= 0) && !vulkanRun) {
+        std::fprintf(stderr, "--fail-submit-at and --defer-image-read need --vulkan or --compare\n");
         return ParseResult::Error;
     }
-    if (args.config.failOutputImagesFirst >= 0 &&
-        (!args.config.vulkan || args.compare || args.config.failOutputImagesOnGrow)) {
-        std::fprintf(stderr, "--fail-output-images-runs needs --vulkan (not --compare or --fail-output-images-on-grow)\n");
+    const bool gpuRun = args.config.vulkan || args.config.opengl;
+    if (args.config.failAllocFirst >= 0 && (!gpuRun || args.compare || args.config.failAllocAboveMiB == 0)) {
+        std::fprintf(stderr, "--fail-alloc-runs needs --vulkan or --opengl and --fail-alloc-above (not --compare)\n");
+        return ParseResult::Error;
+    }
+    if (args.config.failOutputImagesFirst >= 0 && (!gpuRun || args.compare || args.config.failOutputImagesOnGrow)) {
+        std::fprintf(stderr, "--fail-output-images-runs needs --vulkan or --opengl (not --compare or "
+                             "--fail-output-images-on-grow)\n");
         return ParseResult::Error;
     }
     if (args.config.failOutputImagesOnGrow &&
@@ -769,8 +878,13 @@ ParseResult ParseArgs(int argc, char** argv, CliArgs& args) {
         std::fprintf(stderr, "--probe-passes needs --vulkan (and no --compare)\n");
         return ParseResult::Error;
     }
-    if (args.config.noValidation && !vulkanRun) {
-        std::fprintf(stderr, "--no-validation needs --vulkan or --compare\n");
+    if (args.config.noValidation && args.compare && args.compareApi == vkhost::CompareApi::OpenGl) {
+        // The OpenGL comparison counts debug-output errors, and fails without the debug output.
+        std::fprintf(stderr, "--no-validation cannot be combined with --compare opengl (it needs the debug output)\n");
+        return ParseResult::Error;
+    }
+    if (args.config.noValidation && !vulkanRun && !args.config.opengl) {
+        std::fprintf(stderr, "--no-validation needs --vulkan, --opengl or --compare\n");
         return ParseResult::Error;
     }
     if (!args.compare && !args.compareVulkanOptions.empty()) {
@@ -799,11 +913,14 @@ ParseResult ParseArgs(int argc, char** argv, CliArgs& args) {
         return ParseResult::Error;
     }
     if (args.compare) {
-        // The comparison is only meaningful when the Vulkan run really uses the compute output.
-        if (args.config.refuseHw || args.config.preferGl || args.config.fakeApi != 0 || args.config.failComputeOnGrow ||
-            args.config.failComputeOnReset) {
-            std::fprintf(stderr, "--compare cannot be combined with --refuse-hw, --preferred-hw, --fake-api or "
-                                 "--fail-compute-on-grow (they make the Vulkan run leave the compute output)\n");
+        // The comparison is only meaningful when the GPU run really uses the compute output. (With --compare opengl the
+        // Vulkan-only flags were refused above; --preferred-hw gl is RetroArch's gl driver, which makes the core's
+        // OpenGL core context too, so the OpenGL run stays on the compute output.)
+        const bool openglCompare = args.compareApi == vkhost::CompareApi::OpenGl;
+        if (args.config.refuseHw || (!openglCompare && args.config.preferGl) ||
+            (openglCompare && args.config.preferVulkan) ||
+            args.config.fakeApi != 0 || args.config.failComputeOnGrow || args.config.failComputeOnReset) {
+            std::fputs(vkhost::CompareLeavesComputeMessage(args.compareApi), stderr);
             return ParseResult::Error;
         }
         auto overridesRenderer = [](const std::pair<std::string, std::string>& o) { return o.first == "brimir_renderer"; };
@@ -814,8 +931,38 @@ ParseResult ParseArgs(int argc, char** argv, CliArgs& args) {
         }
     }
     if ((args.config.resetAt >= 0 || args.config.resetInRun >= 0 || args.config.resetInPresent >= 0) &&
-        (!vulkanRun || args.config.refuseHw)) {
-        std::fprintf(stderr, "--reset-at, --reset-in-run and --reset-in-present need --vulkan (without --refuse-hw)\n");
+        ((!vulkanRun && !openglRun) || args.config.refuseHw)) {
+        std::fprintf(stderr, "--reset-at, --reset-in-run and --reset-in-present need --vulkan or --opengl (without "
+                             "--refuse-hw)\n");
+        return ParseResult::Error;
+    }
+    if (args.config.resetContextAt >= 0 && (!openglRun || args.config.refuseHw)) {
+        std::fprintf(stderr, "--reset-context-at needs --opengl (without --refuse-hw)\n");
+        return ParseResult::Error;
+    }
+    if (args.config.fakeGlMajor != 0 && !openglRun) {
+        std::fprintf(stderr, "--fake-gl-version needs --opengl\n");
+        return ParseResult::Error;
+    }
+    if (args.config.serializeContext != vkhost::SerializeContext::Current && (!openglRun || args.config.refuseHw)) {
+        std::fprintf(stderr, "--serialize-context needs --opengl (without --refuse-hw)\n");
+        return ParseResult::Error;
+    }
+    if (args.config.failSerializeWaits && (!openglRun || args.config.refuseHw)) {
+        std::fprintf(stderr, "--fail-serialize-waits needs --opengl (without --refuse-hw)\n");
+        return ParseResult::Error;
+    }
+    if ((args.config.gpuVdp1 || args.config.softwareVdp1) && !vulkanRun && !openglRun) {
+        std::fprintf(stderr, "--gpu-vdp1 and --software-vdp1 need --vulkan, --opengl or --compare\n");
+        return ParseResult::Error;
+    }
+    if (args.config.gpuVdp1 && args.config.softwareVdp1) {
+        std::fprintf(stderr, "--gpu-vdp1 and --software-vdp1 cannot be combined\n");
+        return ParseResult::Error;
+    }
+    if (args.compare && args.config.fakeGlMajor != 0) {
+        std::fprintf(stderr, "--compare cannot be combined with --fake-gl-version (it makes the OpenGL run leave the "
+                             "compute output)\n");
         return ParseResult::Error;
     }
     return ParseResult::Ok;
@@ -978,7 +1125,8 @@ size_t Percentile99Index(size_t n) {
 }
 
 // --probe-passes summary: per pass kind with any time, mean, median, p99 and max microseconds per VDP2 frame; then the
-// VDP1 total (every vdp1_* and nx_* kind) and the N x part.
+// VDP1 total (every vdp1_* and nx_* kind), the N x part and the total of every kind (all_total: the VDP1 and VDP2
+// passes, no frame output pass; D14's nearest Vulkan figure to OpenGL's frame_gpu_us).
 void PrintPassSummary(const std::vector<std::string>& names, const std::vector<vkhost::PassFrame>& frames) {
     std::fprintf(stderr, "vkhost: passes: %zu VDP2 frames\n", frames.size());
     if (frames.empty()) {
@@ -1005,13 +1153,14 @@ void PrintPassSummary(const std::vector<std::string>& names, const std::vector<v
                      values[Percentile99Index(values.size())], values.back(), active,
                      sum / static_cast<double>(active));
     };
-    std::vector<double> vdp1(frames.size()), nx(frames.size());
+    std::vector<double> vdp1(frames.size()), nx(frames.size()), all(frames.size());
     for (size_t k = 0; k < names.size(); ++k) {
         std::vector<double> values;
         values.reserve(frames.size());
         for (size_t i = 0; i < frames.size(); ++i) {
             const double v = k < frames[i].micros.size() ? frames[i].micros[k] : 0;
             values.push_back(v);
+            all[i] += v;
             if (names[k].rfind("vdp1_", 0) == 0 || names[k].rfind("nx_", 0) == 0) {
                 vdp1[i] += v;
             }
@@ -1023,11 +1172,13 @@ void PrintPassSummary(const std::vector<std::string>& names, const std::vector<v
     }
     print("vdp1_total", std::move(vdp1));
     print("nx_total", std::move(nx));
+    print("all_total", std::move(all));
     std::fprintf(stderr, "vkhost: passes: overflow %llu\n", static_cast<unsigned long long>(overflow));
 }
 
-// --probe summary: one line per measure.
-void PrintProbeSummary(const std::vector<vkhost::ProbeFrame>& frames) {
+// --probe summary: one line per measure; on OpenGL, when any was collected, the shown frames' GPU time (frame_gpu_us,
+// GlOutput's frame probe).
+void PrintProbeSummary(const std::vector<vkhost::ProbeFrame>& frames, const std::vector<double>& frameGpuMicros) {
     std::fprintf(stderr, "vkhost: probe: %zu VDP2 frames\n", frames.size());
     if (frames.empty()) {
         return;
@@ -1061,6 +1212,17 @@ void PrintProbeSummary(const std::vector<vkhost::ProbeFrame>& frames) {
     printStats("vdp1_front_us", &vkhost::ProbeFrame::vdp1FrontMicroseconds);
     printStats("vdp1_record_us", &vkhost::ProbeFrame::vdp1RecordMicroseconds);
     printStats("vdp1_gpu_us", &vkhost::ProbeFrame::vdp1GpuMicroseconds);
+    if (!frameGpuMicros.empty()) {
+        std::vector<double> values = frameGpuMicros;
+        std::sort(values.begin(), values.end());
+        double sum = 0;
+        for (double v : values) {
+            sum += v;
+        }
+        std::fprintf(stderr, "vkhost: probe: %-14s median %.1f max %.1f mean %.1f p99 %.1f\n", "frame_gpu_us",
+                     values[values.size() / 2], values.back(), sum / static_cast<double>(values.size()),
+                     values[Percentile99Index(values.size())]);
+    }
     const auto printFeature = [&](const char* name, uint32_t vkhost::ProbeFrame::*member) {
         size_t usingFrames = 0;
         uint64_t total = 0;
@@ -1187,12 +1349,15 @@ int main(int argc, char** argv) {
     if (args.compare) {
         vkhost::CompareConfig compare;
         compare.args.assign(argv + 1, argv + argc);
+        compare.api = args.compareApi;
+        compare.reference = args.compareReference;
         compare.systemDir = args.config.systemDir;
         compare.dumpDir = args.config.dumpDir;
         compare.frames = args.config.frames;
         compare.vulkanOptions = args.compareVulkanOptions;
         compare.stateEvery = args.compareState;
         compare.strictStates = !args.fixedDate.empty();
+        compare.expectedScale = vkhost::ExpectedCompareScale(compare.args);
         return vkhost::RunCompare(compare);
     }
 
@@ -1232,6 +1397,9 @@ int main(int argc, char** argv) {
     } catch (const vkhost::VulkanUnavailable& e) {
         std::fprintf(stderr, "vkhost: Vulkan unavailable: %s\n", e.what());
         return 4;
+    } catch (const vkhost::GlUnavailable& e) {
+        std::fprintf(stderr, "vkhost: OpenGL unavailable: %s\n", e.what());
+        return 4;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "Error: %s\n", e.what());
         return 2;
@@ -1269,6 +1437,28 @@ int main(int argc, char** argv) {
                      u(s.outsideSubmits), u(s.frameWaits), u(s.syncWaits), u(s.serializeWaits), u(s.contextWaits),
                      u(s.outsideWaits + s.outsideSubmits));
     }
+    if (args.config.opengl) {
+        const auto u = [](uint64_t n) { return static_cast<unsigned long long>(n); };
+        // The first line says what ran (hidden frames without GL work: 0 on the compute output, every hidden frame on
+        // the draw-only one; the core GL calls are those in retro_run, the context callbacks, retro_serialize (the
+        // allowed ones, of which the fence waits and readback maps are counted apart) and outside them (the second
+        // line)); every counter of the second must be 0 (each one above 0 is also a problem).
+        std::fprintf(stderr,
+                     "vkhost: opengl: context resets %llu (%llu without context_destroy), core GL calls %llu (retro_run "
+                     "%llu, context callbacks %llu), debug output %s, hidden frames without GL work %llu, serialize "
+                     "waits %llu, serialize maps %llu\n",
+                     u(report.contextResets), u(report.contextLosses),
+                     u(report.glRunCalls + report.glContextCalls + report.glSerializeCalls + report.glOutsideCalls),
+                     u(report.glRunCalls), u(report.glContextCalls), report.glDebugOutput ? "on" : "off",
+                     u(report.glHiddenFramesWithoutWork), u(report.glSerializeWaits), u(report.glSerializeMaps));
+        std::fprintf(stderr,
+                     "vkhost: opengl: debug-output errors %llu, hidden-frame draws %llu, hidden-frame frontend "
+                     "framebuffer binds %llu, hidden-frame presents %llu, GL calls outside retro_run and the context "
+                     "callbacks %llu, unwrapped functions %llu, GL 4.x calls under an older fake version %llu\n",
+                     u(report.glDebugErrors), u(report.glHiddenDraws), u(report.glHiddenFramebufferBinds),
+                     u(report.hiddenGpuCalls), u(report.glOutsideCalls), u(report.glUnwrappedFunctions),
+                     u(report.glFakedOutCalls));
+    }
     if (report.serializeCalls > 0) {
         std::fprintf(stderr,
                      "vkhost: state: %llu retro_serialize calls, %.3f ms mean, %.3f ms max; retro_unserialize %.3f ms "
@@ -1283,8 +1473,8 @@ int main(int argc, char** argv) {
     sink.PrintSampleSummary();
     sink.PrintSharpnessSummary();
     if (args.config.probe) {
-        if (args.config.vulkan) {
-            PrintProbeSummary(report.probeFrames);
+        if (args.config.vulkan || args.config.opengl) {
+            PrintProbeSummary(report.probeFrames, report.frameGpuMicros);
         }
         PrintVdp1ProbeSummary(report.vdp1ProbeFrames);
     }

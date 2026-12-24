@@ -7,6 +7,23 @@
 #include <cstdlib>
 #include <cstring>
 
+#ifdef BRIMIR_GPU_RENDERER
+// The GPU renderers this build has, as the texts name them (D12; plan 4c decision 1)
+#if defined(BRIMIR_VULKAN) && defined(BRIMIR_OPENGL)
+#define BRIMIR_RENDERER_CHOICE "Renderer = Vulkan or OpenGL"
+#define BRIMIR_RENDERERS_USING "the GPU renderers (Renderer = Vulkan or OpenGL)"
+#define BRIMIR_NATIVE_OUTPUTS "the copy-only and draw-only outputs"
+#elif defined(BRIMIR_VULKAN)
+#define BRIMIR_RENDERER_CHOICE "Renderer = Vulkan"
+#define BRIMIR_RENDERERS_USING "the Vulkan renderer (Renderer = Vulkan)"
+#define BRIMIR_NATIVE_OUTPUTS "the copy-only output"
+#else
+#define BRIMIR_RENDERER_CHOICE "Renderer = OpenGL"
+#define BRIMIR_RENDERERS_USING "the OpenGL renderer (Renderer = OpenGL)"
+#define BRIMIR_NATIVE_OUTPUTS "the draw-only output"
+#endif
+#endif
+
 // Core option definitions using libretro API v2
 static struct retro_core_option_v2_category option_cats[] = {
     {
@@ -57,33 +74,49 @@ static struct retro_core_option_v2_definition option_defs[] = {
         },
         "auto"
     },
-#ifdef BRIMIR_VULKAN
+#ifdef BRIMIR_GPU_RENDERER
     {
-        // Read once at content load (retro_load_game), like brimir_bios.
+        // Read once at content load (retro_load_game), like brimir_bios. One value per API this build has.
         "brimir_renderer",
         "Renderer (restart required)",
         nullptr,
-        "Software draws every frame on the CPU. Vulkan draws VDP1 (polygons and sprites) and VDP2 (backgrounds) on "
-        "the GPU and enables Internal Resolution. Needs the frontend's vulkan video driver (the core never switches "
-        "drivers; otherwise it uses software) and a Vulkan 1.2 GPU (older ones get software frames through a plain "
-        "copy). Applies when content is loaded.",
+        "Software draws every frame on the CPU. "
+#ifdef BRIMIR_VULKAN
+        "Vulkan draws VDP1 (polygons and sprites) and VDP2 (backgrounds) on the GPU and enables Internal Resolution. "
+        "Needs the frontend's vulkan video driver and a Vulkan 1.2 GPU (older ones get software frames through a "
+        "plain copy). "
+#endif
+#ifdef BRIMIR_OPENGL
+        "OpenGL draws VDP1 (polygons and sprites) and VDP2 (backgrounds) on the GPU and enables Internal Resolution. "
+        "Needs RetroArch's glcore video driver (the gl driver is accepted too) and an OpenGL 4.3 GPU (if the driver "
+        "gives the core OpenGL 3.3 to 4.2, it shows software frames). "
+#endif
+        "The core never switches video drivers: with a driver that does not match, it runs the software renderer. "
+        "Applies when content is loaded.",
         nullptr,
         "video",
         {
             { "software", "Software" },
+#ifdef BRIMIR_VULKAN
             { "vulkan", "Vulkan" },
+#endif
+#ifdef BRIMIR_OPENGL
+            { "opengl", "OpenGL" },
+#endif
             { nullptr, nullptr }
         },
         "software"
     },
+#endif
+#ifdef BRIMIR_GPU_RENDERER
     {
-        // Live: applies at the next frame (libretro.cpp, VulkanOutput::SetInternalScale).
+        // Live: applies at the next frame (libretro.cpp, VulkanOutput::SetInternalScale, GlOutput::SetInternalScale).
         "brimir_internal_resolution",
-        "Internal Resolution (Vulkan)",
+        "Internal Resolution",
         nullptr,
         "Renders at a multiple of the Saturn resolution: backgrounds (VDP2) always, rotating and zoomed ones getting "
-        "sharper, and polygons and sprites (VDP1) when VDP1 Upscaling is on. Only used with Renderer = Vulkan on the "
-        "GPU renderer; ignored by the software renderer and the copy-only output. Applies immediately. 3x and 4x of "
+        "sharper, and polygons and sprites (VDP1) when VDP1 Upscaling is on. Used by " BRIMIR_RENDERERS_USING "; "
+        "ignored by the software renderer and by " BRIMIR_NATIVE_OUTPUTS ". Applies immediately. 3x and 4x of "
         "high-resolution modes exceed 1080p."
 #if defined(__ANDROID__)
         " Internal resolutions above 1x are not available on Android yet (they can freeze some phone GPUs)."
@@ -103,15 +136,16 @@ static struct retro_core_option_v2_definition option_defs[] = {
         "1"
     },
     {
-        // Live: applies at the next frame, like brimir_internal_resolution (VulkanOutput::SetVdp1Upscaling).
+        // Live: applies at the next frame, like brimir_internal_resolution (VulkanOutput::SetVdp1Upscaling,
+        // GlOutput::SetVdp1Upscaling).
         "brimir_vdp1_upscaling",
-        "VDP1 Upscaling (Vulkan)",
+        "VDP1 Upscaling",
         nullptr,
         "Draws polygons and sprites (VDP1) at the internal resolution: smoother 3D edges and distant/shrunk "
         "textures (magnified textures stay blocky and unscaled 2D sprites look as at native resolution). "
         "Disable it for a game that shows artefacts (gaps, seams or misplaced lines) at higher internal resolutions; "
-        "sprites then stay at native resolution. Only used with Renderer = Vulkan at Internal Resolution 2x or more. "
-        "Applies immediately.",
+        "sprites then stay at native resolution. Only used with " BRIMIR_RENDERER_CHOICE " at Internal Resolution 2x "
+        "or more. Applies immediately.",
         nullptr,
         "video",
         {

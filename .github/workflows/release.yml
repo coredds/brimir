@@ -105,6 +105,10 @@ jobs:
     # macos-14 is retired on 2026-11-02 (deprecated since 2026-07-06, with brownouts that
     # leave jobs queued or failing). The core keeps targeting macOS 14, as releases did when
     # they were built on macos-14, so users on macOS 14 can still load it.
+    # Off until the maintainer turns it back on (2026-12-23): no macOS builds. To turn it back on, remove the `if`,
+    # put build-macos-arm64 back in `release`'s needs, uncomment the macOS download step there and restore its
+    # macos-arm64 tar line and release file (removed in the commit that added this comment).
+    if: false
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -210,7 +214,8 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [build-windows, build-linux, build-macos-arm64, build-android-arm64]
+    # build-macos-arm64 is off (see that job): not needed, nothing downloaded, packaged or uploaded for macOS
+    needs: [build-windows, build-linux, build-android-arm64]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
@@ -239,11 +244,12 @@ jobs:
           name: brimir-linux-arm64
           path: linux-arm64
 
-      - name: Download macOS ARM64 artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: brimir-macos-arm64
-          path: macos-arm64
+      # macOS is off (see build-macos-arm64)
+      # - name: Download macOS ARM64 artifact
+      #   uses: actions/download-artifact@v4
+      #   with:
+      #     name: brimir-macos-arm64
+      #     path: macos-arm64
 
       - name: Download Android ARM64 artifact
         uses: actions/download-artifact@v4
@@ -264,7 +270,6 @@ jobs:
           cd windows-x64 && zip -r ../brimir-${{ github.ref_name }}-windows-x64.zip . && cd ..
           cd linux-x64 && tar czf ../brimir-${{ github.ref_name }}-linux-x64.tar.gz . && cd ..
           cd linux-arm64 && tar czf ../brimir-${{ github.ref_name }}-linux-arm64.tar.gz . && cd ..
-          cd macos-arm64 && tar czf ../brimir-${{ github.ref_name }}-macos-arm64.tar.gz . && cd ..
           cp android-arm64/brimir-android-arm64.zip brimir-${{ github.ref_name }}-android-arm64.zip
           unzip -l brimir-${{ github.ref_name }}-android-arm64.zip
           echo "This is the unstripped brimir_libretro_android.so, with the same build-id as the core in the release zip. It is for symbolicating crash reports, not for installing." > android-arm64-symbols/README.txt
@@ -278,7 +283,6 @@ jobs:
             brimir-${{ github.ref_name }}-windows-x64.zip
             brimir-${{ github.ref_name }}-linux-x64.tar.gz
             brimir-${{ github.ref_name }}-linux-arm64.tar.gz
-            brimir-${{ github.ref_name }}-macos-arm64.tar.gz
             brimir-${{ github.ref_name }}-android-arm64.zip
             brimir-${{ github.ref_name }}-android-arm64-symbols.zip
           body: |
@@ -286,24 +290,27 @@ jobs:
 
             ### ${{ github.ref_name }}
 
-            **Every MAME ST-V set can be tried (new)** - besides the thirteen tested games, every other set of MAME's ST-V driver now loads from its MAME zip as an untested game. When it loads, the core says so on screen, and also when MAME lists the game as not working or it needs hardware Brimir does not emulate (mahjong panels, medal hoppers, the Print Club camera and printer...). Untested games may stop at a black screen; please report what you see. A sweep of 101 ST-V zips found no crash or freeze (61 reach a moving picture); the results are in COMPATIBILITY.md. Sport Fishing 2 is refused (it needs the ST-V CD drive). A clone's zip can take its missing files from its parent's zip in the same folder.
+            **OpenGL renderer (new)** - for RetroArch's `glcore` video driver on Windows x64 and Linux: set Settings > Drivers > Video to `glcore` and restart RetroArch, set Quick Menu > Core Options > Video Settings > Renderer to OpenGL, and load the content again. VDP1 and VDP2 are drawn on the GPU as with the Vulkan renderer, with Internal Resolution 2x-4x and VDP1 Upscaling: at 1x the frames are identical to the software renderer's, at 2x-4x to the Vulkan renderer's in the games tested. It needs OpenGL 4.3. The first start at 2x-4x with VDP1 Upscaling on (the default), after installing or updating the core or the GPU driver, compiles shaders for about 5 s on the test GPU. Tested on an AMD Radeon RX 9060 XT (Windows, and Linux under WSLg) and on Mesa's llvmpipe; not tested on NVIDIA or Intel GPUs, so reports are welcome (with the `Device report:` line from the log). Shader presets can cost much more on `glcore` than on `vulkan`.
 
-            **Clearer messages for zips** - an incomplete set lists its missing files, a zipped Saturn disc says to unzip it or convert it to CHD, and any other zip says it is not a known ST-V game.
+            **Ten more tested ST-V games** - Dynamite Deka, Final Fight Revenge (990714 V1.000), Cotton Boomerang, Groove on Fight, Terra Diver, Winter Heat, Virtua Fighter Kids, Suiko Enbu, Elan Doree and Zen Nippon Pro-Wres Featuring Virtua no longer show the untested notice, so 23 ST-V games are tested now (listed in the README). Groove on Fight, Terra Diver and Suiko Enbu start with two credits without a coin (in MAME, none).
 
-            **SH-2 underclocking (new, issue #12)** - the SH-2 CPU Clock option (Quick Menu > Core Options > System, formerly SH-2 CPU Overclock) now also goes down to 50%, to lower the load on slower devices in games with time to spare. Demanding scenes slow down in the game; graphics keep their normal speed. 100% and overclocking are unchanged.
+            **PAL games** - a European (PAL) game no longer closes RetroArch right after loading on its Vulkan video driver, and PAL games now run at 50 fps on every video driver (NTSC games are unchanged).
+
+            **No macOS core in this release** - macOS builds are paused.
 
             **Updating by hand** - after copying a new `brimir_libretro.info` into RetroArch's `info` folder, create an empty `core_info.refresh` there (or delete `core_info.cache`) with RetroArch closed, or RetroArch keeps using the old file's contents (for example, it would not offer Brimir for ST-V zips).
 
-            **Saves and save states** - unchanged from 0.14.0 (format 14): states load in either version. Netplay peers should use the same Brimir version.
+            **Saves and save states** - unchanged (format 14, as in 0.14.0 and 0.15.0): states load in any of these versions. Netplay peers should use the same Brimir version.
 
             Put the ST-V BIOS (`epr-20091.ic8` Japan, `epr-17952a.ic8` USA, `epr-17954a.ic8` Europe, or MAME's other names) in RetroArch's system folder; no Saturn BIOS is needed. Select is the coin, L3 Service, R3 Test. A `.zip` is read only as an ST-V ROM set: a Saturn disc image inside a `.zip` or `.7z` does not load (extract it and load the `.cue`, or convert it to CHD). The unstripped Android core for crash reports is `brimir-${{ github.ref_name }}-android-arm64-symbols.zip`.
 
             Every download includes `LICENSE` (GPL-3.0) and `THIRD_PARTY_NOTICES.txt` (the licences of the third-party code in the core).
 
             **Known Limitations**
-            - ST-V: thirteen games are tested (listed in the README); the other MAME sets are untested and many stop at a black screen. Known differences from MAME in the tested games (attract-mode timing off by some frames, games booting slightly earlier because the Saturn's CD block stays mapped, two graphics details in Steep Slope Sliders and Final Fight Revenge, where Brimir's picture is the correct one) are in `src/bridge/stv/STATUS.md`; rewind and netplay were not tested with ST-V games.
+            - ST-V: 23 games are tested (listed in the README); the other MAME sets are untested and many stop at a black screen. Known differences from MAME in the tested games (attract-mode timing off by some frames, games booting slightly earlier because the Saturn's CD block stays mapped, two graphics details in Steep Slope Sliders and Final Fight Revenge, where Brimir's picture is the correct one, two credits without a coin at the start of three games) are in `src/bridge/stv/STATUS.md`; rewind and netplay were not tested with ST-V games.
             - Android (arm64): install the core with Load Core > Install or Restore a Core. RetroArch only offers Brimir for games when it has the core's `.info` file: point Settings > Directory > Core Info at a folder holding `brimir_libretro.info` (that folder then replaces RetroArch's own info files) and turn off the file browser's extension filter. No internal resolution above 1x yet. Use the Vulkan renderer on phones (the software renderer was slow on the Galaxy A56); Close Content or Quit before leaving RetroArch.
-            - Vulkan at 4x: Daytona USA CE's SEGA logo and attract-mode restart stutter; rotated or distorted sprites (e.g. Astal) may differ from 1x at their edges; magnified textures stay blocky. Not tested on real Macs (MoltenVK). CD Block low-level emulation is tested on six contents only.
+            - Vulkan and OpenGL at 4x: rotated or distorted sprites (e.g. Astal) may differ from 1x at their edges; magnified textures stay blocky. Vulkan at 4x: Daytona USA CE's SEGA logo and attract-mode restart stutter (not measured on OpenGL). CD Block low-level emulation is tested on six contents only.
+            - OpenGL: tested on AMD and Mesa only; shader presets can be much slower on `glcore`.
             - Interlaced / high-res titles (e.g., *Virtua Fighter 2*) may still show audio dropouts on CPU-bound setups when deinterlacing is enabled. Use Deinterlacing Mode = `None` for the best performance in these titles.
 
             See [CHANGELOG.md](https://github.com/coredds/brimir/blob/master/CHANGELOG.md) for full details.

@@ -1,10 +1,10 @@
 # Brimir
 
-A Sega Saturn and Sega ST-V emulation core for libretro, built on the [Ymir](https://github.com/StrikerX3/ymir) emulator by StrikerX3. It builds for Windows, Linux, macOS and Android (macOS is untested on real hardware).
+A Sega Saturn and Sega ST-V emulation core for libretro, built on the [Ymir](https://github.com/StrikerX3/ymir) emulator by StrikerX3. It builds for Windows, Linux and Android; there is no macOS core at present.
 
 ## Overview
 
-Brimir is a libretro core that wraps Ymir's cycle-accurate hardware layer. It provides accurate Saturn emulation with optimized software rendering, an optional Vulkan renderer and full VDP1/VDP2 support, and it also runs ST-V arcade games (23 tested, the rest of MAME's ST-V sets untested).
+Brimir is a libretro core that wraps Ymir's cycle-accurate hardware layer. It provides accurate Saturn emulation with optimized software rendering, optional Vulkan and OpenGL renderers and full VDP1/VDP2 support, and it also runs ST-V arcade games (23 tested, the rest of MAME's ST-V sets untested).
 
 Compatibility: all 46 Saturn titles in the developer's collection (48 discs) work at the level the list states (2026-11-27 sweep; a small collection, not a percentage of the library). See [COMPATIBILITY.md](COMPATIBILITY.md).
 
@@ -52,6 +52,9 @@ The history of every release is in [CHANGELOG.md](CHANGELOG.md).
 - **Vulkan Renderer** (optional, 64-bit desktop and Android builds): VDP1 and VDP2 on the GPU, identical to the
   software renderer at native resolution, with an internal resolution of 2x-4x for sharper 3D on desktop (1x only on
   Android for now) (see [Vulkan renderer](#vulkan-renderer))
+- **OpenGL Renderer** (optional, Windows x64 and Linux builds): VDP1 and VDP2 on the GPU, identical to the software
+  renderer at native resolution, with an internal resolution of 2x-4x (VDP1 too, with VDP1 Upscaling), for
+  RetroArch's `glcore` video driver (see [OpenGL renderer](#opengl-renderer))
 - **Deinterlacing**: Multiple modes for interlaced video
   - Bob (smooth 60 FPS, no scanlines)
   - Weave (CRT-style scanlines)
@@ -101,11 +104,11 @@ from boot and from a gameplay state, software and Vulkan renderers: every frame 
 run-ahead against a normal run on the BIOS menu with each controller type and each accuracy option (and on four games
 with the controllers).
 
-- **Run-ahead "Use Second Instance" works with the software renderer only.** When the Vulkan renderer is in use
-  (`brimir_renderer` = `vulkan` on RetroArch's `vulkan` video driver), RetroArch shows "Failed to create second
-  instance. Run-Ahead will now use only one instance." (once per content load) and runs run-ahead on one instance,
-  which is exact too. Otherwise the core runs the software renderer and the second instance works.
-  Single-instance run-ahead works with both renderers.
+- **Run-ahead "Use Second Instance" works with the software renderer only.** When a GPU renderer is in use
+  (`brimir_renderer` = `vulkan` on RetroArch's `vulkan` video driver, or `opengl` on `glcore` or `gl`), RetroArch shows
+  "Failed to create second instance. Run-Ahead will now use only one instance." (once per content load) and runs
+  run-ahead on one instance, which is exact too. Otherwise the core runs the software renderer and the second instance
+  works. Single-instance run-ahead works with every renderer.
 - **RTC Mode** (System, applies when content is loaded): `Virtual` (default) runs the Saturn's clock on emulated time,
   so states replay the same date. It starts at your computer's local time and continues from the clock saved in the
   per-region RTC file in the system folder. A first boot with no RTC file skips the BIOS language and clock setup
@@ -136,8 +139,8 @@ with the controllers).
     VDP2 rendering on it is not always repeatable from boot (4 of 5 runs went one way). With both Threaded VDP options
     off it matches the other builds exactly. The cause is not found yet (ThreadSanitizer, Valgrind and bounds-checked
     arrays on the Linux build show nothing); RetroArch's netplay resynchronizes peers that drift apart.
-- **Vulkan at 2x-4x**: with VDP1 upscaling, the upscaled sprite detail of the first few frames after a load (1-5 in
-  the tests) can differ from the run that never stopped (GPU output only; the states are identical).
+- **Vulkan and OpenGL at 2x-4x**: with VDP1 upscaling, the upscaled sprite detail of the first few frames after a
+  load (1-5 in the tests) can differ from the run that never stopped (GPU output only; the states are identical).
 
 ## Cheats
 
@@ -229,8 +232,8 @@ The analog devices follow Beetle Saturn's mapping:
 | R3 | - | - | - | throttle latch (press to hold, again to release) |
 
 Gun Crosshair (Input, applies at once): `Cross` (default), `Dot` or `Off`; red for port 1, blue for port 2. It is
-drawn on the shown frame only (the game does not see it), with the software and the Vulkan renderer. A device change
-applies between frames, also with run-ahead, and a state saved with one device loads with another.
+drawn on the shown frame only (the game does not see it), with the software, Vulkan and OpenGL renderers. A device
+change applies between frames, also with run-ahead, and a state saved with one device loads with another.
 
 Analog Stick Deadzone and Trigger Deadzone (Input, apply at once; 15% by default, 0% reads the sticks and triggers as
 reported): the stick of the 3D Control Pad, Arcade Racer and Mission Stick reads centred within that share of its
@@ -425,9 +428,9 @@ With any other video driver the core uses the software renderer; it never asks R
 
 | Option | Values | Notes |
 |---|---|---|
-| Renderer (restart required) | Software (default), Vulkan | Applies on content load |
-| Internal Resolution (Vulkan) | 1x (Native, default), 2x, 3x, 4x | Live. 3x and 4x of the high-resolution modes are above 1080p. Android: 1x only (see [Android](#android)) |
-| VDP1 Upscaling (Vulkan) | Enabled (default), Disabled | Live. Disabled keeps polygons and sprites at native resolution (backgrounds still upscale); use it if a game shows gaps, seams or misplaced lines at 2x-4x |
+| Renderer (restart required) | Software (default), Vulkan, OpenGL (Windows x64 and Linux builds) | Applies on content load |
+| Internal Resolution | 1x (Native, default), 2x, 3x, 4x | Live. Vulkan and OpenGL renderers. 3x and 4x of the high-resolution modes are above 1080p. Android: 1x only (see [Android](#android)) |
+| VDP1 Upscaling | Enabled (default), Disabled | Live. Vulkan and OpenGL renderers. Disabled keeps polygons and sprites at native resolution (backgrounds still upscale); use it if a game shows gaps, seams or misplaced lines at 2x-4x |
 
 ### GPU memory (the core's device memory, measured)
 
@@ -458,11 +461,6 @@ A live change of the internal resolution needs about 20-40 MiB more for a moment
 The Vulkan renderer is part of the Android core and ran at full speed at 1x on the one phone tried (the developer's observation; see
 [Android](#android)). Internal resolution above 1x is not available there yet.
 
-### macOS
-
-RetroArch's Vulkan driver runs on Metal through MoltenVK, and the renderer is built for it (compute shaders only,
-Vulkan 1.2 baseline). Release builds include it, but it has not been tried on a real Mac yet: reports are welcome.
-
 ### Known exceptions and issues
 
 - At 2x-4x with VDP1 upscaling on, 3D polygons are rasterised at the higher resolution, so their edges and texture
@@ -488,6 +486,111 @@ Vulkan 1.2 baseline). Release builds include it, but it has not been tried on a 
 
 Developer notes: [src/gpu/shaders/vdp2/README.md](src/gpu/shaders/vdp2/README.md) (the GPU passes) and
 [tools/README.md](tools/README.md) (`brimir_vkhost`, the compare and fault-injection tool).
+
+## OpenGL renderer
+
+The OpenGL renderer is for RetroArch's `glcore` video driver (Windows x64 and Linux builds). It draws VDP2
+(backgrounds) and VDP1 (polygons and sprites) on the GPU, with Internal Resolution 1x-4x and VDP1 Upscaling as on
+Vulkan (see [Vulkan renderer](#vulkan-renderer)). How it was checked:
+
+- At 1x, in tests of the BIOS menu and six games (each game for 20 s from 10 s after boot, and for 10 s from 2 s after
+  a saved state, one game from 17 s after it), every frame was identical to the software renderer's and to the Vulkan
+  renderer's.
+- At 2x-4x, the six games' frames from saved states (600 frames each at 2x, 3x and 4x, with VDP1 Upscaling on and off:
+  36 runs) were identical to the Vulkan renderer's, whole frame by whole frame. One save-state compare at 4x (Virtua
+  Fighter 2, a state every 100 frames, VDP1 Upscaling on) was identical state by state.
+- Mesa's llvmpipe (software OpenGL) at 2x gave the AMD GPU's frames in the three games compared.
+- In RetroArch 1.22.2 on Windows (an automated run on Sega Rally, 2026-12-23), OpenGL's frames at 2x-4x equal the
+  Vulkan renderer's with VDP1 Upscaling on and off, and live changes of Internal Resolution and VDP1 Upscaling,
+  fullscreen toggles, saves and loads, run-ahead and the switch back to the software renderer worked. As on Vulkan, the
+  first two or three frames after a load show VDP1's drawing at native resolution until the game draws it again.
+
+Speed, measured with the developer's test host on the test GPU (an AMD Radeon RX 9060 XT): the six games run well
+inside the 16.7 ms frame at 1x-4x. The heaviest case, Virtua Fighter 2 at 4x, takes about 9.2 ms of CPU time and about
+8.5 ms of GPU time per frame on average (12.1 ms on a conservative count). 1% of Sega Rally's frames at 4x take more
+than 15 ms of GPU time (19 ms at worst), so a slower GPU may drop frames there.
+
+### Turning it on (RetroArch)
+
+1. Settings > Drivers > Video: `glcore`. Restart RetroArch.
+2. Quick Menu > Core Options > Video Settings > Renderer: `OpenGL`. It applies when content is loaded, so close the
+   content (Quick Menu > Close Content) and load it again.
+3. Quick Menu > Core Options > Video Settings > Internal Resolution: `2x`, `3x` or `4x`. It applies at once.
+
+RetroArch's `gl` video driver is accepted too (the core asks it for the same OpenGL 4.3 core context), but RetroArch
+1.22 then switches to `glcore` by itself ("glcore driver forced" in its log); `glcore` is the one to use. With any
+other video driver (`vulkan`, `d3d11`, ...) the core uses the software renderer; it never asks RetroArch to switch
+drivers.
+
+### Requirements and fallbacks
+
+- OpenGL 4.3. If the video driver gives the core an older OpenGL (3.3 to 4.2), the core shows the software renderer's
+  frames through OpenGL instead (the reason is logged); below 3.3 it cannot show frames at all, and RetroArch keeps
+  showing the last one. Whether RetroArch ever gives an older context to a core that asks for 4.3 has not been
+  checked.
+- The core links no OpenGL library; it takes every OpenGL function from RetroArch.
+- The first content load after installing the core compiles the renderer's shaders: without VDP1's about 1.3 s on
+  the test GPU (a Radeon RX 9060 XT), about 0.15 s on later loads, once the GPU driver has cached them. VDP1's add
+  about 0.8 s to the first load and about 0.04 s to later ones (measured in RetroArch 1.22.2), plus at the first load
+  some more at the first frame, which the log does not show (about 0.5 s in a standalone test program for the stage 3
+  research). The driver caches them per RetroArch executable and per set of shaders, so a core update that changes the
+  shaders compiles them again (not measured).
+- With VDP1 Upscaling on (the default), the first time the internal resolution goes above 1x also compiles VDP1's
+  upscaling shaders: about 3 s on the test GPU when the GPU driver has not cached them (after installing or updating
+  the core or the GPU driver). A start at 2x-4x compiles them at the start, so such a first start takes about 5 s of
+  compiling; later starts take about 0.3 s. Only a start at 1x followed by a first live change to 2x-4x compiles them
+  at that change, which then pauses for about that compile time, about 3 s (the compile was measured, not the pause).
+  (Measured with the developer's test host, not in RetroArch.)
+- GPU memory: at 4x, VDP2's scaled background layers and composite take about 154 MiB, and VDP1 Upscaling about
+  168 MiB more.
+- VDP1 on the GPU needs a driver that allows 32 MiB shader storage blocks (`GL_MAX_SHADER_STORAGE_BLOCK_SIZE`); with
+  less, VDP1 is drawn in software and VDP2 stays on the GPU (logged).
+- Save states, rewind and run-ahead work. A save waits for the GPU's VDP1 framebuffers; run-ahead and rewind save
+  often, so that wait is part of their frame time, as with Vulkan. Run-ahead and preemptive frames save a state every
+  frame, so in heavy games both GPU renderers, Vulkan and OpenGL alike, may run below full speed with them: with
+  one-frame run-ahead Sega Rally took about 18.9 ms per frame on OpenGL, 18.6 ms on Vulkan and 16.8 ms with the
+  software renderer on the developer's PC, against 16.7 ms for 60 fps (at 1x). Hidden frames render at the internal
+  resolution too: in the RetroArch check at 4x, one-frame run-ahead ran Sega Rally at about 42 fps on OpenGL and 37
+  fps on Vulkan (one measurement each, on a busy machine). A save made while the core's OpenGL context is not current
+  (another thread or another context; RetroArch's usual setups do not do this) fails, with a log line, rather than
+  hold older framebuffers.
+- A GPU wait that fails or takes 10 s (a hung GPU) is logged, and the software renderer continues. A lost OpenGL
+  context: the renderer starts again on the new one, and a few frames of VDP1 drawing may differ from the software
+  renderer's until the game draws them again.
+- Run-ahead's "Use Second Instance" is not available, as with Vulkan: RetroArch runs run-ahead on one instance.
+- Linux: tried in RetroArch 1.22.2 only under WSLg (Windows' Linux subsystem) with Mesa, on the GPU and in software
+  (llvmpipe): the picture, save states and loads were right. Not yet tried on a Linux desktop.
+
+### What was tested
+
+The OpenGL renderer was developed and tested on one GPU, an AMD Radeon RX 9060 XT (driver 26.12.1), on Windows
+and under WSLg (Windows' Linux subsystem, through Mesa's d3d12 driver), and on Mesa's llvmpipe (software OpenGL)
+in CI and under WSL. It has not been tried on NVIDIA or Intel GPUs, or on a Linux desktop. Two things are verified
+on AMD only: how the renderer orders its GPU work between passes and frames (its memory barriers; for one of them
+the tests give evidence, not proof), and one test's assumption that a frame's VDP1 work is still running when the
+next frame is recorded. If you try it on other hardware, a report is welcome, with the `Device report:` line from
+the log.
+
+### Shader presets cost more on `glcore`
+
+RetroArch's shader presets (Quick Menu > Shaders, `.slangp`) are run by the video driver, not by the core, and the
+same preset can cost far more on `glcore` than on `vulkan`. A preset saved for Brimir (`config/Brimir/Brimir.slangp`)
+is used with whichever driver is active, so switching to `glcore` for the OpenGL renderer also moves your shader to
+OpenGL.
+
+Measured on the test machine (Radeon RX 9060 XT, 2560x1440, Sega Rally in game) with `crt-geom-deluxe`, when the
+OpenGL renderer still drew VDP1 in software:
+
+| Video driver | Core renderer | Shader preset | Frame rate |
+|---|---|---|---|
+| `vulkan` | Vulkan | `crt-geom-deluxe` | 60 fps (full speed) |
+| `glcore` | OpenGL | `crt-geom-deluxe` | 21 fps |
+| `glcore` | Software | `crt-geom-deluxe` | 21 fps |
+| `glcore` | OpenGL | none | 60 fps (full speed) |
+
+The core's renderer makes no difference here (software and OpenGL give the same 21 fps): the time goes to the preset
+on `glcore`. If a game runs slowly on `glcore`, turn the shader off (Quick Menu > Shaders > Video Shaders) to check, then
+use a lighter preset with `glcore`, or keep your preset and use `vulkan` with the Vulkan renderer.
 
 ## Android
 
@@ -533,8 +636,8 @@ x86_64 emulator only (Baku Baku Animal), not on a phone.
 
 ## Build Requirements
 
-- Release targets: Windows x64, Linux x64/ARM64, macOS ARM64 and Android arm64 (built with the Android NDK; see `tools/android/README.md`)
-- C++20 compiler: release CI uses MSVC 2022+ (C and C++ runtimes linked in: no Visual C++ Redistributable needed), GCC 14 against an old glibc (Linux x64 on Ubuntu 18.04, glibc 2.27; arm64 in manylinux_2_28, glibc 2.28; the C++ runtime linked in), or Apple Clang on macOS 15 (macOS builds target macOS 14 and later)
+- Release targets: Windows x64, Linux x64/ARM64 and Android arm64 (built with the Android NDK; see `tools/android/README.md`). No macOS core is built at present.
+- C++20 compiler: release CI uses MSVC 2022+ (C and C++ runtimes linked in: no Visual C++ Redistributable needed), GCC 14 against an old glibc (Linux x64 on Ubuntu 18.04, glibc 2.27; arm64 in manylinux_2_28, glibc 2.28; the C++ runtime linked in)
 - CMake 3.25+
 
 ## Building
@@ -566,11 +669,15 @@ On Windows, run the commands from a *Developer PowerShell for VS 2022* (or any s
 
 ### Vulkan renderer
 
-`-DBRIMIR_VULKAN=ON` (the default on 64-bit Windows x64, Linux x64/arm64, macOS arm64 and Android arm64) builds the Vulkan renderer, its core options and the `brimir_vkhost` tool ([tools/README.md](tools/README.md)). `-DBRIMIR_VULKAN=OFF` builds the core as on `master` (no option, no GPU code). The core never links the Vulkan loader (volk loads it at runtime) and a normal build needs neither the Vulkan SDK nor a shader compiler: the SPIR-V and the reflected buffer layouts (`*.layout.h`) are committed in `src/gpu/shaders/generated/`. After editing a shader in `src/gpu/shaders/`, regenerate them with DXC, `spirv-val` and `spirv-cross` on the path (Vulkan SDK):
+`-DBRIMIR_VULKAN=ON` (the default on 64-bit Windows x64, Linux x64/arm64 and Android arm64, and on macOS arm64, which is not built or released at present) builds the Vulkan renderer, its core options and the `brimir_vkhost` tool ([tools/README.md](tools/README.md)). `-DBRIMIR_VULKAN=OFF -DBRIMIR_OPENGL=OFF` builds the core without a GPU renderer (no option, no GPU code). The core never links the Vulkan loader (volk loads it at runtime) and a normal build needs neither the Vulkan SDK nor a shader compiler: the SPIR-V and the reflected buffer layouts (`*.layout.h`) are committed in `src/gpu/shaders/generated/`. After editing a shader in `src/gpu/shaders/`, regenerate them with DXC, `spirv-val` and `spirv-cross` on the path (Vulkan SDK):
 
 ```bash
 cmake -P tools/shaders/build_shaders.cmake
 ```
+
+### OpenGL renderer
+
+`-DBRIMIR_OPENGL=ON` (the default on Windows x64 and Linux x64/arm64) builds the OpenGL renderer and its Renderer value; `brimir_vkhost` then also builds, with `--opengl`. The core links no GL library: it loads every function through the frontend's `get_proc_address`, with the vendored Khronos headers (`vendor/OpenGL-Registry/`). The GLSL of its compute shaders is generated from the same HLSL sources by the same command (`src/gpu/shaders/generated_gl/`; `glslangValidator` on the path too). Developer notes: [src/gpu/gl/README.md](src/gpu/gl/README.md).
 
 ## Testing
 
@@ -591,7 +698,7 @@ A few integration tests boot a real Saturn BIOS. They run only when a BIOS image
 
 The ST-V tests (`[stv]`) need no ROMs and run with the suite. The cases that boot real games are hidden (`[.stv-rom]`, like `[.cheat-db]`): they read the folders named by `BRIMIR_STV_BIOS_DIR` (the ST-V BIOS files) and `BRIMIR_STV_ROM_DIR` (the MAME zips) and skip when those are unset. `"[.stv-rom-quick]"` boots every game to its attract mode and takes one coin; `"[.stv-rom][rsgun]"` runs one game (the tag is the MAME set name); `"[.stv-rom]"` runs everything. See `src/bridge/stv/STATUS.md`.
 
-Continuous integration (`.github/workflows/ci.yml`) builds the core and runs the test suite on Windows x64, Linux x64 and macOS ARM64 for every push to any branch and every pull request, and runs the JIT tests under ThreadSanitizer on Linux x64. Tagged releases are built by `.github/workflows/release.yml`.
+Continuous integration (`.github/workflows/ci.yml`) builds the core and runs the test suite on Windows x64 and Linux x64, with the GPU renderers' tests on Mesa's lavapipe and llvmpipe and the Android core built and tested on an emulator, for every push to any branch and every pull request (its macOS job is off at present), and runs the JIT tests under ThreadSanitizer on Linux x64. Tagged releases are built by `.github/workflows/release.yml`.
 
 ## Installation
 
@@ -634,9 +741,9 @@ The deployment helper uses its own `build` directory, not `build-release`. For t
 | System | SH-2 JIT (Experimental) | On/Off (default Off; for testing) |
 | System | SH-2 JIT Compile Thread (Experimental) | Auto/Off (default Auto; only used while the JIT is on, on x86-64 with at least 4 CPU threads) |
 | System | Performance Profiling | On/Off |
-| Video | Renderer (restart required) | Software, Vulkan (64-bit desktop and Android builds; see [Vulkan renderer](#vulkan-renderer)) |
-| Video | Internal Resolution (Vulkan) | 1x (Native), 2x, 3x, 4x (Android: 1x only) |
-| Video | VDP1 Upscaling (Vulkan) | Enabled/Disabled |
+| Video | Renderer (restart required) | Software, Vulkan (64-bit desktop and Android builds; see [Vulkan renderer](#vulkan-renderer)), OpenGL (Windows x64 and Linux builds; see [OpenGL renderer](#opengl-renderer)) |
+| Video | Internal Resolution | 1x (Native), 2x, 3x, 4x (Android: 1x only); Vulkan and OpenGL renderers |
+| Video | VDP1 Upscaling | Enabled/Disabled; Vulkan and OpenGL renderers |
 | Video | Deinterlacing | On/Off |
 | Video | Deinterlacing Mode | Bob, Weave, Blend, Current, None |
 | Video | Threaded VDP1 Rendering | On/Off |
@@ -668,7 +775,7 @@ brimir/
     libretro/         Libretro API implementation and core options
     jit/              SH-2 JIT library (experimental)
     gpu/              Vulkan GPU renderer (BRIMIR_VULKAN; shaders in gpu/shaders, regenerated with
-                      cmake -P tools/shaders/build_shaders.cmake)
+                      cmake -P tools/shaders/build_shaders.cmake); gpu/gl: the OpenGL renderer (BRIMIR_OPENGL)
   include/         Public headers (libretro.h, CoreWrapper)
   resources/info/  Libretro core info file
   vendor/          Vendored dependencies
@@ -693,6 +800,7 @@ All dependencies are vendored in the `vendor/` directory:
 - **volk** -- Vulkan function loader for the GPU renderer (MIT; `BRIMIR_VULKAN` builds only)
 - **Vulkan-Headers** -- Khronos Vulkan C headers (Apache-2.0 or MIT; `BRIMIR_VULKAN` builds only)
 - **libretro_vulkan.h** -- libretro Vulkan interface header from libretro-common, in `include/` (MIT)
+- **OpenGL-Registry** -- Khronos `glcorearb.h` and `khrplatform.h` for the OpenGL renderer, in `vendor/OpenGL-Registry/` (MIT; `BRIMIR_OPENGL` builds only)
 
 Upstream test suites, benchmarks and examples are not vendored.
 

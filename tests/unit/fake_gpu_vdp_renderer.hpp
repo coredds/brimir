@@ -12,6 +12,7 @@
 //   command buffer was dropped, or an op list was recorded a second time. The ops would have run twice.
 
 #include <gpu/common/gpu_vdp_renderer_core.hpp>
+#include <gpu/vdp2/vdp2_bindings.hpp>
 
 #include <array>
 #include <cstdint>
@@ -29,7 +30,7 @@ class FakeGpuVdpRenderer final : public GpuVdpRendererCore {
 public:
     FakeGpuVdpRenderer(ymir::vdp::VDPState &state, ymir::vdp::config::VDP2DebugRender &debug,
                        const ymir::vdp::config::VDP2AccessPatternsConfig &access)
-        : GpuVdpRendererCore(state, debug, access) {
+        : GpuVdpRendererCore(state, debug, access, "[fake] ") {
         for (auto &slice : gpu) {
             slice.assign(vdp1::kFbramSliceSize, 0);
         }
@@ -39,16 +40,15 @@ public:
     // Test API
     using BackendCreateResult = GpuVdpRendererCore::BackendCreateResult;
 
-    void Attach(uint32_t frameContexts, bool gpuVdp1) {
-        vdp2 = true;
-        SetFrameContexts(frameContexts);
-        ResetVdp2Front();
-        if (gpuVdp1) {
-            SetVdp1Mode(Vdp1Mode::Gpu);
-            BeginGpuVdp1(frameContexts + 1);
-        }
+    // Attached with `frameContexts` frame contexts, in Gpu VDP1 mode or not: the core's attach loop, as a back half
+    // attaches (the create hooks answer as configured; on their defaults, at the requested internal resolution).
+    // AttachBackHalves' result: false when no VDP2 back half could be created (a failed VDP1 one still answers true:
+    // check GpuVdp1()).
+    bool Attach(uint32_t frameContexts, bool gpuVdp1) {
+        SetVdp1Mode(gpuVdp1 ? Vdp1Mode::Gpu : Vdp1Mode::Software);
+        return AttachBackHalves(frameContexts, vdp2::kMaxRenderScale);
     }
-    // The core's attach loop, through the create hooks (vdp2MaxScale, vdp2CreateOk, vdp1Results).
+    // The core's attach loop with the caller's cap, through the create hooks (vdp2MaxScale, vdp2CreateOk, vdp1Results).
     bool AttachWithFallback(uint32_t frameContexts, uint32_t maxScale) {
         return AttachBackHalves(frameContexts, maxScale);
     }
@@ -69,7 +69,8 @@ public:
     void Detach(bool discard) { LeaveGpuVdp1(!discard); }
     // The core's detach: both back halves go (Detach leaves the VDP2 one).
     void DetachBoth(bool discard) { DetachBackHalves(discard); }
-    void Grow(uint32_t frameContexts) { GrowFrameContexts(frameContexts); }
+    bool Grow(uint32_t frameContexts) { return GrowFrameContexts(frameContexts); }
+    uint32_t FrameContexts() const { return GpuVdpRendererCore::FrameContexts(); }
 
     // What SubmitSync answers: the work completed; refused (`record` not called); issued, the wait for it failed.
     enum class SyncMode { Complete, Refuse, IssueOnly };
@@ -94,10 +95,11 @@ public:
     uint32_t vdp2MaxScale = 4;
     bool vdp2CreateOk = true;
     std::vector<bool> vdp2Results;                       // Vdp2CreateBackend's answers, front to back (empty: Ok)
-    uint32_t vdp2Scale = 0;                              // Vdp2Scale: the scale created (0: none, or Attach's)
+    uint32_t vdp2Scale = 0;                              // Vdp2Scale: the scale created (0: none)
     std::vector<BackendCreateResult> vdp1Results;        // Vdp1CreateBackend's answers, front to back (empty: Ok)
     std::vector<std::array<uint32_t, 3>> vdp2Creates;    // contexts, scale, fallbackScale per Vdp2CreateBackend
     std::vector<uint32_t> vdp1Creates;                   // contexts per Vdp1CreateBackend
+    std::vector<bool> vdp1CreateGpuVdp1;                 // GpuVdp1() inside each Vdp1CreateBackend
 
 private:
     // The completion model. submittedFence: per context, the fence of its last submitted work (0: completed).
@@ -181,15 +183,13 @@ protected:
     BackendCreateResult Vdp1CreateBackend(uint32_t contexts) override {
         calls.emplace_back("Vdp1CreateBackend");
         vdp1Creates.push_back(contexts);
+        vdp1CreateGpuVdp1.push_back(GpuVdp1());
         BackendCreateResult result = BackendCreateResult::Ok;
         if (!vdp1Results.empty()) {
             result = vdp1Results.front();
             vdp1Results.erase(vdp1Results.begin());
         }
-        if (result == BackendCreateResult::Ok) {
-            BeginGpuVdp1(contexts);
-        }
-        return result;
+        return result; // on Ok the core begins Gpu VDP1 mode
     }
     bool Vdp1BeginContext(uint32_t context) override {
         calls.emplace_back("Vdp1BeginContext");

@@ -159,6 +159,135 @@ function Get-GateSpeedFailures($SummaryRows, [string[]]$Metrics, [double]$FailPe
     }
 }
 
+# The game a failed timing check re-measures (regression_gate.ps1): the one game of Get-GateSpeedFailures' failures
+# when there is at least one slowdown, no metric was not measured and every failure names that game; else ''. sfz3's
+# time through the DLL flips by about +-3.7 % per session with identical builds (R-4a-3), which reads as a slowdown of
+# one game; a real slowdown in more than one game, or a run that did not measure everything, is never re-measured.
+function Get-GateRemeasureGame($Rows, [string[]]$Metrics, [double]$FailPercent) {
+    $failures = @(Get-GateSpeedFailures @($Rows | Where-Object { $null -ne $_ }) $Metrics $FailPercent)
+    if (-not $failures.Count -or @($failures -match ' not measured$').Count) { return '' }
+    $games = @($failures | ForEach-Object { ($_ -split ' ')[0] } | Sort-Object -Unique)
+    if ($games.Count -ne 1) { return '' }
+    return $games[0]
+}
+
+# The distinct core bases of each side's used runs in a gpu_measure.csv (its rows: game, scale, build, status,
+# coreBase), per game x scale case: one entry per case of $Cases ('<game> <scale>', Get-GateCaseName; without $Cases
+# the cases of the rows, sorted), each @{ case; A = @(...); B = @(...) } with the bases sorted. A run without a base
+# adds none, and a case without runs has none.
+function Get-GateCoreBases($RunRows, [string[]]$Cases) {
+    $used = @($RunRows | Where-Object { $null -ne $_ -and $_.status -eq 'used' })
+    if (-not $Cases) { $Cases = @($used | ForEach-Object { Get-GateCaseName $_ } | Sort-Object -Unique) }
+    foreach ($case in $Cases) {
+        $entry = [ordered]@{ case = $case }
+        foreach ($side in 'A', 'B') {
+            $entry[$side] = @($used | Where-Object { $_.build -eq $side -and $_.coreBase -and
+                    (Get-GateCaseName $_) -eq $case } | ForEach-Object { [string]$_.coreBase } | Sort-Object -Unique)
+        }
+        [pscustomobject]$entry
+    }
+}
+
+# A number of a result row or a run (a CSV string or a number), NaN for anything else, '' and $null included: a
+# missing value must never read as 0.
+function ConvertTo-GateNumber($Value) {
+    $d = 0.0
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    if ([double]::TryParse([string]$Value, [Globalization.NumberStyles]::Float, $culture, [ref]$d)) { return $d }
+    return [double]::NaN
+}
+
+# The re-measure's two figures per case of $Cases ('<game> <scale>') and metric of $Metrics: median, the change of the
+# case's summary row ($Rows, gpu_measure-summary.csv: <metric>_change, the median of the rounds' B/A ratios), and
+# quartile, the change of B's lower quartile over A's (Get-PerfLowerQuartileChange) over the case's used runs
+# ($RunRows, gpu_measure.csv: a column per metric), with the quartiles themselves (a, b). NaN for a figure that is
+# missing. One @{ case; metric; median; quartile; a; b } per case and metric.
+function Get-GateRemeasureFigures($Rows, $RunRows, [string[]]$Cases, [string[]]$Metrics) {
+    $rows = @($Rows | Where-Object { $null -ne $_ })
+    $used = @($RunRows | Where-Object { $null -ne $_ -and $_.status -eq 'used' })
+    foreach ($case in $Cases) {
+        $row = $rows | Where-Object { (Get-GateCaseName $_) -eq $case } | Select-Object -First 1
+        $runs = @($used | Where-Object { (Get-GateCaseName $_) -eq $case })
+        foreach ($m in $Metrics) {
+            $median = if ($row) { ConvertTo-GateNumber $row."${m}_change" } else { [double]::NaN }
+            $side = { param($s)
+                [double[]]@($runs | Where-Object build -eq $s | ForEach-Object { ConvertTo-GateNumber $_.$m }) }
+            $q = Get-PerfLowerQuartileChange (& $side 'A') (& $side 'B')
+            [pscustomobject]@{ case = $case; metric = $m; median = $median; quartile = $q.change; a = $q.a; b = $q.b }
+        }
+    }
+}
+
+# A timing check's status after its re-measure ($Second, of $Game alone on fresh copies of both builds, by the median;
+# $Bases, Get-GateCoreBases of its runs: one entry per case, or one without a case for the runs as a whole; $Figures,
+# Get-GateRemeasureFigures of it). The re-measure decides only when the core's load address varied per run on both
+# sides in every case, at least 3 distinct bases each over that case's runs: with one base shared by A and B, an effect
+# of where the two layouts sit against that base can favour B, and a real slowdown would pass. Otherwise the first
+# status stands and the detail says the re-measure was inconclusive, naming the cases short of bases. A pass by the
+# median overturns the first status only when the lower quartiles pass too: in every case and metric B's lower
+# quartile over A's below $FailPercent. The sfz3 flip can strike one side's runs only (the stage 4b gate's re-measure:
+# A slow in 5 of 11 runs, B in none), which pulls the median of the B/A ratios down and lets a real slowdown of up to
+# about +3.3 % pass; each side's lower quartile stays with its fast runs. Otherwise the first status stands, naming
+# the case and metric whose lower quartiles failed or were not measured. The detail always holds both results, both
+# figures of every case and metric, and the bases seen.
+function Get-GateRemeasuredStatus($First, $Second, [string]$Game, $Bases, $Figures, [double]$FailPercent) {
+    $again = "$($Second.status)$(if ($Second.detail) { " ($($Second.detail))" })"
+    $how = "re-measured: $Game on fresh copies of both builds, 11 rounds, by the median and the lower quartiles"
+    $num = { param([double]$v) if ([double]::IsNaN($v)) { 'n/a' } else { "$v %" } } # culture-invariant
+    $figs = @($Figures | Where-Object { $null -ne $_ })
+    $figText = if (-not $figs.Count) { 'none' } else {
+        ($figs | ForEach-Object {
+                "$($_.case) $($_.metric) median $(& $num $_.median), lower quartile $(& $num $_.quartile)" }) -join '; '
+    }
+    $low = @($figs | Where-Object { [double]::IsNaN($_.quartile) -or $_.quartile -ge $FailPercent } |
+            ForEach-Object { "$($_.case) $($_.metric) $(& $num $_.quartile)" })
+    if (-not $figs.Count) { $low = @('none measured') }
+    $entries = @($Bases | Where-Object { $null -ne $_ })
+    if (-not $entries.Count) { $entries = @([pscustomobject]@{ A = @(); B = @() }) }
+    $seen = @()
+    $short = @()
+    foreach ($e in $entries) {
+        $label = if ($e.case) { "$($e.case): " } else { '' }
+        $n = @{}
+        $parts = foreach ($side in 'A', 'B') {
+            $list = @($e.$side | Where-Object { $_ })
+            $n[$side] = $list.Count
+            "${side}: $($list.Count) distinct$(if ($list.Count) { " ($($list -join ', '))" })"
+        }
+        $seen += "$label$($parts -join ', ')"
+        if ($n.A -lt 3 -or $n.B -lt 3) { $short += "${label}A: $($n.A) distinct, B: $($n.B) distinct" }
+    }
+    $detail = "$($First.detail); ${how}: $again; figures $figText; core bases $($seen -join '; ')"
+    $why = @()
+    if ($short.Count) { $why += "re-measure inconclusive: core bases did not vary ($($short -join '; '))" }
+    if ($Second.status -ceq 'pass' -and $low.Count) {
+        $why += "lower quartiles not passed: $($low -join ', ') (B's over A's, $FailPercent % or more fails)"
+    }
+    if (-not $why.Count) { return [pscustomobject]@{ status = $Second.status; detail = $detail } }
+    return [pscustomobject]@{ status = $First.status; detail = "$detail; $($why -join '; ')" }
+}
+
+# A failed sw-dll-speed or vk-speed check with its re-measure (regression_gate.ps1): $First is the status of the
+# check's run (Get-GateSpeedStatus) and $Rows the rows of its summary, for $Cases. When Get-GateRemeasureGame names a
+# game, $Remeasure is called once with it and returns that game's re-measure (@{ exit; rows: the summary rows; runs:
+# the gpu_measure.csv rows; run: anything the caller needs back }), judged on that game's cases and decided by
+# Get-GateRemeasuredStatus (the median and the lower quartiles). Returns status, detail, the game re-measured ('' for
+# none) and the re-measure's run.
+function Resolve-GateSpeedCheck($First, $Rows, [string[]]$Cases, [string[]]$Metrics, [double]$FailPercent,
+    [scriptblock]$Remeasure) {
+    $game = if ($First.status -ceq 'fail') { Get-GateRemeasureGame $Rows $Metrics $FailPercent } else { '' }
+    if (-not $game) {
+        return [pscustomobject]@{ status = $First.status; detail = $First.detail; game = ''; run = $null }
+    }
+    $m = & $Remeasure $game
+    $gameCases = @($Cases | Where-Object { ($_ -split ' ')[0] -eq $game })
+    $judge = @{ Metrics = $Metrics; FailPercent = $FailPercent; ResultCodes = @(0, 1) }
+    $second = Get-GateSpeedStatus -Exit $m.exit -Rows $m.rows -Cases $gameCases @judge
+    $figures = @(Get-GateRemeasureFigures $m.rows $m.runs $gameCases $Metrics)
+    $s = Get-GateRemeasuredStatus $First $second $game @(Get-GateCoreBases $m.runs $gameCases) $figures $FailPercent
+    return [pscustomobject]@{ status = $s.status; detail = $s.detail; game = $game; run = $m.run }
+}
+
 # Whether the gate's two builds are of one source, so that its checks compare nothing: the base and the tree are the
 # same commit, and the tree's `git status --porcelain` at build has no line other than untracked files (??). A tree
 # with a change to a tracked file is a real comparison with its HEAD, and so is another commit, whatever its binaries.

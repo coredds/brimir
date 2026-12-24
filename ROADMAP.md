@@ -31,6 +31,7 @@ Open items below are tagged:
 - **Contentless mode** (BIOS menu) and **M3U-less disc swapping**
 - **Cartridges** — RAM cartridge saves, the 4 Mbit backup memory cartridge (`<game>.bcr`, Beetle's layout), the King of Fighters '95 and Ultraman ROM cartridges
 - **Vulkan renderer** — Brimir's own compute renderer, identical to software at 1x, internal resolution up to 4x with VDP1 upscaling
+- **OpenGL renderer** — the same compute renderer on OpenGL 4.3 for RetroArch's `glcore` driver (Windows and Linux), identical to software at 1x and to Vulkan at 2x-4x in the games tested
 - **SH-2 JIT, experimental** — opt-in x86-64 native backend and IR-interpreter backend (see item 20 below for what is open)
 - **Accuracy options** — SH-2 cache emulation, CD Block low-level emulation, SCSP step granularity
 - **Android (arm64) core** — tested on a Galaxy A56 (Vulkan at 1x)
@@ -157,7 +158,7 @@ Full speed on the target devices (desktop and the tested Android phones; a JIT i
 | Feature | Brimir | Flycast | Beetle PSX | DuckStation | PCSX2 | Status |
 |---|---|---|---|---|---|---|
 | JIT/Dynarec | SH-2, experimental (x86-64 native, opt-in) | SH-4 | MIPS | MIPS | EE/VU | Open |
-| Hardware renderer | Vulkan (compute, 1x-4x) | Vulkan/OGL | Vulkan/OGL | Vulkan/OGL/D3D | Vulkan/OGL/D3D | Done |
+| Hardware renderer | Vulkan and OpenGL (compute, 1x-4x) | Vulkan/OGL | Vulkan/OGL | Vulkan/OGL/D3D | Vulkan/OGL/D3D | Done |
 | Cheats | Action Replay, RetroArch database | Yes | Yes | Yes | Yes | Done |
 | RetroAchievements | Yes, Beetle layout | Yes | Yes | No | Yes | Done |
 | 3D analog controller | 3D Control Pad, Arcade Racer, Mission Stick | Yes | DualShock | DualShock | DS2 | Done |

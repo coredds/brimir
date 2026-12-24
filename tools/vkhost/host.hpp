@@ -18,7 +18,13 @@
 
 #include <libretro.h>
 
+#include "provider_common.hpp"
+#ifdef BRIMIR_VULKAN
 #include "vulkan_provider.hpp"
+#endif
+#ifdef BRIMIR_OPENGL
+#include "gl_provider.hpp"
+#endif
 
 namespace vkhost {
 
@@ -59,10 +65,22 @@ struct HostConfig {
     int frames = 300;
     bool verbose = false; // also log RETRO_LOG_DEBUG and the environment calls
 
-    // Hardware rendering (Vulkan host, see vulkan_provider.hpp).
+    // Hardware rendering (Vulkan host, see vulkan_provider.hpp; OpenGL host, gl_provider.hpp).
     bool vulkan = false;   // --vulkan: offer a Vulkan context (and select brimir_renderer=vulkan)
+    bool opengl = false;   // --opengl: offer an OpenGL core context (and select brimir_renderer=opengl)
     bool refuseHw = false; // --refuse-hw: SET_HW_RENDER returns false (a frontend on a gl/d3d driver)
     int resetAt = -1;      // --reset-at F: context_destroy + context_reset (a driver reinit) before frame F
+    // --reset-context-at F: with --opengl, the context lost before frame F: a new one and context_reset, without
+    // context_destroy first
+    int resetContextAt = -1;
+    // --fake-gl-version X.Y: with --opengl, the core's glGetString(GL_VERSION) answers X.Y (0: off)
+    unsigned fakeGlMajor = 0;
+    unsigned fakeGlMinor = 0;
+    // --serialize-context released|other: with --opengl, no context or a second one of the host's current around every
+    // retro_serialize (Current: the host's, the default)
+    SerializeContext serializeContext = SerializeContext::Current;
+    // --fail-serialize-waits: with --opengl, the core's fence waits in retro_serialize answer GL_WAIT_FAILED
+    bool failSerializeWaits = false;
     int resetInRun = -1;   // --reset-in-run F: the same from inside frame F's retro_run (as SET_SYSTEM_AV_INFO)
     int resetInPresent = -1; // --reset-in-present F: the same at frame F's GET_AUDIO_VIDEO_ENABLE (after the
                              // emulated frame, before the core records and presents it)
@@ -78,6 +96,9 @@ struct HostConfig {
     bool runahead = false; // --runahead: run-ahead simulation (hidden frames, a second instance without context)
     bool rollback = false; // --rollback: RetroArch's single-instance run-ahead (hidden frame, save, frame, load)
     bool preferGl = false; // --preferred-hw gl: GET_PREFERRED_HW_RENDER reports GL (SET_HW_RENDER still accepted)
+    // --preferred-hw vulkan: with --opengl, GET_PREFERRED_HW_RENDER reports Vulkan (RetroArch on the vulkan driver;
+    // SET_HW_RENDER for OpenGL still accepted)
+    bool preferVulkan = false;
     // --runahead's second instance, as RetroArch 1.22.2 creates and destroys it (runahead.c): a failed
     // retro_load_game is followed by retro_unload_game and retro_deinit.
     bool secondInstance = false;
@@ -85,9 +106,11 @@ struct HostConfig {
     // SET_HW_RENDER and the negotiation interface are refused (refuseHw); a SET_HW_RENDER is a problem (1.22.2
     // accepts it and hands this copy's callbacks to the main instance's context).
     bool secondInstanceOnVulkan = false;
+    // ... on RetroArch's glcore driver: the same, GET_PREFERRED_HW_RENDER reporting OpenGL core.
+    bool secondInstanceOnGl = false;
     uint32_t fakeApi = 0;  // --fake-api X.Y: the core is told the GPU supports only this Vulkan version
     int growMaskAt = -1;   // --grow-mask F: sync mask 0b1 until frame F, then 0b111
-    bool noValidation = false;      // --no-validation: do not load the validation layer (timing runs)
+    bool noValidation = false;      // --no-validation: no validation layer, or no GL debug context (timing runs)
     bool failComputeOnGrow = false; // --fail-compute-on-grow: the core's pipeline creation fails after the growth
     bool failComputeOnReset = false; // --fail-compute-on-reset: ... from the second context on (a reinit)
     // --probe: collect the core's per-frame VDP2 probe lines (BRIMIR_VDP2_PROBE) and per-retro_run VDP1 probe lines
@@ -95,9 +118,11 @@ struct HostConfig {
     bool probe = false;
     // --probe-passes: collect the core's per-frame GPU pass times (BRIMIR_GPU_PASS_PROFILE, "GPU passes:" lines)
     bool probePasses = false;
-    // --gpu-vdp1: VDP1 on the GPU in the Vulkan VDP renderer (sets BRIMIR_VDP1_GPU=1 for the core; the default)
+    // --gpu-vdp1: VDP1 on the GPU in the Vulkan or OpenGL VDP renderer (sets BRIMIR_VDP1_GPU=1 for the core; the
+    // default)
     bool gpuVdp1 = false;
-    // --software-vdp1: VDP1 in software inside the Vulkan VDP renderer (sets BRIMIR_VDP1_GPU=0, the debug override)
+    // --software-vdp1: VDP1 in software inside the Vulkan or OpenGL VDP renderer (sets BRIMIR_VDP1_GPU=0, the debug
+    // override)
     bool softwareVdp1 = false;
     // --set-option-at F key=value: the option changes before frame F (counting warmup frames from 0, as --reset-at),
     // reported to the core through GET_VARIABLE_UPDATE (a live change, as RetroArch's Quick Menu).
@@ -107,20 +132,24 @@ struct HostConfig {
     };
     std::vector<OptionChange> optionChanges;
     // --fail-alloc-above MiB: with --vulkan, the core's vkAllocateMemory fails (VK_ERROR_OUT_OF_DEVICE_MEMORY) for
-    // allocations above this size (0: never).
+    // allocations above this size (0: never); with --opengl, its glBufferData, glTexStorage2D/3D and glTexImage2D are
+    // not made and its next glGetError answers GL_OUT_OF_MEMORY (gl_provider.hpp).
     uint64_t failAllocAboveMiB = 0;
     // --fail-alloc-runs A B: --fail-alloc-above applies only in runs A .. B - 1 (counting warmup frames from 0; -1: in
     // every run).
     int failAllocFirst = -1;
     int failAllocEnd = -1;
-    // --fail-alloc-total-above MiB: ... for allocations that would take the core's live device memory above this.
+    // --fail-alloc-total-above MiB: with --vulkan or --opengl, the same for allocations that would take the core's live
+    // device memory (with --opengl its GL memory: gl_provider.hpp) above this.
     uint64_t failAllocTotalAboveMiB = 0;
-    // --fail-output-images-above N: with --vulkan, the core's output images (set_image) wider than 704 * N fail.
+    // --fail-output-images-above N: with --vulkan, the core's output images (set_image) wider than 352 * N fail; with
+    // --opengl, its glTexImage2D (the frame output's texture) of a texture wider than that.
     uint32_t failOutputImagesAbove = 0;
     // --fail-output-images-on-grow: with --grow-mask, that limit applies only once the mask has grown.
     bool failOutputImagesOnGrow = false;
-    // --fail-output-images-runs A B: with --vulkan, the output images fail only in runs A .. B - 1 (counting warmup
-    // frames from 0): those above the --fail-output-images-above limit, or all of them without one (-1: no window).
+    // --fail-output-images-runs A B: with --vulkan or --opengl, the output images fail only in runs A .. B - 1
+    // (counting warmup frames from 0): those above the --fail-output-images-above limit, or all of them without one
+    // (-1: no window).
     int failOutputImagesFirst = -1;
     int failOutputImagesEnd = -1;
     // --defer-image-read N: with --vulkan, each set_image image is read N displayed frames later (1 or 2: before the
@@ -244,8 +273,25 @@ struct RunReport {
     uint64_t geometryCalls = 0;     // SET_GEOMETRY
     std::vector<ProbeFrame> probeFrames; // --probe: the VDP2 frames that ended while recording
     std::vector<Vdp1ProbeFrame> vdp1ProbeFrames; // --probe: the recorded retro_run calls' VDP1 counters
+    std::vector<double> frameGpuMicros;          // --probe on OpenGL: the shown frames' GPU times collected (us)
     std::vector<std::string> passNames;          // --probe-passes: the pass kinds of the core's lines
     std::vector<PassFrame> passFrames;           // --probe-passes: the VDP2 frames that ended while recording
+    // --opengl (gl_provider.hpp): context_reset calls without a context_destroy before them (--reset-context-at), the
+    // core's GL calls and the checks on them, and the debug output
+    uint64_t contextLosses = 0;
+    bool glDebugOutput = false;
+    uint64_t glDebugErrors = 0;
+    uint64_t glRunCalls = 0;
+    uint64_t glContextCalls = 0;
+    uint64_t glSerializeCalls = 0; // the allowed ones in retro_serialize (GlCallStats::serializeCalls)
+    uint64_t glSerializeWaits = 0;
+    uint64_t glSerializeMaps = 0;
+    uint64_t glOutsideCalls = 0;
+    uint64_t glHiddenDraws = 0;
+    uint64_t glHiddenFramebufferBinds = 0;
+    uint64_t glUnwrappedFunctions = 0;
+    uint64_t glFakedOutCalls = 0; // GL 4.x calls under an older fake version
+    uint64_t glHiddenFramesWithoutWork = 0; // frames with video disabled and no compute dispatch of the core
     std::vector<std::string> problems; // anything that fails the run
 };
 
@@ -258,9 +304,9 @@ public:
     LibretroHost(const LibretroHost&) = delete;
     LibretroHost& operator=(const LibretroHost&) = delete;
 
-    // Loads the library, retro_set_environment/retro_init and the content, then (Vulkan) creates the context and
-    // calls context_reset. Returns false (and logs why) on failure. Throws VulkanUnavailable for --vulkan without
-    // a usable device.
+    // Loads the library, retro_set_environment/retro_init and the content, then (Vulkan, OpenGL) creates the context
+    // and calls context_reset. Returns false (and logs why) on failure. Throws VulkanUnavailable for --vulkan without
+    // a usable device, GlUnavailable for --opengl without a GL 4.3 core context.
     bool Load(const HostConfig& config, const std::string& systemDir, const std::string& saveDir);
     // context_destroy, retro_unload_game, destroy_device, retro_deinit, unloads the library. Safe to call twice.
     void Unload();
@@ -271,8 +317,11 @@ public:
     // --autosave-every: RetroArch's autosave of the kept SAVE_RAM pointer (writes the .srm if the buffer changed).
     void Autosave(int frame);
 
-    // A video driver reinit: context_destroy, a new device through the negotiation interface, context_reset.
+    // A video driver reinit: context_destroy, a new device through the negotiation interface (OpenGL: a new context),
+    // context_reset.
     bool ResetContext();
+    // --reset-context-at (OpenGL): the context lost, a new one and context_reset without context_destroy first.
+    bool LoseContext();
 
     // retro_serialize / retro_unserialize.
     bool Serialize(std::vector<uint8_t>& state);
@@ -296,17 +345,15 @@ public:
     uint64_t HardwareFrames() const { return m_hardwareFrames; }
     double ReadbackSeconds() const { return m_readbackSeconds; }
     // --fail-alloc-above: the core's allocations refused (complete after Unload).
-    uint64_t FailedAllocations() const { return m_vulkan ? m_vulkan->FailedAllocations() : m_failedAllocations; }
-    // With --vulkan: the peak of the core's live device memory and its successful allocations (complete after
-    // Unload).
-    uint64_t CoreMemoryPeak() const { return m_vulkan ? m_vulkan->CoreMemoryPeak() : m_coreMemoryPeak; }
+    uint64_t FailedAllocations() const;
+    // With --vulkan or --opengl: the peak of the core's live device memory and its successful allocations (complete
+    // after Unload).
+    uint64_t CoreMemoryPeak() const;
     // The core's live device memory now (0 after Unload).
-    uint64_t CoreMemoryLive() const { return m_vulkan ? m_vulkan->CoreMemoryLive() : 0; }
-    uint64_t CoreMemoryAllocations() const {
-        return m_vulkan ? m_vulkan->CoreMemoryAllocations() : m_coreMemoryAllocations;
-    }
+    uint64_t CoreMemoryLive() const;
+    uint64_t CoreMemoryAllocations() const;
     // With --vulkan: the compute pipelines the core created (complete after Unload).
-    uint64_t ComputePipelines() const { return m_vulkan ? m_vulkan->ComputePipelines() : m_computePipelines; }
+    uint64_t ComputePipelines() const;
     bool HadContext() const { return m_contextResets > 0; }
     // retro_unserialize calls that reused the state just saved (CoreWrapper::GetReusedStateLoads; the core logs it at
     // retro_unload_game, so complete after Unload).
@@ -326,6 +373,9 @@ public:
     bool ProbeLine(const char* text);
     // A "VDP1 probe:" log line (--probe); kept only while recording. False if it does not parse.
     bool Vdp1ProbeLine(const char* text);
+    // An "OpenGL probe: frame_gpu_us" log line (--probe on OpenGL: GlOutput's frame GPU time); kept only while
+    // recording. False if it does not parse.
+    bool FrameGpuLine(const char* text);
     // A "GPU passes:" log line (--probe-passes); kept only while recording. False if it does not parse.
     bool PassLine(const char* text);
     // A core log line; follows "Internal resolution: frames at Nx" (HostFrame::scale).
@@ -355,6 +405,11 @@ private:
     void LogUnsupportedOnce(unsigned cmd);
     void StoreOptionDefaults(const retro_core_options_v2& options);
     bool StartContext();
+    // context_reset / context_destroy, attributed to the context callbacks (the providers' checks).
+    void CallContextReset();
+    void CallContextDestroy();
+    // Sets the call into the core the providers attribute GPU work to; returns the previous one.
+    CorePhase SetPhase(CorePhase phase);
     void Problem(const std::string& text);
     // --defer-image-read: reads (and delivers) the oldest deferred frames until at most `keep` are left.
     void ProcessDeferred(size_t keep);
@@ -365,24 +420,35 @@ private:
     bool m_coreInitialized = false;
     bool m_contentLoaded = false;
 
+#ifdef BRIMIR_VULKAN
     // Vulkan host. The provider calls into the core (destroy_device), so it goes after retro_deinit and before
     // the library is unloaded.
     std::unique_ptr<VulkanProvider> m_vulkan;
+    using DeferredImage = VulkanProvider::DeferredImage;
+#else
+    struct DeferredImage {}; // --defer-image-read is Vulkan's
+#endif
+#ifdef BRIMIR_OPENGL
+    // OpenGL host. Destroyed with the Vulkan provider (after retro_deinit).
+    std::unique_ptr<GlProvider> m_gl;
+#endif
     bool m_refuseHw = false;
     bool m_preferGl = false;
+    bool m_preferVulkan = false;
     bool m_secondInstance = false;
     bool m_secondInstanceOnVulkan = false;
+    bool m_secondInstanceOnGl = false;
     bool m_loadGameFailed = false; // retro_load_game returned false (a second instance is still unloaded)
     int m_growMaskAt = -1;
     HostFrame m_lastFrame; // repeated for video_refresh(NULL)
     struct DeferredFrame {
-        VulkanProvider::DeferredImage image;
+        DeferredImage image;
         bool dupe = false;  // video_refresh(NULL): repeat the frame before it
         FrameSink* sink = nullptr; // where it goes (null during warmup and hidden frames)
         uint32_t scale = 0;
     };
     std::vector<DeferredFrame> m_deferred; // oldest first
-    VulkanProvider::DeferredImage m_lastCaptured; // the image a dupe repeats (read again, not copied)
+    DeferredImage m_lastCaptured; // the image a dupe repeats (read again, not copied)
     uint32_t m_lastCapturedScale = 0;
     bool m_haveCaptured = false;
     int m_deferImageRead = 0;
@@ -418,6 +484,21 @@ private:
     uint64_t m_coreMemoryAllocations = 0;
     bool m_validation = false;
     uint32_t m_validationErrors = 0;
+    // Copied from the OpenGL provider before it is destroyed.
+    uint64_t m_contextLosses = 0;
+    bool m_glDebugOutput = false;
+    uint64_t m_glDebugErrors = 0;
+    uint64_t m_glRunCalls = 0;
+    uint64_t m_glContextCalls = 0;
+    uint64_t m_glSerializeCalls = 0;
+    uint64_t m_glSerializeWaits = 0;
+    uint64_t m_glSerializeMaps = 0;
+    uint64_t m_glOutsideCalls = 0;
+    uint64_t m_glHiddenDraws = 0;
+    uint64_t m_glHiddenFramebufferBinds = 0;
+    uint64_t m_glUnwrappedFunctions = 0;
+    uint64_t m_glFakedOutCalls = 0;
+    uint64_t m_glHiddenFramesWithoutWork = 0;
     std::vector<std::string> m_problems;
 
     std::string m_systemDir;
@@ -454,13 +535,15 @@ private:
     double m_readbackSeconds = 0;
     std::vector<ProbeFrame> m_probeFrames;
     std::vector<Vdp1ProbeFrame> m_vdp1ProbeFrames;
+    std::vector<double> m_frameGpuMicros;
     std::vector<std::string> m_passNames;
     std::vector<PassFrame> m_passFrames;
 };
 
 // Loads the core per `config`, runs `warmup` unrecorded frames then `frames` recorded ones, and returns the recorded
 // frames (one HostFrame per displayed frame). Throws std::runtime_error on setup failure (VulkanUnavailable when
-// --vulkan has no device). `report` (optional) receives the run's counters and problems.
+// --vulkan has no device, GlUnavailable when --opengl has no context). `report` (optional) receives the run's counters
+// and problems.
 std::vector<HostFrame> RunCore(const HostConfig& config, RunReport* report = nullptr);
 // Same, delivering the frames to `sink` instead of keeping them.
 RunReport RunCore(const HostConfig& config, FrameSink& sink);

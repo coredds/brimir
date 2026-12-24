@@ -16,6 +16,11 @@
 #include <gpu/vdp/vulkan_vdp_renderer.hpp>
 #endif
 
+#ifdef BRIMIR_OPENGL
+#include "libretro_gl.hpp"
+#include <gpu/gl/gl_vdp_renderer.hpp>
+#endif
+
 #if BRIMIR_VDP1_PROBE
 #include <ymir/hw/vdp/renderer/vdp1_probe.hpp>
 #endif
@@ -114,13 +119,6 @@ static constexpr unsigned kMaxHeight = 512;
 // accepted SET_HW_RENDER for the loaded content. The output is live between context_reset and context_destroy;
 // the frontend calls both after retro_load_game, possibly from inside other libretro calls (driver reinit).
 static bool g_vulkanRequested = false;
-// This copy of the library's token in the process-wide hardware context claim (hw_context_owner.hpp): claimed while
-// g_vulkanRequested, also dropped when the library is unloaded without retro_deinit (a stale claim would make the
-// next copy loaded into the process decline its own content).
-static char g_hwContextToken;
-static struct HwContextReleaseAtUnload {
-    ~HwContextReleaseAtUnload() { brimir::libretro::ReleaseHwContext(&g_hwContextToken); }
-} g_hwContextReleaseAtUnload;
 static std::unique_ptr<brimir::libretro::VulkanOutput> g_vulkanOutput;
 static bool g_vulkanPresentErrorLogged = false;
 // The Vulkan VDP renderer (VDP2 on the GPU) could not be installed or attached on the current context: software
@@ -130,16 +128,43 @@ static bool g_vulkanRendererFailed = false;
 // frame at 4x), square so a 90/270 rotation fits. A later change of the option is then a base-size change only
 // (SET_GEOMETRY); a larger maximum would need SET_SYSTEM_AV_INFO, which reinits the frontend's video driver.
 static constexpr unsigned kVulkanMaxSize = 704 * 4;
+#endif
+
+#ifdef BRIMIR_OPENGL
+// OpenGL frame output (brimir_renderer = opengl, src/libretro/libretro_gl.cpp), as the Vulkan one: g_glRequested: the
+// frontend accepted SET_HW_RENDER for the loaded content; the output is live between context_reset and context_destroy.
+// A content load chooses one API, so at most one of the two outputs exists.
+static bool g_glRequested = false;
+static std::unique_ptr<brimir::libretro::GlOutput> g_glOutput;
+static bool g_glPresentErrorLogged = false;
+// The OpenGL VDP renderer could not be installed or attached on the current context, or was dropped there (a failed
+// fence wait): software renderer until the next context_reset.
+static bool g_glRendererFailed = false;
+// Declared at content load whenever OpenGL is requested, whatever brimir_internal_resolution is: 704 x 4 (the largest
+// frame at 4x), square so a 90/270 rotation fits. A later change of the option is then a base-size change only
+// (SET_GEOMETRY); a larger maximum would need SET_SYSTEM_AV_INFO, which reinits the frontend's video driver.
+static constexpr unsigned kGlMaxSize = 704 * 4;
+#endif
+
+#ifdef BRIMIR_GPU_RENDERER
+// This copy of the library's token in the process-wide hardware context claim (hw_context_owner.hpp): claimed while
+// g_vulkanRequested or g_glRequested, also dropped when the library is unloaded without retro_deinit (a stale claim
+// would make the next copy loaded into the process decline its own content).
+static char g_hwContextToken;
+static struct HwContextReleaseAtUnload {
+    ~HwContextReleaseAtUnload() { brimir::libretro::ReleaseHwContext(&g_hwContextToken); }
+} g_hwContextReleaseAtUnload;
 // Internal resolution of the last frame handed over (0: none yet), for the log line vkhost --hash-sample follows.
 static unsigned g_presentedScale = 0;
-// brimir_internal_resolution above 1 without the Vulkan VDP2 renderer has no effect: said once per content.
+// brimir_internal_resolution above 1 without a GPU VDP2 renderer has no effect: said once per content.
 static bool g_internalResolutionNoopLogged = false;
 // brimir_internal_resolution above 1 on Android is capped to 1x: said once per content.
 static bool g_internalResolutionCapLogged = false;
-// retro_load_game is applying the options before it knows whether Vulkan is requested.
+// retro_load_game is applying the options before it knows whether a GPU renderer is requested.
 static bool g_loadingContent = false;
 // GPU work outside the frame submits (VDP1 on the GPU's sync submits) is allowed inside retro_run and the context
-// callbacks only (VulkanOutput::SetGpuWorkAllowed); scopes nest (a driver reinit inside retro_run).
+// callbacks only (VulkanOutput::SetGpuWorkAllowed, GlOutput::SetGpuWorkAllowed: pushed to whichever output exists);
+// scopes nest (a driver reinit inside retro_run).
 static bool g_gpuWorkAllowed = false;
 class GpuWorkScope {
 public:
@@ -154,9 +179,16 @@ public:
     GpuWorkScope(const GpuWorkScope&) = delete;
     GpuWorkScope& operator=(const GpuWorkScope&) = delete;
     static void Apply() {
+#ifdef BRIMIR_VULKAN
         if (g_vulkanOutput) {
             g_vulkanOutput->SetGpuWorkAllowed(g_gpuWorkAllowed);
         }
+#endif
+#ifdef BRIMIR_OPENGL
+        if (g_glOutput) {
+            g_glOutput->SetGpuWorkAllowed(g_gpuWorkAllowed);
+        }
+#endif
     }
 
 private:
@@ -219,7 +251,7 @@ static void reset_frame_state(void) {
     g_profileFrameCount = 0;
     g_deviceReport = {};
     g_deviceReportLogged = false;
-#ifdef BRIMIR_VULKAN
+#ifdef BRIMIR_GPU_RENDERER
     g_presentedScale = 0;
     g_internalResolutionNoopLogged = false;
     g_internalResolutionCapLogged = false;
@@ -230,12 +262,18 @@ static unsigned max_geometry_width(void) {
 #ifdef BRIMIR_VULKAN
     if (g_vulkanRequested) return kVulkanMaxSize;
 #endif
+#ifdef BRIMIR_OPENGL
+    if (g_glRequested) return kGlMaxSize;
+#endif
     return kMaxWidth;
 }
 
 static unsigned max_geometry_height(void) {
 #ifdef BRIMIR_VULKAN
     if (g_vulkanRequested) return kVulkanMaxSize;
+#endif
+#ifdef BRIMIR_OPENGL
+    if (g_glRequested) return kGlMaxSize;
 #endif
     return kMaxHeight;
 }
@@ -325,9 +363,10 @@ struct OptionCache {
     std::string cdblock_lle = "disabled";
     // Live: SCSP step granularity.
     std::string scsp_granularity = "0";
-    // Live (Vulkan VDP2 renderer only): applied at the next shown frame.
+    // Live (the Vulkan or OpenGL VDP2 renderer only): applied at the next shown frame.
     std::string internal_resolution = "1";
-    // Live (Vulkan renderer with VDP1 on the GPU, internal resolution above 1): applied at the next shown frame.
+    // Live (the Vulkan or OpenGL renderer with VDP1 on the GPU, internal resolution above 1): applied at the next shown
+    // frame.
     std::string vdp1_upscaling = "enabled";
     // Live: the next shown frame.
     std::string gun_crosshair = "cross";
@@ -381,7 +420,7 @@ static const void* frame_with_crosshairs(const void* fb, unsigned width, unsigne
     return g_crosshairFrame.data();
 }
 
-#ifdef BRIMIR_VULKAN
+#ifdef BRIMIR_GPU_RENDERER
 // The internal resolution that applies: the option's value, at most 1x on Android (an old option file, a core-option
 // override or a netplay host's value above 1x is capped, said once per content).
 static unsigned requested_internal_resolution(void) {
@@ -396,7 +435,8 @@ static unsigned requested_internal_resolution(void) {
 
 static void note_internal_resolution(void);
 
-// brimir_vdp1_upscaling (VDP1 upscaling: VDP1 drawn at the internal resolution, GPU stage 3)
+// brimir_vdp1_upscaling (VDP1 upscaling: VDP1 drawn at the internal resolution; Vulkan since GPU stage 3, OpenGL since
+// stage 4b)
 static bool vdp1_upscaling_requested(void) {
     return g_options.vdp1_upscaling != "disabled";
 }
@@ -501,7 +541,7 @@ static void apply_core_options(bool force) {
         }
     }
 
-#ifdef BRIMIR_VULKAN
+#ifdef BRIMIR_GPU_RENDERER
     // The renderer is chosen at content load; a live change only takes effect with the next content.
     if (!force) {
         const char* renderer = get_option_value("brimir_renderer", g_options.renderer.c_str());
@@ -511,15 +551,29 @@ static void apply_core_options(bool force) {
         }
     }
     apply("brimir_internal_resolution", g_options.internal_resolution, [](const char*) {
+#ifdef BRIMIR_VULKAN
         if (g_vulkanOutput) {
             g_vulkanOutput->SetInternalScale(requested_internal_resolution());
         }
+#endif
+#ifdef BRIMIR_OPENGL
+        if (g_glOutput) {
+            g_glOutput->SetInternalScale(requested_internal_resolution());
+        }
+#endif
         note_internal_resolution();
     });
     apply("brimir_vdp1_upscaling", g_options.vdp1_upscaling, [](const char*) {
+#ifdef BRIMIR_VULKAN
         if (g_vulkanOutput) {
             g_vulkanOutput->SetVdp1Upscaling(vdp1_upscaling_requested());
         }
+#endif
+#ifdef BRIMIR_OPENGL
+        if (g_glOutput) {
+            g_glOutput->SetVdp1Upscaling(vdp1_upscaling_requested());
+        }
+#endif
     });
 #endif
 }
@@ -532,30 +586,53 @@ static const char* vulkan_mode_name(brimir::libretro::VulkanOutputMode mode) {
     default: return "none";
     }
 }
+#endif
 
-// The bridge hands raw frames to the GPU only for the compute output; the copy-only output uploads the bridge's
-// own converted frame, so the CPU path stays on. (While the Vulkan VDP renderer is installed the bridge gets no
-// software frames at all: its frames stay on the device.)
+#ifdef BRIMIR_OPENGL
+static const char* gl_mode_name(brimir::libretro::GlOutputMode mode) {
+    switch (mode) {
+    case brimir::libretro::GlOutputMode::Compute: return "compute";
+    case brimir::libretro::GlOutputMode::DrawOnly: return "draw-only";
+    default: return "none";
+    }
+}
+#endif
+
+#ifdef BRIMIR_GPU_RENDERER
+// The bridge hands raw frames to the GPU only for a compute output (Vulkan's or OpenGL's); the copy-only and
+// draw-only outputs upload the bridge's own converted frame, so the CPU path stays on. (While a GPU VDP renderer is
+// installed the bridge gets no software frames at all: its frames stay on the device.)
 static void sync_gpu_output(void) {
-    const bool compute =
-        g_vulkanOutput && g_vulkanOutput->Mode() == brimir::libretro::VulkanOutputMode::Compute;
+    bool compute = false;
+#ifdef BRIMIR_VULKAN
+    compute = compute || (g_vulkanOutput && g_vulkanOutput->Mode() == brimir::libretro::VulkanOutputMode::Compute);
+#endif
+#ifdef BRIMIR_OPENGL
+    compute = compute || (g_glOutput && g_glOutput->Mode() == brimir::libretro::GlOutputMode::Compute);
+#endif
     if (g_core && g_core->IsGpuOutputActive() != compute) {
         g_core->SetGpuOutputActive(compute);
     }
 }
 
-// Diagnostics: with the environment variable BRIMIR_VDP2_PROBE set (brimir_vkhost --probe), the Vulkan VDP renderer
-// logs one debug line per VDP2 frame with the front half's feature counters and CPU time.
-static void set_vdp2_probe(brimir::gpu::VulkanVDPRenderer& renderer) {
+// Diagnostics: the environment variable BRIMIR_VDP2_PROBE is set (brimir_vkhost --probe; read once).
+static bool vdp2_probe_requested(void) {
     static const bool requested = [] {
         const char* env = std::getenv("BRIMIR_VDP2_PROBE");
         return env != nullptr && *env != '\0' && std::strcmp(env, "0") != 0;
     }();
-    if (!requested) {
+    return requested;
+}
+
+// Diagnostics: with BRIMIR_VDP2_PROBE set, the GPU VDP renderer (Vulkan or OpenGL) logs one debug line per VDP2 frame
+// with the front half's feature counters and CPU time (and VDP1's times; its GPU time from timestamps). The OpenGL
+// output also logs each shown frame's GPU time (GlOutput::SetFrameProbe, set where it is created).
+static void set_vdp2_probe(brimir::gpu::GpuVdpRendererCore& renderer) {
+    if (!vdp2_probe_requested()) {
         return;
     }
     renderer.FrameProbe = [](const brimir::gpu::vdp2::Vdp2FeatureCounters& f, double frontSeconds,
-                             const brimir::gpu::VulkanVDPRenderer::Vdp1ProbeTimes& vdp1) {
+                             const brimir::gpu::GpuVdpRendererCore::Vdp1ProbeTimes& vdp1) {
         brimir_log(RETRO_LOG_DEBUG,
                    "VDP2 probe: batches %u arena %u copy %u mosaic %u vcell %u chardelay %u ddlinescroll %u "
                    "extcc %u shadow %u mesh %u crammodes %u front_us %.1f vdp1_front_us %.1f vdp1_record_us %.1f "
@@ -566,6 +643,20 @@ static void set_vdp2_probe(brimir::gpu::VulkanVDPRenderer& renderer) {
     };
 }
 
+// VDP1 runs on the GPU whenever a GPU VDP renderer is attached (Vulkan since GPU stage 2, OpenGL since stage 3); the
+// debug override BRIMIR_VDP1_GPU=0 (brimir_vkhost --software-vdp1) keeps it in software inside the renderer, as in
+// Vulkan's stage 1 and OpenGL's stage 2 (also the fallback when the VDP1 back half cannot be created, and VDP1 while
+// the renderer is detached).
+static bool vdp1_mode_requested(void) {
+    static const bool requested = [] {
+        const char* env = std::getenv("BRIMIR_VDP1_GPU");
+        return env == nullptr || std::strcmp(env, "0") != 0;
+    }();
+    return requested;
+}
+#endif
+
+#ifdef BRIMIR_VULKAN
 // Diagnostics: with BRIMIR_GPU_PASS_PROFILE set (brimir_vkhost --probe-passes), the GPU time of every pass kind, one
 // debug line per VDP2 frame ("GPU passes: ...", VulkanVDPRenderer::PassProfileProbe).
 static void set_pass_profile(brimir::gpu::VulkanVDPRenderer& renderer) {
@@ -607,25 +698,8 @@ static void set_vdp1_op_dump(brimir::gpu::VulkanVDPRenderer& renderer) {
     renderer.SetVdp1OpDump(static_cast<uint32_t>(frame), text.substr(bar + 1));
 }
 
-// VDP1 runs on the GPU (GPU stage 2) whenever the Vulkan VDP renderer is attached; the debug override
-// BRIMIR_VDP1_GPU=0 (brimir_vkhost --software-vdp1) keeps it in software inside the Vulkan VDP renderer, as in stage 1
-// (also the fallback when the VDP1 back half cannot be created, and VDP1 while the renderer is detached).
-static bool vdp1_mode_requested(void) {
-    static const bool requested = [] {
-        const char* env = std::getenv("BRIMIR_VDP1_GPU");
-        return env == nullptr || std::strcmp(env, "0") != 0;
-    }();
-    return requested;
-}
-
-// The VDP renderer follows the frame output: the Vulkan VDP renderer while the compute output is live, the software
-// renderer otherwise (copy-only output, no context, or the renderer cannot run on the device). Switching carries the
-// renderer state over (CoreWrapper). Call between frames: context_reset, the start of retro_run, or after a frame
-// output change.
-static void sync_vdp_renderer(void) {
-    if (!g_core) {
-        return;
-    }
+// sync_vdp_renderer's Vulkan half.
+static void sync_vulkan_vdp_renderer(void) {
     using brimir::libretro::VulkanOutputMode;
     const bool compute = g_vulkanRequested && g_vulkanOutput && g_vulkanOutput->Mode() == VulkanOutputMode::Compute;
     if (compute && !g_vulkanRendererFailed && !g_vulkanOutput->RendererAttached()) {
@@ -654,7 +728,13 @@ static void sync_vdp_renderer(void) {
         if (!g_vulkanOutput->RendererAttached()) {
             g_vulkanRendererFailed = true;
             g_deviceReport.fallbackReason = "Vulkan VDP2 renderer unavailable: " + error;
-            g_core->UseSoftwareRenderer();
+            if (g_core->GetGpuRenderer() == nullptr || g_core->GetVulkanRenderer() != nullptr) {
+                g_core->UseSoftwareRenderer();
+            } else {
+                // Another API's renderer (one API at a time: never expected); its output may still point to it
+                brimir_log(RETRO_LOG_ERROR, "Vulkan VDP2 renderer: the %s VDP renderer is installed; left as it is",
+                           g_core->GetActiveRenderer());
+            }
             brimir_log(RETRO_LOG_WARN, "Vulkan VDP2 renderer unavailable (%s); software renderer with the GPU frame output",
                        error.c_str());
         }
@@ -667,33 +747,138 @@ static void sync_vdp_renderer(void) {
         brimir_log(RETRO_LOG_INFO, "Vulkan VDP2 renderer off (frame output %s); software renderer",
                    g_vulkanOutput ? vulkan_mode_name(g_vulkanOutput->Mode()) : "none");
     }
+}
+#endif
+
+#ifdef BRIMIR_OPENGL
+// sync_vdp_renderer's OpenGL half: the OpenGL VDP renderer (VDP2 at the internal resolution and, unless
+// BRIMIR_VDP1_GPU=0, VDP1 on the GPU at 1x) while the compute output is live.
+static void sync_gl_vdp_renderer(void) {
+    using brimir::libretro::GlOutputMode;
+    const bool compute = g_glRequested && g_glOutput && g_glOutput->Mode() == GlOutputMode::Compute;
+    if (compute && !g_glRendererFailed && !g_glOutput->RendererAttached()) {
+        std::string error;
+        brimir::gpu::gl::GlVDPRenderer* renderer = g_core->InstallGlRenderer();
+        if (renderer == nullptr) {
+            error = "installing it failed";
+        } else {
+            // Failures as warnings; information (the upload path) as information
+            renderer->SetLog([](const std::string& text) { brimir_log(RETRO_LOG_WARN, "%s", text.c_str()); });
+            renderer->SetInfoLog([](const std::string& text) { brimir_log(RETRO_LOG_INFO, "%s", text.c_str()); });
+            renderer->SetVdp1Mode(vdp1_mode_requested() ? brimir::gpu::Vdp1Mode::Gpu : brimir::gpu::Vdp1Mode::Software);
+            if (g_glOutput->AttachRenderer(*renderer, error)) {
+                set_vdp2_probe(*renderer);
+                brimir_log(RETRO_LOG_INFO, "OpenGL VDP2 renderer active");
+                if (renderer->GpuVdp1()) {
+                    brimir_log(RETRO_LOG_INFO, "OpenGL VDP1 renderer active (VDP1 on the GPU)");
+                } else if (vdp1_mode_requested()) {
+                    brimir_log(RETRO_LOG_WARN, "VDP1 on the GPU unavailable; VDP1 in software");
+                }
+            }
+        }
+        if (!g_glOutput->RendererAttached()) {
+            g_glRendererFailed = true;
+            g_deviceReport.fallbackReason = "OpenGL VDP2 renderer unavailable: " + error;
+            if (g_core->GetGpuRenderer() == nullptr || g_core->GetGlRenderer() != nullptr) {
+                // The output forgets the renderer before the core destroys it
+                g_glOutput->DetachRenderer();
+                g_core->UseSoftwareRenderer();
+            } else {
+                // Another API's renderer (one API at a time: never expected); its output may still point to it
+                brimir_log(RETRO_LOG_ERROR, "OpenGL VDP2 renderer: the %s VDP renderer is installed; left as it is",
+                           g_core->GetActiveRenderer());
+            }
+            brimir_log(RETRO_LOG_WARN, "OpenGL VDP2 renderer unavailable (%s); software renderer with the GPU frame output",
+                       error.c_str());
+        }
+    } else if (!(compute && g_glOutput->RendererAttached()) && g_core->GetGlRenderer()) {
+        if (g_glOutput) {
+            g_glOutput->DetachRenderer();
+        }
+        g_core->UseSoftwareRenderer();
+        brimir_log(RETRO_LOG_INFO, "OpenGL VDP2 renderer off (frame output %s); software renderer",
+                   g_glOutput ? gl_mode_name(g_glOutput->Mode()) : "none");
+    }
+}
+#endif
+
+#ifdef BRIMIR_GPU_RENDERER
+// The VDP renderer follows the frame output: the requested API's VDP renderer while its compute output is live, the
+// software renderer otherwise (copy-only or draw-only output, no context, or the renderer cannot run on the device).
+// Switching carries the renderer state over (CoreWrapper). Call between frames: context_reset, the start of retro_run,
+// or after a frame output change.
+static void sync_vdp_renderer(void) {
+    if (!g_core) {
+        return;
+    }
+#ifdef BRIMIR_VULKAN
+    sync_vulkan_vdp_renderer();
+#endif
+#ifdef BRIMIR_OPENGL
+    sync_gl_vdp_renderer();
+#endif
     sync_gpu_output();
 }
 
-// brimir_internal_resolution above 1 only applies with the Vulkan VDP2 renderer on the compute output: with the
-// software renderer, the copy-only output or a renderer that could not be installed the frames stay native (said once
-// per content). Unknown (and silent) between the Vulkan request and the first context_reset.
+// Why brimir_internal_resolution above 1 has no effect now, or nullptr when it may have one.
+static const char* internal_resolution_noop_reason(void) {
+#ifdef BRIMIR_OPENGL
+    using brimir::libretro::GlOutputMode;
+    if (g_glRequested) {
+        if (g_glOutput && g_glOutput->Live() && g_glOutput->Mode() != GlOutputMode::Compute) {
+            return "the draw-only frame output";
+        }
+        if (g_glRendererFailed) {
+            return "the software renderer (the OpenGL VDP2 renderer is unavailable)";
+        }
+        return nullptr;
+    }
+#endif
+#ifdef BRIMIR_VULKAN
+    using brimir::libretro::VulkanOutputMode;
+    if (g_vulkanRequested) {
+        if (g_vulkanOutput && g_vulkanOutput->Live() && g_vulkanOutput->Mode() != VulkanOutputMode::Compute) {
+            return "the copy-only frame output";
+        }
+        if (g_vulkanRendererFailed) {
+            return "the software renderer (the Vulkan VDP2 renderer is unavailable)";
+        }
+        return nullptr;
+    }
+#endif
+    return "the software renderer";
+}
+
+// brimir_internal_resolution above 1 only applies with a GPU VDP2 renderer (Vulkan's or OpenGL's) on its compute
+// output: with the software renderer, the copy-only or draw-only output or a renderer that could not be installed the
+// frames stay native (said once per content, naming the renderer chosen: OpenGL's when this run requested OpenGL, kept
+// after a live switch to Vulkan or software, or when Renderer is OpenGL, whatever the video driver, unless this run
+// requested Vulkan; else Vulkan's). Unknown (and silent) between the GPU request and the first context_reset.
 static void note_internal_resolution(void) {
     const unsigned n = requested_internal_resolution();
     if (n <= 1 || g_internalResolutionNoopLogged || g_loadingContent) {
         return;
     }
-    using brimir::libretro::VulkanOutputMode;
-    const char* reason = nullptr;
-    if (!g_vulkanRequested) {
-        reason = "the software renderer";
-    } else if (g_vulkanOutput && g_vulkanOutput->Live() && g_vulkanOutput->Mode() != VulkanOutputMode::Compute) {
-        reason = "the copy-only frame output";
-    } else if (g_vulkanRendererFailed) {
-        reason = "the software renderer (the Vulkan VDP2 renderer is unavailable)";
-    }
-    if (reason != nullptr) {
+    if (const char* reason = internal_resolution_noop_reason(); reason != nullptr) {
         g_internalResolutionNoopLogged = true;
+#ifdef BRIMIR_OPENGL
+        bool openGlChosen = g_options.renderer == "opengl";
+#ifdef BRIMIR_VULKAN
+        openGlChosen = openGlChosen && !g_vulkanRequested; // a Vulkan run switched to OpenGL live: Vulkan's note
+#endif
+        if (g_glRequested || openGlChosen) {
+            brimir_log(RETRO_LOG_INFO,
+                       "Internal resolution %ux needs the OpenGL VDP2 renderer; frames stay native with %s", n, reason);
+            return;
+        }
+#endif
         brimir_log(RETRO_LOG_INFO, "Internal resolution %ux needs the Vulkan VDP2 renderer; frames stay native with %s",
                    n, reason);
     }
 }
+#endif
 
+#ifdef BRIMIR_VULKAN
 static void RETRO_CALLCONV vulkan_context_reset(void) {
     std::lock_guard<std::recursive_mutex> lock(g_coreMutex);
     if (!g_vulkanRequested) {
@@ -765,15 +950,6 @@ static void log_vulkan_output_change(brimir::libretro::VulkanOutputMode before, 
     } else if (!error.empty() && !g_vulkanPresentErrorLogged) {
         g_vulkanPresentErrorLogged = true;
         brimir_log(RETRO_LOG_ERROR, "Vulkan frame output failed: %s", error.c_str());
-    }
-}
-
-// Before RunFrame: the VDP renderer follows the output (a context change since the last frame). A sync index mask
-// growth is handled by the next shown frame's BeginFrame, which keeps the renderer's composite.
-static void prepare_vulkan_frame(void) {
-    sync_vdp_renderer();
-    if (g_vulkanOutput) {
-        g_vulkanOutput->BeginRun();
     }
 }
 
@@ -865,6 +1041,240 @@ static void present_vulkan_frame(void) {
     // load (SET_GEOMETRY only, never SET_SYSTEM_AV_INFO).
     update_geometry(width, height);
     video_cb(RETRO_HW_FRAME_BUFFER_VALID, width, height, 0);
+}
+#endif
+
+#ifdef BRIMIR_OPENGL
+static void RETRO_CALLCONV gl_context_reset(void) {
+    std::lock_guard<std::recursive_mutex> lock(g_coreMutex);
+    if (!g_glRequested) {
+        return;
+    }
+    GpuWorkScope gpuWork;
+    if (!g_glOutput) {
+        g_glOutput = std::make_unique<brimir::libretro::GlOutput>();
+        GpuWorkScope::Apply();
+        if (vdp2_probe_requested()) {
+            g_glOutput->SetFrameProbe(true); // diagnostics: "OpenGL probe: frame_gpu_us" per shown frame
+        }
+    }
+    g_glOutput->SetInternalScale(requested_internal_resolution());
+    g_glOutput->SetVdp1Upscaling(vdp1_upscaling_requested());
+    // A reset without a destroy (context loss) forgets the old context's objects, the renderer's back half included.
+    std::string reason;
+    const bool live = g_glOutput->ContextReset(reason);
+    g_glPresentErrorLogged = false;
+    g_glRendererFailed = false;
+    const brimir::libretro::GlOutput::ContextInfo& context = g_glOutput->Context();
+    g_deviceReport.gpuName = context.renderer;
+    g_deviceReport.glVersion = context.version;
+    g_deviceReport.fallbackReason = reason;
+    if (!live) {
+        // No context the core can draw with, and too late to fall back (the frontend runs its OpenGL driver now): the
+        // frontend repeats its last frame (present_gl_frame).
+        brimir_log(RETRO_LOG_ERROR, "OpenGL context unusable, no frames presented: %s", reason.c_str());
+        if (environ_cb) {
+            static std::string text;
+            text = "Brimir: OpenGL renderer unavailable (" + reason.substr(0, 120) +
+                   "). Set Renderer to Software or change the video driver.";
+            retro_message message{text.c_str(), 600};
+            environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+        }
+    } else if (g_glOutput->Mode() == brimir::libretro::GlOutputMode::DrawOnly) {
+        brimir_log(RETRO_LOG_WARN, "OpenGL compute frame output unavailable (%s); using draw-only frame output",
+                   reason.c_str());
+        if (environ_cb) {
+            static std::string text;
+            // The reason names the cause: the context's version, a limit or a missing function.
+            text = "Brimir: GPU renderer unavailable (" + reason.substr(0, 120) + "); using the software renderer.";
+            retro_message message{text.c_str(), 600};
+            environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+        }
+    } else {
+        brimir_log(RETRO_LOG_INFO, "OpenGL frame output ready");
+    }
+    // Install (first usable context) or attach the OpenGL VDP renderer; revert to software without the compute output.
+    sync_vdp_renderer();
+    note_internal_resolution();
+}
+
+static void RETRO_CALLCONV gl_context_destroy(void) {
+    std::lock_guard<std::recursive_mutex> lock(g_coreMutex);
+    // glFinish, detaches the OpenGL VDP renderer (it stays installed for the next context_reset), then deletes the
+    // output's objects while the context is still current.
+    GpuWorkScope gpuWork;
+    if (g_glOutput) {
+        g_glOutput->ContextDestroy();
+    }
+    sync_gpu_output();
+}
+
+// A renderer the output dropped after a failed fence wait (decision 6 of plan 3b; the output logged it) gives way to
+// the software renderer with the frame output, as one whose attach fails: true then, once per drop (until the next
+// context_reset). The output drops it at three points: in BeginRun (a wait that failed between the runs, a save's:
+// prepare_gpu_frame switches before the emulation), in the run's frame record (PresentRenderer or SubmitHidden: their
+// own waits, or a CPU read's sync submit during the emulation) and in FinishRun (on entry, a CPU read's failed sync
+// wait in a run where no frame record ran; after its record, the record's reuse wait): finish_gl_run switches after
+// those two.
+static bool switch_from_dropped_gl_renderer(void) {
+    if (!g_glOutput->RendererLost() || g_glRendererFailed) {
+        return false; // no drop, or handled at the drop
+    }
+    g_glRendererFailed = true;
+    g_deviceReport.fallbackReason = "OpenGL VDP renderer dropped: a GPU fence wait failed";
+    sync_vdp_renderer();
+    return true;
+}
+
+// The end of retro_run's OpenGL video output, on its every exit while the output is live (a hidden frame, a frame
+// presented or not): GlOutput::FinishRun records the VDP1 work no frame record took, so a save between runs only
+// waits. A frame the present did not record (say, its texture refused) goes with all its VDP1 ops as a hidden frame,
+// as Vulkan's end-of-run hidden submit; without a pending frame the ops go alone (the ops-only record). True when a
+// drop in this run's frame record or in FinishRun switched to the software renderer
+// (switch_from_dropped_gl_renderer); the caller logs no error of its own for it.
+static bool finish_gl_run(void) {
+    std::string error;
+    const bool finished = g_glOutput->FinishRun(error);
+    if (g_glOutput->RendererLost()) {
+        return switch_from_dropped_gl_renderer();
+    }
+    if (!finished && !g_glPresentErrorLogged) {
+        g_glPresentErrorLogged = true;
+        brimir_log(RETRO_LOG_ERROR, "OpenGL frame output failed (VDP1 ops): %s", error.c_str());
+    }
+    return false;
+}
+
+// The OpenGL half of retro_run's video output (OpenGL requested): draw the frame RunFrame completed into the frontend's
+// framebuffer.
+static void present_gl_frame(void) {
+    using brimir::libretro::GlOutputMode;
+
+    // Run-ahead and fast-forward frames the frontend will not show: nothing drawn, no video_cb. The OpenGL VDP renderer
+    // still records the frame's VDP2 work (its VRAM copy and composite must stay current) and its VDP1 work.
+    int av = RETRO_AV_ENABLE_VIDEO | RETRO_AV_ENABLE_AUDIO;
+    const bool hidden =
+        environ_cb && environ_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &av) && !(av & RETRO_AV_ENABLE_VIDEO);
+    if (!g_glOutput || !g_glOutput->Live()) {
+        // No usable context (none yet, an unusable one, or destroyed by a reinit inside the run): repeat.
+        if (!hidden && video_cb) {
+            video_cb(nullptr, g_lastWidth, g_lastHeight, 0);
+        }
+        return;
+    }
+    const GlOutputMode mode = g_glOutput->Mode();
+    const bool renderer = mode == GlOutputMode::Compute && g_glOutput->RendererAttached();
+    if (hidden || !video_cb) {
+        std::string error;
+        const bool submitted = !renderer || g_glOutput->SubmitHidden(error);
+        if (!finish_gl_run() && !submitted && !g_glPresentErrorLogged) {
+            g_glPresentErrorLogged = true;
+            brimir_log(RETRO_LOG_ERROR, "OpenGL frame output failed (hidden frame): %s", error.c_str());
+        }
+        return;
+    }
+
+    unsigned width = 0;
+    unsigned height = 0;
+    std::string error;
+    bool presented = false;
+    g_glOutput->SetCrosshairs(std::span<const brimir::Crosshair>(g_crosshairs, g_crosshairCount));
+    if (renderer) {
+        // The renderer's frame of this run, or (no VDP2 frame ended) the composite again at the last size.
+        const brimir::CoreWrapper::DeviceFrame& frame = g_core->LastDeviceFrame();
+        if (frame.width != 0) {
+            const brimir::FrameOutputSettings& s = frame.settings;
+            presented = g_glOutput->PresentRenderer(frame.width, frame.height, {s.cropH, s.cropV, s.rotation}, width,
+                                                    height, error);
+        }
+    } else if (mode == GlOutputMode::Compute) {
+        if (const uint32_t* raw = g_core->RawFrame()) {
+            const brimir::FrameOutputSettings& s = g_core->RawFrameSettings();
+            presented = g_glOutput->Present(raw, g_core->RawFrameWidth(), g_core->RawFrameHeight(),
+                                            {s.cropH, s.cropV, s.rotation}, width, height, error);
+        }
+    } else if (g_core->CpuFrameFromLastRun()) {
+        // Only a frame this run completed: after a switch from the OpenGL VDP renderer the bridge's frame predates it.
+        width = g_core->GetFramebufferWidth();
+        height = g_core->GetFramebufferHeight();
+        presented = g_glOutput->PresentCopy(g_core->GetFramebuffer(), width, height, g_core->GetFramebufferPitch(),
+                                            error);
+    }
+    const bool dropped = finish_gl_run();
+
+    if (!presented) {
+        if (!error.empty() && !dropped && !g_glPresentErrorLogged) {
+            g_glPresentErrorLogged = true;
+            brimir_log(RETRO_LOG_ERROR, "OpenGL frame output failed: %s", error.c_str());
+        }
+        if (renderer && !dropped && !g_glOutput->RendererAttached()) {
+            sync_vdp_renderer();
+        }
+        // Nothing new to show: repeat the last frame.
+        video_cb(nullptr, g_lastWidth, g_lastHeight, 0);
+        return;
+    }
+
+    // The scale of the frames handed over (brimir_vkhost follows this line, as with Vulkan), logged when it changes:
+    // N x the native size with the OpenGL VDP2 renderer, native otherwise.
+    if (const unsigned scale = g_glOutput->PresentedScale(); scale != g_presentedScale) {
+        g_presentedScale = scale;
+        brimir_log(RETRO_LOG_INFO, "Internal resolution: frames at %ux (requested %ux)", scale,
+                   requested_internal_resolution());
+    }
+    // A change of the internal resolution is a base-size change, within the maximum declared at load (kGlMaxSize)
+    update_geometry(width, height);
+    video_cb(RETRO_HW_FRAME_BUFFER_VALID, width, height, 0);
+}
+#endif
+
+#ifdef BRIMIR_GPU_RENDERER
+// Before RunFrame: the VDP renderer follows the output (a context change since the last frame). A sync index mask
+// growth is handled by the next shown frame's BeginFrame, which keeps the renderer's composite.
+static void prepare_gpu_frame(void) {
+    sync_vdp_renderer();
+#ifdef BRIMIR_VULKAN
+    if (g_vulkanOutput) {
+        g_vulkanOutput->BeginRun();
+    }
+#endif
+#ifdef BRIMIR_OPENGL
+    if (g_glOutput) {
+        g_glOutput->BeginRun();
+        // A save's fence wait that failed between the runs dropped the renderer: software before this run's emulation
+        switch_from_dropped_gl_renderer();
+    }
+#endif
+}
+
+// Detaches the installed GPU VDP renderer from its output, the emulation state being thrown away (no VDP1 readback),
+// then reverts the core to the software renderer: in this order, as the output keeps a pointer to the renderer.
+// libretro.h asks only that context_destroy come before the frontend destroys the context in a controlled way; it does
+// not order it before retro_unload_game. RetroArch calls it first, so the renderer is normally detached already. A
+// frontend that unloads without it leaves the output live. Vulkan's detach then makes its GPU calls here, outside a
+// GpuWorkScope. OpenGL's context may be gone or not current here: the context probe makes the renderer's calls no-ops
+// when it can tell that another context or none is current, but a context it identifies by its thread alone
+// (gl_context_probe.hpp) passes on this thread, so the renderer is forgotten without a GL call instead
+// (GlOutput::AbandonRenderer); the output's own objects are left to the next context callback or retro_deinit.
+static void revert_gpu_renderer(void) {
+#ifdef BRIMIR_VULKAN
+    std::string error;
+    if (g_vulkanOutput && !g_vulkanOutput->DetachRenderer(error, true)) {
+        brimir_log(RETRO_LOG_ERROR, "Vulkan VDP2 renderer detach: %s", error.c_str());
+    }
+#endif
+#ifdef BRIMIR_OPENGL
+    if (g_glOutput && g_glOutput->Live()) {
+        // context_destroy did not come. The renderer's GL objects (programs, buffers, textures, fences) are left on
+        // the context, leaked if the frontend keeps it: with an identity by thread alone the probe cannot tell whether
+        // that context is current, so a delete could reach another one. With a handle identity, which can tell, the
+        // delete would be safe; it abandons all the same (that refinement is left to stage 4).
+        g_glOutput->AbandonRenderer();
+    } else if (g_glOutput) {
+        g_glOutput->DetachRenderer(true);
+    }
+#endif
+    g_core->UseSoftwareRenderer();
 }
 #endif
 
@@ -1217,6 +1627,20 @@ RETRO_API void retro_deinit(void) {
         g_vulkanOutput.reset();
     }
     g_vulkanRequested = false;
+#endif
+#ifdef BRIMIR_OPENGL
+    if (g_glOutput) {
+        if (g_glOutput->Live()) {
+            // The frontend never called context_destroy; its context may be gone, so make no GL call. Before the core's
+            // shutdown: the output forgets the renderer's back half first.
+            brimir_log(RETRO_LOG_WARN, "OpenGL context still live at deinit; releasing it without cleanup");
+        }
+        g_glOutput->Abandon();
+        g_glOutput.reset();
+    }
+    g_glRequested = false;
+#endif
+#ifdef BRIMIR_GPU_RENDERER
     brimir::libretro::ReleaseHwContext(&g_hwContextToken);
 #endif
     if (g_core) {
@@ -1391,6 +1815,13 @@ static void log_device_report_once(void) {
                                                                          : "no Vulkan context from the frontend yet";
     }
 #endif
+#ifdef BRIMIR_OPENGL
+    report.openGlRenderer = g_glOutput && g_glOutput->RendererAttached();
+    if (g_glRequested && !report.openGlRenderer && report.fallbackReason.empty()) {
+        report.fallbackReason = g_glOutput && g_glOutput->Live() ? "the OpenGL VDP2 renderer is not attached"
+                                                                 : "no OpenGL context from the frontend yet";
+    }
+#endif
     brimir_log(RETRO_LOG_INFO, "%s", brimir::libretro::FormatDeviceReport(report).c_str());
 }
 
@@ -1425,7 +1856,7 @@ RETRO_API void retro_run(void) {
     if (!g_core) {
         return;
     }
-#ifdef BRIMIR_VULKAN
+#ifdef BRIMIR_GPU_RENDERER
     GpuWorkScope gpuWork;
 #endif
 
@@ -1478,8 +1909,8 @@ RETRO_API void retro_run(void) {
         input_poll_cb();
     }
     
-#ifdef BRIMIR_VULKAN
-    prepare_vulkan_frame();
+#ifdef BRIMIR_GPU_RENDERER
+    prepare_gpu_frame();
 #endif
 
     // Frontend writes to the work RAM view, then the cheats, then one frame of emulation, then the view shows the new
@@ -1507,6 +1938,12 @@ RETRO_API void retro_run(void) {
 #ifdef BRIMIR_VULKAN
     if (g_vulkanOutput && g_vulkanOutput->Live()) {
         present_vulkan_frame();
+    } else
+#endif
+#ifdef BRIMIR_OPENGL
+    // OpenGL requested: every frame goes through the context (repeated while there is no usable one)
+    if (g_glRequested) {
+        present_gl_frame();
     } else
 #endif
     if (video_cb) {
@@ -1735,13 +2172,14 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game) {
         return false;
     }
 
-#ifdef BRIMIR_VULKAN
-    // RetroArch's run-ahead second instance while the main instance renders through the hardware context: its frames
-    // are the ones shown and could never reach that context (black picture). Checked before anything is loaded or
-    // requested (RetroArch 1.22.2 would hand this copy's SET_HW_RENDER callbacks to the main instance's context).
-    // RetroArch then destroys this copy (retro_unload_game, retro_deinit: the main instance's claim stays) and runs
-    // run-ahead on the main instance alone.
-    if (std::strcmp(get_option_value("brimir_renderer", "software"), "vulkan") == 0 &&
+#ifdef BRIMIR_GPU_RENDERER
+    // RetroArch's run-ahead second instance while the main instance renders through the hardware context (Vulkan or
+    // OpenGL): its frames are the ones shown and could never reach that context (black picture). Checked before
+    // anything is loaded or requested (RetroArch 1.22.2 would hand this copy's SET_HW_RENDER callbacks to the main
+    // instance's context). RetroArch then destroys this copy (retro_unload_game, retro_deinit: the main instance's
+    // claim stays) and runs run-ahead on the main instance alone.
+    const char* const rendererOption = get_option_value("brimir_renderer", "software");
+    if ((std::strcmp(rendererOption, "vulkan") == 0 || std::strcmp(rendererOption, "opengl") == 0) &&
         brimir::libretro::HwContextHeldByOther(&g_hwContextToken)) {
         brimir_log(RETRO_LOG_WARN, "Another instance of Brimir in this process renders through the hardware context "
                                    "(run-ahead second instance): not loading the content in this one, the frontend "
@@ -1940,7 +2378,7 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game) {
     // Apply core options after the disc is loaded. Region autodetection happens
     // during disc loading, so options that disable it must not be applied until
     // afterwards (otherwise the system would stay at the default Japan area code).
-#ifdef BRIMIR_VULKAN
+#ifdef BRIMIR_GPU_RENDERER
     g_loadingContent = true;
 #endif
     apply_core_options(true);
@@ -1978,12 +2416,23 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game) {
         }
     }
 
-#ifdef BRIMIR_VULKAN
+#ifdef BRIMIR_GPU_RENDERER
     g_loadingContent = false;
-    // The renderer applies at content load. With Vulkan the frontend builds the context after this function
-    // returns (context_reset); the maximum geometry reported below already accounts for it.
+    // The renderer applies at content load. With Vulkan or OpenGL the frontend builds the context after this function
+    // returns (context_reset); the maximum geometry reported below already accounts for it. One API per load: a GPU
+    // renderer an earlier load left installed (retro_unload_game normally reverted it) goes first.
+    if (g_core->GetGpuRenderer()) {
+        revert_gpu_renderer();
+    }
+#ifdef BRIMIR_VULKAN
     g_vulkanRequested = false;
+#endif
+#ifdef BRIMIR_OPENGL
+    g_glRequested = false;
+#endif
     g_options.renderer = get_option_value("brimir_renderer", "software");
+#endif
+#ifdef BRIMIR_VULKAN
     if (g_options.renderer == "vulkan") {
         using brimir::libretro::VulkanRequest;
         std::string reason;
@@ -2004,7 +2453,48 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game) {
         }
         g_deviceReport.fallbackReason = g_vulkanRequested ? std::string() : reason;
     }
-    note_internal_resolution(); // the software renderer: native frames
+#endif
+#ifdef BRIMIR_OPENGL
+    if (g_options.renderer == "opengl") {
+        using brimir::libretro::GlRequest;
+        std::string reason;
+        switch (brimir::libretro::RequestGlContext(environ_cb, gl_context_reset, gl_context_destroy, log_cb, reason)) {
+        case GlRequest::Accepted:
+            g_glRequested = true;
+            brimir::libretro::ClaimHwContext(&g_hwContextToken);
+            brimir_log(RETRO_LOG_INFO, "OpenGL renderer requested");
+            break;
+        case GlRequest::NotGlDriver:
+            brimir_log(RETRO_LOG_WARN,
+                       "OpenGL renderer selected but the frontend video driver is not OpenGL; using software");
+            break;
+        case GlRequest::Refused:
+            brimir_log(RETRO_LOG_WARN, "OpenGL renderer unavailable, falling back to software: %s", reason.c_str());
+            break;
+        }
+        g_deviceReport.openGl = true;
+        g_deviceReport.fallbackReason = g_glRequested ? std::string() : reason;
+    }
+    // The software renderer on an OpenGL video driver: the line names the OpenGL context (none: none is asked for)
+    if (g_options.renderer != "opengl" && g_options.renderer != "vulkan" &&
+        brimir::libretro::FrontendPrefersGl(environ_cb)) {
+        g_deviceReport.openGl = true;
+    }
+#endif
+#if defined(BRIMIR_VULKAN) && defined(BRIMIR_OPENGL)
+    // At most one output: the other API's, from an earlier load in this instance (its context destroyed at that
+    // unload), is forgotten without an API call.
+    if (g_glRequested && g_vulkanOutput) {
+        g_vulkanOutput->Abandon();
+        g_vulkanOutput.reset();
+    }
+    if (g_vulkanRequested && g_glOutput) {
+        g_glOutput->Abandon();
+        g_glOutput.reset();
+    }
+#endif
+#ifdef BRIMIR_GPU_RENDERER
+    note_internal_resolution(); // the software renderer: native frames (a GPU request waits for its context_reset)
 #endif
 
     g_core->SetRenderer("software");
@@ -2057,14 +2547,10 @@ RETRO_API void retro_unload_game(void) {
             log_backup_ram_save_error();
             g_cartridgeFlushFrames = 0;
             g_stateLoadedBeforeRun = false;
-#ifdef BRIMIR_VULKAN
-            // The next content chooses its renderer again. The frontend has normally destroyed the context already
-            // (the renderer is detached then). The state is discarded: no VDP1 readback.
-            std::string error;
-            if (g_vulkanOutput && !g_vulkanOutput->DetachRenderer(error, true)) {
-                brimir_log(RETRO_LOG_ERROR, "Vulkan VDP2 renderer detach: %s", error.c_str());
-            }
-            g_core->UseSoftwareRenderer();
+#ifdef BRIMIR_GPU_RENDERER
+            // The next content chooses its renderer (and API) again. The frontend has normally destroyed the context
+            // already (the renderer is detached then). The state is discarded: no VDP1 readback.
+            revert_gpu_renderer();
 #endif
         }
     } catch (const std::exception& e) {
@@ -2078,9 +2564,15 @@ RETRO_API void retro_unload_game(void) {
     if (g_stvDescriptorsActive) {
         set_input_descriptors(environ_cb); // the system is a Saturn again
     }
+#ifdef BRIMIR_GPU_RENDERER
+    // RetroArch destroys the context (context_destroy) before unloading (revert_gpu_renderer above handles a frontend
+    // that does not); nothing GPU-side happens here.
 #ifdef BRIMIR_VULKAN
-    // The frontend destroys the context (context_destroy) before unloading; nothing GPU-side happens here.
     g_vulkanRequested = false;
+#endif
+#ifdef BRIMIR_OPENGL
+    g_glRequested = false;
+#endif
     brimir::libretro::ReleaseHwContext(&g_hwContextToken);
 #endif
 }

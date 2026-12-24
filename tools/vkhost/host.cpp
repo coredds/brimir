@@ -4,7 +4,9 @@
 
 #include "host.hpp"
 
+#ifdef BRIMIR_VULKAN
 #include <libretro_vulkan.h>
+#endif
 
 #include <algorithm>
 #include <bit>
@@ -172,6 +174,20 @@ public:
 #endif
     }
 
+    // Where the library is mapped: the HMODULE on Windows, elsewhere the base dladdr reports for one of its symbols.
+    uintptr_t Base(void* symbol) const {
+#ifdef _WIN32
+        (void)symbol;
+        return reinterpret_cast<uintptr_t>(m_handle);
+#else
+        Dl_info info{};
+        if (symbol == nullptr || dladdr(symbol, &info) == 0) {
+            return 0;
+        }
+        return reinterpret_cast<uintptr_t>(info.dli_fbase);
+#endif
+    }
+
 private:
     void* m_handle = nullptr;
 };
@@ -189,6 +205,10 @@ void RETRO_CALLCONV LogCallback(enum retro_log_level level, const char* fmt, ...
     }
     if (std::strstr(text, "VDP1 probe: ") != nullptr && g_hosts[Slot] != nullptr &&
         g_hosts[Slot]->Vdp1ProbeLine(text)) {
+        return;
+    }
+    if (std::strstr(text, "OpenGL probe: frame_gpu_us ") != nullptr && g_hosts[Slot] != nullptr &&
+        g_hosts[Slot]->FrameGpuLine(text)) {
         return;
     }
     if (std::strstr(text, "GPU passes: ") != nullptr && g_hosts[Slot] != nullptr && g_hosts[Slot]->PassLine(text)) {
@@ -304,8 +324,10 @@ bool LibretroHost::Load(const HostConfig& config, const std::string& systemDir, 
     }
     m_refuseHw = config.refuseHw;
     m_preferGl = config.preferGl;
+    m_preferVulkan = config.preferVulkan;
     m_secondInstance = config.secondInstance;
     m_secondInstanceOnVulkan = config.secondInstanceOnVulkan;
+    m_secondInstanceOnGl = config.secondInstanceOnGl;
     m_loadGameFailed = false;
     m_growMaskAt = config.growMaskAt;
     m_resetInRun = config.resetInRun;
@@ -313,6 +335,7 @@ bool LibretroHost::Load(const HostConfig& config, const std::string& systemDir, 
     m_frameIndex = 0;
     m_probeFrames.clear();
     m_vdp1ProbeFrames.clear();
+    m_frameGpuMicros.clear();
     m_passNames.clear();
     m_passFrames.clear();
     if (config.probePasses) {
@@ -335,7 +358,8 @@ bool LibretroHost::Load(const HostConfig& config, const std::string& systemDir, 
 #endif
     }
     if (config.gpuVdp1 || config.softwareVdp1) {
-        // The core reads BRIMIR_VDP1_GPU when it first attaches the Vulkan VDP renderer (VDP1 on the GPU unless 0).
+        // The core reads BRIMIR_VDP1_GPU when it first attaches the Vulkan or OpenGL VDP renderer (VDP1 on the GPU
+        // unless 0).
         const char* value = config.softwareVdp1 ? "0" : "1";
 #ifdef _WIN32
         _putenv_s("BRIMIR_VDP1_GPU", value);
@@ -343,6 +367,35 @@ bool LibretroHost::Load(const HostConfig& config, const std::string& systemDir, 
         setenv("BRIMIR_VDP1_GPU", value, 1);
 #endif
     }
+#ifndef BRIMIR_VULKAN
+    if (config.vulkan) {
+        throw VulkanUnavailable("this brimir_vkhost was built without Vulkan (BRIMIR_VULKAN off)");
+    }
+#endif
+#ifndef BRIMIR_OPENGL
+    if (config.opengl) {
+        throw GlUnavailable("this brimir_vkhost was built without OpenGL (BRIMIR_OPENGL off)");
+    }
+#endif
+#ifdef BRIMIR_OPENGL
+    if (config.opengl && !config.refuseHw) {
+        // Like a frontend's video driver, the context exists before the core is loaded.
+        m_gl = std::make_unique<GlProvider>(config.fakeGlMajor, config.fakeGlMinor, config.verbose, !config.noValidation,
+                                            config.serializeContext);
+        if (config.failSerializeWaits) {
+            m_gl->SetFailSerializeWaits(true);
+            std::fprintf(stderr, "vkhost: opengl: --fail-serialize-waits: the core's glClientWaitSync in "
+                                 "retro_serialize answers GL_WAIT_FAILED\n");
+        }
+        GlAllocations& allocations = m_gl->Allocations();
+        allocations.SetFailAllocAbove(config.failAllocAboveMiB << 20);
+        allocations.SetFailAllocRuns(config.failAllocFirst, config.failAllocEnd);
+        allocations.SetFailAllocTotalAbove(config.failAllocTotalAboveMiB << 20);
+        allocations.SetFailOutputImagesAbove(config.failOutputImagesAbove);
+        allocations.SetFailOutputImagesRuns(config.failOutputImagesFirst, config.failOutputImagesEnd);
+    }
+#endif
+#ifdef BRIMIR_VULKAN
     if (config.vulkan && !config.refuseHw) {
         // Like a frontend's video driver, the instance and device exist before the core is loaded.
         m_vulkan = std::make_unique<VulkanProvider>(config.fakeApi, !config.noValidation);
@@ -362,8 +415,11 @@ bool LibretroHost::Load(const HostConfig& config, const std::string& systemDir, 
         m_vulkan->SetFailSubmits(config.failSubmitAt, config.failSubmits);
         m_vulkan->SetFailOutputImagesRuns(config.failOutputImagesFirst, config.failOutputImagesEnd);
     }
-    m_haveCaptured = false;
     m_deferImageRead = m_vulkan ? config.deferImageRead : 0;
+#else
+    m_deferImageRead = 0;
+#endif
+    m_haveCaptured = false;
     m_deferred.clear();
     m_frameScale = 0;
     m_reusedStateLoads = 0;
@@ -411,6 +467,9 @@ bool LibretroHost::Load(const HostConfig& config, const std::string& systemDir, 
     if (missing) {
         return false;
     }
+    // tools/perf reads it (gpu_measure.csv's coreBase): whether a timing follows the core's load address.
+    std::fprintf(stderr, "vkhost: core module base 0x%llx\n",
+                 static_cast<unsigned long long>(api->lib.Base(api->lib.Symbol("retro_run"))));
     if (api->api_version() != RETRO_API_VERSION) {
         std::fprintf(stderr, "vkhost: core reports libretro API version %u, expected %u\n", api->api_version(),
                      static_cast<unsigned>(RETRO_API_VERSION));
@@ -531,18 +590,55 @@ bool LibretroHost::Load(const HostConfig& config, const std::string& systemDir, 
     return true;
 }
 
+CorePhase LibretroHost::SetPhase(CorePhase phase) {
+    CorePhase previous = CorePhase::Other;
+#ifdef BRIMIR_VULKAN
+    if (m_vulkan) {
+        previous = m_vulkan->SetPhase(phase);
+    }
+#endif
+#ifdef BRIMIR_OPENGL
+    if (m_gl) {
+        previous = m_gl->SetPhase(phase);
+    }
+#endif
+    return previous;
+}
+
+void LibretroHost::CallContextReset() {
+    if (m_hwRender.context_reset != nullptr) {
+        const CorePhase previous = SetPhase(CorePhase::Context);
+        m_hwRender.context_reset();
+        SetPhase(previous);
+    }
+}
+
+void LibretroHost::CallContextDestroy() {
+    if (m_hwRender.context_destroy != nullptr) {
+        const CorePhase previous = SetPhase(CorePhase::Context);
+        m_hwRender.context_destroy();
+        SetPhase(previous);
+    }
+}
+
 bool LibretroHost::StartContext() {
-    if (!m_vulkan->CreateContext(m_negotiation)) {
+#ifdef BRIMIR_VULKAN
+    if (m_vulkan && !m_vulkan->CreateContext(m_negotiation)) {
         std::fprintf(stderr, "vkhost: creating the Vulkan context failed\n");
         return false;
     }
+#endif
+#ifdef BRIMIR_OPENGL
+    // RetroArch's GL drivers size the hardware framebuffer to the maximum geometry (a SET_SYSTEM_AV_INFO that changes
+    // it reinits the driver).
+    if (m_gl && !m_gl->CreateContext(m_avInfo.geometry.max_width, m_avInfo.geometry.max_height)) {
+        std::fprintf(stderr, "vkhost: creating the OpenGL context failed\n");
+        return false;
+    }
+#endif
     m_contextLive = true;
     ++m_contextResets;
-    if (m_hwRender.context_reset != nullptr) {
-        const CorePhase previous = m_vulkan->SetPhase(CorePhase::Context);
-        m_hwRender.context_reset();
-        m_vulkan->SetPhase(previous);
-    }
+    CallContextReset();
     return true;
 }
 
@@ -551,16 +647,39 @@ bool LibretroHost::ResetContext() {
         Problem("--reset-at: there is no hardware context to reset");
         return false;
     }
+#ifdef BRIMIR_OPENGL
+    if (m_gl) {
+        std::fprintf(stderr, "vkhost: opengl: driver reinit (context_destroy, new context, context_reset)\n");
+        CallContextDestroy();
+        m_contextLive = false;
+        m_gl->DestroyContext();
+        return StartContext();
+    }
+#endif
     std::fprintf(stderr, "vkhost: vulkan: driver reinit (context_destroy, new device, context_reset)\n");
     ProcessDeferred(0); // the frontend finishes its frames before it tears the driver down
-    if (m_hwRender.context_destroy != nullptr) {
-        const CorePhase previous = m_vulkan->SetPhase(CorePhase::Context);
-        m_hwRender.context_destroy();
-        m_vulkan->SetPhase(previous);
-    }
+    CallContextDestroy();
     m_contextLive = false;
+#ifdef BRIMIR_VULKAN
     m_vulkan->DestroyContext();
+#endif
     return StartContext();
+}
+
+bool LibretroHost::LoseContext() {
+#ifdef BRIMIR_OPENGL
+    if (m_gl && m_contextLive) {
+        // A lost context (a GPU reset, a frontend recreating its context without telling the core): the core gets only
+        // the new context's context_reset, and the new context may reuse the lost one's handle value.
+        std::fprintf(stderr, "vkhost: opengl: context lost (a new context, context_reset without context_destroy)\n");
+        m_contextLive = false;
+        m_gl->LoseContext();
+        ++m_contextLosses;
+        return StartContext();
+    }
+#endif
+    Problem("--reset-context-at: there is no OpenGL context to lose");
+    return false;
 }
 
 bool LibretroHost::WriteSrm(const uint8_t* data, size_t size) {
@@ -633,13 +752,7 @@ void LibretroHost::Unload() {
         // the core, so the provider refuses a core that sets destroy_device.
         if (m_contextLive) {
             ProcessDeferred(0);
-            if (m_hwRender.context_destroy != nullptr) {
-                const CorePhase previous = m_vulkan ? m_vulkan->SetPhase(CorePhase::Context) : CorePhase::Other;
-                m_hwRender.context_destroy();
-                if (m_vulkan) {
-                    m_vulkan->SetPhase(previous);
-                }
-            }
+            CallContextDestroy();
             m_contextLive = false;
         }
         if (m_contentLoaded || (m_secondInstance && m_loadGameFailed)) {
@@ -649,15 +762,46 @@ void LibretroHost::Unload() {
             m_contentLoaded = false;
             m_loadGameFailed = false;
         }
+#ifdef BRIMIR_VULKAN
         if (m_vulkan) {
             m_vulkan->DestroyContext();
         }
+#endif
+#ifdef BRIMIR_OPENGL
+        if (m_gl) {
+            m_gl->DestroyContext();
+        }
+#endif
         if (m_coreInitialized) {
             std::fprintf(stderr, "vkhost: messages: %llu\n", static_cast<unsigned long long>(m_messages));
             m_api->deinit();
             m_coreInitialized = false;
         }
     }
+#ifdef BRIMIR_OPENGL
+    if (m_gl) {
+        const GlCallStats calls = m_gl->Calls();
+        m_glRunCalls = calls.runCalls;
+        m_glContextCalls = calls.contextCalls;
+        m_glSerializeCalls = calls.serializeCalls;
+        m_glSerializeWaits = calls.serializeWaits;
+        m_glSerializeMaps = calls.serializeMaps;
+        m_glOutsideCalls = calls.outsideCalls;
+        m_glHiddenDraws = calls.hiddenDraws;
+        m_glHiddenFramebufferBinds = calls.hiddenFramebufferBinds;
+        m_glUnwrappedFunctions = calls.unwrappedFunctions;
+        m_glFakedOutCalls = calls.fakedOutCalls;
+        m_glHiddenFramesWithoutWork = calls.hiddenFramesWithoutWork;
+        m_glDebugOutput = m_gl->DebugOutput();
+        m_glDebugErrors = m_gl->DebugErrors();
+        m_failedAllocations = m_gl->Allocations().Failed();
+        m_coreMemoryPeak = m_gl->Allocations().Peak();
+        m_coreMemoryAllocations = m_gl->Allocations().Allocations();
+        m_problems.insert(m_problems.end(), m_gl->Problems().begin(), m_gl->Problems().end());
+        m_gl.reset();
+    }
+#endif
+#ifdef BRIMIR_VULKAN
     if (m_vulkan) {
         m_coreSubmits = m_vulkan->CoreSubmits();
         m_lockViolations = m_vulkan->LockViolations();
@@ -676,6 +820,7 @@ void LibretroHost::Unload() {
         m_vulkan.reset();
         m_validationErrors = validationErrors ? validationErrors->load() : 0;
     }
+#endif
     m_api.reset();
     if (m_slot >= 0 && g_hosts[m_slot] == this) {
         g_hosts[m_slot] = nullptr;
@@ -688,6 +833,7 @@ bool LibretroHost::RunFrame(FrameSink* sink) {
         return false;
     }
     const bool video = (m_avEnable & RETRO_AV_ENABLE_VIDEO) != 0;
+#ifdef BRIMIR_VULKAN
     if (m_vulkan) {
         m_vulkan->SetVideoEnabled(video);
     }
@@ -695,15 +841,26 @@ bool LibretroHost::RunFrame(FrameSink* sink) {
         ProcessDeferred(0); // a mask change: the device is idle, the frontend done with every image
         m_vulkan->SetSyncSlots(3);
     }
+#endif
     m_sink = sink;
     m_resetInRunPending = m_frameIndex == m_resetInRun;
     m_resetInPresentPending = m_frameIndex == m_resetInPresent;
+#ifdef BRIMIR_VULKAN
     if (m_vulkan) {
         m_vulkan->ArmFailedSubmit(m_frameIndex);
         m_vulkan->ArmOutputImagesFailure(m_frameIndex);
         m_vulkan->ArmAllocFailure(m_frameIndex);
         m_vulkan->BeginRun();
     }
+#endif
+#ifdef BRIMIR_OPENGL
+    if (m_gl) {
+        m_gl->Allocations().ArmOutputImagesFailure(m_frameIndex);
+        m_gl->Allocations().ArmAllocFailure(m_frameIndex);
+        m_gl->SetVideoEnabled(video);
+        m_gl->BeginRun();
+    }
+#endif
     g_inputCalls.inRun = true;
     g_inputCalls.pollsThisRun = 0;
     g_inputCalls.stateThisRun = false;
@@ -721,9 +878,16 @@ bool LibretroHost::RunFrame(FrameSink* sink) {
         Problem("the core called input_poll " + std::to_string(g_inputCalls.pollsThisRun) +
                 " times in a retro_run (libretro: at least once; Brimir: exactly once)");
     }
+#ifdef BRIMIR_VULKAN
     if (m_vulkan) {
         m_vulkan->EndRun();
     }
+#endif
+#ifdef BRIMIR_OPENGL
+    if (m_gl) {
+        m_gl->EndRun();
+    }
+#endif
     if (m_resetInRunPending) {
         m_resetInRunPending = false;
         Problem("--reset-in-run: the core made no environment call in the frame");
@@ -734,9 +898,11 @@ bool LibretroHost::RunFrame(FrameSink* sink) {
     }
     ++m_frameIndex;
     m_sink = nullptr;
+#ifdef BRIMIR_VULKAN
     if (m_vulkan && m_contextLive && video) {
         m_vulkan->EndFrame();
     }
+#endif
     return true;
 }
 
@@ -744,17 +910,25 @@ bool LibretroHost::Serialize(std::vector<uint8_t>& state) {
     if (!m_api || !m_contentLoaded) {
         return false;
     }
-    const CorePhase previous = m_vulkan ? m_vulkan->SetPhase(CorePhase::Serialize) : CorePhase::Other;
+    const CorePhase previous = SetPhase(CorePhase::Serialize);
+#ifdef BRIMIR_OPENGL
+    if (m_gl) {
+        m_gl->BeginSerialize(); // --serialize-context
+    }
+#endif
     const auto start = std::chrono::steady_clock::now();
     state.resize(m_api->serialize_size());
     const bool ok = !state.empty() && m_api->serialize(state.data(), state.size());
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+#ifdef BRIMIR_OPENGL
+    if (m_gl) {
+        m_gl->EndSerialize();
+    }
+#endif
     m_serializeSeconds += seconds;
     m_maxSerializeSeconds = std::max(m_maxSerializeSeconds, seconds);
     ++m_serializeCalls;
-    if (m_vulkan) {
-        m_vulkan->SetPhase(previous);
-    }
+    SetPhase(previous);
     return ok;
 }
 
@@ -762,14 +936,77 @@ bool LibretroHost::Unserialize(const std::vector<uint8_t>& state) {
     if (!m_api || !m_contentLoaded) {
         return false;
     }
-    const CorePhase previous = m_vulkan ? m_vulkan->SetPhase(CorePhase::Unserialize) : CorePhase::Other;
+    const CorePhase previous = SetPhase(CorePhase::Unserialize);
     const auto start = std::chrono::steady_clock::now();
     const bool ok = m_api->unserialize(state.data(), state.size());
     m_unserializeSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-    if (m_vulkan) {
-        m_vulkan->SetPhase(previous);
-    }
+    SetPhase(previous);
     return ok;
+}
+
+uint64_t LibretroHost::FailedAllocations() const {
+#ifdef BRIMIR_VULKAN
+    if (m_vulkan) {
+        return m_vulkan->FailedAllocations();
+    }
+#endif
+#ifdef BRIMIR_OPENGL
+    if (m_gl) {
+        return m_gl->Allocations().Failed();
+    }
+#endif
+    return m_failedAllocations;
+}
+
+uint64_t LibretroHost::CoreMemoryPeak() const {
+#ifdef BRIMIR_VULKAN
+    if (m_vulkan) {
+        return m_vulkan->CoreMemoryPeak();
+    }
+#endif
+#ifdef BRIMIR_OPENGL
+    if (m_gl) {
+        return m_gl->Allocations().Peak();
+    }
+#endif
+    return m_coreMemoryPeak;
+}
+
+uint64_t LibretroHost::CoreMemoryLive() const {
+#ifdef BRIMIR_VULKAN
+    if (m_vulkan) {
+        return m_vulkan->CoreMemoryLive();
+    }
+#endif
+#ifdef BRIMIR_OPENGL
+    if (m_gl) {
+        return m_gl->Allocations().Live();
+    }
+#endif
+    return 0;
+}
+
+uint64_t LibretroHost::CoreMemoryAllocations() const {
+#ifdef BRIMIR_VULKAN
+    if (m_vulkan) {
+        return m_vulkan->CoreMemoryAllocations();
+    }
+#endif
+#ifdef BRIMIR_OPENGL
+    if (m_gl) {
+        return m_gl->Allocations().Allocations();
+    }
+#endif
+    return m_coreMemoryAllocations;
+}
+
+uint64_t LibretroHost::ComputePipelines() const {
+#ifdef BRIMIR_VULKAN
+    if (m_vulkan) {
+        return m_vulkan->ComputePipelines();
+    }
+#endif
+    return m_computePipelines;
 }
 
 uint8_t* LibretroHost::MemoryData(unsigned id, size_t& size) const {
@@ -883,6 +1120,7 @@ bool LibretroHost::WriteView(int frame, size_t offset, const std::vector<uint8_t
 }
 
 void LibretroHost::CoreLogLine(const char* text) {
+#ifdef BRIMIR_VULKAN
     if (m_vulkan && std::strstr(text, "VDP1 ops-only submit after a refused frame submit") != nullptr) {
         m_vulkan->NoteOpsOnlyAfterRefused();
     }
@@ -892,6 +1130,7 @@ void LibretroHost::CoreLogLine(const char* text) {
             m_vulkan->NoteSyncFence(fence);
         }
     }
+#endif
     if (const char* line = std::strstr(text, "Save states: ")) {
         unsigned long long loads = 0;
         if (std::sscanf(line, "Save states: %llu loads reused the state just saved", &loads) == 1) {
@@ -960,6 +1199,18 @@ bool LibretroHost::Vdp1ProbeLine(const char* text) {
     return true;
 }
 
+bool LibretroHost::FrameGpuLine(const char* text) {
+    const char* line = std::strstr(text, "OpenGL probe: frame_gpu_us ");
+    double micros = 0;
+    if (std::sscanf(line, "OpenGL probe: frame_gpu_us %lf", &micros) != 1) {
+        return false;
+    }
+    if (m_sink != nullptr) {
+        m_frameGpuMicros.push_back(micros);
+    }
+    return true;
+}
+
 bool LibretroHost::PassLine(const char* text) {
     // "GPU passes: name value name value ... overflow N"
     std::istringstream in(std::strstr(text, "GPU passes: ") + std::strlen("GPU passes: "));
@@ -1012,6 +1263,7 @@ void LibretroHost::FillReport(RunReport& report) const {
     report.unserializeSeconds += m_unserializeSeconds;
     report.probeFrames.insert(report.probeFrames.end(), m_probeFrames.begin(), m_probeFrames.end());
     report.vdp1ProbeFrames.insert(report.vdp1ProbeFrames.end(), m_vdp1ProbeFrames.begin(), m_vdp1ProbeFrames.end());
+    report.frameGpuMicros.insert(report.frameGpuMicros.end(), m_frameGpuMicros.begin(), m_frameGpuMicros.end());
     if (report.passNames.empty() || report.passNames == m_passNames) {
         if (report.passNames.empty()) {
             report.passNames = m_passNames;
@@ -1019,6 +1271,42 @@ void LibretroHost::FillReport(RunReport& report) const {
         report.passFrames.insert(report.passFrames.end(), m_passFrames.begin(), m_passFrames.end());
     }
     report.problems.insert(report.problems.end(), m_problems.begin(), m_problems.end());
+    report.contextLosses += m_contextLosses;
+#ifdef BRIMIR_OPENGL
+    if (m_gl) {
+        const GlCallStats calls = m_gl->Calls();
+        report.glRunCalls += calls.runCalls;
+        report.glContextCalls += calls.contextCalls;
+        report.glSerializeCalls += calls.serializeCalls;
+        report.glSerializeWaits += calls.serializeWaits;
+        report.glSerializeMaps += calls.serializeMaps;
+        report.glOutsideCalls += calls.outsideCalls;
+        report.glHiddenDraws += calls.hiddenDraws;
+        report.glHiddenFramebufferBinds += calls.hiddenFramebufferBinds;
+        report.glUnwrappedFunctions += calls.unwrappedFunctions;
+        report.glFakedOutCalls += calls.fakedOutCalls;
+        report.glHiddenFramesWithoutWork += calls.hiddenFramesWithoutWork;
+        report.glDebugOutput = report.glDebugOutput || m_gl->DebugOutput();
+        report.glDebugErrors += m_gl->DebugErrors();
+        report.problems.insert(report.problems.end(), m_gl->Problems().begin(), m_gl->Problems().end());
+    } else
+#endif
+    {
+        report.glRunCalls += m_glRunCalls;
+        report.glContextCalls += m_glContextCalls;
+        report.glSerializeCalls += m_glSerializeCalls;
+        report.glSerializeWaits += m_glSerializeWaits;
+        report.glSerializeMaps += m_glSerializeMaps;
+        report.glOutsideCalls += m_glOutsideCalls;
+        report.glHiddenDraws += m_glHiddenDraws;
+        report.glHiddenFramebufferBinds += m_glHiddenFramebufferBinds;
+        report.glUnwrappedFunctions += m_glUnwrappedFunctions;
+        report.glFakedOutCalls += m_glFakedOutCalls;
+        report.glHiddenFramesWithoutWork += m_glHiddenFramesWithoutWork;
+        report.glDebugOutput = report.glDebugOutput || m_glDebugOutput;
+        report.glDebugErrors += m_glDebugErrors;
+    }
+#ifdef BRIMIR_VULKAN
     if (m_vulkan) {
         report.coreSubmits += m_vulkan->CoreSubmits();
         report.lockViolations += m_vulkan->LockViolations();
@@ -1029,7 +1317,9 @@ void LibretroHost::FillReport(RunReport& report) const {
         report.validation = report.validation || m_vulkan->ValidationEnabled();
         report.validationErrors += m_vulkan->ValidationErrors();
         report.problems.insert(report.problems.end(), m_vulkan->Problems().begin(), m_vulkan->Problems().end());
-    } else {
+    } else
+#endif
+    {
         report.coreSubmits += m_coreSubmits;
         report.lockViolations += m_lockViolations;
         report.hiddenGpuCalls += m_hiddenGpuCalls;
@@ -1178,14 +1468,30 @@ bool LibretroHost::Environment(unsigned rawCmd, void* data) {
         static_cast<retro_log_callback*>(data)->log = m_slot == 0 ? &LogCallback<0> : &LogCallback<1>;
         return true;
     case kEnv(RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER):
+#ifdef BRIMIR_VULKAN
         if (m_vulkan) {
             // --preferred-hw gl: RetroArch on the gl driver with driver switching allowed (it would still accept
             // SET_HW_RENDER and switch to vulkan).
             *static_cast<unsigned*>(data) = m_preferGl ? RETRO_HW_CONTEXT_OPENGL : RETRO_HW_CONTEXT_VULKAN;
             return true;
         }
+#endif
+#ifdef BRIMIR_OPENGL
+        if (m_gl) {
+            // RetroArch on the glcore driver; --preferred-hw gl: on the gl driver (it makes core contexts too);
+            // --preferred-hw vulkan: on the vulkan driver with driver switching allowed (SET_HW_RENDER still accepted).
+            *static_cast<unsigned*>(data) = m_preferVulkan ? RETRO_HW_CONTEXT_VULKAN
+                                            : m_preferGl   ? RETRO_HW_CONTEXT_OPENGL
+                                                           : RETRO_HW_CONTEXT_OPENGL_CORE;
+            return true;
+        }
+#endif
         if (m_secondInstanceOnVulkan) {
             *static_cast<unsigned*>(data) = RETRO_HW_CONTEXT_VULKAN;
+            return true;
+        }
+        if (m_secondInstanceOnGl) {
+            *static_cast<unsigned*>(data) = RETRO_HW_CONTEXT_OPENGL_CORE;
             return true;
         }
         if (m_refuseHw) {
@@ -1195,11 +1501,43 @@ bool LibretroHost::Environment(unsigned rawCmd, void* data) {
         return false;
     case kEnv(RETRO_ENVIRONMENT_SET_HW_RENDER): {
         auto* callback = static_cast<retro_hw_render_callback*>(data);
-        if (m_secondInstanceOnVulkan) {
+        if (m_secondInstanceOnVulkan || m_secondInstanceOnGl) {
             Problem("SET_HW_RENDER from the run-ahead second instance: RetroArch 1.22.2 accepts it and hands this "
                     "copy's callbacks to the main instance's context");
         }
-        if (!m_vulkan || m_refuseHw || callback->context_type != RETRO_HW_CONTEXT_VULKAN) {
+#ifdef BRIMIR_OPENGL
+        if (m_gl && !m_refuseHw) {
+            // RetroArch's GL drivers: a core context up to the version they can make (the host's context is 4.3 core
+            // or later) or a compatibility one.
+            const bool core = callback->context_type == RETRO_HW_CONTEXT_OPENGL_CORE;
+            const bool tooNew = callback->version_major > 4 || (callback->version_major == 4 && callback->version_minor > 3);
+            if ((!core && callback->context_type != RETRO_HW_CONTEXT_OPENGL) || (core && tooNew)) {
+                std::fprintf(stderr, "vkhost: SET_HW_RENDER (context type %d, version %u.%u) refused\n",
+                             static_cast<int>(callback->context_type), callback->version_major,
+                             callback->version_minor);
+                return false;
+            }
+            if (m_contentLoaded) {
+                Problem("SET_HW_RENDER outside retro_load_game");
+            }
+            // The frontend writes its callbacks into the core's struct, which the core keeps (it must be static).
+            callback->get_current_framebuffer = &GlProvider::CurrentFramebuffer;
+            callback->get_proc_address = &GlProvider::ProcAddress;
+            m_hwRender = *callback;
+            m_hwAccepted = true;
+            std::fprintf(stderr,
+                         "vkhost: SET_HW_RENDER OpenGL %s %u.%u accepted (bottom_left_origin %d, depth %d, stencil %d)\n",
+                         core ? "core" : "compatibility", callback->version_major, callback->version_minor,
+                         callback->bottom_left_origin ? 1 : 0, callback->depth ? 1 : 0, callback->stencil ? 1 : 0);
+            return true;
+        }
+#endif
+#ifdef BRIMIR_VULKAN
+        const bool vulkanHost = m_vulkan != nullptr;
+#else
+        bool vulkanHost = false; // not const: no constant condition below
+#endif
+        if (!vulkanHost || m_refuseHw || callback->context_type != RETRO_HW_CONTEXT_VULKAN) {
             std::fprintf(stderr, "vkhost: SET_HW_RENDER (context type %d) refused\n",
                          static_cast<int>(callback->context_type));
             return false;
@@ -1216,6 +1554,7 @@ bool LibretroHost::Environment(unsigned rawCmd, void* data) {
                      callback->version_minor);
         return true;
     }
+#ifdef BRIMIR_VULKAN
     case kEnv(RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT): {
         auto* support = static_cast<retro_hw_render_context_negotiation_interface*>(data);
         if (!m_vulkan || support->interface_type != RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN) {
@@ -1238,6 +1577,13 @@ bool LibretroHost::Environment(unsigned rawCmd, void* data) {
         }
         *static_cast<const retro_hw_render_interface**>(data) = m_vulkan->Interface();
         return true;
+#else
+    // No Vulkan provider: no negotiation interface, and the GL drivers have no hardware render interface.
+    case kEnv(RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT):
+    case kEnv(RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE):
+    case kEnv(RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE):
+        return false;
+#endif
     case kEnv(RETRO_ENVIRONMENT_GET_INPUT_BITMASKS):
         return true;
     case kEnv(RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION):
@@ -1312,7 +1658,11 @@ void LibretroHost::ProcessDeferred(size_t keep) {
         m_deferred.erase(m_deferred.begin());
         HostFrame frame;
         const auto readStart = std::chrono::steady_clock::now();
+#ifdef BRIMIR_VULKAN
         const bool readOk = m_vulkan && m_vulkan->ReadDeferred(entry.image, frame);
+#else
+        const bool readOk = false;
+#endif
         m_readbackSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - readStart).count();
         if (!readOk) {
             ++m_unreadable;
@@ -1330,6 +1680,12 @@ void LibretroHost::ProcessDeferred(size_t keep) {
 }
 
 void LibretroHost::Video(const void* data, unsigned width, unsigned height, size_t pitch) {
+#ifdef BRIMIR_OPENGL
+    if (data == RETRO_HW_FRAME_BUFFER_VALID && m_gl && m_contextLive) {
+        m_gl->CheckFrameExtent(width, height);
+    }
+#endif
+#ifdef BRIMIR_VULKAN
     if (data == RETRO_HW_FRAME_BUFFER_VALID && m_vulkan && m_contextLive) {
         m_vulkan->CheckFrameExtent(width, height);
     }
@@ -1372,6 +1728,7 @@ void LibretroHost::Video(const void* data, unsigned width, unsigned height, size
         ProcessDeferred(static_cast<size_t>(m_deferImageRead));
         return;
     }
+#endif
     if (data != nullptr) {
         m_haveCaptured = false;
         ProcessDeferred(0); // a software frame: everything handed over before it is shown first
@@ -1387,7 +1744,14 @@ void LibretroHost::Video(const void* data, unsigned width, unsigned height, size
         return;
     }
     if (data == RETRO_HW_FRAME_BUFFER_VALID) {
-        if (!m_vulkan || !m_contextLive) {
+        bool provider = false;
+#ifdef BRIMIR_VULKAN
+        provider = provider || m_vulkan;
+#endif
+#ifdef BRIMIR_OPENGL
+        provider = provider || m_gl;
+#endif
+        if (!provider || !m_contextLive) {
             ++m_unreadable;
             Problem("hardware frame without a hardware context");
             return;
@@ -1401,13 +1765,30 @@ void LibretroHost::Video(const void* data, unsigned width, unsigned height, size
         if (m_sink == nullptr) {
             return;
         }
-        // The image the core handed over with set_image, read in GENERAL layout after its work completed.
         HostFrame frame;
         const auto readStart = std::chrono::steady_clock::now();
-        const bool readOk = m_vulkan->ReadImage(width, height, frame);
+        bool readOk = false;
+#ifdef BRIMIR_VULKAN
+        if (m_vulkan) {
+            // The image the core handed over with set_image, read in GENERAL layout after its work completed.
+            readOk = m_vulkan->ReadImage(width, height, frame);
+        }
+#endif
+#ifdef BRIMIR_OPENGL
+        if (m_gl) {
+            // What the core drew into the frontend's framebuffer, in the row order it declared.
+            readOk = m_gl->ReadFrame(width, height, m_hwRender.bottom_left_origin, frame);
+        }
+#endif
         m_readbackSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - readStart).count();
         if (!readOk) {
             ++m_unreadable;
+#ifdef BRIMIR_OPENGL
+            if (m_gl) {
+                Problem("hardware frame the frontend's framebuffer cannot hold");
+                return;
+            }
+#endif
             Problem("hardware frame without a readable set_image image");
             return;
         }

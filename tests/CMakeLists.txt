@@ -105,6 +105,8 @@ add_executable(brimir_tests
     unit/test_gpu_vdp1_shadow.cpp
     # The API-neutral VDP renderer through a fake back half (brimir-gpu-common; runs without Vulkan)
     unit/test_gpu_vdp_renderer_core.cpp
+    # The VDP1 statistics lines of a GPU output's detach (brimir-gpu-common; runs without Vulkan)
+    unit/test_vdp1_sync_summary.cpp
     # VDP2 shaders on the Vulkan 1.2 baseline: SPIR-V checks ([vdp2] runs without Vulkan) and pipeline creation
     # ([gpu], compiled with BRIMIR_VULKAN only)
     unit/test_gpu_vdp2_pipelines.cpp
@@ -134,6 +136,8 @@ add_executable(brimir_tests
     unit/test_vdp1_nx_render.cpp
     # The front half's N x span generator (vdp1_nx_front.hpp) against the reference generator
     unit/test_vdp1_nx_front.cpp
+    # The N x sub-batch path of a draw batch (vdp1_nx_path.hpp, header-only; runs without Vulkan)
+    unit/test_vdp1_nx_path.cpp
     # VDP1 shaders on the Vulkan 1.2 baseline: SPIR-V checks ([vdp1] runs without Vulkan) and pipeline creation
     # ([gpu], compiled with BRIMIR_VULKAN only)
     unit/test_gpu_vdp1_pipelines.cpp
@@ -141,6 +145,12 @@ add_executable(brimir_tests
     unit/test_vdp1_front.cpp
     # brimir_vkhost's sample-point mapping and sharpness metric (tools/vkhost/sample_points.hpp, header-only)
     unit/test_vkhost_sample_points.cpp
+    # brimir_vkhost --compare's child command lines and log facts (tools/vkhost/compare_child.hpp, header-only)
+    unit/test_vkhost_compare_child.cpp
+    # brimir_vkhost's hidden frames without GPU work (tools/vkhost/provider_common.hpp, header-only)
+    unit/test_vkhost_hidden_work.cpp
+    # brimir_vkhost --opengl's allocation faults and GL memory (tools/vkhost/gl_allocations.hpp, header-only)
+    unit/test_vkhost_gl_allocations.cpp
     # brimir_bench's --audio-hash and --save-state-every hashes (tools/stream_hash.hpp, header-only)
     unit/test_bench_stream_hash.cpp
     # brimir_bench's compatibility sweep options (tools/bench_sweep.hpp, header-only)
@@ -190,21 +200,84 @@ if(BRIMIR_VULKAN)
         unit/test_gpu_device.cpp
         # Frame output pass (convert, overscan crop, rotation) against the software bridge
         unit/test_gpu_frame_output.cpp
-        # VulkanVDPRenderer (GPU VDP2 back half, software VDP1) against the software renderer, scene by scene
-        unit/test_gpu_vdp2_scenes.cpp
+        # The VDP2 scene harness on a Vulkan device (scene_gpu.hpp VulkanSceneGpu)
+        unit/scene_gpu_vulkan.cpp
         # VDP1 passes (raster, bucket, scatter, resolve, erase, CPU writes) on the device against the CPU reference
         unit/test_gpu_vdp1_passes.cpp
         # N x VDP1 passes (raster_nx, bucket chain, resolve_nx, erase_nx, fb_write_nx, rebuild_nx) against the N x
         # reference at N = 2, 3, 4
         unit/test_gpu_vdp1_nx_passes.cpp
-        # VulkanVDPRenderer with VDP1 on the GPU against the software renderer: FBRAM and frames, scene by scene
-        unit/test_gpu_vdp1_scenes.cpp
-        # The VDP1 parity fuzzer: seeded random programs, FBRAM after every op, GPU against software
-        unit/test_gpu_vdp1_fuzz.cpp
         # CoreWrapper with the Vulkan VDP renderer: install, revert, VDP1 threading, device frames (no device needed)
         unit/test_core_wrapper_vulkan.cpp
     )
     target_link_libraries(brimir_tests PRIVATE brimir-gpu)
+endif()
+
+# OpenGL renderer (src/gpu/gl)
+if(BRIMIR_OPENGL)
+    target_sources(brimir_tests PRIVATE
+        # The GL function loader with a fake get_proc_address, and the current-context probe (no GL needed)
+        unit/test_gl_functions.cpp
+        # Headless GL 4.3 core contexts ([gl]: SKIP without one, FAIL with BRIMIR_REQUIRE_GL=1), the version and
+        # limit check
+        unit/test_gl_context.cpp
+        # The generated GL programs: every one compiles and links ([gl]); binding tables, push arrays and the derived
+        # limits ([gl-loader])
+        unit/test_gl_programs.cpp
+        # The shared GL helpers: error flags, the end on the own context, allocations
+        unit/test_gl_resources.cpp
+        # GPU timestamps (--probe): spans read once available, without waiting; none when off
+        unit/test_gl_timestamps.cpp
+        # The frame output pass on GL against the software bridge and the N x reference
+        unit/test_gl_frame_output.cpp
+        # GlVDPRenderer and its VDP2 back half: the attach (1x, VDP1 in software), the textures, no GL call without a
+        # current context or after an abandon
+        unit/test_gl_vdp_renderer.cpp
+        # Presentation: the frame output into a texture, the blit into a framebuffer, crosshairs, the neutral GL state
+        unit/test_gl_present.cpp
+        # The native VDP1 raster and resolve passes on GL against the CPU reference (the Vulkan pass suite's inputs)
+        unit/test_gl_vdp1_passes.cpp
+        # The N x VDP1 passes on GL against the N x reference (the Vulkan N x pass suite's hand-made scenes, resolve
+        # sets and consistency passes)
+        unit/test_gl_vdp1_nx_passes.cpp
+        # The VDP1 back half's resources: programs, zeroed buffers, the block size check, out of memory, no GL call
+        # without its context or after an abandon; the VDP2 sprite framebuffer as an external buffer
+        unit/test_gl_vdp1_backend.cpp
+        # The VDP2 scene harness on a headless GL context (scene_gpu.hpp GlSceneGpu)
+        unit/scene_gpu_gl.cpp
+        # CoreWrapper with the OpenGL VDP renderer: install, revert, VDP1 threading, device frames (no context needed)
+        unit/test_core_wrapper_gl.cpp
+        # The libretro OpenGL frame output with a fake frontend (compiled directly from the libretro layer, as the
+        # options): the request, the modes, the frames drawn, hidden frames, context loss, the neutral GL state
+        ../src/libretro/libretro_gl.cpp
+        unit/test_libretro_gl.cpp
+    )
+    target_link_libraries(brimir_tests PRIVATE brimir-gl brimir-gl-headless)
+    # The loader test reads the vendored header the function list must stay within (GL 4.3 core).
+    target_compile_definitions(brimir_tests PRIVATE
+        BRIMIR_GLCOREARB_H="${PROJECT_SOURCE_DIR}/vendor/OpenGL-Registry/api/GL/glcorearb.h")
+    # The program test's list must name every generated GL program: a new shader fails its build until it does.
+    file(GLOB brimir_gl_program_headers CONFIGURE_DEPENDS
+         "${PROJECT_SOURCE_DIR}/src/gpu/shaders/generated_gl/*.glsl.h")
+    list(LENGTH brimir_gl_program_headers brimir_gl_program_count)
+    target_compile_definitions(brimir_tests PRIVATE BRIMIR_GL_PROGRAM_COUNT=${brimir_gl_program_count})
+endif()
+
+# The GPU VDP2 scenes with either GPU renderer: the GPU renderer (VDP2 back half, software VDP1) against the software
+# renderer, scene by scene, on the API BRIMIR_SCENE_API selects (scene_gpu.hpp; the Vulkan-only scenes with Vulkan)
+if(BRIMIR_VULKAN OR BRIMIR_OPENGL)
+    target_sources(brimir_tests PRIVATE
+        unit/scene_gpu.cpp
+        unit/test_gpu_vdp2_scenes.cpp
+        # The GPU renderer with VDP1 on the GPU against the software renderer: FBRAM and frames, scene by scene
+        unit/test_gpu_vdp1_scenes.cpp
+        # The VDP1 parity fuzzer: seeded random programs, FBRAM after every op, GPU against software
+        unit/test_gpu_vdp1_fuzz.cpp
+        # The VDP1 pass suites' expectations, comparisons and inputs (test_gpu_vdp1_passes.cpp, test_gl_vdp1_passes.cpp)
+        unit/vdp1_pass_checks.cpp
+        # The N x VDP1 pass suite's runner-independent part (test_gpu_vdp1_nx_passes.cpp, test_gl_vdp1_nx_passes.cpp)
+        unit/vdp1_nx_pass_suite.cpp
+    )
 endif()
 
 target_include_directories(brimir_tests PRIVATE
@@ -255,7 +328,7 @@ if(BRIMIR_VULKAN)
     # device fails instead only where BRIMIR_REQUIRE_VULKAN=1 makes the cases FAIL (the CI lavapipe job sets it and runs
     # brimir_tests directly rather than this entry).
     set_tests_properties(brimir_tests_gpu_vdp1 PROPERTIES
-        ENVIRONMENT "BRIMIR_VDP1_MODE=gpu"
+        ENVIRONMENT "BRIMIR_SCENE_API=vulkan;BRIMIR_VDP1_MODE=gpu"
         SKIP_REGULAR_EXPRESSION "test cases: +[0-9]+ [|] +0 passed [|] +[0-9]+ skipped")
     # ... and with VDP1 upscaling at 2x (GPU stage 3): VDP2 decodes the N x VDP1 surface, compared at the sample points.
     # Not in the CI lavapipe job (which runs brimir_tests directly): it costs several minutes there.
@@ -264,7 +337,68 @@ if(BRIMIR_VULKAN)
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
     )
     set_tests_properties(brimir_tests_gpu_vdp1_upscaled PROPERTIES
-        ENVIRONMENT "BRIMIR_VDP1_MODE=gpu;BRIMIR_VDP1_UPSCALING=1;BRIMIR_VDP2_SCALE=2"
+        ENVIRONMENT "BRIMIR_SCENE_API=vulkan;BRIMIR_VDP1_MODE=gpu;BRIMIR_VDP1_UPSCALING=1;BRIMIR_VDP2_SCALE=2"
+        SKIP_REGULAR_EXPRESSION "test cases: +[0-9]+ [|] +0 passed [|] +[0-9]+ skipped")
+endif()
+
+# The GPU VDP2 scenes on OpenGL (scene_gpu.hpp GlSceneGpu: 1x-4x, VDP1 in software); the Vulkan-only ones SKIP. Without
+# a GL 4.3 context every case SKIPs (exit 4), counted as skipped as above; BRIMIR_REQUIRE_GL=1 makes them FAIL instead.
+if(BRIMIR_OPENGL)
+    add_test(NAME brimir_tests_gl_vdp2_scenes
+        COMMAND brimir_tests "[gpu][vdp2][scene]"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+    )
+    set_tests_properties(brimir_tests_gl_vdp2_scenes PROPERTIES
+        ENVIRONMENT "BRIMIR_SCENE_API=gl"
+        SKIP_REGULAR_EXPRESSION "test cases: +[0-9]+ [|] +0 passed [|] +[0-9]+ skipped")
+    # ... and every VDP2 and VDP1 scene with VDP1 on the GPU (the GL VDP1 back half, stage 3a; the N x ones, stage 4b),
+    # against software's FBRAM and frames; the Vulkan-only cases SKIP. Counted as skipped without a context, as above.
+    add_test(NAME brimir_tests_gl_vdp1
+        COMMAND brimir_tests "[gpu][vdp2][scene],[gpu][vdp1][scene]"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+    )
+    set_tests_properties(brimir_tests_gl_vdp1 PROPERTIES
+        ENVIRONMENT "BRIMIR_SCENE_API=gl;BRIMIR_VDP1_MODE=gpu"
+        SKIP_REGULAR_EXPRESSION "test cases: +[0-9]+ [|] +0 passed [|] +[0-9]+ skipped")
+    # ... and the VDP1 fuzz on the GL VDP1 back half (seeded random programs, and VDP1 upscaling's N x surface against
+    # the N x reference), without the hidden long and one-seed runs. Counted as skipped without a context, as above;
+    # these cases SKIP before any assertion, and with no assertion Catch2 leaves the zero "passed" column out too
+    # ("test cases: 6 | 6 skipped" and a line end: a failed column would follow).
+    add_test(NAME brimir_tests_gl_vdp1_fuzz
+        COMMAND brimir_tests "[gpu][vdp1][fuzz]~[.]"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+    )
+    set_tests_properties(brimir_tests_gl_vdp1_fuzz PROPERTIES
+        ENVIRONMENT "BRIMIR_SCENE_API=gl;BRIMIR_VDP1_MODE=gpu"
+        SKIP_REGULAR_EXPRESSION "test cases: +[0-9]+ [|] +(0 passed [|] +)?[0-9]+ skipped[\r\n]")
+    # ... the same pipelined (no glFinish after each frame: a frame's work may still run when the next one is issued),
+    # as evidence for the back halves' barriers across frames (the N x ones too: plan 4b decision 5).
+    add_test(NAME brimir_tests_gl_vdp1_pipelined
+        COMMAND brimir_tests "[gpu][vdp2][scene],[gpu][vdp1][scene]"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+    )
+    set_tests_properties(brimir_tests_gl_vdp1_pipelined PROPERTIES
+        ENVIRONMENT "BRIMIR_SCENE_API=gl;BRIMIR_VDP1_MODE=gpu;BRIMIR_SCENE_PIPELINED=1"
+        SKIP_REGULAR_EXPRESSION "test cases: +[0-9]+ [|] +0 passed [|] +[0-9]+ skipped")
+    # ... and every VDP2 scene at internal resolution 2x with VDP1 on the GPU, pipelined: VDP2 composes the native GPU
+    # FBRAM at 2x, compared at the sample points. Not in the CI gl-llvmpipe job (which runs brimir_tests directly): it
+    # costs several minutes there.
+    add_test(NAME brimir_tests_gl_vdp2_scaled
+        COMMAND brimir_tests "[gpu][vdp2][scene]"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+    )
+    set_tests_properties(brimir_tests_gl_vdp2_scaled PROPERTIES
+        ENVIRONMENT "BRIMIR_SCENE_API=gl;BRIMIR_VDP1_MODE=gpu;BRIMIR_VDP2_SCALE=2;BRIMIR_SCENE_PIPELINED=1"
+        SKIP_REGULAR_EXPRESSION "test cases: +[0-9]+ [|] +0 passed [|] +[0-9]+ skipped")
+    # ... and the same with VDP1 upscaling (plan 4b, as brimir_tests_gpu_vdp1_upscaled on Vulkan): VDP2 decodes the N x
+    # VDP1 surface, compared at the sample points. Not in the CI gl-llvmpipe job either.
+    add_test(NAME brimir_tests_gl_vdp1_upscaled
+        COMMAND brimir_tests "[gpu][vdp2][scene]"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+    )
+    set_property(TEST brimir_tests_gl_vdp1_upscaled PROPERTY ENVIRONMENT
+        BRIMIR_SCENE_API=gl BRIMIR_VDP1_MODE=gpu BRIMIR_VDP1_UPSCALING=1 BRIMIR_VDP2_SCALE=2 BRIMIR_SCENE_PIPELINED=1)
+    set_tests_properties(brimir_tests_gl_vdp1_upscaled PROPERTIES
         SKIP_REGULAR_EXPRESSION "test cases: +[0-9]+ [|] +0 passed [|] +[0-9]+ skipped")
 endif()
 
@@ -291,8 +425,9 @@ if(NOT CMAKE_CROSSCOMPILING)
 endif()
 
 # The libretro Vulkan context through brimir_vkhost (tests/vkhost_checks.cmake): BIOS menu frames, software vs
-# Vulkan, refused context, driver reinit, run-ahead. Skipped without the US BIOS fixture or a Vulkan device.
-if(TARGET brimir_vkhost)
+# Vulkan, refused context, driver reinit, run-ahead. Skipped without the US BIOS fixture or a Vulkan device. The host
+# is also built for OpenGL alone (--opengl): this entry needs its Vulkan provider.
+if(TARGET brimir_vkhost AND BRIMIR_VULKAN)
     add_test(NAME brimir_vkhost_vulkan
         COMMAND ${CMAKE_COMMAND}
             -DVKHOST=$<TARGET_FILE:brimir_vkhost>
@@ -301,6 +436,28 @@ if(TARGET brimir_vkhost)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/vkhost_checks.cmake
     )
     set_tests_properties(brimir_vkhost_vulkan PROPERTIES SKIP_REGULAR_EXPRESSION "VKHOST_CHECKS_SKIPPED")
+endif()
+
+# The libretro OpenGL context through brimir_vkhost --opengl (tests/gl_checks.cmake): BIOS menu frames, software vs
+# OpenGL, refused context, an older context, driver reinit and context loss, hidden frames, run-ahead, states across
+# renderers (Vulkan's too when built), internal resolution 2x-4x (live changes, allocation faults, fallbacks and
+# restores). Skipped without the US BIOS fixture or a GL 4.3 core context; BRIMIR_REQUIRE_GL=1 makes a missing context
+# fail.
+if(TARGET brimir_vkhost AND BRIMIR_OPENGL)
+    if(BRIMIR_VULKAN)
+        set(gl_checks_vulkan ON)
+    else()
+        set(gl_checks_vulkan OFF)
+    endif()
+    add_test(NAME brimir_vkhost_opengl
+        COMMAND ${CMAKE_COMMAND}
+            -DVKHOST=$<TARGET_FILE:brimir_vkhost>
+            -DSTATE_DIFF=$<TARGET_FILE:brimir_state_diff>
+            -DBIOS=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/mpr-17933.bin
+            -DVULKAN=${gl_checks_vulkan}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/gl_checks.cmake
+    )
+    set_tests_properties(brimir_vkhost_opengl PROPERTIES SKIP_REGULAR_EXPRESSION "GL_CHECKS_SKIPPED")
 endif()
 
 # MSVC: the emulator's code (the core's, then the GPU libraries') at the start of .text in the core and the bench
@@ -312,11 +469,17 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
     else()
         set(code_layout_vulkan OFF)
     endif()
+    if(BRIMIR_OPENGL)
+        set(code_layout_opengl ON)
+    else()
+        set(code_layout_opengl OFF)
+    endif()
     add_test(NAME code_layout
         COMMAND ${CMAKE_COMMAND}
             -DCORE=$<TARGET_FILE:brimir_libretro>
             -DBENCH=$<TARGET_FILE:brimir_bench>
             -DVULKAN=${code_layout_vulkan}
+            -DOPENGL=${code_layout_opengl}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/code_layout_check.cmake
     )
 endif()

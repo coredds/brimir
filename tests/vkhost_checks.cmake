@@ -758,6 +758,15 @@ if(preferred_gl_err MATCHES "SET_HW_RENDER")
     fail(preferred_gl "the core called SET_HW_RENDER")
 endif()
 
+# The software renderer on the vulkan driver (the later --option wins over --vulkan's brimir_renderer=vulkan): the
+# device report keeps its Vulkan form (plan 4c, D1: only an OpenGL video driver names OpenGL).
+run_vkhost(software_vulkan_driver --vulkan --option brimir_renderer=software)
+check_run(software_vulkan_driver 0)
+check_vulkan_counters(software_vulkan_driver)
+check_software_renderer(software_vulkan_driver)
+require_log(software_vulkan_driver "Device report: renderer software; GPU \"none\"; Vulkan API none \\(renderer needs \
+1\\.2\\); host threads [1-9][0-9]*; fallback \"none\"")
+
 # A GPU without Vulkan 1.2 (as far as the core can tell): create_device2 still creates a device (refusing could leave
 # RetroArch without a GPU), and the core uses the software renderer with the copy-only output, still through Vulkan.
 run_vkhost(copy_only --vulkan --fake-api 1.1)

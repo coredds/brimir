@@ -9,7 +9,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **OpenGL renderer** - for RetroArch's `glcore` video driver (its `gl` driver is accepted too; Windows x64 and
+  Linux builds): Renderer = `OpenGL` draws VDP2 (backgrounds) and VDP1 (polygons and sprites) on the GPU, as the
+  Vulkan renderer does, with Internal Resolution 1x-4x and VDP1 Upscaling applied at once. At 1x every frame was
+  identical to the software renderer's in tests of the BIOS menu and six games; at 2x-4x, with VDP1 Upscaling on
+  and off, the six games' frames from saved states were identical to the Vulkan renderer's. Save states, rewind and
+  run-ahead work, and a state saved at any internal resolution loads in every renderer: a save waits for the GPU's
+  VDP1 framebuffers; a save made while the core's OpenGL context is not current (not seen in RetroArch's usual
+  setups) fails, with a log line, rather than hold older framebuffers. A GPU wait that fails or takes 10 s drops
+  the OpenGL renderer for the software one (logged). It needs OpenGL 4.3; if the video driver gives the core OpenGL
+  3.3 to 4.2 instead, it shows the software renderer's frames through OpenGL, and with any other video driver it
+  runs the software renderer (it never switches drivers). The first start at 2x-4x with VDP1 Upscaling after
+  installing or updating the core or the GPU driver compiles shaders for about 5 s on the test GPU. The core links
+  no OpenGL library. Tested on one GPU, an AMD Radeon RX 9060 XT, on Windows and under WSLg, and on Mesa's llvmpipe
+  in CI and under WSL; not tested on NVIDIA or Intel GPUs (README, OpenGL renderer, What was tested).
+
 ### Changed
+- **Internal Resolution and VDP1 Upscaling** - the options' labels no longer end in "(Vulkan)": both GPU renderers
+  use them. Their keys are unchanged, so saved settings stay. Their texts name the renderers the build has (Vulkan
+  only on Android).
+- **Device report on an OpenGL video driver** - with the software renderer on RetroArch's `glcore` or `gl` driver the
+  `Device report:` log line names OpenGL (`OpenGL "none" (renderer needs 4.3)`), not Vulkan. With RetroArch's Allow
+  Driver Switching off, RetroArch does not tell the core its video driver, and the line keeps its Vulkan form.
+- **No macOS core in this release** - macOS builds are paused; the last macOS core is 0.15.0's.
 - **Ten more tested ST-V games** (23 in all): Dynamite Deka (`dnmtdeka`), Final Fight Revenge 990714 V1.000
   (`ffrevng10`), Cotton Boomerang (`cottonbm`), Groove on Fight (`groovef`), Terra Diver (`sokyugrt`), Winter Heat
   (`winterht`), Virtua Fighter Kids (`vfkids`), Suiko Enbu (`suikoenb`), Elan Doree (`elandore`) and Zen Nippon
@@ -32,10 +55,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shifts when other code changes (the same code had run 1 to 2.7 % faster or slower depending on where it landed).
   Measured on one PC against the build before this change: with the Vulkan renderer the core needs a little less CPU time per frame
   (up to about 1.4 %, faster in 9 of 12 cases, slower in none); with the software renderer it is the same or a little
-  faster (one game of three 1.2 % faster). No change in output. Linux, Android and macOS cores are built as before.
+  faster (one game of three 1.2 % faster). No change in output. Linux and Android cores are built as before.
   The Vulkan renderer's code too has a fixed place now, right after the emulator's.
   Internal: the regression gate also times the software renderer through the core, as RetroArch runs it
-  (`sw-dll-speed`).
+  (`sw-dll-speed`). `brimir_vkhost --opengl` runs the OpenGL host checks and compares OpenGL with Vulkan
+  (`--compare opengl-vulkan`), and the gate re-measures a lone game's slowdown once on fresh copies of both builds
+  (median and lower quartiles; `tools/perf/README.md`).
 - **Vulkan, after a lost device** - when the core then leaves GPU VDP1 mode, the VDP1 framebuffers stay as of the last
   readback the GPU completed (it used to merge readbacks the GPU may not have written). The one intended difference of
   the work above on Vulkan.

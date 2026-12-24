@@ -10,6 +10,20 @@
                   through brimir_libretro.dll and brimir_vkhost (what a frontend runs), no game SLOWER by -FailPercent
                   or more in total or cpu;
     vk-speed      gpu_measure.ps1 -SelfCheck: no game x scale is SLOWER by -FailPercent or more in total or cpu.
+  When sw-dll-speed or vk-speed fails by the slowdown rule with every case measured and every failing row of one game,
+  that game alone is re-measured once: gpu_measure.ps1 -Games <game> -Rounds 11 -FreshCopies (the same -Api, -Scales
+  and -FailPercent; no self-check; every run on a new copy of its build at a base varied by spacers, a case SLOWER
+  when its median B/A is above 1) into <Out>\<check>-remeasure, logs\<check>-remeasure.log. Its result decides only
+  when in every game x scale case each side's runs saw 3 or more distinct core bases (gpu_measure.csv's coreBase);
+  otherwise the failure stands, marked 're-measure inconclusive: core bases did not vary (<case>: A: n distinct, B: m
+  distinct)' for each case short of bases. Its pass by the median counts only when the lower quartiles pass too: in
+  every case and metric B's 25th percentile of its runs over A's below -FailPercent; otherwise the failure stands,
+  marked 'lower quartiles not passed: <case> <metric> <change> %'. The check's line gives both results, the median
+  and the lower-quartile figure of every case and metric, and the bases per case. sfz3's time through the DLL flips
+  by about +-3.7 % per session with identical builds (the stage 4a gate, R-4a-3), and may strike one side's runs only
+  (the stage 4b gate's re-measure), which the median alone does not survive; a real slowdown clearly above
+  -FailPercent still fails, one at the limit about half the time (tools/perf/README.md). Any other result of a check
+  stands as it is.
   Each script runs in a child PowerShell, so the exit code read is its own; a check's status is decided in gate_lib.ps1
   from that exit code and the rows of the script's result, and a result without a row for every case the check asked
   for is an error. Writes <Out>\gate.md: the two builds, the parameters that are not at their defaults, one line per
@@ -102,7 +116,8 @@ try {
 
     # Results of an earlier run into the same directory would read as this run's after an early exit.
     New-Item -ItemType Directory -Force $Out | Out-Null
-    'logs', 'sw-output', 'hash-base', 'hash-base-logs', 'hash-new', 'hash-new-logs', 'sw-speed', 'sw-dll-speed', 'vk-speed' |
+    'logs', 'sw-output', 'hash-base', 'hash-base-logs', 'hash-new', 'hash-new-logs', 'sw-speed', 'sw-dll-speed',
+    'sw-dll-speed-remeasure', 'vk-speed', 'vk-speed-remeasure' |
         ForEach-Object { Join-Path $Out $_ } | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { Remove-Item -LiteralPath $_ -Recurse -Force }
     New-Item -ItemType Directory -Force (Join-Path $Out 'logs') | Out-Null
 
@@ -136,6 +151,38 @@ try {
     function Get-GateLine($Status, $Runs) {
         $said = @(if ($Status.status -ne 'pass') { $Runs | Where-Object { $_ } | ForEach-Object { Get-GateReason $_ } })
         return $Status.status, ((@($Status.detail) + $said | Where-Object { $_ }) -join '; ')
+    }
+
+    # sw-dll-speed and vk-speed: gpu_measure.ps1 -SelfCheck on $GameList x $ScaleList ($ApiArgs: its -Api), judged on
+    # $Cases. A failure whose slowdowns are all of one game, with every case measured, is re-measured once: that game
+    # alone on fresh copies of both builds, 11 rounds, by the median and the lower quartiles (Resolve-GateSpeedCheck).
+    # The re-measure decides only when the core's base varied per run on both sides in every case (3 or more distinct
+    # each), and passes only when the lower quartiles pass too; else the failure stands and the re-measure is evidence
+    # (Get-GateRemeasuredStatus). sfz3's time through the DLL flips by about
+    # +-3.7 % per session with identical builds (R-4a-3). Every other result stands as it is.
+    function Invoke-GateGpuSpeed([string]$Name, [string[]]$ApiArgs, [string[]]$GameList, [string[]]$ScaleList,
+        [string[]]$Cases) {
+        $metrics = 'total', 'cpu'
+        $judge = @{ Metrics = $metrics; FailPercent = $FailPercent; ResultCodes = @(0, 1) }
+        $dir = Join-Path $Out $Name
+        $r = Invoke-GateScript $Name 'gpu_measure.ps1' (@('-A', $bins.base, '-B', $bins.new) + $ApiArgs + @(
+                '-Games', ($GameList -join ','), '-Scales', ($ScaleList -join ','), '-Rounds', "$Rounds",
+                '-FailPercent', "$FailPercent", '-SelfCheck', '-Out', $dir))
+        $rows = Read-GateRows (Join-Path $dir 'gpu_measure-summary.csv')
+        $first = Get-GateSpeedStatus -Exit $r.exit -Rows $rows -Cases $Cases @judge
+        $remeasure = {
+            param($game)
+            Write-Host "${Name}: every slowdown is of $game; re-measuring it once on fresh copies of both builds" `
+                -ForegroundColor Yellow
+            $again = Join-Path $Out "$Name-remeasure"
+            $r2 = Invoke-GateScript "$Name-remeasure" 'gpu_measure.ps1' (@('-A', $bins.base, '-B', $bins.new) +
+                $ApiArgs + @('-Games', $game, '-Scales', ($ScaleList -join ','), '-Rounds', '11', '-FailPercent',
+                    "$FailPercent", '-FreshCopies', '-Out', $again))
+            @{ exit = $r2.exit; rows = Read-GateRows (Join-Path $again 'gpu_measure-summary.csv')
+                runs = Read-GateRows (Join-Path $again 'gpu_measure.csv'); run = $r2 }
+        }
+        $s = Resolve-GateSpeedCheck $first $rows $Cases $metrics $FailPercent $remeasure
+        return Get-GateLine $s @($r, $s.run)
     }
 
     # 1. The two builds; without both no check can run.
@@ -200,20 +247,8 @@ try {
             $rows = Read-GateRows (Join-Path $dir 'measure-summary.csv')
             return Get-GateLine (Get-GateSpeedStatus -Exit $r.exit -Rows $rows -Cases $swCases -Metrics 'p50' -FailPercent $FailPercent -ResultCodes 0) $r
         }
-        'sw-dll-speed' = {
-            $dir = Join-Path $Out 'sw-dll-speed'
-            $r = Invoke-GateScript 'sw-dll-speed' 'gpu_measure.ps1' @('-A', $bins.base, '-B', $bins.new, '-Api', 'software', '-Games', ($dllGames -join ','),
-                '-Scales', '1', '-Rounds', "$Rounds", '-FailPercent', "$FailPercent", '-SelfCheck', '-Out', $dir)
-            $rows = Read-GateRows (Join-Path $dir 'gpu_measure-summary.csv')
-            return Get-GateLine (Get-GateSpeedStatus -Exit $r.exit -Rows $rows -Cases $dllCases -Metrics 'total', 'cpu' -FailPercent $FailPercent -ResultCodes 0, 1) $r
-        }
-        'vk-speed' = {
-            $dir = Join-Path $Out 'vk-speed'
-            $r = Invoke-GateScript 'vk-speed' 'gpu_measure.ps1' @('-A', $bins.base, '-B', $bins.new, '-Games', ($games -join ','), '-Scales', ($scales -join ','),
-                '-Rounds', "$Rounds", '-FailPercent', "$FailPercent", '-SelfCheck', '-Out', $dir)
-            $rows = Read-GateRows (Join-Path $dir 'gpu_measure-summary.csv')
-            return Get-GateLine (Get-GateSpeedStatus -Exit $r.exit -Rows $rows -Cases $vkCases -Metrics 'total', 'cpu' -FailPercent $FailPercent -ResultCodes 0, 1) $r
-        }
+        'sw-dll-speed' = { return Invoke-GateGpuSpeed 'sw-dll-speed' @('-Api', 'software') $dllGames @('1') $dllCases }
+        'vk-speed' = { return Invoke-GateGpuSpeed 'vk-speed' @() $games $scales $vkCases }
     }
     $label = @{ pass = 'pass'; fail = 'FAIL'; error = 'ERROR'; 'not-measured' = 'NOT MEASURED'; skipped = 'skipped' }
     $checks = @(foreach ($name in $checkNames) {

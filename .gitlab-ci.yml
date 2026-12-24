@@ -18,9 +18,10 @@ include:
   # Linux
   - project: 'libretro-infrastructure/ci-templates'
     file: '/linux-cmake.yml'
-  # macOS arm64
-  - project: 'libretro-infrastructure/ci-templates'
-    file: '/osx-cmake-arm64.yml'
+  # macOS arm64: off until the maintainer turns it back on (2026-12-23). Uncomment this include and the
+  # libretro-build-osx-arm64 job below to restore it.
+  # - project: 'libretro-infrastructure/ci-templates'
+  #   file: '/osx-cmake-arm64.yml'
   # Android
   - project: 'libretro-infrastructure/ci-templates'
     file: '/android-cmake.yml'
@@ -57,13 +58,13 @@ libretro-build-linux-aarch64:
     CC: /usr/bin/gcc-14
     CXX: /usr/bin/g++-14
 
-# macOS arm64 (macOS 14 or later, as Brimir's own releases)
-libretro-build-osx-arm64:
-  extends:
-    - .libretro-osx-cmake-arm64
-    - .core-defs
-  variables:
-    MACOSX_DEPLOYMENT_TARGET: "14.0"
+# macOS arm64 (macOS 14 or later): off until the maintainer turns it back on (2026-12-23); see the include above.
+# libretro-build-osx-arm64:
+#   extends:
+#     - .libretro-osx-cmake-arm64
+#     - .core-defs
+#   variables:
+#     MACOSX_DEPLOYMENT_TARGET: "14.0"
 
 # Android ARMv8a (API level 26, as Brimir's own releases)
 android-arm64-v8a:

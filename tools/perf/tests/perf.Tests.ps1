@@ -37,6 +37,82 @@ Describe 'Get-PerfRatioVerdict' {
         $v.verdict | Should Be 'noise'; $v.change | Should Be 0; $v.sameSign | Should Be '0/3'
     }
 }
+Describe 'Get-PerfMedianVerdict' {
+    # The gate's re-measure on fresh copies (regression_gate.ps1): the sfz3 flip (about +-3.7 % per DLL image) becomes
+    # per-run noise about the code's effect, so the 80 % same-sign rule is blind and the median decides.
+    It 'is SLOWER for a real +2 % with the flip on fresh copies, which fails the 2 % rule' {
+        $v = Get-PerfMedianVerdict ([double[]]@(1.057, 1.02, 1.02, 0.983, 1.02, 1.057, 1.02, 0.983, 1.02, 1.02, 1.02))
+        $v.verdict | Should Be 'SLOWER'
+        $v.change | Should Be 2
+        Test-PerfSlowdownFails $v.verdict $v.change 2 | Should Be $true
+    }
+    It 'reads the flip alone as no change, which does not fail' {
+        $v = Get-PerfMedianVerdict ([double[]]@(1.037, 1, 1, 0.963, 1, 1, 1.037, 1, 0.963, 1, 1))
+        $v.change | Should Be 0
+        $v.verdict | Should Be 'noise'
+        Test-PerfSlowdownFails $v.verdict $v.change 2 | Should Be $false
+    }
+    It 'is faster for a median below 1, whatever the signs of the other rounds' {
+        $v = Get-PerfMedianVerdict ([double[]]@(1.03, 0.99, 0.98, 1.04, 0.99))
+        $v.verdict | Should Be 'faster'; $v.change | Should Be -1
+    }
+    It 'is SLOWER where the 80 % rule says noise' {
+        $r = [double[]]@(1.03, 1.04, 1.02, 1.05, 0.99, 0.98)
+        (Get-PerfRatioVerdict $r).verdict | Should Be 'noise'
+        (Get-PerfMedianVerdict $r).verdict | Should Be 'SLOWER'
+    }
+    It 'is n/a with fewer than two ratios' {
+        (Get-PerfMedianVerdict ([double[]]@(1.10))).verdict | Should Be 'n/a'
+        (Get-PerfMedianVerdict ([double[]]@())).verdict | Should Be 'n/a'
+    }
+    It 'keeps the range and the spread of Get-PerfRatioVerdict' {
+        $v = Get-PerfMedianVerdict ([double[]]@(1.01, 1.03))
+        $v.min | Should Be 1; $v.max | Should Be 3; $v.spread | Should Be 2; $v.sameSign | Should Be '2/2'
+    }
+}
+Describe 'Get-PerfQuantile' {
+    It 'is linear between the two closest ranks, the median at 0.5' {
+        $v = [double[]]@(5, 1, 4, 2, 3)
+        Get-PerfQuantile $v 0.25 | Should Be 2
+        Get-PerfQuantile $v 0.5 | Should Be (Get-PerfMedian $v)
+        Get-PerfQuantile ([double[]]@(1, 2, 3, 4)) 0.25 | Should Be 1.75
+        Get-PerfQuantile ([double[]]@(1, 2, 3, 4)) 0 | Should Be 1
+        Get-PerfQuantile ([double[]]@(1, 2, 3, 4)) 1 | Should Be 4
+        Get-PerfQuantile ([double[]]@(7)) 0.25 | Should Be 7
+    }
+    It 'leaves NaN out, and is NaN without values' {
+        Get-PerfQuantile ([double[]]@(1, [double]::NaN, 2, 3, 4)) 0.25 | Should Be 1.75
+        [double]::IsNaN((Get-PerfQuantile ([double[]]@()) 0.25)) | Should Be $true
+    }
+}
+Describe 'Get-PerfLowerQuartileChange' {
+    It "gives each side's 25th percentile and B's over A's as a change in percent" {
+        $q = Get-PerfLowerQuartileChange ([double[]]@(10, 10, 10, 10, 11)) ([double[]]@(10.3, 10.3, 10.3, 10.3, 9))
+        $q.a | Should Be 10; $q.b | Should Be 10.3; $q.change | Should Be 3
+    }
+    It "is not pulled down by a slow mode on A's side only, where the median of the ratios is" {
+        # 6 of 11 A runs slow by 4 %, B 2.5 % slower than A's fast runs: the median passes, the quartiles do not
+        $a = [double[]]@(1.04, 1.04, 1, 1, 1.04, 1, 1.04, 1, 1.04, 1.04, 1)
+        $b = [double[]]@(1..11 | ForEach-Object { 1.025 })
+        $ratios = [double[]]@(0..10 | ForEach-Object { $b[$_] / $a[$_] })
+        (Get-PerfMedianVerdict $ratios).change | Should BeLessThan 2
+        (Get-PerfLowerQuartileChange $a $b).change | Should Be 2.5
+    }
+    It 'is NaN when a side has no value' {
+        [double]::IsNaN((Get-PerfLowerQuartileChange ([double[]]@()) ([double[]]@(1, 2))).change) | Should Be $true
+        [double]::IsNaN((Get-PerfLowerQuartileChange ([double[]]@(1, 2)) ([double[]]@())).change) | Should Be $true
+    }
+}
+Describe 'Get-PerfCoreBase' {
+    It "reads the base of brimir_vkhost's core module" {
+        $log = "vkhost: core module base 0x7ffb12340000`r`nvkhost: core Brimir 0.1`r`n"
+        Get-PerfCoreBase $log | Should Be '0x7ffb12340000'
+    }
+    It 'is empty without the line' {
+        Get-PerfCoreBase "vkhost: core Brimir 0.1`n" | Should Be ''
+        Get-PerfCoreBase '' | Should Be ''
+    }
+}
 Describe 'The timing scripts refuse -SelfCheckRounds below 2' {
     # Each script in a child PowerShell, with bin directories that hold no build: it must stop at the parameter, before
     # it looks for its inputs.
@@ -57,10 +133,15 @@ Describe 'gpu_measure.ps1 -Api software' {
         $LASTEXITCODE | Should Be 2
         $out | Should Match 'software renderer has no internal resolution'
     }
-    It 'refuses an API it does not know' {
-        $out = & $pwsh -NoProfile -File (Join-Path $PSScriptRoot '..\gpu_measure.ps1') -A $TestDrive -B $TestDrive -Api opengl 2>&1 | Out-String
+    It 'refuses an API it does not know, naming software among the known' {
+        $out = & $pwsh -NoProfile -File (Join-Path $PSScriptRoot '..\gpu_measure.ps1') -A $TestDrive -B $TestDrive -Api metal 2>&1 | Out-String
         $LASTEXITCODE | Should Not Be 0
-        $out | Should Match 'opengl'
+        $out | Should Match "Unknown API 'metal' \(vulkan, opengl, software\)"
+    }
+    It 'refuses a scale above 1x when one side runs software' {
+        $out = & $pwsh -NoProfile -File (Join-Path $PSScriptRoot '..\gpu_measure.ps1') -A $TestDrive -B $TestDrive -Api 'vulkan,software' -Scales '1,4' 2>&1 | Out-String
+        $LASTEXITCODE | Should Be 2
+        $out | Should Match 'software renderer has no internal resolution'
     }
 }
 Describe 'Get-GpuMeasureHostArgs' {
@@ -79,7 +160,7 @@ Describe 'Get-GpuMeasureHostArgs' {
     }
     It 'refuses an internal resolution with the software renderer, and an API it does not know' {
         { Get-GpuMeasureHostArgs -HostApi software -Bios 'b' -Rom 'g' -State 's' -Warmup 1 -Frames 2 -Scale 2 } | Should Throw 'software renderer has no internal resolution'
-        { Get-GpuMeasureHostArgs -HostApi opengl -Bios 'b' -Rom 'g' -State 's' -Warmup 1 -Frames 2 } | Should Throw 'opengl'
+        { Get-GpuMeasureHostArgs -HostApi metal -Bios 'b' -Rom 'g' -State 's' -Warmup 1 -Frames 2 } | Should Throw "Unknown API 'metal'"
     }
 }
 Describe 'Get-PerfSwFallback' {
@@ -144,6 +225,13 @@ Describe 'Invoke-PerfPinnedRun' {
         $self = '$p = [Diagnostics.Process]::GetCurrentProcess(); "$($p.ProcessorAffinity.ToInt64()) $($p.PriorityClass)"'
         $r = Invoke-PerfPinnedRun (Get-Process -Id $PID).Path @('-NoProfile', '-Command', $self) $mask 100 0
         $r.stdout.Trim() | Should Be "$mask High"
+    }
+    It 'reads where the run mapped a module with -ModuleName, and nothing without' {
+        $wait = @('/c', 'ping -n 2 127.0.0.1 >nul')
+        $r = Invoke-PerfPinnedRun $env:ComSpec $wait $mask 100 0 -ModuleName 'kernel32.dll'
+        $r.exit | Should Be 0
+        $r.moduleBase | Should Match '^0x[0-9a-f]+$'
+        (Invoke-PerfPinnedRun $env:ComSpec @('/c', 'exit 0') $mask 100 0).moduleBase | Should Be ''
     }
     It 'takes a process that exits at once as a run, not an error' {
         1..5 | ForEach-Object { (Invoke-PerfPinnedRun $env:ComSpec @('/c', 'exit 5') $mask 100 0).exit | Should Be 5 }
@@ -249,6 +337,269 @@ Describe 'Get-PerfGpuFallback' {
     It 'rejects a run whose N x sprite layers could not be shown' {
         $log = $surface + $active + (& $at 4 4) + "[core warn] [Brimir] VDP1 upscaling off at this internal resolution`n" + $summary + $shown + $end
         Get-PerfGpuFallback $log 4 | Should Match 'VDP1 upscaling off at this internal resolution'
+    }
+}
+Describe 'Get-PerfGlFallback' {
+    # Lines of brimir_vkhost --opengl runs (f76318e; the VDP1 lines plan 3b's): the plain run, and what each kind of
+    # fallback logs. $active holds both renderer lines of a run with VDP1 on the GPU; $summary is its statistics line,
+    # logged when the renderer detaches.
+    $ready = "[core info] [Brimir] OpenGL frame output ready`n"
+    $vdp2 = "[core info] [Brimir] OpenGL VDP2 renderer active`n"
+    $vdp1 = "[core info] [Brimir] OpenGL VDP1 renderer active (VDP1 on the GPU)`n"
+    $active = $vdp2 + $vdp1
+    $at = "[core info] [Brimir] Internal resolution: frames at 1x (requested 1x)`n"
+    $summary = "[core info] [Brimir] VDP1 on the GPU: 1199 ops-only submits, 0 sync submits (reads 0, saves 0, detaches 0, dumps 0; 0.000 ms, max 0.000 ms), fence waits (reads 0, saves 0; 0.000 ms, max 0.000 ms), refused 0 (output 0), readback slices 2398, merged 2398 (1.234 ms)`n"
+    $end = $summary + "vkhost: recorded 1200 frames (1200 hardware), warmup 120`nvkhost: timing: 9.089 ms/frame (7.717 without the host readback), 1200 frames`n"
+    $endSw = "vkhost: recorded 1200 frames (1200 hardware), warmup 120`nvkhost: timing: 9.089 ms/frame (7.717 without the host readback), 1200 frames`n"
+    It 'accepts a run on the OpenGL VDP renderer with VDP1 on the GPU' {
+        Get-PerfGlFallback ($ready + $active + $at + $end) | Should Be ''
+    }
+    It 'rejects VDP1 in software, VDP1 on the GPU unavailable or no statistics line' {
+        Get-PerfGlFallback ($ready + $vdp2 + $at + $end) | Should Match "0 'OpenGL VDP1 renderer active \(VDP1 on the GPU\)'"
+        $log = $ready + $vdp2 + "[core warn] [Brimir] VDP1 on the GPU unavailable; VDP1 in software`n" + $at + $endSw
+        Get-PerfGlFallback $log | Should Match 'VDP1 on the GPU unavailable'
+        Get-PerfGlFallback ($ready + $active + $at + $endSw) | Should Match "0 'VDP1 on the GPU: \.\.\.' statistics lines"
+    }
+    It 'rejects a second VDP1 statistics line (a second renderer)' {
+        Get-PerfGlFallback ($ready + $active + $at + $summary + $end) | Should Match "2 'VDP1 on the GPU: \.\.\.' statistics lines"
+    }
+    It 'accepts a software-VDP1 case on the OpenGL VDP2 renderer, and only with VDP1 in software' {
+        Get-PerfGlFallback ($ready + $vdp2 + $at + $endSw) -SoftwareVdp1 | Should Be ''
+        Get-PerfGlFallback ($ready + $active + $at + $endSw) -SoftwareVdp1 | Should Match "1 'OpenGL VDP1 renderer active \(VDP1 on the GPU\)'"
+        Get-PerfGlFallback ($ready + $vdp2 + $at + $end) -SoftwareVdp1 | Should Match "1 'VDP1 on the GPU: \.\.\.' statistics lines"
+    }
+    It 'rejects the software renderer and the draw-only output' {
+        $log = "[core warn] [Brimir] OpenGL renderer unavailable, falling back to software: the frontend refused an OpenGL 4.3 core context`n" + $end
+        Get-PerfGlFallback $log | Should Match 'falling back to software'
+        $log = "[core warn] [Brimir] OpenGL compute frame output unavailable (OpenGL 3.3 < 4.3); using draw-only frame output`n" + $at + $end
+        Get-PerfGlFallback $log | Should Match 'using draw-only frame output'
+    }
+    It 'rejects a renderer that could not attach or left' {
+        $log = $ready + "[core warn] [Brimir] OpenGL VDP2 renderer unavailable (x); software renderer with the GPU frame output`n" + $at + $end
+        Get-PerfGlFallback $log | Should Match 'OpenGL VDP2 renderer unavailable'
+        Get-PerfGlFallback ($ready + $active + $at + "[core info] [Brimir] OpenGL VDP2 renderer off`n" + $end) | Should Match 'renderer off'
+    }
+    It 'rejects a second context, a missing renderer line and frames that are not hardware frames' {
+        Get-PerfGlFallback ($ready + $active + $at + $ready + $active + $end) | Should Match "2 'OpenGL frame output ready'"
+        Get-PerfGlFallback ($ready + $at + $end) | Should Match "0 'OpenGL VDP2 renderer active'"
+        Get-PerfGlFallback ($ready + $active + $at + $summary + "vkhost: recorded 1200 frames (1199 hardware), warmup 120`n") | Should Match 'not every frame'
+        Get-PerfGlFallback ($ready + $active + $at + $summary) | Should Match 'recorded N frames'
+    }
+    It 'rejects another scale, or no scale line' {
+        Get-PerfGlFallback ($ready + $active + "[core info] [Brimir] Internal resolution: frames at 1x (requested 2x)`n" + $end) | Should Match 'requested 2x'
+        Get-PerfGlFallback ($ready + $active + $end) | Should Match 'Internal resolution'
+    }
+    # Plan 4b: OpenGL at 2x-4x with VDP1 upscaling (the core's lines, as on Vulkan: gpu_vdp_renderer_core.cpp).
+    $surface = "[core warn] [Brimir] VDP1 upscaling: sprite surface at 4x (80 MiB)`n"
+    $at4 = "[core info] [Brimir] Internal resolution: frames at 4x (requested 4x)`n"
+    It 'accepts a 4x run with VDP1 upscaling on at -Scale 4, and only there' {
+        Get-PerfGlFallback ($surface + $ready + $active + $at4 + $end) -Scale 4 | Should Be ''
+        Get-PerfGlFallback ($surface + $ready + $active + $at4 + $end) |
+            Should Match 'frames at 4x \(requested 4x\), not 1x'
+    }
+    It 'rejects a 4x run whose frames were at another scale' {
+        $at2 = "[core info] [Brimir] Internal resolution: frames at 2x (requested 4x)`n"
+        Get-PerfGlFallback ($surface + $ready + $active + $at4 + $at2 + $end) -Scale 4 | Should Match 'frames at 2x'
+    }
+    It 'rejects a 4x run whose VDP1 upscaling went off, or whose sprite surface could not be allocated' {
+        $off = "[core warn] [Brimir] VDP1 upscaling off at 4x: the GPU is short of memory`n"
+        Get-PerfGlFallback ($surface + $ready + $active + $at4 + $off + $end) -Scale 4 |
+            Should Match 'VDP1 upscaling off at 4x: the GPU is short of memory'
+        $failed = '[core warn] [Brimir] VDP1 upscaling: the 4x sprite surface could not be allocated ' +
+            "(out of memory); VDP1 upscaling off at this internal resolution`n"
+        Get-PerfGlFallback ($failed + $ready + $active + $at4 + $end) -Scale 4 |
+            Should Match 'the 4x sprite surface could not be allocated'
+    }
+    It 'keeps the 1x judgement without -Scale' {
+        Get-PerfGlFallback ($ready + $active + $at + $end) -Scale 1 | Should Be ''
+        Get-PerfGlFallback ($ready + $active + $at + $end) -Scale 4 |
+            Should Match 'frames at 1x \(requested 1x\), not 4x'
+    }
+}
+Describe 'Get-PerfProbeStat' {
+    # brimir_vkhost --probe's summary lines (tools/vkhost/main.cpp PrintProbeSummary: %-14s, then median max mean p99).
+    It 'reads the mean and the 99th percentile of a probe line' {
+        $s = Get-PerfProbeStat "vkhost: probe: frame_gpu_us   median 5.0 max 9.0 mean 5.2 p99 8.1`n" 'frame_gpu_us'
+        $s.mean | Should Be 5.2
+        $s.p99 | Should Be 8.1
+    }
+    It 'takes the named line among the others' {
+        $log = "vkhost: probe: vdp1_record_us median 1.0 max 2.0 mean 1.1 p99 1.9`r`n" +
+            "vkhost: probe: vdp1_gpu_us    median 310.5 max 470.0 mean 320.25 p99 455.5`r`n" +
+            "vkhost: probe: frame_gpu_us   median 5.0 max 9.0 mean 5.2 p99 8.1`r`n"
+        $s = Get-PerfProbeStat $log 'vdp1_gpu_us'
+        $s.mean | Should Be 320.25
+        $s.p99 | Should Be 455.5
+    }
+    It 'is $null without the line' {
+        Get-PerfProbeStat "vkhost: probe: vdp1_gpu_us    median 1.0 max 2.0 mean 1.1 p99 1.9`n" 'frame_gpu_us' |
+            Should Be $null
+        Get-PerfProbeStat '' 'vdp1_gpu_us' | Should Be $null
+    }
+}
+Describe 'Get-PerfPassStat' {
+    # brimir_vkhost --probe-passes' summary lines (PrintPassSummary: %-16s, then mean median p99 max active).
+    It 'reads the mean and the 99th percentile of a pass line' {
+        $log = "vkhost: passes: nx_total         mean 1.0 median 0.9 p99 2.0 max 2.5 active 600 active_mean 1.0`n" +
+            "vkhost: passes: all_total        mean 4.1 median 4.0 p99 7.7 max 9.9 active 600 active_mean 4.1`n"
+        $s = Get-PerfPassStat $log 'all_total'
+        $s.mean | Should Be 4.1
+        $s.p99 | Should Be 7.7
+    }
+    It 'is $null without the line' {
+        Get-PerfPassStat "vkhost: passes: 600 VDP2 frames`n" 'all_total' | Should Be $null
+    }
+}
+Describe 'New-GpuProbeRow' {
+    # gpu_probe.csv's row of one case: the figures of an accepted case; none of a rejected one, whichever run failed.
+    $vdp1 = [pscustomobject]@{ mean = 320.25; p99 = 455.5 }
+    $frame = [pscustomobject]@{ mean = 621.6; p99 = 4936.4 }
+    $pass = [pscustomobject]@{ mean = 492.0; p99 = 519.5 }
+    $figures = 'cpu', 'vdp1_gpu_mean', 'vdp1_gpu_p99', 'frame_gpu_mean', 'frame_gpu_p99', 'passes_mean', 'passes_p99'
+    It 'has the CSV columns in order' {
+        $r = New-GpuProbeRow 'opengl' 'gh' 4 5.636 $vdp1 $frame $null @()
+        ($r.PSObject.Properties.Name -join ',') | Should Be ('api,game,scale,cpu,vdp1_gpu_mean,vdp1_gpu_p99,' +
+            'frame_gpu_mean,frame_gpu_p99,passes_mean,passes_p99,rejected')
+    }
+    It 'keeps every figure of an accepted case' {
+        $r = New-GpuProbeRow 'vulkan' 'gh' 1 5.255 $vdp1 $null $pass @()
+        $r.cpu | Should Be 5.255
+        $r.vdp1_gpu_mean | Should Be 320.25
+        $r.vdp1_gpu_p99 | Should Be 455.5
+        $r.frame_gpu_mean | Should Be ''
+        $r.passes_mean | Should Be 492.0
+        $r.passes_p99 | Should Be 519.5
+        $r.rejected | Should Be ''
+    }
+    It 'clears the probe run''s figures when the --probe-passes run is rejected' {
+        $r = New-GpuProbeRow 'vulkan' 'gh' 4 5.669 $vdp1 $null $null @('--probe-passes run: exit 1')
+        foreach ($k in $figures) { $r.$k | Should Be '' }
+        $r.rejected | Should Be '--probe-passes run: exit 1'
+    }
+    It 'clears vdp1_gpu_us and cpu when an OpenGL run has no frame_gpu_us line' {
+        $why = @("no 'vkhost: probe: frame_gpu_us' line")
+        $r = New-GpuProbeRow 'opengl' 'gh' 4 5.636 $vdp1 $null $null $why
+        foreach ($k in $figures) { $r.$k | Should Be '' }
+        $r.rejected | Should Be "no 'vkhost: probe: frame_gpu_us' line"
+    }
+    It 'joins the reasons of both runs' {
+        $r = New-GpuProbeRow 'vulkan' 'gh' 2 $null $null $null $null @('exit 1', '--probe-passes run: exit 1')
+        $r.rejected | Should Be 'exit 1; --probe-passes run: exit 1'
+        foreach ($k in $figures) { $r.$k | Should Be '' }
+    }
+}
+Describe 'gpu_probe.ps1' {
+    # In a child PowerShell with a bin directory that holds no build: it must stop before any run.
+    $pwsh = (Get-Process -Id $PID).Path
+    $script = Join-Path $PSScriptRoot '..\gpu_probe.ps1'
+    It 'refuses an unknown API' {
+        $out = & $pwsh -NoProfile -File $script -Bin $TestDrive -Api metal 2>&1 | Out-String
+        $LASTEXITCODE | Should Be 2
+        $out | Should Match "Unknown API 'metal'"
+    }
+    It 'stops at a missing host, before any run' {
+        $out = & $pwsh -NoProfile -File $script -Bin $TestDrive -Api opengl -Scales '1,4' 2>&1 | Out-String
+        $LASTEXITCODE | Should Be 2
+        $out | Should Match 'Missing brimir_vkhost\.exe'
+    }
+    It 'refuses a scale outside 1-4' {
+        $out = & $pwsh -NoProfile -File $script -Bin $TestDrive -Scales 5 2>&1 | Out-String
+        $LASTEXITCODE | Should Be 2
+        $out | Should Match "Invalid scale '5'"
+    }
+}
+Describe 'Get-GpuMeasureHostArgs' {
+    It 'builds the Vulkan run as before -Api existed' {
+        (Get-GpuMeasureHostArgs 'vulkan' 'b.bin' 'g.chd' 's.state' 120 1200 1) -join ' ' |
+            Should BeExactly '--bios b.bin --fixed-date --vulkan --gpu-vdp1 --no-validation --hash --game g.chd --load-state s.state --warmup 120 --frames 1200'
+        (Get-GpuMeasureHostArgs 'vulkan' 'b.bin' 'g.chd' 's.state' 1000 600 4) -join ' ' |
+            Should BeExactly '--bios b.bin --fixed-date --vulkan --gpu-vdp1 --no-validation --hash --game g.chd --load-state s.state --warmup 1000 --frames 600 --internal-resolution 4'
+    }
+    It 'builds the OpenGL run' {
+        (Get-GpuMeasureHostArgs 'opengl' 'b.bin' 'g.chd' 's.state' 120 1200 1) -join ' ' |
+            Should BeExactly '--bios b.bin --fixed-date --opengl --no-validation --hash --game g.chd --load-state s.state --warmup 120 --frames 1200'
+    }
+    It 'keeps arguments with spaces as one element' {
+        $a = Get-GpuMeasureHostArgs 'vulkan' 'C:\x y\b.bin' 'C:\r\G H (USA).chd' 's.state' 120 1200 1
+        $a[1] | Should BeExactly 'C:\x y\b.bin'
+        $a[8] | Should BeExactly 'C:\r\G H (USA).chd'
+    }
+}
+Describe 'Get-GpuMeasureApiText' {
+    It 'keeps the Vulkan report text without -Api' {
+        $t = Get-GpuMeasureApiText 'c1' 'c2' 'vulkan' 'vulkan'
+        $t.title | Should BeExactly '# gpu_measure: A c1 vs B c2'
+        $t.ran | Should BeExactly 'Vulkan (`--vulkan --gpu-vdp1 --no-validation`)'
+        $t.valid | Should BeExactly "its log shows the GPU renderer with VDP1 on the GPU at the case's scale for the whole run"
+        $t.mixed | Should BeExactly ''
+        $t.metric | Should BeExactly "total = ms/frame of the recorded frames with the host's readback of every frame (its wait for the GPU and its copy), cpu = without the readback; both are the host's means"
+    }
+    It 'describes the software renderer when both run software' {
+        $t = Get-GpuMeasureApiText 'c1' 'c2' 'software' 'software'
+        $t.title | Should BeExactly '# gpu_measure: A c1 (software) vs B c2 (software)'
+        $t.ran | Should BeExactly 'the software renderer through the core (no `--vulkan`)'
+        $t.valid | Should BeExactly 'its log shows the software renderer and no hardware frame'
+        $t.metric | Should Match '^total = cpu = '
+        $t.mixed | Should BeExactly ''
+    }
+    It 'names each side''s renderer when one side runs software' {
+        $t = Get-GpuMeasureApiText 'c1' 'c1' 'opengl' 'software'
+        $t.ran | Should BeExactly 'A on OpenGL (`--opengl --no-validation`), B on the software renderer through the core (no `--vulkan`)'
+        $t.valid | Should Match 'software: the software renderer and no hardware frame'
+        $t.mixed | Should Match 'two different renderers \(A opengl, B software\)'
+    }
+    It 'names the API of both sides when both run OpenGL, with no mixed-API note' {
+        $t = Get-GpuMeasureApiText 'c1' 'c2' 'opengl' 'opengl'
+        $t.title | Should BeExactly '# gpu_measure: A c1 (opengl) vs B c2 (opengl)'
+        $t.ran | Should BeExactly 'OpenGL (`--opengl --no-validation`)'
+        $t.mixed | Should BeExactly ''
+    }
+    It "judges an OpenGL run at the case's scale" {
+        $t = Get-GpuMeasureApiText 'c1' 'c1' 'vulkan' 'opengl'
+        $t.valid | Should Match ('OpenGL: the VDP2 renderer on the compute frame output, every frame a hardware ' +
+            "frame at the case's scale")
+        $t.valid | Should Not Match '1x'
+        (Get-GpuMeasureApiText 'c1' 'c1' 'opengl' 'software').valid | Should Not Match '1x'
+    }
+    It 'says that a mixed-API verdict is not a regression verdict, and what the self-check covers' {
+        $t = Get-GpuMeasureApiText 'c1' 'c1' 'vulkan' 'opengl'
+        $t.title | Should BeExactly '# gpu_measure: A c1 (vulkan) vs B c1 (opengl)'
+        $t.ran | Should BeExactly 'A on Vulkan (`--vulkan --gpu-vdp1 --no-validation`), B on OpenGL (`--opengl --no-validation`)'
+        $t.mixed | Should Match 'two different renderers \(A vulkan, B opengl\)'
+        $t.mixed | Should Match 'not a regression verdict'
+        $t.mixed | Should Match 'read the table'
+        $t.mixed | Should Match "self-check \(-SelfCheck\) covers A's API \(vulkan\) only"
+    }
+}
+Describe 'gpu_measure.ps1 -Api' {
+    # In a child PowerShell with bin directories that hold no build: it must stop at the parameter.
+    $pwsh = (Get-Process -Id $PID).Path
+    $script = Join-Path $PSScriptRoot '..\gpu_measure.ps1'
+    It 'refuses an unknown API' {
+        $out = & $pwsh -NoProfile -File $script -A $TestDrive -B $TestDrive -Api metal 2>&1 | Out-String
+        $LASTEXITCODE | Should Be 2
+        $out | Should Match "Unknown API 'metal'"
+    }
+    It 'takes OpenGL at 1x and 4x (D14), and stops at the missing host instead' {
+        $out = & $pwsh -NoProfile -File $script -A $TestDrive -B $TestDrive -Api 'vulkan,opengl' -Scales '1,4' 2>&1 | Out-String
+        $LASTEXITCODE | Should Be 2
+        $out | Should Match 'Missing brimir_vkhost\.exe'
+        $out | Should Not Match '1x only'
+    }
+    It 'refuses more than two APIs' {
+        $out = & $pwsh -NoProfile -File $script -A $TestDrive -B $TestDrive -Api 'vulkan,opengl,vulkan' -Scales 1 2>&1 | Out-String
+        $LASTEXITCODE | Should Be 2
+        $out | Should Match 'one API'
+    }
+}
+Describe 'gpu_measure.ps1 -FreshCopies' {
+    # In a child PowerShell with bin directories that hold no build: it must stop at the parameter.
+    $pwsh = (Get-Process -Id $PID).Path
+    $script = Join-Path $PSScriptRoot '..\gpu_measure.ps1'
+    It 'refuses -SelfCheck, with the reason' {
+        $out = & $pwsh -NoProfile -File $script -A $TestDrive -B $TestDrive -FreshCopies -SelfCheck 2>&1 | Out-String
+        $LASTEXITCODE | Should Be 2
+        $out | Should Match '-FreshCopies cannot be combined with -SelfCheck'
     }
 }
 Describe 'Compare-GateHashDirs' {
@@ -657,6 +1008,327 @@ Describe 'Get-GateSpeedFailures' {
             [pscustomobject]@{ window = 'sfz3'; mode = 'thr'; p50_verdict = 'slower'; p50_change = 2.5 })
         $f = @(Get-GateSpeedFailures $rows @('p50') 2)
         ($f -join '; ') | Should Be 'gh thr p50 not measured; vf2 thr p50 not measured; sfz3 thr p50 not measured'
+    }
+}
+Describe 'Get-GateRemeasureGame' {
+    $row = { param($game, $scale, $total = 'noise', $totalChange = 0.4, $cpu = 'noise', $cpuChange = -0.2)
+        [pscustomobject]@{ game = $game; scale = $scale; total_verdict = $total; total_change = $totalChange
+            cpu_verdict = $cpu; cpu_change = $cpuChange } }
+    $m = 'total', 'cpu'
+    It 'names the one game whose rows failed by the slowdown rule' {
+        $rows = @((& $row sfz3 1 SLOWER 3.9 SLOWER 3.9), (& $row gh 1))
+        Get-GateRemeasureGame $rows $m 2 | Should Be 'sfz3'
+        $rows = @((& $row sfz3 1 SLOWER 3.9), (& $row sfz3 4 noise 0.1 SLOWER 2.2), (& $row gh 1))
+        Get-GateRemeasureGame $rows $m 2 | Should Be 'sfz3'
+    }
+    It 'reads the rows of a summary CSV (every value a string)' {
+        $csv = Join-Path $TestDrive 'remeasure.csv'
+        @((& $row sfz3 1 SLOWER 3.9 SLOWER 3.9), (& $row gh 1)) | Export-Csv $csv -NoTypeInformation
+        Get-GateRemeasureGame @(Import-Csv $csv) $m 2 | Should Be 'sfz3'
+    }
+    It 'names none when two games failed' {
+        Get-GateRemeasureGame @((& $row sfz3 1 SLOWER 3.9), (& $row burning 1 SLOWER 2.1)) $m 2 | Should Be ''
+    }
+    It 'names none when a metric was not measured' {
+        Get-GateRemeasureGame @((& $row sfz3 1 SLOWER 3.9), (& $row gh 1 noise 0.4 'n/a' ([double]::NaN))) $m 2 |
+            Should Be ''
+        Get-GateRemeasureGame @((& $row sfz3 1 SLOWER 3.9 'n/a' ([double]::NaN))) $m 2 | Should Be ''
+    }
+    It 'names none without a failure' {
+        Get-GateRemeasureGame @((& $row sfz3 1 SLOWER 1.9), (& $row gh 1)) $m 2 | Should Be ''
+        Get-GateRemeasureGame @() $m 2 | Should Be ''
+    }
+}
+Describe 'Get-GateCoreBases' {
+    $run = { param($scale, $build, $base, $status = 'used')
+        [pscustomobject]@{ game = 'sfz3'; scale = $scale; build = $build; status = $status; coreBase = $base } }
+    It "counts each side's distinct bases over its used runs, per game x scale case" {
+        $runs = @((& $run 1 A '0x7ff93c300000'), (& $run 1 A '0x7ff93bbb0000'), (& $run 1 A '0x7ff93c300000'),
+            (& $run 1 A '0x7ff900000000' 'rejected'), (& $run 1 B ''), (& $run 1 B '0x7ff93c410000'),
+            (& $run 4 A '0x7ff93a610000'), (& $run 4 B '0x7ff93c410000'), (& $run 4 B '0x7ff945140000'))
+        $b = @(Get-GateCoreBases $runs)
+        $b.Count | Should Be 2
+        $b[0].case | Should Be 'sfz3 1'
+        $b[0].A -join ',' | Should Be '0x7ff93bbb0000,0x7ff93c300000'
+        $b[0].B -join ',' | Should Be '0x7ff93c410000'
+        $b[1].case | Should Be 'sfz3 4'
+        $b[1].A -join ',' | Should Be '0x7ff93a610000'
+        $b[1].B -join ',' | Should Be '0x7ff93c410000,0x7ff945140000'
+    }
+    It 'gives one entry per case asked for, none for a case without runs' {
+        $b = @(Get-GateCoreBases @((& $run 1 A '0x1'), (& $run 1 B '0x2')) @('sfz3 1', 'sfz3 4'))
+        ($b | ForEach-Object case) -join ',' | Should Be 'sfz3 1,sfz3 4'
+        @($b[1].A).Count + @($b[1].B).Count | Should Be 0
+    }
+    It 'reads gpu_measure.csv, and gives none without rows' {
+        $csv = Join-Path $TestDrive 'runs.csv'
+        @([pscustomobject]@{ tag = 't'; game = 'sfz3'; scale = 1; build = 'B'; status = 'used'; spacers = 2
+                coreBase = '0x1' }) | Export-Csv $csv -NoTypeInformation
+        $b = @(Get-GateCoreBases @(Import-Csv $csv) @('sfz3 1'))
+        @($b[0].B).Count | Should Be 1
+        @(Get-GateCoreBases @()).Count | Should Be 0
+    }
+}
+Describe 'Get-GateRemeasuredStatus' {
+    $first = [pscustomobject]@{ status = 'fail'; detail = 'sfz3 1 total 3.9 %' }
+    $how = 're-measured: sfz3 on fresh copies of both builds, 11 rounds, by the median and the lower quartiles'
+    $varied = [pscustomobject]@{ A = @('0x1', '0x2', '0x3'); B = @('0x4', '0x5', '0x6', '0x7') }
+    $seen = 'core bases A: 3 distinct (0x1, 0x2, 0x3), B: 4 distinct (0x4, 0x5, 0x6, 0x7)'
+    $pass = [pscustomobject]@{ status = 'pass'; detail = '1 case, none SLOWER by 2 % or more in total or cpu' }
+    $fig = { param($case, $metric, $median, $quartile)
+        [pscustomobject]@{ case = $case; metric = $metric; median = $median; quartile = $quartile } }
+    # The lower quartiles pass: B's over A's below 2 %
+    $figs = @((& $fig 'sfz3 1' total -0.95 -0.05), (& $fig 'sfz3 1' cpu -1.26 -0.1))
+    $figText = ('figures sfz3 1 total median -0.95 %, lower quartile -0.05 %; sfz3 1 cpu median -1.26 %, lower ' +
+        'quartile -0.1 %')
+    It 'passes when the re-measure passes by the median and the lower quartiles and the bases varied on both sides' {
+        $s = Get-GateRemeasuredStatus $first $pass 'sfz3' $varied $figs 2
+        $s.status | Should Be 'pass'
+        $s.detail | Should Be "sfz3 1 total 3.9 %; ${how}: pass ($($pass.detail)); $figText; $seen"
+    }
+    It 'fails a real slowdown the re-measure confirms' {
+        $second = [pscustomobject]@{ status = 'fail'; detail = 'sfz3 1 total 2.3 %' }
+        $s = Get-GateRemeasuredStatus $first $second 'sfz3' $varied $figs 2
+        $s.status | Should Be 'fail'
+        $s.detail | Should Be "sfz3 1 total 3.9 %; ${how}: fail (sfz3 1 total 2.3 %); $figText; $seen"
+    }
+    It 'takes a re-measure that was not measured or ended with an error as it is, when the bases varied' {
+        $nm = [pscustomobject]@{ status = 'not-measured'; detail = 'sfz3 1 cpu not measured' }
+        (Get-GateRemeasuredStatus $first $nm 'sfz3' $varied $figs 2).status | Should Be 'not-measured'
+        $err = [pscustomobject]@{ status = 'error'; detail = 'no exit code' }
+        $s = Get-GateRemeasuredStatus $first $err 'sfz3' $varied $figs 2
+        $s.status | Should Be 'error'
+        $s.detail | Should Be "sfz3 1 total 3.9 %; ${how}: error (no exit code); $figText; $seen"
+        $s = Get-GateRemeasuredStatus $first ([pscustomobject]@{ status = 'error'; detail = '' }) 'sfz3' $varied $figs 2
+        $s.detail | Should Be "sfz3 1 total 3.9 %; ${how}: error; $figText; $seen"
+    }
+    It 'keeps the failure when a side saw fewer than 3 bases: one shared base can favour B' {
+        $one = [pscustomobject]@{ A = @('0x1'); B = @('0x1') }
+        $s = Get-GateRemeasuredStatus $first $pass 'sfz3' $one $figs 2
+        $s.status | Should Be 'fail'
+        $s.detail | Should Be ("sfz3 1 total 3.9 %; ${how}: pass ($($pass.detail)); $figText; core bases A: 1 " +
+            'distinct (0x1), B: 1 distinct (0x1); re-measure inconclusive: core bases did not vary (A: 1 ' +
+            'distinct, B: 1 distinct)')
+        $two = [pscustomobject]@{ A = $varied.A; B = @('0x4', '0x5') }
+        $s = Get-GateRemeasuredStatus $first $pass 'sfz3' $two $figs 2
+        $s.status | Should Be 'fail'
+        $s.detail | Should Match 'core bases did not vary \(A: 3 distinct, B: 2 distinct\)$'
+    }
+    It 'keeps the failure without bases, whatever the re-measure says' {
+        $none = [pscustomobject]@{ A = @(); B = @() }
+        $s = Get-GateRemeasuredStatus $first $pass 'sfz3' $none $figs 2
+        $s.status | Should Be 'fail'
+        $s.detail | Should Match 'core bases A: 0 distinct, B: 0 distinct; re-measure inconclusive: .*\(A: 0 distinct'
+        $err = [pscustomobject]@{ status = 'error'; detail = 'no exit code' }
+        (Get-GateRemeasuredStatus $first $err 'sfz3' $null $figs 2).status | Should Be 'fail'
+    }
+    It 'keeps the failure when the median passes but a lower quartile does not, naming it' {
+        # The flip on A's side only pulls the median down; B's lower quartile over A's still shows the slowdown
+        $slow = @((& $fig 'sfz3 1' total 1.2 0.4), (& $fig 'sfz3 1' cpu 1.7 2.9))
+        $s = Get-GateRemeasuredStatus $first $pass 'sfz3' $varied $slow 2
+        $s.status | Should Be 'fail'
+        $s.detail | Should Be ("sfz3 1 total 3.9 %; ${how}: pass ($($pass.detail)); figures sfz3 1 total median " +
+            '1.2 %, lower quartile 0.4 %; sfz3 1 cpu median 1.7 %, lower quartile 2.9 %; ' + $seen +
+            "; lower quartiles not passed: sfz3 1 cpu 2.9 % (B's over A's, 2 % or more fails)")
+        $at = @((& $fig 'sfz3 1' cpu 1.7 2))
+        (Get-GateRemeasuredStatus $first $pass 'sfz3' $varied $at 2).status | Should Be 'fail'
+        (Get-GateRemeasuredStatus $first $pass 'sfz3' $varied $at 2.5).status | Should Be 'pass'
+    }
+    It 'keeps the failure when a lower quartile was not measured, or there are no figures' {
+        $nan = @((& $fig 'sfz3 1' total -0.95 -0.05), (& $fig 'sfz3 1' cpu -1.26 ([double]::NaN)))
+        $s = Get-GateRemeasuredStatus $first $pass 'sfz3' $varied $nan 2
+        $s.status | Should Be 'fail'
+        $s.detail | Should Match "lower quartile n/a; .*; lower quartiles not passed: sfz3 1 cpu n/a \(B's over A's"
+        $s = Get-GateRemeasuredStatus $first $pass 'sfz3' $varied @() 2
+        $s.status | Should Be 'fail'
+        $s.detail | Should Match "; figures none; .*; lower quartiles not passed: none measured "
+        (Get-GateRemeasuredStatus $first $pass 'sfz3' $varied $null 2).status | Should Be 'fail'
+    }
+    It 'names both reasons when the bases did not vary and a lower quartile failed' {
+        $one = [pscustomobject]@{ A = @('0x1'); B = @('0x1') }
+        $s = Get-GateRemeasuredStatus $first $pass 'sfz3' $one @((& $fig 'sfz3 1' cpu 1.7 2.9)) 2
+        $s.status | Should Be 'fail'
+        $s.detail | Should Match ('; re-measure inconclusive: core bases did not vary \(A: 1 distinct, B: 1 ' +
+            'distinct\); lower quartiles not passed: sfz3 1 cpu 2\.9 %')
+    }
+    $case = { param($name, $a, $b) [pscustomobject]@{ case = $name; A = $a; B = $b } }
+    It 'gives the bases per case, and decides on them when every case varied on both sides' {
+        $bases = @((& $case 'sfz3 1' @('0x1', '0x2', '0x3') @('0x4', '0x5', '0x6')),
+            (& $case 'sfz3 4' @('0x1', '0x2', '0x7') @('0x4', '0x5', '0x8')))
+        $s = Get-GateRemeasuredStatus $first $pass 'sfz3' $bases $figs 2
+        $s.status | Should Be 'pass'
+        $s.detail | Should Be ("sfz3 1 total 3.9 %; ${how}: pass ($($pass.detail)); $figText; core bases sfz3 1: " +
+            'A: 3 ' +
+            'distinct (0x1, 0x2, 0x3), B: 3 distinct (0x4, 0x5, 0x6); sfz3 4: A: 3 distinct (0x1, 0x2, 0x7), B: 3 ' +
+            'distinct (0x4, 0x5, 0x8)')
+    }
+    It 'keeps the failure when one case saw fewer than 3 bases on a side, naming that case' {
+        $bases = @((& $case 'sfz3 1' @('0x1', '0x2', '0x3') @('0x4', '0x5', '0x6')),
+            (& $case 'sfz3 4' @('0x1', '0x2') @('0x4', '0x5', '0x6')))
+        $s = Get-GateRemeasuredStatus $first $pass 'sfz3' $bases $figs 2
+        $s.status | Should Be 'fail'
+        $s.detail |
+            Should Match '; re-measure inconclusive: core bases did not vary \(sfz3 4: A: 2 distinct, B: 3 distinct\)$'
+    }
+}
+Describe 'Resolve-GateSpeedCheck' {
+    # The decision of regression_gate.ps1's sw-dll-speed and vk-speed, with the re-measure mocked: it records the game
+    # it was called with and returns a summary and the runs' bases.
+    $row = { param($game, $scale, $total = 'noise', $totalChange = 0.4, $cpu = 'noise', $cpuChange = -0.2)
+        [pscustomobject]@{ game = $game; scale = $scale; total_verdict = $total; total_change = $totalChange
+            cpu_verdict = $cpu; cpu_change = $cpuChange } }
+    # The re-measure's gpu_measure.csv rows: sfz3 at 1x and 4x, each case's runs at the bases given (-A4, -B4: 4x's
+    # own, else the same as 1x's), every run's total and cpu 5 ms (the lower quartiles pass).
+    $runs = { param([string[]]$a, [string[]]$b, [string[]]$a4 = $a, [string[]]$b4 = $b)
+        foreach ($c in @(@(1, 'A', $a), @(1, 'B', $b), @(4, 'A', $a4), @(4, 'B', $b4))) {
+            foreach ($base in $c[2]) {
+                [pscustomobject]@{ game = 'sfz3'; scale = $c[0]; build = $c[1]; status = 'used'; coreBase = $base
+                    total = '5'; cpu = '5' }
+            }
+        } }
+    $cases = 'gh 1', 'gh 4', 'sfz3 1', 'sfz3 4'
+    $m = 'total', 'cpu'
+    $flip = @((& $row gh 1), (& $row gh 4), (& $row sfz3 1 SLOWER 3.9 SLOWER 3.9), (& $row sfz3 4))
+    $first = Get-GateSpeedStatus -Exit 1 -Rows $flip -Cases $cases -Metrics $m -FailPercent 2 -ResultCodes 0, 1
+    $resolve = { param($first, $rows, $result)
+        $calls = [Collections.Generic.List[string]]::new()
+        $mock = { param($game) $calls.Add($game); $result }.GetNewClosure()
+        $s = Resolve-GateSpeedCheck $first $rows $cases $m 2 $mock
+        $s | Add-Member calls ($calls -join ',') -PassThru }
+    $ok = @((& $row sfz3 1 noise 0.1), (& $row sfz3 4))
+    $spread = & $runs ('0x1', '0x2', '0x3') ('0x4', '0x5', '0x6')
+    $same = & $runs ('0x1', '0x1') ('0x1', '0x1')
+    $judge = @{ Metrics = $m; FailPercent = 2; ResultCodes = @(0, 1) }
+    It 're-measures the named game only, and a pass with varied bases makes the check pass' {
+        $s = & $resolve $first $flip @{ exit = 0; rows = $ok; runs = $spread; run = 'r2' }
+        $s.calls | Should Be 'sfz3'
+        $s.status | Should Be 'pass'; $s.game | Should Be 'sfz3'; $s.run | Should Be 'r2'
+        $s.detail | Should Match '^sfz3 1 total 3\.9 %; sfz3 1 cpu 3\.9 %; re-measured: sfz3 .*: pass \(2 cases, '
+    }
+    It "judges the re-measure on the game's cases alone" {
+        $short = @{ exit = 0; rows = @((& $row sfz3 1)); runs = $spread }
+        $s = & $resolve $first $flip $short
+        $s.status | Should Be 'error'
+        $s.detail | Should Match 'error \(1 rows for 2 cases; no row for sfz3 4\)'
+    }
+    It 'keeps the failure, with the inconclusive detail, when the bases did not vary' {
+        $s = & $resolve $first $flip @{ exit = 0; rows = $ok; runs = $same }
+        $s.calls | Should Be 'sfz3'
+        $s.status | Should Be 'fail'
+        $s.detail | Should Match ('; re-measure inconclusive: core bases did not vary \(sfz3 1: A: 1 distinct, ' +
+            'B: 1 distinct; sfz3 4: A: 1 distinct, B: 1 distinct\)')
+    }
+    It "keeps the failure when the bases varied over the game's runs but not in one case" {
+        # A's 1x runs saw 0x1 and 0x2, its 4x runs 0x3 alone: 3 distinct pooled, fewer than 3 in each case.
+        $pooled = & $runs ('0x1', '0x2', '0x1') ('0x4', '0x5', '0x6') ('0x3', '0x3', '0x3') ('0x4', '0x5', '0x6')
+        @((Get-GateCoreBases $pooled | ForEach-Object A) | Sort-Object -Unique).Count | Should Be 3
+        $s = & $resolve $first $flip @{ exit = 0; rows = $ok; runs = $pooled }
+        $s.calls | Should Be 'sfz3'
+        $s.status | Should Be 'fail'
+        $s.detail | Should Match ('; re-measure inconclusive: core bases did not vary \(sfz3 1: A: 2 distinct, ' +
+            'B: 3 distinct; sfz3 4: A: 1 distinct, B: 3 distinct\)$')
+        $mixed = & $runs ('0x1', '0x2', '0x3') ('0x4', '0x5', '0x6') ('0x1', '0x2', '0x2') ('0x4', '0x5', '0x6')
+        $s = & $resolve $first $flip @{ exit = 0; rows = $ok; runs = $mixed }
+        $s.status | Should Be 'fail'
+        $s.detail | Should Match 'core bases did not vary \(sfz3 4: A: 2 distinct, B: 3 distinct\)$'
+    }
+    It 'fails a slowdown the re-measure confirms' {
+        $slow = @((& $row sfz3 1 SLOWER 2.3), (& $row sfz3 4))
+        $s = & $resolve $first $flip @{ exit = 1; rows = $slow; runs = $spread }
+        $s.status | Should Be 'fail'
+        $s.detail | Should Match ': fail \(sfz3 1 total 2\.3 %\)'
+    }
+    It 'keeps the first status, without a re-measure, for two failing games or a metric not measured' {
+        $two = @((& $row gh 1 SLOWER 2.5), (& $row gh 4), (& $row sfz3 1 SLOWER 3.9), (& $row sfz3 4))
+        $f2 = Get-GateSpeedStatus -Exit 1 -Rows $two -Cases $cases -Metrics $m -FailPercent 2 -ResultCodes 0, 1
+        $s = & $resolve $f2 $two @{ exit = 0; rows = $ok }
+        $s.calls | Should Be ''
+        $s.status | Should Be 'fail'; $s.game | Should Be ''
+        $s.detail | Should Be 'gh 1 total 2.5 %; sfz3 1 total 3.9 %'
+        $nm = @((& $row gh 1 noise 0.1 'n/a' ''), (& $row gh 4), (& $row sfz3 1 SLOWER 3.9), (& $row sfz3 4))
+        $f3 = Get-GateSpeedStatus -Exit 1 -Rows $nm -Cases $cases -Metrics $m -FailPercent 2 -ResultCodes 0, 1
+        $s = & $resolve $f3 $nm @{ exit = 0; rows = $ok }
+        $s.calls | Should Be ''
+        $s.status | Should Be 'fail'; $s.detail | Should Be 'gh 1 cpu not measured; sfz3 1 total 3.9 %'
+    }
+    It 'keeps a pass, an error or a self-check that failed as it is' {
+        $clean = @((& $row gh 1), (& $row gh 4), (& $row sfz3 1), (& $row sfz3 4))
+        foreach ($exit in 0, 2, 3) {
+            $f = Get-GateSpeedStatus -Exit $exit -Rows $clean -Cases $cases @judge
+            $s = & $resolve $f $clean @{ exit = 0; rows = $ok }
+            $s.calls | Should Be ''
+            $s.status | Should Be $f.status
+        }
+    }
+    # The stage 4b gate's vk-speed re-measure (Task 13, regression_gate.md): sfz3's cpu per round on fresh copies of
+    # both builds, as its gpu_measure.csv recorded them. A was slow in 5 of its 11 1x runs (5.375-5.398 ms), B in none.
+    $task13 = @'
+round,scale,cpuA,baseA,cpuB,baseB
+1,1,5.385,0x7ffa95a90000,5.169,0x7ffa97110000
+2,1,5.38,0x7ffa95a90000,5.18,0x7ffa97110000
+3,1,5.258,0x7ffa973b0000,5.192,0x7ffa95b10000
+4,1,5.184,0x7ffa96b50000,5.188,0x7ffa86760000
+5,1,5.193,0x7ffa96b50000,5.208,0x7ffa86760000
+6,1,5.375,0x7ffa95a90000,5.187,0x7ffa95b10000
+7,1,5.193,0x7ffa973b0000,5.218,0x7ffa97110000
+8,1,5.175,0x7ffa973b0000,5.207,0x7ffa96610000
+9,1,5.175,0x7ffa962f0000,5.189,0x7ffa86760000
+10,1,5.397,0x7ffa95a90000,5.206,0x7ffa95b10000
+11,1,5.398,0x7ffa973b0000,5.173,0x7ffa97110000
+1,4,5.777,0x7ffa962f0000,5.765,0x7ffa95b10000
+2,4,5.786,0x7ffa973b0000,5.743,0x7ffa97110000
+3,4,5.804,0x7ffa973b0000,5.773,0x7ffa95b10000
+4,4,5.751,0x7ffa96b50000,5.773,0x7ffa95b10000
+5,4,5.728,0x7ffa96b50000,5.783,0x7ffa96610000
+6,4,5.792,0x7ffa973b0000,5.76,0x7ffa96610000
+7,4,5.791,0x7ffa962f0000,5.729,0x7ffa95b10000
+8,4,5.963,0x7ffa95a90000,5.766,0x7ffa97110000
+9,4,5.757,0x7ffa96b50000,5.752,0x7ffa95b10000
+10,4,5.772,0x7ffa96b50000,5.744,0x7ffa86760000
+11,4,5.737,0x7ffa973b0000,5.727,0x7ffa95b10000
+'@ | ConvertFrom-Csv
+    # The re-measure of $Scales with every B run's cpu times $BScale: its runs and its summary rows, the median of the
+    # rounds' B/A ratios as gpu_measure.ps1 -FreshCopies makes them.
+    $task13Remeasure = { param([double]$BScale, [string[]]$Scales)
+        $rounds = @($task13 | Where-Object { $Scales -contains $_.scale })
+        $runs = foreach ($r in $rounds) {
+            foreach ($side in 'A', 'B') {
+                $cpu = [double]$r."cpu$side" * $(if ($side -eq 'B') { $BScale } else { 1 })
+                [pscustomobject]@{ game = 'sfz3'; scale = $r.scale; round = $r.round; build = $side; status = 'used'
+                    cpu = "$cpu"; coreBase = $r."base$side" }
+            }
+        }
+        $rows = foreach ($sc in $Scales) {
+            $ratios = [double[]]@($rounds | Where-Object scale -eq $sc |
+                    ForEach-Object { [double]$_.cpuB * $BScale / [double]$_.cpuA })
+            $v = Get-PerfMedianVerdict $ratios
+            [pscustomobject]@{ game = 'sfz3'; scale = $sc; cpu_verdict = $v.verdict; cpu_change = $v.change }
+        }
+        @{ exit = 0; rows = @($rows); runs = @($runs) }
+    }
+    $cpuRow = { param($scale, $verdict, $change)
+        [pscustomobject]@{ game = 'sfz3'; scale = $scale; cpu_verdict = $verdict; cpu_change = $change } }
+    It "passes Task 13's re-measure as recorded: the medians and the lower quartiles below 2 %" {
+        $c = 'sfz3 1', 'sfz3 4'
+        $rows = @((& $cpuRow 1 SLOWER 2.02), (& $cpuRow 4 SLOWER 1.3))
+        $f = Get-GateSpeedStatus -Exit 1 -Rows $rows -Cases $c -Metrics cpu -FailPercent 2 -ResultCodes 0, 1
+        $result = & $task13Remeasure 1 @('1', '4')
+        $s = Resolve-GateSpeedCheck $f $rows $c @('cpu') 2 { param($game) $result }.GetNewClosure()
+        $s.status | Should Be 'pass'
+        $s.detail | Should Match '; figures sfz3 1 cpu median -1\.26 %, lower quartile -0\.1 %; sfz3 4 cpu median '
+    }
+    It "fails Task 13's 1x re-measure with every B 3 % slower: the median passes, the lower quartile does not" {
+        # The flip on A's side pulls the median of the cpu B/A ratios to +1.71 %, below the 2 % rule; B's lower quartile
+        # over A's is +2.9 %
+        $c = @('sfz3 1')
+        $rows = @((& $cpuRow 1 SLOWER 2.02))
+        $f = Get-GateSpeedStatus -Exit 1 -Rows $rows -Cases $c -Metrics cpu -FailPercent 2 -ResultCodes 0, 1
+        $result = & $task13Remeasure 1.03 @('1')
+        $result.rows[0].cpu_change | Should BeLessThan 2
+        $s = Resolve-GateSpeedCheck $f $rows $c @('cpu') 2 { param($game) $result }.GetNewClosure()
+        $s.status | Should Be 'fail'
+        $s.detail | Should Match ': pass \(1 case, none SLOWER by 2 % or more in cpu\); figures sfz3 1 cpu median 1\.71'
+        $s.detail | Should Match "; lower quartiles not passed: sfz3 1 cpu 2\.9 % \(B's over A's, 2 % or more fails\)$"
     }
 }
 Describe 'Get-GateExitCode' {

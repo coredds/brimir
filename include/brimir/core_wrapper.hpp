@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -51,10 +52,22 @@ class ControlPad;
 struct PeripheralReport;
 enum class Button : uint16_t;
 }
+
+namespace vdp {
+struct VDPState;
+namespace config {
+struct VDP2DebugRender;
+struct VDP2AccessPatternsConfig;
+}
+}
 }
 
 namespace brimir::gpu {
+class GpuVdpRendererCore;
 class VulkanVDPRenderer;
+namespace gl {
+class GlVDPRenderer;
+}
 } // namespace brimir::gpu
 
 namespace brimir::stv {
@@ -330,7 +343,7 @@ public:
     bool IsGpuOutputActive() const { return m_gpuOutputActive; }
 
     /// @brief The last RunFrame completed a frame on the CPU path (GetFramebuffer() holds it), as opposed to keeping
-    /// an older one (no frame ended, or the frame went to the GPU output or the Vulkan VDP renderer)
+    /// an older one (no frame ended, or the frame went to the GPU output or a GPU VDP renderer)
     bool CpuFrameFromLastRun() const { return m_cpuFrameFromLastRun; }
 
     /// @brief The last frame completed while the GPU output was active (tightly packed XBGR8888), or nullptr
@@ -339,21 +352,39 @@ public:
     uint32_t RawFrameHeight() const { return m_rawHeight; }
     const FrameOutputSettings& RawFrameSettings() const { return m_rawSettings; }
 
-    /// @brief Installs the Vulkan VDP renderer (VDP2 on the GPU, VDP1 in software; BRIMIR_VULKAN builds) in place of
-    /// the software renderer, carrying the renderer save-state section over, with VDP1 threading as configured. Its
-    /// frames stay on the device (LastDeviceFrame); the caller attaches it to a device. Call between frames. Returns
-    /// the renderer (also when it was installed already), or nullptr with the software renderer kept.
+    /// @brief Creates a GPU VDP renderer for InstallGpuRenderer (the arguments VDP::UseExternalRenderer passes)
+    using GpuRendererFactory = std::function<std::unique_ptr<gpu::GpuVdpRendererCore>(
+        ymir::vdp::VDPState&, ymir::vdp::config::VDP2DebugRender&, const ymir::vdp::config::VDP2AccessPatternsConfig&)>;
+
+    /// @brief Installs the GPU VDP renderer `factory` creates (BRIMIR_GPU_RENDERER builds) in place of the software
+    /// renderer, carrying the renderer save-state section over, with VDP1 threading as configured. Its frames stay on
+    /// the device (LastDeviceFrame); the caller attaches it to a device or context. `apiName` ("Vulkan", "OpenGL"; a
+    /// string literal: it is kept, not copied) is what GetActiveRenderer answers while it is installed. Call between
+    /// frames. Returns the renderer (also when one of the same API was installed already), or nullptr with the current
+    /// renderer kept (the factory failed, or a renderer of another API is installed: UseSoftwareRenderer first).
+    gpu::GpuVdpRendererCore* InstallGpuRenderer(GpuRendererFactory factory, const char* apiName);
+
+    /// @brief InstallGpuRenderer with the Vulkan VDP renderer (VDP2 on the GPU, VDP1 in software; BRIMIR_VULKAN
+    /// builds, else nullptr)
     gpu::VulkanVDPRenderer* InstallVulkanRenderer();
 
-    /// @brief Switches back from the Vulkan VDP renderer to the software renderer, carrying the renderer save-state
-    /// section over; the software renderer gets the configured threading. The caller has detached the Vulkan
-    /// renderer from its device. No-op when it is not installed. Call between frames.
+    /// @brief InstallGpuRenderer with the OpenGL VDP renderer (VDP2 on the GPU, VDP1 in software, 1x; BRIMIR_OPENGL
+    /// builds, else nullptr). Installing does not attach it to a context.
+    gpu::gl::GlVDPRenderer* InstallGlRenderer();
+
+    /// @brief Switches back from the GPU VDP renderer to the software renderer, carrying the renderer save-state
+    /// section over; the software renderer gets the configured threading. The caller has detached the GPU renderer
+    /// from its device or context. No-op when none is installed. Call between frames.
     void UseSoftwareRenderer();
 
-    /// @brief The installed Vulkan VDP renderer, or nullptr
-    gpu::VulkanVDPRenderer* GetVulkanRenderer() const { return m_vulkanRenderer; }
+    /// @brief The installed GPU VDP renderer, or nullptr
+    gpu::GpuVdpRendererCore* GetGpuRenderer() const { return m_gpuRenderer; }
+    /// @brief The installed Vulkan VDP renderer, or nullptr (also while another API's renderer is installed)
+    gpu::VulkanVDPRenderer* GetVulkanRenderer() const;
+    /// @brief The installed OpenGL VDP renderer, or nullptr (also while another API's renderer is installed)
+    gpu::gl::GlVDPRenderer* GetGlRenderer() const;
 
-    /// @brief A frame the Vulkan VDP renderer completed on the device: its size and the crop/rotation settings
+    /// @brief A frame the GPU VDP renderer completed on the device: its size and the crop/rotation settings
     /// current at completion (no CPU copy). Width 0 until the first frame after the install.
     struct DeviceFrame {
         uint32_t width = 0;
@@ -530,6 +561,8 @@ public:
     /// @brief Set renderer type (Ymir hw layer only supports software)
     /// @param renderer Renderer string: "software"
     void SetRenderer(const char* renderer);
+    /// @brief "Software", the installed GPU renderer's API name, or "Unknown" before Initialize: a string with static
+    /// storage, valid after the renderer is gone
     const char* GetActiveRenderer() const;
 
     /// @brief Set threaded VDP1 rendering
@@ -716,13 +749,17 @@ private:
     uint32_t m_rawHeight = 0;
     FrameOutputSettings m_rawSettings;
 
-    // The installed Vulkan VDP renderer (owned by the VDP) and its last frame
+    // The installed GPU VDP renderer (owned by the VDP), the same as each API's type (set at the install: no cast per
+    // call), its API's name (InstallGpuRenderer's string, which outlives the core) and its last frame
+    gpu::GpuVdpRendererCore* m_gpuRenderer = nullptr;
     gpu::VulkanVDPRenderer* m_vulkanRenderer = nullptr;
+    gpu::gl::GlVDPRenderer* m_glRenderer = nullptr;
+    const char* m_gpuRendererApi = nullptr;
     DeviceFrame m_deviceFrame;
 
-    /// @brief Passes the configured VDP1 threading to the Vulkan VDP renderer (the VDP's observers only reach the
+    /// @brief Passes the configured VDP1 threading to the GPU VDP renderer (the VDP's observers only reach the
     /// software renderer)
-    void ApplyVulkanRendererThreading();
+    void ApplyGpuRendererThreading();
 
     // Screen rotation (TATE mode)
     int m_rotation = 0; // 0, 90, 180, 270: the explicit value, used unless m_rotationAuto

@@ -37,8 +37,8 @@ option(Brimir_ENABLE_IPO "Enable IPO/LTO for brimir-core" ${BRIMIR_LTO})
 option(BRIMIR_JIT_X64 "Build the SH-2 JIT x64 native backend (asmjit; x86-64 targets only)" ON)
 option(BRIMIR_VDP1_PROBE "Count VDP1 work per frame for brimir_vkhost --probe (diagnostic builds only)" OFF)
 
-# Vulkan GPU renderer (src/gpu). Default ON on the release targets: Windows x64, Linux x64/arm64, macOS arm64, Android
-# arm64-v8a (and x86_64, built for emulator testing only).
+# Vulkan GPU renderer (src/gpu). Default ON on the release targets (Windows x64, Linux x64/arm64, Android arm64-v8a), on
+# Android x86_64 (built for emulator testing only) and on macOS arm64 (not built or released at present).
 set(brimir_vulkan_default OFF)
 if(CMAKE_SIZEOF_VOID_P EQUAL 8)
     if(ANDROID AND ANDROID_ABI MATCHES "^(arm64-v8a|x86_64)$")
@@ -54,6 +54,18 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
 endif()
 option(BRIMIR_VULKAN "Build the Vulkan GPU renderer (vendored headers and volk; no Vulkan SDK needed)"
        ${brimir_vulkan_default})
+
+# OpenGL renderer (src/gpu/gl). Default ON on Windows x64 and Linux x64/arm64; OFF elsewhere (Android, macOS, 32-bit).
+set(brimir_opengl_default OFF)
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    if(WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|x64)$")
+        set(brimir_opengl_default ON)
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|aarch64|arm64)$")
+        set(brimir_opengl_default ON)
+    endif()
+endif()
+option(BRIMIR_OPENGL "Build the OpenGL renderer (vendored Khronos headers; links no GL library)"
+       ${brimir_opengl_default})
 
 # Use fmt as header-only to avoid DLL dependency
 add_compile_definitions(FMT_HEADER_ONLY=1)
@@ -194,6 +206,11 @@ if(BRIMIR_VULKAN)
     add_subdirectory(src/gpu)
 endif()
 
+# OpenGL renderer library (brimir-gl); consumers get BRIMIR_OPENGL=1 through it.
+if(BRIMIR_OPENGL)
+    add_subdirectory(src/gpu/gl)
+endif()
+
 # Bridge layer - adapts core to libretro
 add_subdirectory(src/bridge)
 
@@ -213,6 +230,10 @@ add_library(brimir_libretro SHARED
 target_link_libraries(brimir_libretro PRIVATE brimir-jit brimir::brimir-core)
 if(BRIMIR_VULKAN)
     target_link_libraries(brimir_libretro PRIVATE brimir-gpu)
+endif()
+# The bridge's objects create the OpenGL VDP renderer (CoreWrapper::InstallGlRenderer); brimir-gl links no GL library.
+if(BRIMIR_OPENGL)
+    target_link_libraries(brimir_libretro PRIVATE brimir-gl)
 endif()
 
 # Platform-specific link dependencies
@@ -356,4 +377,5 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
 endif()
 message(STATUS "  SH-2 JIT x64 backend: ${BRIMIR_JIT_X64_EFFECTIVE}")
 message(STATUS "  Vulkan GPU renderer: ${BRIMIR_VULKAN}")
+message(STATUS "  OpenGL renderer: ${BRIMIR_OPENGL}")
 message(STATUS "")

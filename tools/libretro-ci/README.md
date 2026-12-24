@@ -4,16 +4,16 @@ libretro's buildbot (buildbot.libretro.com, RetroArch's Online Updater) builds c
 git.libretro.com, which mirrors each core's repository and runs the core's `.gitlab-ci.yml`. Brimir's
 [`.gitlab-ci.yml`](../../.gitlab-ci.yml) extends libretro's CMake templates
 ([ci-templates](https://git.libretro.com/libretro-infrastructure/ci-templates)) for Windows x64, Linux x64 and arm64,
-macOS arm64 and Android arm64-v8a. Each template runs `cmake -DCMAKE_BUILD_TYPE=Release $CORE_ARGS . -B$BUILD_DIR` and
-`cmake --build $BUILD_DIR --target brimir_libretro`, then takes the core from `$BUILD_DIR/$EXTRA_PATH` (Brimir puts
-DLLs in `bin/` and shared libraries in `lib/`).
+and Android arm64-v8a (macOS arm64 is off at present, below). Each template runs `cmake -DCMAKE_BUILD_TYPE=Release
+$CORE_ARGS . -B$BUILD_DIR` and `cmake --build $BUILD_DIR --target brimir_libretro`, then takes the core from
+`$BUILD_DIR/$EXTRA_PATH` (Brimir puts DLLs in `bin/` and shared libraries in `lib/`).
 
 | Job | Toolchain (libretro image) | Notes |
 | --- | --- | --- |
 | `libretro-build-windows-x64` | MXE, MinGW-w64 GCC 16 (`libretro-build-mxe-win-cross-cores:gcc16`) | The C++ runtime and winpthreads are linked in (`CMakeLists.txt`, `MINGW`): the DLL imports only Windows DLLs |
 | `libretro-build-linux-x64` | GCC 14 on Ubuntu 18.04 (`libretro-build-amd64-ubuntu:backports`) | The default image's GCC 9 cannot build C++20. The C++ runtime is linked in, so the core needs only glibc 2.27 or later |
 | `libretro-build-linux-aarch64` | GCC 14 on Ubuntu 24.04 (`libretro-build-aarch64-ubuntu:latest`) | The copy on Docker Hub is older (CMake 3.25, no GCC 14): [`aarch64.Dockerfile`](aarch64.Dockerfile) rebuilds the current toolchain |
-| `libretro-build-osx-arm64` | libretro's Apple Silicon runners | `MACOSX_DEPLOYMENT_TARGET` 14.0, as Brimir's releases |
+| `libretro-build-osx-arm64` | off (2026-12-23): no macOS builds until the maintainer says so; commented out in `.gitlab-ci.yml` | `MACOSX_DEPLOYMENT_TARGET` 14.0 when on |
 | `android-arm64-v8a` | NDK 29 (`libretro-build-android:latest`) | API level 26, as Brimir's releases |
 
 On Linux and Android (`src/libretro/libretro_exports.map`) and macOS (`-exported_symbol`) the core exports the libretro API only.
@@ -30,8 +30,8 @@ RAM, around frame 78).
 [`.github/workflows/libretro-buildbot.yml`](../../.github/workflows/libretro-buildbot.yml) runs the same jobs, in the
 same images where libretro publishes them on Docker Hub (`reallibretroretroarch/*`; Windows, Android). The Linux x64
 image is not published there and the Linux arm64 copy is out of date: [`backports.Dockerfile`](backports.Dockerfile) and
-[`aarch64.Dockerfile`](aarch64.Dockerfile) rebuild their toolchains.
-macOS runs on a GitHub macOS runner. It runs on changes to the build files, weekly and by hand.
+[`aarch64.Dockerfile`](aarch64.Dockerfile) rebuild their toolchains. The workflow runs on changes to the build files,
+weekly and by hand; its macOS entry (a GitHub macOS runner) is off at present (commented out in the matrix).
 
 - [`gitlab_job.py`](gitlab_job.py) `<.gitlab-ci.yml> <job> <dir>` writes the shell script GitLab would run for a job:
   it fetches the included templates from git.libretro.com, merges them and resolves `extends` as GitLab does, and

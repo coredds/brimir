@@ -36,6 +36,7 @@
 #include "gpu/vdp1/vdp1_bindings.hpp"
 #include "gpu/vdp1/vdp1_front.hpp"
 #include "gpu/vdp1/vdp1_nx_front.hpp"
+#include "gpu/vdp1/vdp1_nx_path.hpp"
 #include "gpu/vk_device.hpp"
 #include "gpu/vk_util.hpp"
 
@@ -121,19 +122,10 @@ public:
     // The overwrite-class fast path (kBatchOverwrite; on by default): off, every N x sub-batch takes the ordered resolve
     // (tests, measurements).
     void SetNxOverwritePath(bool enabled) { m_nxOverwritePath = enabled; }
-    // A command's fast-path key: 0 when its fragments may read what they write (MSB-on, shadow, half-transparency, mesh
-    // framebuffer writes), else kKeyOverwrite with kKeyPixel8 (8 bpp) and kKeyMeshes (transparent meshes). A draw batch
-    // whose commands all have one non-zero key is overwrite-class (kBatchOverwrite).
-    static constexpr uint8_t kKeyOverwrite = 1, kKeyPixel8 = 2, kKeyMeshes = 4;
-    static uint8_t OverwriteKey(const Vdp1CommandParams &command);
-    // The path of a draw batch's N x sub-batches: ordered, overwrite-class (the common key), or hybrid (kBatchHybrid:
-    // one pixel depth and transparent-meshes setting, some overwrite-class command)
-    enum class NxPath : uint8_t { Ordered, Overwrite, OverwriteOddBytes, Hybrid, HybridPixel8 };
-    static NxPath ClassifyNx(std::span<const Vdp1CommandParams> commands);
+    // The path of a draw batch's N x sub-batches (ClassifyNx, vdp1_nx_path.hpp).
+    using NxPath = Vdp1NxPath;
     // N x sub-batches recorded since creation: on the fast path (of them 8 bpp) and ordered (tests).
-    struct NxPathTotals {
-        uint64_t overwrite = 0, overwriteOddBytes = 0, hybrid = 0, hybridPixel8 = 0, ordered = 0;
-    };
+    using NxPathTotals = Vdp1NxPathTotals;
     const NxPathTotals &NxPathTotalsForTest() const { return m_nxPathTotals; }
 
     // What the Records since the last BeginContext recorded.

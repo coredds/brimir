@@ -25,16 +25,37 @@
 // the GPU (GPU stage 2; ctest brimir_tests_gpu_vdp1): both VDP1 modes must pass them. BRIMIR_VDP1_UPSCALING=1 with
 // those two runs them with VDP2 showing the N x VDP1 surface (GPU stage 3), at the sample points too. The [nxsprites]
 // scene decodes the N x sprite pass's framebuffer mapping at every N x pixel.
+//
+// The GPU renderer is the one of the API BRIMIR_SCENE_API selects (scene_gpu.hpp OpenSceneGpu: vulkan, or gl; Vulkan
+// by default when it is built). The scenes and checks that need Vulkan (the RenderBothOptions with Vulkan types, the
+// back half's test hooks, the device itself) are compiled with BRIMIR_VULKAN only and SKIP when another API is
+// selected. On OpenGL (ctest brimir_tests_gl_vdp2_scenes) the scenes run at every internal resolution, as on Vulkan;
+// every scene with poisoned images SKIPs there (no glClearTexImage in GL 4.3). The [gl] scenes pin the OpenGL back
+// half's barriers after a live scale change on a pipelined GlSceneGpu of their own.
 #include "catch_amalgamated.hpp"
 
-#include "gpu_test_device.hpp"
+#include "scene_gpu.hpp"
 #include "vdp2_scene.hpp"
 #include "vdp2_subpixel_reference.hpp"
 
-#include <gpu/frame_presenter.hpp>
-#include <gpu/vdp/vulkan_vdp_renderer.hpp>
-#include <gpu/vdp1/vdp1_hw_params.hpp>
-#include <gpu/vk_util.hpp>
+#include <gpu/common/gpu_vdp_renderer_core.hpp>
+#include <gpu/vdp2/vdp2_hw_params.hpp>
+#include <ymir/hw/vdp/renderer/vdp_renderer_sw.hpp>
+
+#if BRIMIR_VULKAN
+    #include "gpu_test_device.hpp"
+
+    #include <gpu/frame_presenter.hpp>
+    #include <gpu/vdp/vulkan_vdp_renderer.hpp>
+    #include <gpu/vdp1/vdp1_hw_params.hpp>
+    #include <gpu/vk_util.hpp>
+#endif
+#if BRIMIR_OPENGL
+    #include "gl_test_context.hpp"
+
+    #include <gpu/gl/gl_vdp_renderer.hpp>
+    #include <gpu/gl/vdp2_gl_backend.hpp>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -48,12 +69,16 @@
 #include <string>
 #include <vector>
 
+#if BRIMIR_VULKAN
 using brimir::test::CloseAndCheckValidation;
-using brimir::test::OpenDevice;
 using brimir::test::ReadbackBuffer;
+#endif
+using brimir::test::OpenSceneGpu;
 using brimir::test::RenderBoth;
 using brimir::test::RenderBothOptions;
 using brimir::test::RenderSoftware;
+using brimir::test::SceneApi;
+using brimir::test::SceneGpu;
 using brimir::test::SceneResult;
 using brimir::test::Vdp1Cmd;
 using brimir::test::Vdp1Size;
@@ -553,10 +578,10 @@ void SetupRBG0(Vdp2SceneWriter &w, Shadow &s, const RBG &r, std::mt19937 &rng) {
 // Running and checking
 
 // uniformFrame: the software frame is expected to be one colour (display off), which must not be black.
-// Failures are CHECKs, not REQUIREs, so the caller still runs CloseAndCheckValidation after a failing scene.
-SceneResult Check(gpu::VulkanDevice &device, const Vdp2Scene &scene, const RenderBothOptions &options = {},
+// Failures are CHECKs, not REQUIREs, so the caller still runs SceneGpu::CloseAndCheck after a failing scene.
+SceneResult Check(SceneGpu &sceneGpu, const Vdp2Scene &scene, const RenderBothOptions &options = {},
                   bool uniformFrame = false) {
-    SceneResult result = RenderBoth(scene, device, options);
+    SceneResult result = RenderBoth(scene, sceneGpu, options);
     INFO(result.Describe());
     CHECK(result.error.empty());
     if (!result.error.empty()) {
@@ -571,12 +596,33 @@ SceneResult Check(gpu::VulkanDevice &device, const Vdp2Scene &scene, const Rende
     return result;
 }
 
-// Opens a device, checks the scene, closes the device with the validation check.
-void RunScene(const Vdp2Scene &scene, const RenderBothOptions &options = {}, bool uniformFrame = false) {
-    auto device = OpenDevice();
-    Check(*device, scene, options, uniformFrame);
-    CloseAndCheckValidation(device);
+#if BRIMIR_VULKAN
+// The same on a device the caller opened (OpenVulkanDevice).
+SceneResult Check(gpu::VulkanDevice &device, const Vdp2Scene &scene, const RenderBothOptions &options = {},
+                  bool uniformFrame = false) {
+    brimir::test::VulkanSceneGpu sceneGpu{device};
+    return Check(sceneGpu, scene, options, uniformFrame);
 }
+#endif
+
+// Opens the selected API (OpenSceneGpu), checks the scene, closes the API with the validation (debug output) check.
+void RunScene(const Vdp2Scene &scene, const RenderBothOptions &options = {}, bool uniformFrame = false) {
+    auto sceneGpu = OpenSceneGpu();
+    Check(*sceneGpu, scene, options, uniformFrame);
+    sceneGpu->CloseAndCheck();
+}
+
+#if BRIMIR_VULKAN
+// The device of a check that uses it directly (not only through RenderBoth): SKIPs when BRIMIR_SCENE_API selects
+// another API.
+std::unique_ptr<gpu::VulkanDevice> OpenVulkanDevice() {
+    if (brimir::test::SelectedSceneApi() != SceneApi::Vulkan) {
+        SKIP("a Vulkan-only check (BRIMIR_SCENE_API selects "
+             << brimir::test::SceneApiName(brimir::test::SelectedSceneApi()) << ")");
+    }
+    return brimir::test::OpenDevice();
+}
+#endif
 
 // A scene built with and without the feature under test: the feature must change the software frame (so the scene
 // cannot pass without exercising it), and the scene with the feature must match. The builder is called once per run, so
@@ -1386,8 +1432,8 @@ TEST_CASE("Scene: a VDP reset mid-frame clears the composite and restarts the fr
                                     });
     RenderBothOptions options;
     options.compareFrame = [](uint32_t) { return true; };
-    auto device = OpenDevice();
-    const SceneResult result = RenderBoth(scene, *device, options);
+    auto sceneGpu = OpenSceneGpu();
+    const SceneResult result = RenderBoth(scene, *sceneGpu, options);
     INFO(result.Describe());
     CHECK(result.error.empty());
     CHECK(result.comparedFrames == 3);
@@ -1395,17 +1441,19 @@ TEST_CASE("Scene: a VDP reset mid-frame clears the composite and restarts the fr
         CHECK(result.distinctColors > 1); // the restarted lines are visible in software
     }
     CHECK(result.identical);
-    CloseAndCheckValidation(device);
+    sceneGpu->CloseAndCheck();
 }
 
 // =====================================================================================================================
-// Robustness
+// Robustness (Vulkan-only: the back half's test hooks, the device)
+
+#if BRIMIR_VULKAN
 
 TEST_CASE("Scene: upload overflow with 64 KiB upload blocks", "[gpu][vdp2][scene][lavapipe]") {
     // Everything is uploaded on the first frame (VRAM, CRAM, sprite slices), and the CRAM changes on every line. Each
     // context's first frame (frames 0 and 1) overflows its 64 KiB base block; the next base block of the context
     // holds that frame's total (the high-water mark), so frames 2 and 3 create no overflow block.
-    auto device = OpenDevice();
+    auto device = OpenVulkanDevice();
     uint32_t blocksAfterFirstFrame = 0;
     std::vector<gpu::vdp2::Vdp2VulkanBackend::RecordStats> stats;
     RenderBothOptions options;
@@ -1446,7 +1494,7 @@ TEST_CASE("Scene: CRAM written on every line uploads the written words", "[gpu][
     // Frame 0 uploads everything; afterwards each flush uploads the colour cache and RGB555 table entries of the
     // written word and its mirror (4 x 4 bytes) and the coefficient word (4 bytes), and no overflow block is created
     // with the default upload block size.
-    auto device = OpenDevice();
+    auto device = OpenVulkanDevice();
     std::vector<gpu::vdp2::Vdp2VulkanBackend::RecordStats> stats;
     RenderBothOptions options;
     options.afterFrame = [&](uint32_t, gpu::VulkanVDPRenderer &vulkan, gpu::VulkanDevice &) {
@@ -1481,7 +1529,7 @@ TEST_CASE("Scene: CRAM written on every line uploads the written words", "[gpu][
 }
 
 TEST_CASE("Scene: detach and attach between frames", "[gpu][vdp2][scene][lavapipe]") {
-    auto device = OpenDevice();
+    auto device = OpenVulkanDevice();
     RenderBothOptions options;
     options.beforeFrame = [](uint32_t frame, gpu::VulkanVDPRenderer &vulkan, gpu::VulkanDevice &dev) {
         if (frame == 1) {
@@ -1511,7 +1559,7 @@ TEST_CASE("Scene: detach and attach between frames", "[gpu][vdp2][scene][lavapip
 
 TEST_CASE("PresentDevice of the composite equals Present of its readback", "[gpu][vdp2][scene][lavapipe]") {
     namespace vdp = ymir::vdp;
-    auto device = OpenDevice();
+    auto device = OpenVulkanDevice();
     {
         auto state = std::make_unique<vdp::VDPState>();
         vdp::config::VDP2DebugRender debug{};
@@ -1565,7 +1613,7 @@ TEST_CASE("PresentDevice of the composite equals Present of its readback", "[gpu
 TEST_CASE("Scene: a recorded frame that is never submitted is redone", "[gpu][vdp2][scene][lavapipe]") {
     // Frame 0 carries the resolution clear and every upload; its command buffer is dropped. The clear must be pending
     // again for frame 1, and frame 2 must still match software.
-    auto device = OpenDevice();
+    auto device = OpenVulkanDevice();
     bool clearPendingAfterDrop = false;
     RenderBothOptions options;
     options.dropFrame = 0;
@@ -1590,7 +1638,7 @@ TEST_CASE("PresentDevice across detach and attach", "[gpu][vdp2][scene][lavapipe
     // A live presenter keeps presenting the composite of a back half that is destroyed and recreated every frame (its
     // buffer handle may be reused); the descriptor must follow, under validation.
     namespace vdp = ymir::vdp;
-    auto device = OpenDevice();
+    auto device = OpenVulkanDevice();
     {
         auto state = std::make_unique<vdp::VDPState>();
         vdp::config::VDP2DebugRender debug{};
@@ -1630,6 +1678,8 @@ TEST_CASE("PresentDevice across detach and attach", "[gpu][vdp2][scene][lavapipe
     }
     CloseAndCheckValidation(device);
 }
+
+#endif // BRIMIR_VULKAN
 
 // =====================================================================================================================
 // Background parity (stage1b-port-inventory.md section 4.1 (b)-(h)): per-line NBG state, mosaic, line and vertical
@@ -2343,8 +2393,8 @@ TEST_CASE("Scene: (g) character pattern delay in hi-res and deinterlaced modes, 
     });
 }
 
-TEST_CASE("Scene: save and load of the Vulkan renderer mid-frame continues exactly", "[gpu][vdp2][scene]") {
-    // Ruling 16: before line 100 of the last frame the Vulkan renderer's state is saved, lost and loaded again; the
+TEST_CASE("Scene: save and load of the GPU renderer mid-frame continues exactly", "[gpu][vdp2][scene]") {
+    // Ruling 16: before line 100 of the last frame the GPU renderer's state is saved, lost and loaded again; the
     // frame must still be software's. NBG0 has vertical cell scroll with repeat and delay (the first values of a line
     // are the previous line's last value), NBG1 delayed 256-colour 2x2 characters (the left edge shows the fetcher's
     // nextChar), both carried by the renderer section of the save state.
@@ -2464,10 +2514,10 @@ TEST_CASE("Scene: bitmap NBG line scroll and vertical cell scroll", "[gpu][vdp2]
 namespace {
 
 // The companion of a documented exception: see above. `allowed(x, y)` is the exception's mask.
-SceneResult CheckExceptionConfined(gpu::VulkanDevice &device, const Vdp2Scene &scene,
+SceneResult CheckExceptionConfined(SceneGpu &sceneGpu, const Vdp2Scene &scene,
                                    const std::function<bool(uint32_t x, uint32_t y)> &allowed,
                                    const RenderBothOptions &options = {}) {
-    SceneResult result = RenderBoth(scene, device, options);
+    SceneResult result = RenderBoth(scene, sceneGpu, options);
     INFO(result.Describe());
     CHECK(result.error.empty());
     if (!result.error.empty()) {
@@ -2492,9 +2542,9 @@ SceneResult CheckExceptionConfined(gpu::VulkanDevice &device, const Vdp2Scene &s
 
 void RunExceptionConfined(const Vdp2Scene &scene, const std::function<bool(uint32_t x, uint32_t y)> &allowed,
                           const RenderBothOptions &options = {}) {
-    auto device = OpenDevice();
-    CheckExceptionConfined(*device, scene, allowed, options);
-    CloseAndCheckValidation(device);
+    auto sceneGpu = OpenSceneGpu();
+    CheckExceptionConfined(*sceneGpu, scene, allowed, options);
+    sceneGpu->CloseAndCheck();
 }
 
 // W2: hi-res RBG0 under W0 over pixels 101-404 (odd start and end: hi-res windows use bit 0) of rows 20-180.
@@ -2828,8 +2878,8 @@ TEST_CASE("Scene: exception X1 is confined to the alternate line", "[gpu][vdp2][
     // The difference covers the whole NBG (every row is the other line), so the mask is the frame; what pins it is
     // that the GPU's rows are exactly the field lines: the same scene without deinterlacing, whose last frame is an
     // even field (no alternate line, no odd-field scroll offset), is software's frame with the field lines.
-    auto device = OpenDevice();
-    const SceneResult result = CheckExceptionConfined(*device, ExceptionX1Scene(true), [](uint32_t, uint32_t) {
+    auto sceneGpu = OpenSceneGpu();
+    const SceneResult result = CheckExceptionConfined(*sceneGpu, ExceptionX1Scene(true), [](uint32_t, uint32_t) {
         return true;
     });
     if (result.error.empty()) {
@@ -2841,7 +2891,7 @@ TEST_CASE("Scene: exception X1 is confined to the alternate line", "[gpu][vdp2][
         }
         CHECK(differ == 0);
     }
-    CloseAndCheckValidation(device);
+    sceneGpu->CloseAndCheck();
 }
 
 // X1's control: the same exclusive monitor double-density interlaced scene without deinterlacing (and a progressive
@@ -3122,10 +3172,10 @@ TEST_CASE("Scene: (m) colour offsets of zero", "[gpu][vdp2][scene]") {
 }
 
 TEST_CASE("Scene: (n) ratio blends at every ratio", "[gpu][vdp2][scene]") {
-    auto device = OpenDevice();
+    auto sceneGpu = OpenSceneGpu();
     for (uint32_t ratio = 0; ratio < 32; ratio += 3) {
         CAPTURE(ratio);
-        Check(*device, Make([ratio](Vdp2SceneWriter &w, Shadow &s, std::mt19937 &rng) {
+        Check(*sceneGpu, Make([ratio](Vdp2SceneWriter &w, Shadow &s, std::mt19937 &rng) {
             Base(w, s, rng);
             TwoNBGs(w, s, rng);
             SetupSprites(w, {.type = 1}, rng); // random sprite ratios
@@ -3133,7 +3183,7 @@ TEST_CASE("Scene: (n) ratio blends at every ratio", "[gpu][vdp2][scene]") {
             w.Reg(CCRNA, static_cast<uint16_t>(ratio | ((31 - ratio) << 8)));
         }));
     }
-    CloseAndCheckValidation(device);
+    sceneGpu->CloseAndCheck();
 }
 
 TEST_CASE("Scene: (o) colour gradation at the left edge", "[gpu][vdp2][scene]") {
@@ -3206,12 +3256,12 @@ TEST_CASE("Scene: (s) rotated sprites under deinterlace", "[gpu][vdp2][scene][la
 
 TEST_CASE("Scene: (t) resolutions in single-density interlace without deinterlacing", "[gpu][vdp2][scene]") {
     // The back screen of field lines 112 and below landed on the wrong rows (GPU: black from row 224).
-    auto device = OpenDevice();
+    auto sceneGpu = OpenSceneGpu();
     for (uint16_t hreso = 0; hreso < 4; ++hreso) {
         CAPTURE(hreso);
-        Check(*device, ResolutionScene(static_cast<uint16_t>(kLSMDSingle | hreso), false));
+        Check(*sceneGpu, ResolutionScene(static_cast<uint16_t>(kLSMDSingle | hreso), false));
     }
-    CloseAndCheckValidation(device);
+    sceneGpu->CloseAndCheck();
 }
 
 TEST_CASE("Scene: (t) LNCL and BACK per line in interlaced modes", "[gpu][vdp2][scene][lavapipe]") {
@@ -3344,6 +3394,8 @@ TEST_CASE("Scene: RBG line colours read the RGB555 table at kVDP2CRAM555TableBas
 
 // =====================================================================================================================
 // VulkanVDPRenderer without a device: forwarding, callbacks, save-state delegation ([vdp2][renderer], no GPU needed)
+
+#if BRIMIR_VULKAN
 
 TEST_CASE("VulkanVDPRenderer without a device runs the front half and drops its frames", "[vdp2][renderer]") {
     namespace vdp = ymir::vdp;
@@ -3499,6 +3551,8 @@ TEST_CASE("VulkanVDPRenderer saves and loads the NBG fetchers as software does",
     CHECK(fetchersEq(*restored, *swSaved));
 }
 
+#endif // BRIMIR_VULKAN
+
 // =====================================================================================================================
 // Weave across frame-context changes (Task 7): with deinterlacing off on interlaced modes each frame writes one field
 // and the composite keeps the other, as the software framebuffer does. Every frame is compared.
@@ -3519,8 +3573,27 @@ Vdp2Scene WeaveScene(uint16_t lsmd, uint32_t frames) {
     return scene;
 }
 
+// The live internal resolution scenes' three frames (either API's "changes between frames"): two NBGs over sprites,
+// NBG0 scrolled by a different amount every frame.
+Vdp2Scene LiveScaleScene() {
+    Vdp2Scene scene = Make(
+        [](Vdp2SceneWriter &w, Shadow &s, std::mt19937 &rng) {
+            Base(w, s, rng);
+            TwoNBGs(w, s, rng);
+            SetupSprites(w, {.type = 1}, rng);
+        },
+        {}, 3);
+    scene.onLine = [frame = std::make_shared<uint32_t>(0)](Vdp2SceneWriter &w, uint32_t y) {
+        if (y == 0) {
+            w.Reg(SCXIN0, static_cast<uint16_t>(++*frame * 11));
+        }
+    };
+    return scene;
+}
+
 } // namespace
 
+#if BRIMIR_VULKAN // beforeFrame
 TEST_CASE("Scene: weave keeps the other field when the frame contexts grow", "[gpu][vdp2][scene][lavapipe]") {
     const uint16_t lsmd = GENERATE(kLSMDSingle, kLSMDDouble);
     CAPTURE(lsmd);
@@ -3538,11 +3611,12 @@ TEST_CASE("Scene: weave keeps the other field when the frame contexts grow", "[g
     };
     options.compareFrame = [](uint32_t) { return true; };
     const Vdp2Scene scene = WeaveScene(lsmd, 8);
-    auto device = OpenDevice();
+    auto device = OpenVulkanDevice();
     const SceneResult result = Check(*device, scene, options);
     CHECK(result.comparedFrames == 8);
     CloseAndCheckValidation(device);
 }
+#endif
 
 TEST_CASE("Scene: weave across hidden frames recorded into hidden contexts", "[gpu][vdp2][scene][lavapipe]") {
     const uint16_t lsmd = GENERATE(kLSMDSingle, kLSMDDouble);
@@ -3553,16 +3627,17 @@ TEST_CASE("Scene: weave across hidden frames recorded into hidden contexts", "[g
     options.frameContexts = 4;
     options.contextForFrame = [](uint32_t frame) { return frame % 2 == 0 ? (frame / 2) % 2 : 2 + (frame / 2) % 2; };
     options.compareFrame = [](uint32_t frame) { return frame % 2 == 0; };
-    auto device = OpenDevice();
-    const SceneResult result = Check(*device, WeaveScene(lsmd, 10), options);
+    auto sceneGpu = OpenSceneGpu();
+    const SceneResult result = Check(*sceneGpu, WeaveScene(lsmd, 10), options);
     CHECK(result.comparedFrames == 5);
-    CloseAndCheckValidation(device);
+    sceneGpu->CloseAndCheck();
 }
 
 // Pre-approved operational exception (Ruling 29): a context reset with deinterlacing off clears the other field for one
 // frame. The new back half starts with a cleared composite, so the first weave frame after the attach has black rows
 // where software still shows the field of the frame before; that frame's own field and every later frame match. (The
 // BIOS menu, the content of the vkhost checks, is progressive, so this is a scene.)
+#if BRIMIR_VULKAN // beforeFrame
 TEST_CASE("Scene: operational exception: context reset with deinterlacing off clears the other field for one frame",
           "[gpu][vdp2][scene][lavapipe]") {
     const uint16_t lsmd = GENERATE(kLSMDSingle, kLSMDDouble);
@@ -3576,7 +3651,7 @@ TEST_CASE("Scene: operational exception: context reset with deinterlacing off cl
             renderer.AttachDevice(dev, 2);
         }
     };
-    auto device = OpenDevice();
+    auto device = OpenVulkanDevice();
 
     // The first frame after the attach: one field identical, the other black on the GPU and not black in software.
     const SceneResult first = RenderBoth(WeaveScene(lsmd, kAttachFrame + 1), *device, options);
@@ -3613,6 +3688,7 @@ TEST_CASE("Scene: operational exception: context reset with deinterlacing off cl
     CHECK(rest.identical);
     CloseAndCheckValidation(device);
 }
+#endif
 
 // =====================================================================================================================
 // Internal resolution (stage 1C Tasks 3 and 4): the background layers and the composite at N x, each background sample
@@ -3836,25 +3912,25 @@ uint64_t NonConstantBlocks(const std::vector<uint32_t> &scaled, uint32_t width, 
 TEST_CASE("Scene: internal resolution N is a nearest upscale of software without sub-pixel features",
           "[gpu][vdp2][scene][scale][lavapipe]") {
     const uint32_t n = GENERATE(2u, 3u, 4u);
-    auto device = OpenDevice();
+    auto sceneGpu = OpenSceneGpu();
     for (const auto &[name, scene] : NearestScenes()) {
         CAPTURE(n, name);
-        const SceneResult result = CompareNearest(scene, *device, n);
+        const SceneResult result = CompareNearest(scene, *sceneGpu, n);
         INFO(result.Describe());
         CHECK(result.error.empty());
         CHECK(result.scale == n);
         CHECK(result.comparedPixels == uint64_t{result.width} * result.height * n * n);
         CHECK(result.identical);
     }
-    CloseAndCheckValidation(device);
+    sceneGpu->CloseAndCheck();
 }
 
 TEST_CASE("Scene: internal resolution N matches software at the sample points", "[gpu][vdp2][scene][scale]") {
     const uint32_t n = GENERATE(2u, 3u, 4u);
-    auto device = OpenDevice();
+    auto sceneGpu = OpenSceneGpu();
     for (const auto &[name, scene] : SamplePointScenes()) {
         CAPTURE(n, name);
-        const SceneResult result = CompareSamplePoints(scene, *device, n);
+        const SceneResult result = CompareSamplePoints(scene, *sceneGpu, n);
         INFO(result.Describe());
         CHECK(result.error.empty());
         CHECK(result.scale == n);
@@ -3862,15 +3938,16 @@ TEST_CASE("Scene: internal resolution N matches software at the sample points", 
         CHECK(result.comparedPixels + result.skippedPixels == uint64_t{result.width} * result.height);
         CHECK(result.identical);
     }
-    CloseAndCheckValidation(device);
+    sceneGpu->CloseAndCheck();
 }
 
+#if BRIMIR_VULKAN // poisonImages
 TEST_CASE("Scene: internal resolution N with poisoned images", "[gpu][vdp2][scene][scale]") {
     // Every texel compose or a vertical mosaic load reads at N was written by the frame (both layer images, the
     // native ones and the character table start as 0xA5 every frame): every pixel of the nearest scenes, the sample
     // points of the others (the coordinate-bitmap scenes check every pixel with poison too).
     const uint32_t n = GENERATE(2u, 4u);
-    auto device = OpenDevice();
+    auto device = OpenVulkanDevice();
     RenderBothOptions options;
     options.poisonImages = true;
     for (const auto &[name, scene] : NearestScenes()) {
@@ -3890,6 +3967,7 @@ TEST_CASE("Scene: internal resolution N with poisoned images", "[gpu][vdp2][scen
     }
     CloseAndCheckValidation(device);
 }
+#endif
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Coordinate bitmaps (stage 1C Task 4): an RGB555 bitmap whose texels encode their own (u, v) (u mod 128 in bits 0-6,
@@ -4548,9 +4626,9 @@ std::vector<CoordScene> CoordScenes() {
 
 // Software's 1x frame is the reference at 1x; the N x composite matches software at the sample points and the
 // reference at every pixel, and has sub-pixel detail (blocks that are not one colour).
-void CheckCoordScene(gpu::VulkanDevice &device, const CoordScene &c, uint32_t n, const RenderBothOptions &options = {}) {
+void CheckCoordScene(SceneGpu &sceneGpu, const CoordScene &c, uint32_t n, const RenderBothOptions &options = {}) {
     CAPTURE(c.name, n);
-    const SceneResult result = CompareSamplePoints(c.scene, device, n, options);
+    const SceneResult result = CompareSamplePoints(c.scene, sceneGpu, n, options);
     INFO(result.Describe());
     REQUIRE(result.error.empty());
     CHECK(result.identical);
@@ -4577,37 +4655,39 @@ void CheckCoordScene(gpu::VulkanDevice &device, const CoordScene &c, uint32_t n,
 
 TEST_CASE("Scene: coordinate bitmaps at N match the sub-pixel reference", "[gpu][vdp2][scene][scale]") {
     const uint32_t n = GENERATE(2u, 3u, 4u);
-    auto device = OpenDevice();
+    auto sceneGpu = OpenSceneGpu();
     for (const CoordScene &c : CoordScenes()) {
-        CheckCoordScene(*device, c, n);
+        CheckCoordScene(*sceneGpu, c, n);
     }
-    CloseAndCheckValidation(device);
+    sceneGpu->CloseAndCheck();
 }
 
+#if BRIMIR_VULKAN // poisonImages
 TEST_CASE("Scene: coordinate bitmaps with poisoned images", "[gpu][vdp2][scene][scale]") {
     const uint32_t n = GENERATE(2u, 4u);
-    auto device = OpenDevice();
+    auto sceneGpu = OpenSceneGpu();
     RenderBothOptions options;
     options.poisonImages = true;
     for (const CoordScene &c : CoordScenes()) {
-        CheckCoordScene(*device, c, n, options);
+        CheckCoordScene(*sceneGpu, c, n, options);
     }
-    CloseAndCheckValidation(device);
+    sceneGpu->CloseAndCheck();
 }
+#endif
 
 TEST_CASE("Scene: coordinate bitmaps at 2x, and one at 4x", "[gpu][vdp2][scene][scale][lavapipe]") {
     // The lavapipe cross-section (the case above covers every scene at 2-4).
-    auto device = OpenDevice();
+    auto sceneGpu = OpenSceneGpu();
     const std::vector<CoordScene> scenes = CoordScenes();
     for (const CoordScene &c : scenes) {
-        CheckCoordScene(*device, c, 2);
+        CheckCoordScene(*sceneGpu, c, 2);
     }
     for (const CoordScene &c : scenes) {
         if (c.name == "RBG0 negative increments, hi-res deinterlaced") {
-            CheckCoordScene(*device, c, 4);
+            CheckCoordScene(*sceneGpu, c, 4);
         }
     }
-    CloseAndCheckValidation(device);
+    sceneGpu->CloseAndCheck();
 }
 
 TEST_CASE("Scene: batching at internal resolution N", "[gpu][vdp2][scene][scale]") {
@@ -4648,13 +4728,13 @@ TEST_CASE("Scene: batching at internal resolution N", "[gpu][vdp2][scene][scale]
         }
         }
     };
-    auto device = OpenDevice();
-    const SceneResult result = CompareSamplePoints(scene, *device, n);
+    auto sceneGpu = OpenSceneGpu();
+    const SceneResult result = CompareSamplePoints(scene, *sceneGpu, n);
     INFO(result.Describe());
     CHECK(result.error.empty());
     CHECK(result.identical);
     CHECK(NonConstantBlocks(result.gpuScaled, result.width, result.height, n) > 0);
-    CloseAndCheckValidation(device);
+    sceneGpu->CloseAndCheck();
 }
 
 TEST_CASE("Scene: single-density interlace with NBGs off on some lines", "[gpu][vdp2][scene][scale]") {
@@ -4675,21 +4755,168 @@ TEST_CASE("Scene: single-density interlace with NBGs off on some lines", "[gpu][
         },
         {.deinterlace = deinterlace}, 3);
     scene.onLine = [](Vdp2SceneWriter &w, uint32_t y) { w.Reg(BGON, static_cast<uint16_t>(y < 100 ? 0x0001 : 0)); };
-    auto device = OpenDevice();
-    const SceneResult result = CompareSamplePoints(scene, *device, n);
+    auto sceneGpu = OpenSceneGpu();
+    const SceneResult result = CompareSamplePoints(scene, *sceneGpu, n);
     INFO(result.Describe());
     CHECK(result.error.empty());
     CHECK(result.identical);
     REQUIRE(result.height == 448);
     CHECK(result.skippedPixels == uint64_t{100} * result.width); // odd rows 1-199
     CHECK(result.comparedPixels == uint64_t{348} * result.width);
-    CloseAndCheckValidation(device);
+    sceneGpu->CloseAndCheck();
 }
+
+// Live scale changes between frames on either API (beforeFrameCore: GpuVdpRendererCore::SetInternalScale between the
+// harness's frames). The Vulkan-only cases below also check the back half's own state.
+
+TEST_CASE("Scene: live internal resolution changes between frames match software at each scale",
+          "[gpu][vdp2][scene][scale][lavapipe]") {
+    // 1x, then 3x, then 2x: every frame matches software at its own scale (the scene of Vulkan's "the internal
+    // resolution changes between frames").
+    constexpr uint32_t kScales[] = {1, 3, 2};
+    std::vector<uint32_t> recorded;
+    RenderBothOptions options;
+    options.scale = 1;
+    options.beforeFrameCore = [&](uint32_t frame, gpu::GpuVdpRendererCore &renderer) {
+        REQUIRE(renderer.SetInternalScale(kScales[frame]));
+        CHECK(renderer.InternalScale() == kScales[frame]);
+    };
+    options.afterFrameCore = [&](uint32_t, gpu::GpuVdpRendererCore &renderer) {
+        recorded.push_back(renderer.InternalScale());
+    };
+    options.compareFrame = [](uint32_t) { return true; };
+    auto sceneGpu = OpenSceneGpu();
+    const SceneResult result = Check(*sceneGpu, LiveScaleScene(), options);
+    CHECK(result.comparedFrames == 3);
+    CHECK(result.scale == 2);
+    CHECK(recorded == std::vector<uint32_t>(std::begin(kScales), std::end(kScales)));
+    sceneGpu->CloseAndCheck();
+}
+
+TEST_CASE("Scene: a live internal resolution change keeps the woven field at the sample points",
+          "[gpu][vdp2][scene][scale][lavapipe]") {
+    // Deinterlacing off on an interlaced mode: each frame writes one field, the composite keeps the other. A change
+    // before frame 3 rescales the old composite into the new one, so that frame weaves against the previous field, not
+    // a black one: every frame matches software at the sample points. (Vulkan's "a live internal resolution change
+    // keeps the woven field (nearest rescale)" also checks the kept field against the previous composite.)
+    const uint16_t lsmd = GENERATE(kLSMDSingle, kLSMDDouble);
+    const auto [from, to] = GENERATE(std::pair{1u, 2u}, std::pair{2u, 4u}, std::pair{4u, 1u}, std::pair{3u, 2u});
+    CAPTURE(lsmd, from, to);
+    constexpr uint32_t kChange = 3;
+    const uint32_t target = to;
+    RenderBothOptions options;
+    options.scale = from;
+    options.beforeFrameCore = [target](uint32_t frame, gpu::GpuVdpRendererCore &renderer) {
+        if (frame == kChange) {
+            REQUIRE(renderer.SetInternalScale(target));
+        }
+    };
+    options.compareFrame = [](uint32_t) { return true; };
+    auto sceneGpu = OpenSceneGpu();
+    const SceneResult result = Check(*sceneGpu, WeaveScene(lsmd, 6), options);
+    CHECK(result.comparedFrames == 6);
+    CHECK(result.scale == to);
+    sceneGpu->CloseAndCheck();
+}
+
+#if BRIMIR_OPENGL
+// The rescale's barrier on OpenGL (Vdp2GlBackend::Record: glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT |
+// GL_BUFFER_UPDATE_BARRIER_BIT) after its dispatch), on a GlSceneGpu of its own in the pipelined mode (no glFinish
+// between frames, so a frame's work may still run when the next is issued). Evidence for the barrier, not proof: a
+// driver may order the work anyway (research §9.2).
+
+namespace {
+
+std::unique_ptr<brimir::test::GlSceneGpu> OpenPipelinedGlSceneGpu() {
+    auto sceneGpu = std::make_unique<brimir::test::GlSceneGpu>(brimir::test::OpenGlContext());
+    sceneGpu->SetPipelined(true);
+    return sceneGpu;
+}
+
+gpu::gl::Vdp2GlBackend::RecordStatsForTest GlRecordStats(gpu::GpuVdpRendererCore &renderer) {
+    return brimir::test::GlSceneGpu::Renderer(renderer).Backend()->LastRecordStatsForTest();
+}
+
+} // namespace
+
+TEST_CASE("Scene (GL, pipelined): the rescale's writes come before the frame's compose writes",
+          "[gpu][vdp2][scene][scale][gl]") {
+    // The woven field (double density): frame 3 rescales the previous composite, then composes its own field over it.
+    const auto [from, to] = GENERATE(std::pair{1u, 2u}, std::pair{2u, 4u});
+    CAPTURE(from, to);
+    constexpr uint32_t kChange = 3;
+    const uint32_t target = to;
+    bool rescaled = false;
+    RenderBothOptions options;
+    options.scale = from;
+    options.beforeFrameCore = [target](uint32_t frame, gpu::GpuVdpRendererCore &renderer) {
+        if (frame == kChange) {
+            REQUIRE(renderer.SetInternalScale(target));
+        }
+    };
+    options.afterFrameCore = [&](uint32_t frame, gpu::GpuVdpRendererCore &renderer) {
+        if (frame == kChange) {
+            rescaled = GlRecordStats(renderer).rescaled;
+        }
+    };
+    options.compareFrame = [](uint32_t) { return true; };
+    auto sceneGpu = OpenPipelinedGlSceneGpu();
+    const SceneResult result = Check(*sceneGpu, WeaveScene(kLSMDDouble, 6), options);
+    CHECK(rescaled);
+    CHECK(result.comparedFrames == 6);
+    CHECK(result.scale == to);
+    sceneGpu->CloseAndCheck();
+}
+
+TEST_CASE("Scene (GL, pipelined): the rescale comes before a pending composite clear",
+          "[gpu][vdp2][scene][scale][gl]") {
+    // The woven field (double density), whose blanking after frame 2 switches TVMD from 352 to 320 dots: the front
+    // half's resolution change between records clears the composite at the next record's start (Vdp2FrontEnd::
+    // SetResolution, StartRecord), as software clears its framebuffer. With the change to 2x before frame 3, that
+    // record rescales the previous composite, then clears it: the field frame 3 does not write is black, as in
+    // software.
+    constexpr uint32_t kChange = 3;
+    Vdp2Scene scene = WeaveScene(kLSMDDouble, 5);
+    scene.blanking = [frame = std::make_shared<uint32_t>(0)](Vdp2SceneWriter &w) {
+        if ((*frame)++ == kChange - 1) {
+            w.Reg(TVMD, static_cast<uint16_t>(kDisp | kLSMDDouble));
+        }
+    };
+    gpu::gl::Vdp2GlBackend::RecordStatsForTest stats{};
+    RenderBothOptions options;
+    options.scale = 1;
+    options.beforeFrameCore = [](uint32_t frame, gpu::GpuVdpRendererCore &renderer) {
+        if (frame == kChange) {
+            REQUIRE(renderer.SetInternalScale(2));
+        }
+    };
+    options.afterFrameCore = [&](uint32_t frame, gpu::GpuVdpRendererCore &renderer) {
+        if (frame == kChange) {
+            stats = GlRecordStats(renderer);
+        }
+    };
+    options.compareFrame = [](uint32_t) { return true; };
+    auto sceneGpu = OpenPipelinedGlSceneGpu();
+    const SceneResult result = Check(*sceneGpu, scene, options);
+    CHECK(stats.scale == 2);
+    CHECK(stats.rescaled);
+    CHECK(stats.pendingClear);
+    CHECK(result.comparedFrames == 5);
+    CHECK(result.width == 320);
+    CHECK(result.scale == 2);
+    sceneGpu->CloseAndCheck();
+}
+#endif // BRIMIR_OPENGL
+
+// Scale changes, upload blocks and the back half's scale resources (Vulkan-only: beforeFrame, afterFrame, dropFrame,
+// the back half's test hooks, the device).
+
+#if BRIMIR_VULKAN
 
 TEST_CASE("Scene: the internal resolution changes between frames", "[gpu][vdp2][scene][scale][lavapipe]") {
     // 1x, then 3x, then 2x (the device is idle between the harness's frames, as SetInternalScale requires): every frame
     // matches software at its own scale.
-    auto device = OpenDevice();
+    auto device = OpenVulkanDevice();
     constexpr uint32_t kScales[] = {1, 3, 2};
     std::vector<uint32_t> recorded;
     RenderBothOptions options;
@@ -4702,19 +4929,7 @@ TEST_CASE("Scene: the internal resolution changes between frames", "[gpu][vdp2][
         recorded.push_back(vulkan.Backend()->LastRecordStatsForTest().scale);
     };
     options.compareFrame = [](uint32_t) { return true; };
-    Vdp2Scene scene = Make(
-        [](Vdp2SceneWriter &w, Shadow &s, std::mt19937 &rng) {
-            Base(w, s, rng);
-            TwoNBGs(w, s, rng);
-            SetupSprites(w, {.type = 1}, rng);
-        },
-        {}, 3);
-    scene.onLine = [frame = std::make_shared<uint32_t>(0)](Vdp2SceneWriter &w, uint32_t y) {
-        if (y == 0) {
-            w.Reg(SCXIN0, static_cast<uint16_t>(++*frame * 11));
-        }
-    };
-    const SceneResult result = Check(*device, scene, options);
+    const SceneResult result = Check(*device, LiveScaleScene(), options);
     CHECK(result.comparedFrames == 3);
     CHECK(result.scale == 2);
     CHECK(recorded == std::vector<uint32_t>(std::begin(kScales), std::end(kScales)));
@@ -4732,7 +4947,7 @@ TEST_CASE("Scene: a live internal resolution change keeps the woven field (neare
     const auto [from, to] = GENERATE(std::pair{1u, 2u}, std::pair{2u, 4u}, std::pair{4u, 1u}, std::pair{3u, 2u});
     CAPTURE(lsmd, from, to);
     constexpr uint32_t kChange = 3;
-    auto device = OpenDevice();
+    auto device = OpenVulkanDevice();
     std::vector<uint32_t> before;
     std::vector<uint32_t> after;
     uint32_t width = 0;
@@ -4798,7 +5013,7 @@ TEST_CASE("Scene: a dropped frame re-arms the rescale of a scale change", "[gpu]
     // pending again for the next frame, which rescales the previous composite (still alive). That frame lacks the
     // dropped frame's field, as any dropped weave frame does; from the frame after it on, every frame matches.
     constexpr uint32_t kChange = 3;
-    auto device = OpenDevice();
+    auto device = OpenVulkanDevice();
     bool pendingAgain = false;
     RenderBothOptions options;
     options.scale = 1;
@@ -4822,7 +5037,7 @@ TEST_CASE("Scene: an internal resolution that cannot be allocated keeps the prev
     // The allocation limit admits 2x but not 4x: SetInternalScale(4) fails, logs once, and the renderer keeps
     // rendering at 2x; a later re-attach (a new back half) falls back to 1x when even 2x does not fit.
     namespace vdp2 = gpu::vdp2;
-    auto device = OpenDevice();
+    auto device = OpenVulkanDevice();
     std::vector<std::string> logs;
     bool failed = true;
     RenderBothOptions options;
@@ -4864,7 +5079,7 @@ TEST_CASE("A scale change that cannot restore the previous scale loses the back 
     // check scale_restore_lost) and logs it. A new back half at the request works.
     namespace vdp2 = gpu::vdp2;
     namespace vdp = ymir::vdp;
-    auto device = OpenDevice();
+    auto device = OpenVulkanDevice();
     {
         auto state = std::make_unique<vdp::VDPState>();
         vdp::config::VDP2DebugRender debug{};
@@ -4920,7 +5135,7 @@ TEST_CASE("Vdp2VulkanBackend: scale resources per N, and the renderer's requeste
         CAPTURE(n);
         CHECK(vdp2::Vdp2VulkanBackend::ScaledResourceBytes(n) == uint64_t{704 * n} * (512 * n) * 28);
     }
-    auto device = OpenDevice();
+    auto device = OpenVulkanDevice();
     {
         vdp2::Vdp2VulkanBackend backend(*device, 1);
         REQUIRE(backend.Ok());
@@ -5035,7 +5250,7 @@ TEST_CASE("Scene: the NBG fetch pass and compose get the native output size at N
     // without notice); compose gets the native size too and scales the pitch itself.
     const uint32_t n = GENERATE(2u, 4u);
     CAPTURE(n);
-    auto device = OpenDevice();
+    auto device = OpenVulkanDevice();
     std::vector<gpu::vdp2::Vdp2VulkanBackend::RecordStats> stats;
     RenderBothOptions options;
     options.afterFrame = [&](uint32_t, gpu::VulkanVDPRenderer &vulkan, gpu::VulkanDevice &) {
@@ -5062,7 +5277,7 @@ TEST_CASE("Scene: the upload high-water mark decays after frames that fit a smal
     // frames change nothing (the per-line arrays and parameters only). After 4 Records that fit the default block (the decay length here), the mark is
     // gone and the base block is back at 512 KiB.
     constexpr uint32_t kBlock = 512 * 1024;
-    auto device = OpenDevice();
+    auto device = OpenVulkanDevice();
     std::vector<gpu::vdp2::Vdp2VulkanBackend::RecordStats> stats;
     RenderBothOptions options;
     options.frameContexts = 1;
@@ -5103,7 +5318,7 @@ TEST_CASE("Scene: a high-water upload block that cannot be allocated is logged o
     // 64 KiB blocks and every larger base block failing: each context's first frame overflows; its next Record cannot
     // get the high-water block, logs (once for the backend), falls back to 64 KiB plus overflow blocks, and no context
     // asks for a high-water block again. Every frame still matches software.
-    auto device = OpenDevice();
+    auto device = OpenVulkanDevice();
     std::vector<std::string> logs;
     std::vector<gpu::vdp2::Vdp2VulkanBackend::RecordStats> stats;
     RenderBothOptions options;
@@ -5150,6 +5365,8 @@ TEST_CASE("Scene: a high-water upload block that cannot be allocated is logged o
     CHECK(logs.size() == 1);
     CloseAndCheckValidation(device);
 }
+
+#endif // BRIMIR_VULKAN
 
 TEST_CASE("CompareNearestPixels and CompareSamplePointPixels", "[vdp2][scale]") {
     // A 4x2 software frame and its 2x nearest upscale.
@@ -5267,25 +5484,27 @@ TEST_CASE("The sample-point lattice from TVMD and BGON", "[vdp2][scale]") {
 
 TEST_CASE("Scene: CompareSamplePoints skips the odd columns of a hi-res RBG", "[gpu][vdp2][scene][scale]") {
     // Hi-res RBG0: the odd columns' sample points are half an RBG dot on (skipped), the even ones match.
-    auto device = OpenDevice();
+    auto sceneGpu = OpenSceneGpu();
     const SceneResult result = CompareSamplePoints(Make([](Vdp2SceneWriter &w, Shadow &s, std::mt19937 &rng) {
                                                        Base(w, s, rng, static_cast<uint16_t>(kDisp | 2));
                                                        SetupRBG0(w, s, {}, rng);
                                                    }),
-                                                   *device, 2);
+                                                   *sceneGpu, 2);
     INFO(result.Describe());
     CHECK(result.error.empty());
     CHECK(result.identical);
     CHECK(result.skippedPixels == uint64_t{result.height} * (result.width / 2));
-    CloseAndCheckValidation(device);
+    sceneGpu->CloseAndCheck();
 }
+
+#if BRIMIR_VULKAN // gpuMilliseconds, RenderBothFBRAM and the device
 
 // Bench (hidden, run with "[bench]"): GPU time per frame at N = 1-4 of the sub-pixel paths: zoomed, finely scrolled
 // NBG0 and NBG1 over sprites, and RBG0 with per-dot coefficients and the line colour screen (a new Xst every frame).
 // Prints the median of `frames` frames per N; no threshold. Every frame must still match software at the sample points.
 TEST_CASE("Bench: sub-pixel backgrounds at N", "[gpu][vdp2][bench][.]") {
     constexpr uint32_t kFrames = 30;
-    auto device = OpenDevice();
+    auto device = OpenVulkanDevice();
     for (const bool rbg : {false, true}) {
         for (uint32_t n = 1; n <= 4; ++n) {
             Vdp2Scene scene = rbg ? RBGLineColorScene(0, false) : Make([](Vdp2SceneWriter &w, Shadow &s, std::mt19937 &rng) {
@@ -5351,7 +5570,7 @@ TEST_CASE("Bench: character pattern delay with windows", "[gpu][vdp2][bench][.]"
         {"delay, W0 or W1 hide 4-155 and 164-315", true, 0x0A00, 4 << 1, 155 << 1, 164 << 1, 315 << 1},
     };
     constexpr uint32_t kFrames = 60;
-    auto device = OpenDevice();
+    auto device = OpenVulkanDevice();
     for (const bool cell2x2 : {false, true}) {
         for (const Config &config : configs) {
             Vdp2Scene scene = Make(
@@ -5606,7 +5825,7 @@ MappingCheck CheckFbMapping(const FbMappingCase &c, uint32_t n, uint32_t display
 } // namespace
 
 TEST_CASE("Scene: VDP1 upscaling, the N x sprite pass's framebuffer mapping", "[gpu][vdp2][scene][nx][nxsprites]") {
-    auto device = OpenDevice();
+    auto device = OpenVulkanDevice();
     const bool cpu = device && device->Properties().deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
     for (const FbMappingCase &c : kFbMappingCases) {
         for (const uint32_t n : {2u, 3u, 4u}) {
@@ -5655,3 +5874,5 @@ TEST_CASE("Scene: VDP1 upscaling, the N x sprite pass's framebuffer mapping", "[
     }
     CloseAndCheckValidation(device);
 }
+
+#endif // BRIMIR_VULKAN

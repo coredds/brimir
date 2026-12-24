@@ -39,6 +39,23 @@ bool CropApplies(uint32_t w, uint32_t h, const OutputSettings &settings);
 // The rotation the output applies: 90, 180 or 270 as given, anything else 0.
 uint32_t EffectiveRotation(uint32_t rotation);
 
+// The frame output pass's push-constant block (cs_frame_output.hlsl Params, 28 bytes), the same bytes for every
+// graphics API: the source pitch, the crop rectangle's left, top and width in the source, the output size and the
+// rotation.
+struct FrameOutputParams {
+    uint32_t srcWidth;
+    uint32_t cropLeft;
+    uint32_t cropTop;
+    uint32_t cropWidth;
+    uint32_t outWidth;
+    uint32_t outHeight;
+    uint32_t rotation;
+};
+
+// The pass's parameters for a w x h native frame at settings.scale (an N x source of pitch N * w): every quantity is
+// N x the native one, the crop guard is native, the output size is ComputeOutputSize's.
+FrameOutputParams MakeFrameOutputParams(uint32_t w, uint32_t h, const OutputSettings &settings);
+
 // Retry backoff for output images that could not be created: after a failure of (extent, scale) the identical request
 // is refused without trying for 1, 2, 4 ... kMaxDelay frames (doubling per failure), until another extent is requested
 // at that scale or a creation succeeds. Each scale keeps its own last failure, so a failed size change and the

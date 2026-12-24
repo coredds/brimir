@@ -28,3 +28,10 @@ if(BRIMIR_VULKAN)
     target_sources(brimir_libretro_api PRIVATE libretro_vulkan.cpp)
     target_link_libraries(brimir_libretro_api PRIVATE brimir-gpu)
 endif()
+
+# OpenGL hardware context (brimir_renderer = opengl); brimir-gl defines BRIMIR_OPENGL. No GL library is linked: the
+# functions come from the frontend's get_proc_address.
+if(BRIMIR_OPENGL)
+    target_sources(brimir_libretro_api PRIVATE libretro_gl.cpp)
+    target_link_libraries(brimir_libretro_api PRIVATE brimir-gl)
+endif()

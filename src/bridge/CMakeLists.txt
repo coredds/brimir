@@ -41,7 +41,14 @@ target_link_libraries(brimir_bridge PUBLIC brimir-jit brimir::brimir-core)
 # ST-V ROM sets are read from zip files (stv/stv_zip.cpp); zlibstatic is the zlib that libchdr builds.
 target_link_libraries(brimir_bridge PRIVATE zlibstatic)
 
-# CoreWrapper installs the Vulkan VDP renderer (src/gpu/vdp) in BRIMIR_VULKAN builds; brimir-gpu defines BRIMIR_VULKAN.
+# CoreWrapper installs a GPU VDP renderer through the API-neutral core type (brimir-gpu-common, which defines
+# BRIMIR_GPU_RENDERER when either API is built); its InstallVulkanRenderer and InstallGlRenderer create the API's
+# renderer, so the bridge also links the API libraries: brimir-gpu (defines BRIMIR_VULKAN) and brimir-gl (defines
+# BRIMIR_OPENGL; links no GL library).
+target_link_libraries(brimir_bridge PUBLIC brimir-gpu-common)
 if(BRIMIR_VULKAN)
     target_link_libraries(brimir_bridge PUBLIC brimir-gpu)
+endif()
+if(BRIMIR_OPENGL)
+    target_link_libraries(brimir_bridge PUBLIC brimir-gl)
 endif()

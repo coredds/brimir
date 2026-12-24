@@ -1,7 +1,7 @@
 name: CI
 
 on:
-  # Every branch push, so feature branches get Windows/Linux/macOS results before
+  # Every branch push, so feature branches get Windows/Linux/Android results before
   # being merged locally (no PR needed). Tags are not matched; releases use release.yml.
   push:
     branches: ['**']
@@ -38,8 +38,28 @@ jobs:
       - name: Build
         run: cmake --build build --target brimir_libretro brimir_tests brimir_bench brimir_vkhost --parallel
 
+      # The core gets every GL function from the frontend (get_proc_address): it must not import opengl32.dll
+      # (brimir_vkhost does, for a context of its own). A missing DLL or an empty import list fails too.
+      - name: The core imports no OpenGL library
+        run: |
+          $dll = 'build\bin\brimir_libretro.dll'
+          if (-not (Test-Path $dll)) { throw "$dll not found" }
+          $deps = dumpbin /nologo /dependents $dll
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin /dependents $dll failed" }
+          $imports = @($deps | Where-Object { $_ -match '^\s+\S+\.dll\s*$' } | ForEach-Object { $_.Trim() })
+          "imports of ${dll}: $($imports -join ', ')"
+          if ($imports.Count -eq 0) { throw "dumpbin listed no imports of $dll" }
+          if ($imports -contains 'opengl32.dll') {
+            throw "$dll imports opengl32.dll: the core must load GL through the frontend"
+          }
+
       - name: Test
         run: ctest --test-dir build --output-on-failure
+
+      # ctest shows no output of a passing run: the [gl] cases again, for their SKIP reason in the log. The runner has
+      # only Windows' own OpenGL 1.1 (GDI Generic), no 4.3 core context, so they skip; [gl-loader] needs no GL and passes.
+      - name: The GL cases (SKIP reason in the log)
+        run: ./build/bin/brimir_tests.exe "[gl],[gl-loader]"
 
   test-linux-x64:
     runs-on: ubuntu-24.04
@@ -82,8 +102,8 @@ jobs:
       - name: Lower ASLR entropy for ThreadSanitizer
         run: sudo sysctl vm.mmap_rnd_bits=28
 
-      # Also the BRIMIR_VULKAN=OFF build check (brimir_libretro and brimir_tests): the JIT tests don't touch the GPU
-      # renderer.
+      # Also the build without any GPU renderer (BRIMIR_VULKAN=OFF and BRIMIR_OPENGL=OFF; brimir_libretro and
+      # brimir_tests): the JIT tests don't touch the GPU renderer.
       - name: Configure CMake
         run: |
           cmake -B build -G Ninja \
@@ -94,7 +114,8 @@ jobs:
             -DCMAKE_C_FLAGS=-fsanitize=thread \
             -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread \
             -DBRIMIR_BUILD_TESTS=ON \
-            -DBRIMIR_VULKAN=OFF
+            -DBRIMIR_VULKAN=OFF \
+            -DBRIMIR_OPENGL=OFF
 
       - name: Build
         run: cmake --build build --target brimir_libretro brimir_tests --parallel $(nproc)
@@ -185,9 +206,290 @@ jobs:
           echo "VK_DRIVER_FILES=$VK_DRIVER_FILES"
           ./build/bin/brimir_tests "[gpu][vdp2][scene]"
 
-  # The committed SPIR-V and layout headers (src/gpu/shaders/generated) must match the HLSL sources. Uses DXC,
-  # spirv-val and spirv-cross from the LunarG Vulkan SDK the headers were generated with; the build jobs never need the
-  # SDK.
+  # The [gl] tests on Mesa's llvmpipe (software OpenGL) through EGL surfaceless, in a build with Vulkan off and OpenGL
+  # on (the two are independent). BRIMIR_REQUIRE_GL=1 makes a missing GL 4.3 core debug context fail instead of SKIP.
+  # The second run hides GL_ARB_buffer_storage and caps the version at 4.3: the plain GL 4.3 path stays tested. Its [gl]
+  # tests run in gl-llvmpipe-43 (below); its VDP2 scene run has a fresh, empty cache of its own (each program compiled
+  # once under 4.3; the cache is checked to be enabled: it holds files afterwards). Both runs take every VDP2 scene on
+  # OpenGL (BRIMIR_SCENE_API=gl: GlVDPRenderer at 1x-4x, VDP1 in software) against the software renderer, and check the
+  # summary for no skipped case (the job sets none of the variables behind the skips; the Vulkan-only scenes are not
+  # built). Then every VDP2 and VDP1 scene again with VDP1 on the GPU (BRIMIR_VDP1_MODE=gpu: the GL VDP1 back half,
+  # stage 3a) against software's FBRAM and frames, the random tables on 10 seeds (llvmpipe counts as a CPU device), with
+  # VDP1 upscaling's N x scenes ([nx], stage 4b: the N x VDP1 surface against the N x reference at 2x and 4x), again
+  # with no skipped case. Then the VDP1 fuzz on the GL VDP1 back half (ctest's brimir_tests_gl_vdp1_fuzz: the seeded
+  # random programs and VDP1 upscaling's N x surface against the N x reference; the hidden long runs left out), again
+  # with no skipped case: 6.0 min in WSL's llvmpipe with 4 threads and no shader cache (the stage 4b fix wave), on a
+  # job of 21 min before it. Catch2 leaves zero columns out of the summary, so a run with no skip has no "skipped" in it.
+  # A context older than 4.3 (draw-only frame output for 3.3, no usable context below) is pinned by the [gl] cases
+  # "GlOutput: GL 3.3, or no GL 4.x functions, is DrawOnly" and "GlOutput: GL 2.1 is None"
+  # (tests/unit/test_libretro_gl.cpp, fake GL_VERSION strings), and through the host by brimir_vkhost --fake-gl-version
+  # (the smoke run and the host checks of gl-llvmpipe-host; MESA_GL_VERSION_OVERRIDE below 4.3 would take the host's
+  # own 4.3 context away).
+  # Plan 4b split the core and host runs off into gl-llvmpipe-host (decision 11): this job took 26.6-35 min of its 60
+  # after plan 4a, before the [nx] scenes came to OpenGL. With them it took 41.0 min (CI run 50983739329), of which the
+  # plain-4.3 [gl] run 12.4 min: that run moved to gl-llvmpipe-43 (plan 4b, Task 7).
+  gl-llvmpipe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build \
+            libegl1 libegl-mesa0 libgl1-mesa-dri mesa-utils
+
+      # The EGL platforms and the llvmpipe context the runner offers, for a failure's diagnosis.
+      - name: EGL info
+        env:
+          LIBGL_ALWAYS_SOFTWARE: 1
+        run: eglinfo -B || true
+
+      - name: Configure CMake
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_COMPILER=g++-14 \
+            -DCMAKE_C_COMPILER=gcc-14 \
+            -DBRIMIR_BUILD_TESTS=ON \
+            -DBRIMIR_VULKAN=OFF \
+            -DBRIMIR_OPENGL=ON
+
+      - name: Build
+        run: cmake --build build --target brimir_tests --parallel $(nproc)
+
+      - name: Test
+        env:
+          BRIMIR_REQUIRE_GL: 1
+          LIBGL_ALWAYS_SOFTWARE: 1
+        run: |
+          ./build/bin/brimir_tests "[gl],[gl-loader],[gpu-common]"
+          set -o pipefail
+          BRIMIR_SCENE_API=gl ./build/bin/brimir_tests "[gpu][vdp2][scene]" 2>&1 | tee scenes-gl.log
+          summary=$(grep -m 1 -E '^(test cases:|All tests passed)' scenes-gl.log || true)
+          echo "summary: $summary"
+          if [[ -z $summary || $summary == *skipped* ]]; then
+            echo "the VDP2 scenes: expected no skipped case: ${summary:-no summary line}"; exit 1
+          fi
+          BRIMIR_SCENE_API=gl BRIMIR_VDP1_MODE=gpu \
+            ./build/bin/brimir_tests "[gpu][vdp2][scene],[gpu][vdp1][scene]" 2>&1 | tee scenes-gl-vdp1.log
+          summary=$(grep -m 1 -E '^(test cases:|All tests passed)' scenes-gl-vdp1.log || true)
+          echo "summary: $summary"
+          if [[ -z $summary || $summary == *skipped* ]]; then
+            echo "the scenes with VDP1 on the GPU: expected no skipped case: ${summary:-no summary line}"; exit 1
+          fi
+          BRIMIR_SCENE_API=gl BRIMIR_VDP1_MODE=gpu \
+            ./build/bin/brimir_tests "[gpu][vdp1][fuzz]~[.]" 2>&1 | tee fuzz-gl-vdp1.log
+          summary=$(grep -m 1 -E '^(test cases:|All tests passed)' fuzz-gl-vdp1.log || true)
+          echo "summary: $summary"
+          if [[ -z $summary || $summary == *skipped* ]]; then
+            echo "the VDP1 fuzz on the GPU: expected no skipped case: ${summary:-no summary line}"; exit 1
+          fi
+
+      - name: Test plain OpenGL 4.3 (no GL_ARB_buffer_storage)
+        env:
+          BRIMIR_REQUIRE_GL: 1
+          LIBGL_ALWAYS_SOFTWARE: 1
+          MESA_GL_VERSION_OVERRIDE: 4.3
+          MESA_EXTENSION_OVERRIDE: -GL_ARB_buffer_storage
+          MESA_SHADER_CACHE_DISABLE: true
+        # The tests print the renderer but not the version: eglinfo checks that the version override took. The [gl] run
+        # under this environment is gl-llvmpipe-43's. The scenes get a fresh, empty cache of their own: each program
+        # compiled once under 4.3, nothing from the first step's cache; it must hold files afterwards (the cache was
+        # enabled; whether a program was read back from it is not checked). The VDP2 back half logs its upload path
+        # (stderr): the scenes' output must name the plain one. The scenes with VDP1 on the GPU use the same cache (the
+        # VDP1 programs compiled once under 4.3).
+        run: |
+          version=$(eglinfo -B | grep -m 1 'OpenGL core profile version' || true)
+          echo "$version"
+          case "$version" in
+            *"version: 4.3 "*) ;;
+            *) echo "MESA_GL_VERSION_OVERRIDE=4.3 did not give an OpenGL 4.3 core context"; exit 1 ;;
+          esac
+          set -o pipefail
+          cache=$(mktemp -d)
+          MESA_SHADER_CACHE_DISABLE=false MESA_SHADER_CACHE_DIR="$cache" BRIMIR_SCENE_API=gl \
+            ./build/bin/brimir_tests "[gpu][vdp2][scene]" 2>&1 | tee scenes-gl43.log
+          summary=$(grep -m 1 -E '^(test cases:|All tests passed)' scenes-gl43.log || true)
+          echo "summary: $summary"
+          if [[ -z $summary || $summary == *skipped* ]]; then
+            echo "the VDP2 scenes: expected no skipped case: ${summary:-no summary line}"; exit 1
+          fi
+          uploads=$(grep -c 'OpenGL VDP2 uploads: buffer orphaning' scenes-gl43.log || true)
+          echo "upload-path lines (buffer orphaning): $uploads"
+          if [ "${uploads:-0}" -eq 0 ]; then
+            echo "the VDP2 scenes did not log the plain upload path (OpenGL VDP2 uploads: buffer orphaning)"; exit 1
+          fi
+          files=$(find "$cache" -type f | wc -l)
+          echo "shader cache files in $cache: $files"
+          if [ "${files:-0}" -eq 0 ]; then
+            echo "the VDP2 scenes left no file in their shader cache ($cache): the cache was not enabled"; exit 1
+          fi
+          MESA_SHADER_CACHE_DISABLE=false MESA_SHADER_CACHE_DIR="$cache" BRIMIR_SCENE_API=gl BRIMIR_VDP1_MODE=gpu \
+            ./build/bin/brimir_tests "[gpu][vdp2][scene],[gpu][vdp1][scene]" 2>&1 | tee scenes-gl43-vdp1.log
+          summary=$(grep -m 1 -E '^(test cases:|All tests passed)' scenes-gl43-vdp1.log || true)
+          echo "summary: $summary"
+          if [[ -z $summary || $summary == *skipped* ]]; then
+            echo "the scenes with VDP1 on the GPU: expected no skipped case: ${summary:-no summary line}"; exit 1
+          fi
+
+  # The [gl] tests once more on plain OpenGL 4.3 (split off gl-llvmpipe by plan 4b, Task 7: in CI run 50983739329
+  # gl-llvmpipe took 41.0 min of its 60, 12.4 of them this plain-4.3 [gl] run): Mesa's llvmpipe with
+  # GL_ARB_buffer_storage hidden and the version capped at 4.3, in the same build as gl-llvmpipe's (Vulkan off, OpenGL
+  # on). It has no Mesa on-disk shader cache, so its programs are compiled under 4.3, not taken from an earlier run's
+  # cache. The plain 4.3 scenes stay in gl-llvmpipe's second step.
+  gl-llvmpipe-43:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build \
+            libegl1 libegl-mesa0 libgl1-mesa-dri mesa-utils
+
+      # The EGL platforms and the llvmpipe context the runner offers, for a failure's diagnosis.
+      - name: EGL info
+        env:
+          LIBGL_ALWAYS_SOFTWARE: 1
+        run: eglinfo -B || true
+
+      - name: Configure CMake
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_COMPILER=g++-14 \
+            -DCMAKE_C_COMPILER=gcc-14 \
+            -DBRIMIR_BUILD_TESTS=ON \
+            -DBRIMIR_VULKAN=OFF \
+            -DBRIMIR_OPENGL=ON
+
+      - name: Build
+        run: cmake --build build --target brimir_tests --parallel $(nproc)
+
+      - name: Test plain OpenGL 4.3 (no GL_ARB_buffer_storage)
+        env:
+          BRIMIR_REQUIRE_GL: 1
+          LIBGL_ALWAYS_SOFTWARE: 1
+          MESA_GL_VERSION_OVERRIDE: 4.3
+          MESA_EXTENSION_OVERRIDE: -GL_ARB_buffer_storage
+          MESA_SHADER_CACHE_DISABLE: true
+        # The tests print the renderer but not the version: eglinfo checks that the version override took. No shader
+        # cache (the step's env).
+        run: |
+          version=$(eglinfo -B | grep -m 1 'OpenGL core profile version' || true)
+          echo "$version"
+          case "$version" in
+            *"version: 4.3 "*) ;;
+            *) echo "MESA_GL_VERSION_OVERRIDE=4.3 did not give an OpenGL 4.3 core context"; exit 1 ;;
+          esac
+          ./build/bin/brimir_tests "[gl]"
+
+  # The core on OpenGL on Mesa's llvmpipe through brimir_vkhost (split off gl-llvmpipe by plan 4b, decision 11), in the
+  # same build (Vulkan off, OpenGL on). The core gets every GL function from the frontend: it must need no GL library,
+  # and it runs on OpenGL as a libretro core through the host. CI has no BIOS (the real one is copyrighted), so those
+  # runs use a stand-in (tests/stub_ipl.py: a few SH-2 instructions that show a red back screen): tests/gl_smoke.sh,
+  # then the host checks of tests/gl_checks.cmake. With one colour on screen their frame comparisons say little about
+  # VDP2; the host checks on the BIOS menu (ctest brimir_vkhost_opengl, which skips here without the BIOS) need the BIOS
+  # and run locally.
+  # The host checks run the core with VDP1 on the GPU (stage 3b), but the stand-in BIOS draws no VDP1: they check the
+  # mechanics and the counters (the renderer lines, the VDP1 statistics lines, serialize waits and refused saves,
+  # reinits, context losses and the fence-failure drop), not the VDP1 pictures and paths, which are checked locally
+  # with the BIOS (ctest brimir_vkhost_opengl). Measured with internal resolution 2x-4x (plan 4a, CI run 50684868739):
+  # the host checks step 409 s (6 min 49 s). With plan 4b's VDP1 upscaling mirrors (Task 8, CI run 51020656905): this
+  # job 16.4 min of its 60, the host checks step 668 s (11 min 8 s; its limit 20 min).
+  gl-llvmpipe-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build \
+            libegl1 libegl-mesa0 libgl1-mesa-dri mesa-utils
+
+      # The EGL platforms and the llvmpipe context the runner offers, for a failure's diagnosis.
+      - name: EGL info
+        env:
+          LIBGL_ALWAYS_SOFTWARE: 1
+        run: eglinfo -B || true
+
+      - name: Configure CMake
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_COMPILER=g++-14 \
+            -DCMAKE_C_COMPILER=gcc-14 \
+            -DBRIMIR_BUILD_TESTS=ON \
+            -DBRIMIR_VULKAN=OFF \
+            -DBRIMIR_OPENGL=ON
+
+      # brimir_vkhost brings brimir_state_diff (the host checks' state comparisons).
+      - name: Build
+        run: cmake --build build --target brimir_libretro brimir_vkhost --parallel $(nproc)
+
+      # The core gets every GL function from the frontend (get_proc_address): no NEEDED entry for a GL library. No
+      # NEEDED entry at all (or no file) fails too.
+      - name: The core needs no GL library
+        run: |
+          lib=build/lib/brimir_libretro.so
+          needed=$(readelf -d "$lib" | grep '(NEEDED)') || { echo "readelf listed no NEEDED entry of $lib"; exit 1; }
+          echo "$needed"
+          if echo "$needed" | grep -Eq '\[lib(GL|EGL|OpenGL|GLX|GLESv2|GLESv1_CM|GLdispatch)(\.so|\])'; then
+            echo "$lib needs a GL library: the core must load GL through the frontend"; exit 1
+          fi
+
+      # The stand-in BIOS, written once for the two steps below (tests/stub_ipl.py refuses an existing file and any path
+      # under tests/fixtures: tests/test_stub_ipl.sh checks that first).
+      - name: The stand-in BIOS
+        timeout-minutes: 5
+        run: |
+          bash tests/test_stub_ipl.sh
+          mkdir -p "$RUNNER_TEMP/stand-in"
+          python3 tests/stub_ipl.py "$RUNNER_TEMP/stand-in/mpr-17933.bin"
+
+      # The core on OpenGL through brimir_vkhost --opengl with the stand-in BIOS: the compute frame output with every
+      # frame a hardware frame, --compare opengl, draw-only (--fake-gl-version 3.3) and no usable context (2.1); a
+      # software fallback fails it (tests/gl_smoke.sh).
+      - name: The core on OpenGL, stand-in BIOS (smoke)
+        timeout-minutes: 10
+        env:
+          LIBGL_ALWAYS_SOFTWARE: 1
+        run: |
+          bash tests/gl_smoke.sh build/bin/brimir_vkhost "$RUNNER_TEMP/stand-in/mpr-17933.bin" \
+            "$RUNNER_TEMP/gl-smoke"
+
+      # tests/gl_checks.cmake as ctest's brimir_vkhost_opengl runs it, with the stand-in instead of the BIOS: the
+      # frontend situations (refused context, other driver, older contexts, reinits, context loss, hidden frames,
+      # run-ahead, rollback, states across renderers, saves refused off the core's context, a failed fence wait) with
+      # VDP1 on the GPU and the host's GL counters at 0, and internal resolution 2x-4x (plan 4a: live changes,
+      # allocation faults, fallbacks and restores; no BIOS picture needed) and VDP1 upscaling (plan 4b: its mirrors of
+      # the Vulkan checks; STAND_IN=ON: the stand-in draws no VDP1, so the VDP1 N x passes of hidden frames are not
+      # required). BRIMIR_REQUIRE_GL=1: no context fails; the stand-in is there, so the script must not report a skip.
+      # The limit is 20 min: the step took 409 s (CI run 50684868739, plan 4a's checks), 353 s in CI run 50996889477
+      # (plan 4b, Task 7) and 668 s with plan 4b's VDP1 upscaling checks (Task 8, CI run 51020656905), 74 % of the 15
+      # min it had.
+      - name: The host checks, stand-in BIOS
+        timeout-minutes: 20
+        env:
+          BRIMIR_REQUIRE_GL: 1
+          LIBGL_ALWAYS_SOFTWARE: 1
+        run: |
+          set -o pipefail
+          cmake -DVKHOST=build/bin/brimir_vkhost -DSTATE_DIFF=build/bin/brimir_state_diff \
+            -DBIOS="$RUNNER_TEMP/stand-in/mpr-17933.bin" -DSTAND_IN=ON -P tests/gl_checks.cmake 2>&1 | tee gl-checks.log
+          if grep -q 'GL_CHECKS_SKIPPED' gl-checks.log; then
+            echo "tests/gl_checks.cmake skipped with the stand-in BIOS present"; exit 1
+          fi
+
+  # The committed SPIR-V, layout and GLSL headers (src/gpu/shaders/generated, generated_gl) must match the HLSL sources.
+  # Uses DXC, spirv-val, spirv-cross and glslangValidator from the LunarG Vulkan SDK the headers were generated with; the
+  # build jobs never need the SDK.
   shaders-check:
     runs-on: ubuntu-24.04
     env:
@@ -200,7 +502,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/vulkansdk
-          key: vulkansdk-shader-tools-v2-linux-x86_64-${{ env.VULKAN_SDK_VERSION }}
+          key: vulkansdk-shader-tools-v3-linux-x86_64-${{ env.VULKAN_SDK_VERSION }}
 
       - name: Download Vulkan SDK shader tools
         if: steps.sdk-cache.outputs.cache-hit != 'true'
@@ -209,7 +511,8 @@ jobs:
             "https://sdk.lunarg.com/sdk/download/${VULKAN_SDK_VERSION}/linux/vulkansdk-linux-x86_64-${VULKAN_SDK_VERSION}.tar.xz"
           mkdir -p "$RUNNER_TEMP/vulkansdk"
           tar -xJf "$RUNNER_TEMP/vulkansdk.tar.xz" -C "$RUNNER_TEMP/vulkansdk" --wildcards \
-            '*/x86_64/bin/dxc*' '*/x86_64/bin/spirv-val' '*/x86_64/bin/spirv-cross' '*/x86_64/lib/libdxcompiler.so*'
+            '*/x86_64/bin/dxc*' '*/x86_64/bin/spirv-val' '*/x86_64/bin/spirv-cross' '*/x86_64/bin/glslang*' \
+            '*/x86_64/lib/libdxcompiler.so*'
           rm "$RUNNER_TEMP/vulkansdk.tar.xz"
 
       - name: Check generated shader headers
@@ -356,6 +659,10 @@ jobs:
   build-macos-arm64:
     # macos-14 is retired on 2026-11-02 (deprecated since 2026-07-06, with brownouts that
     # leave jobs queued or failing). Builds keep targeting macOS 14 as before.
+    # Off for now (2026-12-23): GitHub's macOS runners rarely get a machine, so the job sat queued or was
+    # cancelled after 15 minutes on most runs. Remove the `if` to turn it back on, only when the maintainer says so;
+    # release.yml's macOS build is off too (see its build-macos-arm64).
+    if: false
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4

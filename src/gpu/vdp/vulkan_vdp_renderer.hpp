@@ -73,7 +73,8 @@ public:
     void DetachDevice(bool discardState = false);
     // Grows the back half's frame contexts to at least `frameContexts` in place (a larger sync index mask): the
     // composite (the other field when weaving), the GPU copies of VRAM/CRAM and the pending frame are kept. The work of
-    // every context whose index changes meaning must have completed. False when detached.
+    // every context whose index changes meaning must have completed. False when detached, or when the core could not
+    // complete the sync context (GpuVdpRendererCore::GrowFrameContexts).
     bool EnsureFrameContexts(uint32_t frameContexts);
     // Forgets the back half without any Vulkan call (its device may already be gone): leaks its objects. In Gpu VDP1
     // mode VDP1 continues in software from the CPU shadow (rule 8, gpu/common/gpu_vdp_renderer_core.hpp).

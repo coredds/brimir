@@ -21,17 +21,6 @@ constexpr uint32_t kGroupSize = vdp2::kFrameOutputGroupSize; // cs_frame_output.
 constexpr VkDeviceSize kSourceBytes =
     VkDeviceSize{FramePresenter::kMaxSourceWidth} * FramePresenter::kMaxSourceHeight * sizeof(uint32_t);
 
-// cs_frame_output.hlsl Params.
-struct PushConstants {
-    uint32_t srcWidth;
-    uint32_t cropLeft;
-    uint32_t cropTop;
-    uint32_t cropWidth;
-    uint32_t outWidth;
-    uint32_t outHeight;
-    uint32_t rotation;
-};
-
 } // namespace
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -197,7 +186,7 @@ VkResult PresenterCore::Init(uint32_t slotCount) {
     if (result != VK_SUCCESS) {
         return result;
     }
-    const VkPushConstantRange pushRange{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(PushConstants)};
+    const VkPushConstantRange pushRange{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(FrameOutputParams)};
     result = vk_util::CreatePipelineLayout(m_device, {&m_setLayout, 1}, {&pushRange, 1}, m_pipelineLayout);
     if (result != VK_SUCCESS) {
         return result;
@@ -342,22 +331,12 @@ void PresenterCore::RecordConversion(OutputImages::Slot &image, VkDescriptorSet 
     image.presented = true;
 
     // At internal resolution N every quantity is N x the native one; the crop guard is native.
-    const uint32_t n = std::max<uint32_t>(settings.scale, 1);
-    const OutputSize size = ComputeOutputSize(w, h, settings);
-    const bool crop = CropApplies(w, h, settings);
-    const PushConstants push{
-        .srcWidth = n * w,
-        .cropLeft = crop ? n * (settings.cropH / 2) : 0,
-        .cropTop = crop ? n * (settings.cropV / 2) : 0,
-        .cropWidth = n * (crop ? w - settings.cropH : w),
-        .outWidth = size.width,
-        .outHeight = size.height,
-        .rotation = EffectiveRotation(settings.rotation),
-    };
+    const FrameOutputParams push = MakeFrameOutputParams(w, h, settings);
     vk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeline);
     vk.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipelineLayout, 0, 1, &set, 0, nullptr);
     vk.vkCmdPushConstants(cmd, m_pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
-    vk.vkCmdDispatch(cmd, (size.width + kGroupSize - 1) / kGroupSize, (size.height + kGroupSize - 1) / kGroupSize, 1);
+    vk.vkCmdDispatch(cmd, (push.outWidth + kGroupSize - 1) / kGroupSize, (push.outHeight + kGroupSize - 1) / kGroupSize,
+                     1);
 
     // Make the writes available to whatever reads the image next (frontend sampling or blit, a readback).
     vk_util::ImageBarrier(m_device, cmd, image.output.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,

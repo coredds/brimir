@@ -1,9 +1,22 @@
 #include "output_policy.hpp"
 
+#include "gpu/shaders/generated/cs_frame_output.layout.h"
+
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 
 namespace brimir::gpu {
+
+// FrameOutputParams is the shader's Params byte for byte (the reflected layout).
+static_assert(sizeof(FrameOutputParams) == shaders::kCsFrameOutput_Params_size);
+static_assert(offsetof(FrameOutputParams, srcWidth) == shaders::kCsFrameOutput_Params_srcWidth &&
+              offsetof(FrameOutputParams, cropLeft) == shaders::kCsFrameOutput_Params_cropLeft &&
+              offsetof(FrameOutputParams, cropTop) == shaders::kCsFrameOutput_Params_cropTop &&
+              offsetof(FrameOutputParams, cropWidth) == shaders::kCsFrameOutput_Params_cropWidth &&
+              offsetof(FrameOutputParams, outWidth) == shaders::kCsFrameOutput_Params_outWidth &&
+              offsetof(FrameOutputParams, outHeight) == shaders::kCsFrameOutput_Params_outHeight &&
+              offsetof(FrameOutputParams, rotation) == shaders::kCsFrameOutput_Params_rotation);
 
 uint32_t EffectiveRotation(uint32_t rotation) {
     return (rotation == 90 || rotation == 180 || rotation == 270) ? rotation : 0;
@@ -30,6 +43,21 @@ OutputSize ComputeOutputSize(uint32_t w, uint32_t h, const OutputSettings &setti
     }
     const uint32_t scale = std::max<uint32_t>(settings.scale, 1);
     return {size.width * scale, size.height * scale};
+}
+
+FrameOutputParams MakeFrameOutputParams(uint32_t w, uint32_t h, const OutputSettings &settings) {
+    const uint32_t n = std::max<uint32_t>(settings.scale, 1);
+    const OutputSize size = ComputeOutputSize(w, h, settings);
+    const bool crop = CropApplies(w, h, settings);
+    return FrameOutputParams{
+        .srcWidth = n * w,
+        .cropLeft = crop ? n * (settings.cropH / 2) : 0,
+        .cropTop = crop ? n * (settings.cropV / 2) : 0,
+        .cropWidth = n * (crop ? w - settings.cropH : w),
+        .outWidth = size.width,
+        .outHeight = size.height,
+        .rotation = EffectiveRotation(settings.rotation),
+    };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
