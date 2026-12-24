@@ -332,10 +332,12 @@ These waits, for an option change, a fallback and VDP1 upscaling's suspension ("
 are `glFinish`, without a timeout, as Vulkan's `WaitOwnWork` waits without one (`vkWaitForFences` with `UINT64_MAX`).
 A GPU that hangs at that moment stalls there until the driver resets it (Windows' default TDR delay is 2 s); the
 fence wait that follows should then fail and drop the renderer (plan 3b's drop, "The core with VDP1 on the GPU",
-above), though no hang here has exercised that path. That is two stalls (the `glFinish` and the fence wait), or three
-when a suspension, an apply and a fallback meet in one frame, where a timed fence wait in the `glFinish`'s place would
-cost one. Accepted at the release (plan 4c, decision 4): it needs a hang to coincide with an option change, a fallback
-or a suspension, and a fenced wait would be a GL-only failure path no driver here can trigger.
+above), though no hang here has exercised that path. That is two waits, the `glFinish` and the fence wait, and up to
+four when a suspension, an apply and a fallback meet in one frame: each makes its own `glFinish` (`PresentRenderer`,
+`ApplyInternalScale`, `FallBackOutput`), then comes the fence wait, only one, as none waits after one has failed. A
+timed fence wait in the `glFinish`'s place would cost one. Accepted at the release (plan 4c, decision 4): it needs a
+hang to coincide with an option change, a fallback or a suspension, and a fenced wait would be a GL-only failure path
+no driver here can trigger.
 
 The counts line, at INFO at every `context_destroy` of a compute output (its counts since the output was made), has
 Vulkan's tail byte for byte, so one regex reads both: `OpenGL frame output: output textures created N, failed N,
