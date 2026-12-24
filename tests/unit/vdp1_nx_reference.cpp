@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <stdexcept>
 #include <utility>
 
@@ -1693,6 +1694,34 @@ std::string CompareCover(const NxCover &a, const NxCover &b) {
         if (x != a.fb[fb].end()) {
             return "cover map " + std::to_string(fb) + " entry " + std::to_string(x - a.fb[fb].begin()) + ": " +
                    std::to_string(*x) + " / " + std::to_string(*y);
+        }
+    }
+    return {};
+}
+
+std::string CompareCoverOrder(const std::vector<uint32> &want, std::span<const uint32> got, uint64 *filled) {
+    if (want.size() != got.size()) {
+        return "cover map sizes " + std::to_string(want.size()) + " / " + std::to_string(got.size());
+    }
+    std::map<uint32, uint32> numbers{{0, 0}, {gpu::kCoverReservedId, gpu::kCoverReservedId}};
+    auto last = numbers.begin();
+    for (size_t i = 0; i < want.size(); ++i) {
+        const uint32 w = want[i], g = got[i];
+        if (filled != nullptr) {
+            *filled += (w & 3) != 0;
+        }
+        if ((w >> 2) != last->first) {
+            last = numbers.emplace(w >> 2, g >> 2).first;
+        }
+        if ((w & 3) != (g & 3) || last->second != (g >> 2)) {
+            return "cover map entry " + std::to_string(i) + ": reference " + std::to_string(w >> 2) + "/" +
+                   std::to_string(w & 3) + ", got " + std::to_string(g >> 2) + "/" + std::to_string(g & 3);
+        }
+    }
+    for (auto a = numbers.begin(), b = std::next(a); b != numbers.end(); a = b++) {
+        if (b->second <= a->second) {
+            return "cover map: commands " + std::to_string(a->first) + " and " + std::to_string(b->first) +
+                   " are in another order";
         }
     }
     return {};

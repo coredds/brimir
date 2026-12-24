@@ -106,6 +106,9 @@ void WriteSlot(inout SlotWriter w, uint slot, uint unit, uint target, uint color
 #else
     InterlockedAdd(g_unitCounts[unit], 1);
 #endif
+#if VDP1_RASTER_NX && VDP1_NX_COVER
+    NxCover(unit, target); // cs_vdp1_raster_nx.hlsl (the crack fill's cover map)
+#endif
     s_unitLo = min(s_unitLo, unit);
     s_unitHi = max(s_unitHi, unit + 1);
 }

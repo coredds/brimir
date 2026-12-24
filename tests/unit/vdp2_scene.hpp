@@ -359,6 +359,14 @@ struct RenderBothOptions {
     // the frames show the native sprite layer and stay comparable with software where quad-path content differs).
     bool vdp1Upscaling = false;
     bool nativeSpriteLayers = false;
+    // VDP1 crack fill (GpuVdpRendererCore::SetVdp1CrackFill(true) before the attach): with vdp1Upscaling the cover maps
+    // are compared with the reference's too (SceneGpu::ReadNxCover). BRIMIR_VDP1_CRACK_FILL=1 turns it on for every
+    // scene.
+    bool vdp1CrackFill = false;
+    // Before frame coverIdFrame the next command number becomes coverId, in the renderer and the reference
+    // (Vdp1CoverIds)
+    uint32_t coverIdFrame = UINT32_MAX;
+    uint32_t coverId = 0;
     uint32_t nxCompareEvery = 1;
     // Called at each N x comparison (after it) with the checkpoint's label, the scale and the GPU's N x surface and
     // FBRAM bytes as read back.
@@ -417,6 +425,10 @@ struct FbramResult {
     uint64_t nxNativeCount = 0;
     std::string nxNativeWhere;
     uint64_t nxDetailBlocks = 0;
+    // VDP1 crack fill: cover maps compared, the first difference, the most entries the fill had coloured at once
+    uint32_t coverCompares = 0;
+    std::string coverWhere;
+    uint64_t coverFilled = 0;
     std::string Describe() const;
 };
 

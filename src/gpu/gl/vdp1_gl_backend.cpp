@@ -16,12 +16,18 @@
 // N x (stage 4b)
 #include "gpu/shaders/generated_gl/vdp1_bucket_sums_nx.glsl.h"
 #include "gpu/shaders/generated_gl/vdp1_bucket_sums_nx_add.glsl.h"
+#include "gpu/shaders/generated_gl/vdp1_cover_erase.glsl.h"
+#include "gpu/shaders/generated_gl/vdp1_cover_fb_write.glsl.h"
+#include "gpu/shaders/generated_gl/vdp1_crack_fill.glsl.h"
 #include "gpu/shaders/generated_gl/vdp1_erase_nx.glsl.h"
 #include "gpu/shaders/generated_gl/vdp1_fb_write_nx.glsl.h"
 #include "gpu/shaders/generated_gl/vdp1_filter_nx.glsl.h"
 #include "gpu/shaders/generated_gl/vdp1_raster_nx.glsl.h"
 #include "gpu/shaders/generated_gl/vdp1_raster_nx_hybrid.glsl.h"
 #include "gpu/shaders/generated_gl/vdp1_raster_nx_overwrite.glsl.h"
+#include "gpu/shaders/generated_gl/vdp1_raster_nx_cover.glsl.h"
+#include "gpu/shaders/generated_gl/vdp1_raster_nx_hybrid_cover.glsl.h"
+#include "gpu/shaders/generated_gl/vdp1_raster_nx_overwrite_cover.glsl.h"
 #include "gpu/shaders/generated_gl/vdp1_rebuild_nx.glsl.h"
 #include "gpu/shaders/generated_gl/vdp1_resolve_fast_nx.glsl.h"
 #include "gpu/shaders/generated_gl/vdp1_resolve_nx.glsl.h"
@@ -136,6 +142,9 @@ double Vdp1GlBackend::NxCompileSeconds() const {
     for (const auto &program : m_nxPrograms) {
         seconds += program ? program->CompileSeconds() : 0.0;
     }
+    for (const auto &program : m_coverPrograms) {
+        seconds += program ? program->CompileSeconds() : 0.0;
+    }
     return seconds;
 }
 
@@ -212,7 +221,89 @@ std::string Vdp1GlBackend::AllocateNx(uint32_t scale) {
     return {};
 }
 
+std::string Vdp1GlBackend::AllocateCover() {
+    const GLsizeiptr size = Vdp1NxCoverBufferSize(m_nxScale);
+    if (m_nxAllocationLimit != 0 && NxMemoryBytes() + 2 * static_cast<uint64_t>(size) > m_nxAllocationLimit) {
+        return "GL_OUT_OF_MEMORY";
+    }
+    if (!m_coverPrograms[0]) {
+        // In CoverProgram order
+        static_assert(kCoverProgramCount == kCoverPipelineBindings.size(), "kCoverPipelineBindings lists every pass");
+        const std::array<const shaders::GlProgramSource *, kCoverProgramCount> sources{
+            &shaders::kVdp1RasterNxCoverGl, &shaders::kVdp1RasterNxOverwriteCoverGl,
+            &shaders::kVdp1RasterNxHybridCoverGl, &shaders::kVdp1CoverEraseGl,
+            &shaders::kVdp1CoverFbWriteGl, &shaders::kVdp1CrackFillGl};
+        const auto start = std::chrono::steady_clock::now();
+        for (uint32_t p = 0; p < kCoverProgramCount; ++p) {
+            std::string error;
+            m_coverPrograms[p] = GlProgram::Create(m_gl, *sources[p], error);
+            if (!m_coverPrograms[p]) {
+                for (auto &program : m_coverPrograms) {
+                    program.reset();
+                }
+                return error;
+            }
+        }
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        Info("OpenGL VDP1: the " + std::to_string(kCoverProgramCount) + " VDP1 crack fill programs compiled in " +
+             std::to_string(std::lround(ms)) + " ms");
+    }
+    const std::array<GlBufferSpec, 2> buffers{{{size, GL_DYNAMIC_COPY}, {size, GL_DYNAMIC_COPY}}};
+    if (std::string error = AllocateGlStorage(m_gl, buffers, m_coverBuffers, {}, {}); !error.empty()) {
+        DestroyCover();
+        return error;
+    }
+    ReserveCover(kCoverSlices); // what the surface holds now was drawn by no command the map knows
+    m_gl.glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+    m_coverIds = {};
+    return {};
+}
+
+void Vdp1GlBackend::DestroyCover() {
+    m_gl.glDeleteBuffers(static_cast<GLsizei>(m_coverBuffers.size()), m_coverBuffers.data()); // names 0 are ignored
+    m_coverBuffers.fill(0);
+}
+
+bool Vdp1GlBackend::SetCrackFill(bool enabled) {
+    if (!Ok()) {
+        return false;
+    }
+    m_crackFillWanted = enabled;
+    if (!enabled) {
+        if (CrackFill()) {
+            DestroyCover();
+        }
+        return true;
+    }
+    if (m_nxScale == 0 || CrackFill()) {
+        return true;
+    }
+    std::string stale;
+    TakeGlErrors(m_gl, &stale); // the caller's, as SetNxScale
+    if (!stale.empty()) {
+        Log("OpenGL VDP1: GL error flags left set before the crack fill's allocation (" + stale + "), taken");
+    }
+    m_crackFillFailure = AllocateCover();
+    return m_crackFillFailure.empty();
+}
+
+void Vdp1GlBackend::ReserveCover(uint32_t sliceMask) const {
+    const GLsizeiptr half = Vdp1NxCoverBufferSize(m_nxScale) / 2;
+    const GLuint reserved = kCoverReservedId << 2;
+    m_gl.glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT); // the passes' writes of the maps before the fills
+    for (uint32_t slice = 0; slice < 4; ++slice) {
+        if ((sliceMask >> slice) & 1u) {
+            m_gl.glBindBuffer(GL_COPY_WRITE_BUFFER, m_coverBuffers[slice & 1]);
+            m_gl.glClearBufferSubData(GL_COPY_WRITE_BUFFER, GL_R32UI, slice >= 2 ? half : 0, half, GL_RED_INTEGER,
+                                      GL_UNSIGNED_INT, &reserved);
+        }
+    }
+}
+
 void Vdp1GlBackend::DestroyNxResources() {
+    if (CrackFill()) {
+        DestroyCover();
+    }
     m_gl.glDeleteBuffers(kNxBufferCount, m_nxBuffers.data()); // names 0 are ignored
     m_nxBuffers.fill(0);
     m_nxScale = 0;
@@ -249,6 +340,9 @@ bool Vdp1GlBackend::SetNxScale(uint32_t scale) {
     }
     m_nxScale = scale;
     m_nxPendingRebuild = (1u << kFbramSliceCount) - 1;
+    if (m_crackFillWanted) {
+        m_crackFillFailure = AllocateCover(); // without the maps the N x path works as with the option off
+    }
     return true;
 }
 
@@ -257,7 +351,8 @@ uint64_t Vdp1GlBackend::NxMemoryBytes() const {
         return 0;
     }
     return uint64_t{Vdp1NxUnitCountsBufferSize(m_nxScale)} + Vdp1NxUnitOffsetsBufferSize(m_nxScale) +
-           Vdp1NxScanSumsBufferSize(m_nxScale) + Vdp1NxFbramBufferSize(m_nxScale);
+           Vdp1NxScanSumsBufferSize(m_nxScale) + Vdp1NxFbramBufferSize(m_nxScale) +
+           (CrackFill() ? 2ull * Vdp1NxCoverBufferSize(m_nxScale) : 0);
 }
 
 bool Vdp1GlBackend::RecordPendingWork(uint32_t context) {
@@ -360,6 +455,9 @@ std::string Vdp1GlBackend::Init() {
 
 void Vdp1GlBackend::Destroy() {
     DestroyNxResources();
+    for (auto &program : m_coverPrograms) {
+        program.reset();
+    }
     for (auto &program : m_nxPrograms) {
         program.reset();
     }
@@ -390,8 +488,10 @@ void Vdp1GlBackend::Abandon() {
     };
     forget(m_programs);
     forget(m_nxPrograms);
+    forget(m_coverPrograms);
     m_buffers.fill(0);
     m_nxBuffers.fill(0);
+    m_coverBuffers.fill(0);
     m_nxScale = 0;
     m_nxPendingRebuild = 0;
     // A lost context's mappings are not unmapped: forgotten with the buffers
@@ -410,6 +510,9 @@ bool Vdp1GlBackend::HoldsObjects() const {
                        [](const auto &program) { return program != nullptr; }) ||
            std::any_of(m_buffers.begin(), m_buffers.end(), [](GLuint buffer) { return buffer != 0; }) ||
            std::any_of(m_nxBuffers.begin(), m_nxBuffers.end(), [](GLuint buffer) { return buffer != 0; }) ||
+           std::any_of(m_coverPrograms.begin(), m_coverPrograms.end(),
+                       [](const auto &program) { return program != nullptr; }) ||
+           std::any_of(m_coverBuffers.begin(), m_coverBuffers.end(), [](GLuint buffer) { return buffer != 0; }) ||
            std::any_of(m_readbacks.begin(), m_readbacks.end(),
                        [](const Readback &readback) { return readback.buffer != 0; }) ||
            m_arena != 0 || m_timestamps.HoldsObjects();
@@ -468,7 +571,7 @@ void Vdp1GlBackend::WorkBarrier() const {
     m_gl.glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
 }
 
-void Vdp1GlBackend::BindPass(const GlProgram &glProgram, bool nx) const {
+void Vdp1GlBackend::BindPass(const GlProgram &glProgram, bool nx, uint32_t coverFb) const {
     glProgram.Use();
     const shaders::GlProgramSource &source = glProgram.Source();
     for (uint32_t i = 0; i < source.bindingCount; ++i) {
@@ -478,6 +581,8 @@ void Vdp1GlBackend::BindPass(const GlProgram &glProgram, bool nx) const {
             buffer = m_fbram;
         } else if (b.vulkanBinding == kBindingFbramNx) {
             buffer = m_nxBuffers[kNxSurface];
+        } else if (b.vulkanBinding == kBindingCoverMap) {
+            buffer = m_coverBuffers[coverFb];
         } else if (nx && b.vulkanBinding == kBindingUnitCounts) {
             buffer = m_nxBuffers[kNxUnitCounts];
         } else if (nx && b.vulkanBinding == kBindingUnitOffsets) {
@@ -498,8 +603,8 @@ void Vdp1GlBackend::BindPass(const GlProgram &glProgram, bool nx) const {
 }
 
 void Vdp1GlBackend::Dispatch(const GlProgram &program, bool nx, const void *push, size_t pushBytes, uint32_t x,
-                             uint32_t y) const {
-    BindPass(program, nx);
+                             uint32_t y, uint32_t coverFb) const {
+    BindPass(program, nx, coverFb);
     if (pushBytes != 0) {
         program.SetPush(push, pushBytes);
     }
@@ -723,6 +828,13 @@ bool Vdp1GlBackend::Record(const Vdp1OpList &ops, uint32_t context) {
                 const uint32_t drawFB = (b.drawFB & kBatchDrawFbMask) | (overwrite ? kBatchOverwrite : 0u) |
                                         (oddBytes ? kBatchOverwriteOddBytes : 0u) | (hybrid ? kBatchHybrid : 0u);
                 const NxProgram raster = overwrite ? kNxRasterOverwrite : hybrid ? kNxRasterHybrid : kNxRaster;
+                Vdp1CoverIds::Batch cover{};
+                if (CrackFill()) {
+                    cover = m_coverIds.Next(b.cmdCount, Vdp1FirstCommandContinues(ops, op.index));
+                    if (cover.restart) {
+                        ReserveCover(kCoverSlices);
+                    }
+                }
                 for (uint32_t s = 0; s < draw.subBatches; ++s) {
                     const Vdp1NxSubBatch &sb = m_nxArena.subBatches[draw.firstSubBatch + s];
                     // The N x spans over the native ones in the span buffer, after the passes that read those
@@ -756,7 +868,15 @@ bool Vdp1GlBackend::Record(const Vdp1OpList &ops, uint32_t context) {
                     }
                     const Vdp1BatchPushConstants npc{0, sb.spanCount, 0, sb.slotCount, drawFB, nx};
                     if (const uint32_t groups = Groups(sb.spanCount, kWorkgroupSize); groups != 0) {
-                        DispatchNx(raster, &npc, sizeof(npc), groups);
+                        if (CrackFill()) {
+                            const CoverProgram variant = overwrite ? kCoverRasterOverwrite
+                                                         : hybrid  ? kCoverRasterHybrid
+                                                                   : kCoverRaster;
+                            const Vdp1CoverRasterPushConstants cpc{npc, cover.base};
+                            DispatchCover(variant, b.drawFB, &cpc, sizeof(cpc), groups);
+                        } else {
+                            DispatchNx(raster, &npc, sizeof(npc), groups);
+                        }
                     }
                     Dispatch(kBatchRange, nullptr, 0, 1);
                     ++m_stats.nxSubBatches;
@@ -810,6 +930,9 @@ bool Vdp1GlBackend::Record(const Vdp1OpList &ops, uint32_t context) {
                     // The same region, value and write limit on the N x blocks
                     const Vdp1EraseNxPushConstants npc{e, nx};
                     DispatchNx(kNxErase, &npc, sizeof(npc), gx, gy);
+                    if (CrackFill()) {
+                        DispatchCover(kCoverErase, Vdp1EraseFb(e.flags), &npc, sizeof(npc), gx, gy);
+                    }
                     ++m_stats.nxErases;
                 }
             }
@@ -836,9 +959,33 @@ bool Vdp1GlBackend::Record(const Vdp1OpList &ops, uint32_t context) {
                 // After the native run: each record's N x blocks take its mask's bits of the final native word
                 const Vdp1FbWriteNxPushConstants npc{pc, nx};
                 DispatchNx(kNxFbWrite, &npc, sizeof(npc), groups);
+                for (uint32_t fb = 0; CrackFill() && fb < 2; ++fb) {
+                    if (Vdp1FbWritesReach(std::span(ops.fbWrites).subspan(run.offset, run.count), fb)) {
+                        const Vdp1CoverFbWritePushConstants cpc{pc, nx, fb};
+                        DispatchCover(kCoverFbWrite, fb, &cpc, sizeof(cpc), groups);
+                    }
+                }
                 ++m_stats.nxFbWriteRuns;
             }
             ++m_stats.fbWriteRuns;
+            break;
+        }
+        case Vdp1OpKind::CrackFill: {
+            if (op.index >= ops.crackFills.size()) {
+                Malformed("crack fill", op.index);
+                break;
+            }
+            if (!CrackFill()) {
+                break;
+            }
+            const Vdp1CrackFill &fill = ops.crackFills[op.index];
+            const uint32_t gx = Groups(Vdp1RasFbSizeH(fill.rasterFlags) * nx, kCrackFillGroupSize);
+            const uint32_t gy = Groups(Vdp1CrackFillLines(fill.rasterFlags) * nx, kCrackFillGroupSize);
+            for (const uint32_t down : {0u, 1u}) {
+                const Vdp1CrackFillPushConstants fpc{fill.fb & 1u, fill.rasterFlags, nx, down};
+                DispatchCover(kCoverCrackFill, fill.fb, &fpc, sizeof(fpc), gx, gy);
+            }
+            ++m_stats.crackFills;
             break;
         }
         }
@@ -885,6 +1032,9 @@ bool Vdp1GlBackend::RecordFbramUpload(std::span<const uint8_t> slices, uint32_t 
         // The uploaded slices' N x blocks become their native words (the copies before the pass's reads: the GL orders
         // them)
         RecordNxRebuild(mask);
+        if (CrackFill()) {
+            ReserveCover(mask & kCoverSlices);
+        }
     }
     UnbindCopyAndIndirect();
     WorkBarrier(); // Epilogue

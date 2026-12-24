@@ -31,6 +31,11 @@
 // RecordFbramUpload rebuilds the uploaded slices (rebuild_nx), and a new surface (SetNxScale) is rebuilt whole from the
 // GPU FBRAM at the next Record (one-time work, as the zero fill: re-armed by FrameDropped). The op lists replayed after a
 // dropped command buffer carry their N x passes with them.
+//
+// VDP1 crack fill (SetCrackFill; vdp1_hw_params.hpp "N x cover map"): while there is an N x surface the back half also
+// owns a cover map per framebuffer. The N x raster then runs in its variants that mark the map, an erase and a CPU
+// write run also update it, uploaded and rebuilt slices become covered by no command, and a CrackFill op runs the
+// fill's two passes on the N x surface. Off, none of its pipelines or buffers exist and CrackFill ops do nothing.
 
 #include "gpu/gpu_pass_profile.hpp"
 #include "gpu/vdp1/vdp1_bindings.hpp"
@@ -107,15 +112,30 @@ public:
     VkResult NxFailure() const { return m_nxFailure; }
     // One-time work (zero fills, the rebuild of a new N x surface) waits for the next Record. RecordPendingWork records
     // only it (with the barriers of a Record), for a command buffer without ops; false when nothing was recorded.
-    bool HasPendingWork() const { return m_pendingZero || m_nxPendingZero || m_nxPendingRebuild != 0; }
+    bool HasPendingWork() const {
+        return m_pendingZero || m_nxPendingZero || m_nxPendingRebuild != 0 || m_coverPendingReserve != 0;
+    }
     bool RecordPendingWork(uint32_t context, VkCommandBuffer cmd);
     // The N x scale (0: no N x surface).
     uint32_t NxScale() const { return m_nxScale; }
     // The N x surface (VK_NULL_HANDLE without one): STORAGE | TRANSFER_SRC, the layout of vdp1_hw_params.hpp.
     VkBuffer NxSurfaceBuffer() const;
-    // The device memory of the N x resources (0 without them).
+    // VDP1 crack fill (the top of this file), with SetNxScale's contract. Kept across scales: SetNxScale makes the maps
+    // of the new scale. False when the maps or pipelines cannot be made: the fill is then off (CrackFill() false;
+    // CrackFillFailure() says why) until the next SetCrackFill or scale; the N x path is unaffected. Without an N x
+    // surface it is only remembered.
+    bool SetCrackFill(bool enabled);
+    // The maps exist: the N x work marks them and CrackFill ops are recorded.
+    bool CrackFill() const { return m_coverBuffers[0].buffer != VK_NULL_HANDLE; }
+    VkResult CrackFillFailure() const { return m_crackFillFailure; }
+    // Framebuffer fb's cover map (VK_NULL_HANDLE without one): STORAGE | TRANSFER_SRC, uint[], Vdp1NxCoverIndex.
+    VkBuffer CoverBuffer(uint32_t fb) const { return m_coverBuffers[fb & 1].buffer; }
+    // Test hook: the next draw batch's first command number (Vdp1CoverIds).
+    void SetCoverIdForTest(uint32_t next) { m_coverIds.SetForTesting(next); }
+    // The device memory of the N x resources, the cover maps included (0 without them).
     VkDeviceSize NxMemoryBytes() const;
-    // Test hook: SetNxScale fails when its resources need more than `bytes` (0: no limit).
+    // Test hook: SetNxScale fails when its resources need more than `bytes`, and the crack fill's maps when they do not
+    // fit in it with those (0: no limit).
     void SetNxAllocationLimitForTest(VkDeviceSize bytes) { m_nxAllocationLimit = bytes; }
     // Test hook: the N x sub-batch capacities (Vdp1NxLimits).
     void SetNxLimitsForTest(const Vdp1NxLimits &limits) { m_nxArena.limits = limits; }
@@ -150,6 +170,7 @@ public:
         uint32_t nxHybridSubBatches = 0;    // N x sub-batches on the hybrid path (filter_nx, then ordered)
         // N x spans whose slots alone exceed a sub-batch's slot capacity (Vdp1NxStats::oversizedSpans)
         uint32_t nxOversizedSpans = 0;
+        uint32_t crackFills = 0; // CrackFill ops recorded (two passes each)
     };
     const RecordStats &StatsForTest() const { return m_stats; }
     // Ops, VRAM copies and (at N x) native spans Record skipped as malformed since creation (the front half never
@@ -209,13 +230,33 @@ private:
         kNxFilter, kNxRasterOverwrite, kNxRasterHybrid, kNxPassCount
     };
     enum NxBuf : uint32_t { kNxUnitCounts, kNxUnitOffsets, kNxScanSums, kNxSurface, kNxBufCount };
+    // The crack fill's pipelines (vdp1_bindings.hpp kCoverPipelineBindings order; the rasters in kNxRaster,
+    // kNxRasterOverwrite, kNxRasterHybrid order)
+    enum CoverPass : uint32_t {
+        kCoverRaster, kCoverRasterOverwrite, kCoverRasterHybrid, kCoverErase, kCoverFbWrite, kCoverCrackFill,
+        kCoverPassCount
+    };
+    struct PassDesc;
 
     VkResult Init(uint32_t frameContexts);
     void Destroy();
     VkResult CreateNxPipelines();
     VkResult AllocateNx(uint32_t scale);
     void DestroyNxResources();
-    void WriteSet(VkDescriptorSet set, std::span<const Binding> bindings, bool nx) const;
+    // All of `pipes` (no descriptor sets), or none.
+    VkResult CreatePipes(std::span<Pipe> pipes, std::span<const PassDesc> passes);
+    void DestroyPipes(std::span<Pipe> pipes);
+    // The crack fill's maps, sets and (once) pipelines for the current N x scale; on failure nothing is left of them.
+    VkResult AllocateCover();
+    void DestroyCover();
+    // The maps' halves of the slices in `sliceMask` (0-3): covered by no command. With its barriers.
+    void ReserveCover(VkCommandBuffer cmd, uint32_t sliceMask) const;
+    void DispatchCover(VkCommandBuffer cmd, CoverPass pass, uint32_t fb, const void *push, uint32_t x,
+                       uint32_t y = 1) const {
+        DispatchWith(cmd, m_coverPipes[pass], m_coverSets[fb & 1][pass], push, x, y);
+    }
+    // `coverFb`: the framebuffer whose cover map is bound.
+    void WriteSet(VkDescriptorSet set, std::span<const Binding> bindings, bool nx, uint32_t coverFb = 0) const;
     bool Allocate(Context &context, VkDeviceSize size, Allocation &out);
     // Pending one-time work and the barrier from earlier work, at the start of every Record call.
     void Prologue(VkCommandBuffer cmd);
@@ -290,6 +331,18 @@ private:
         NxPath path = NxPath::Ordered;
     };
     std::vector<NxDraw> m_nxDraws; // per op of the segment being recorded
+
+    // VDP1 crack fill (SetCrackFill)
+    static constexpr uint32_t kCoverSlices = 0xF; // main and alternate, both framebuffers: no mesh map
+    bool m_crackFillWanted = false;
+    std::array<Pipe, kCoverPassCount> m_coverPipes{}; // created once; `set` unused
+    std::array<std::array<VkDescriptorSet, kCoverPassCount>, 2> m_coverSets{}; // by framebuffer, from m_coverPool
+    VkDescriptorPool m_coverPool = VK_NULL_HANDLE;
+    std::array<vk_util::Buffer, 2> m_coverBuffers{};
+    VkResult m_crackFillFailure = VK_SUCCESS;
+    Vdp1CoverIds m_coverIds;
+    uint32_t m_coverPendingReserve = 0;  // slices ReserveCover does in the next Record
+    uint32_t m_coverRecordedReserve = 0; // ... and those the command buffer of the last BeginContext carries
 };
 
 } // namespace brimir::gpu::vdp1

@@ -338,6 +338,18 @@ uint64_t GlVDPRenderer::Vdp1NxMemoryBytes() const {
     return m_vdp1Backend->NxMemoryBytes();
 }
 
+bool GlVDPRenderer::Vdp1SetCrackFill(bool enabled) {
+    return m_vdp1Backend->SetCrackFill(enabled);
+}
+
+bool GlVDPRenderer::Vdp1CrackFill() const {
+    return m_vdp1Backend && m_vdp1Backend->CrackFill();
+}
+
+std::string GlVDPRenderer::Vdp1CrackFillFailureName() const {
+    return m_vdp1Backend->CrackFillFailure();
+}
+
 bool GlVDPRenderer::Vdp1EnableTimestamps() {
     return m_vdp1Backend != nullptr && m_vdp1Backend->EnableTimestamps();
 }

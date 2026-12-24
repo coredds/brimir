@@ -530,16 +530,29 @@ std::vector<uint8_t> VulkanSceneGpu::ReadFbram(gpu::GpuVdpRendererCore &renderer
 }
 
 std::vector<uint8_t> VulkanSceneGpu::ReadNxSurface(gpu::GpuVdpRendererCore &renderer, uint32_t scale) {
+    const auto *vdp1 = Renderer(renderer).Vdp1Backend();
+    if (vdp1 == nullptr || scale < 2 || vdp1->NxScale() != scale) {
+        return {};
+    }
+    return ReadNxBuffer(vdp1->NxSurfaceBuffer(), gpu::vdp1::Vdp1NxFbramBufferSize(scale));
+}
+
+std::vector<uint8_t> VulkanSceneGpu::ReadNxCover(gpu::GpuVdpRendererCore &renderer, uint32_t scale, uint32_t fb) {
+    const auto *vdp1 = Renderer(renderer).Vdp1Backend();
+    if (vdp1 == nullptr || !vdp1->CrackFill() || vdp1->NxScale() != scale) {
+        return {};
+    }
+    return ReadNxBuffer(vdp1->CoverBuffer(fb), gpu::vdp1::Vdp1NxCoverBufferSize(scale));
+}
+
+std::vector<uint8_t> VulkanSceneGpu::ReadNxBuffer(VkBuffer buffer, VkDeviceSize bytes) {
     namespace vu = gpu::vk_util;
-    gpu::VulkanVDPRenderer &vulkan = Renderer(renderer);
     gpu::VulkanDevice &device = *m_device;
     std::vector<uint8_t> out;
-    const auto *vdp1 = vulkan.Vdp1Backend();
-    if (!m_run || vdp1 == nullptr || scale < 2 || vdp1->NxScale() != scale) {
+    if (!m_run) {
         return out;
     }
     Run &run = *m_run;
-    const VkDeviceSize bytes = gpu::vdp1::Vdp1NxFbramBufferSize(scale);
     if (run.nxHost.size != bytes) {
         vu::DestroyBuffer(device, run.nxHost);
         // Host-cached memory where there is some (the CPU reads all of it at every N x comparison)
@@ -556,7 +569,7 @@ std::vector<uint8_t> VulkanSceneGpu::ReadNxSurface(gpu::GpuVdpRendererCore &rend
         vu::GlobalBarrier(device, cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
                           VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
         const VkBufferCopy region{0, 0, bytes};
-        device.Table().vkCmdCopyBuffer(cmd, vdp1->NxSurfaceBuffer(), run.nxHost.buffer, 1, &region);
+        device.Table().vkCmdCopyBuffer(cmd, buffer, run.nxHost.buffer, 1, &region);
         vu::GlobalBarrier(device, cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                           VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
     });
@@ -583,9 +596,14 @@ SceneNxStats VulkanSceneGpu::NxStats(gpu::GpuVdpRendererCore &renderer) {
         stats.vdp1NxPasses = s.nxSubBatches + s.nxErases + s.nxFbWriteRuns + s.nxRebuilds;
         stats.vdp1NxSubBatches = s.nxSubBatches;
         stats.vdp1NxMaxSubBatchesPerBatch = s.nxMaxSubBatchesPerBatch;
+        stats.vdp1CrackFills = s.crackFills;
         stats.pathTotals = vdp1->NxPathTotalsForTest();
     }
     return stats;
+}
+
+void VulkanSceneGpu::SetCoverId(gpu::GpuVdpRendererCore &renderer, uint32_t next) {
+    Renderer(renderer).SetVdp1CoverIdForTest(next);
 }
 
 void VulkanSceneGpu::SetNxFaults(gpu::GpuVdpRendererCore &renderer, uint64_t vdp1NxBytes, bool failVdp2SpriteNx) {

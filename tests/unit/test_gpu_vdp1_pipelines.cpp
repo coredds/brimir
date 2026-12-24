@@ -17,6 +17,18 @@
 #include <gpu/shaders/generated/vdp1_bucket_sums_nx.layout.h>
 #include <gpu/shaders/generated/vdp1_bucket_sums_nx.spv.h>
 #include <gpu/shaders/generated/vdp1_bucket_sums_nx_add.spv.h>
+#include <gpu/shaders/generated/vdp1_cover_erase.layout.h>
+#include <gpu/shaders/generated/vdp1_cover_erase.spv.h>
+#include <gpu/shaders/generated/vdp1_cover_fb_write.layout.h>
+#include <gpu/shaders/generated/vdp1_cover_fb_write.spv.h>
+#include <gpu/shaders/generated/vdp1_crack_fill.layout.h>
+#include <gpu/shaders/generated/vdp1_crack_fill.spv.h>
+#include <gpu/shaders/generated/vdp1_raster_nx_cover.layout.h>
+#include <gpu/shaders/generated/vdp1_raster_nx_cover.spv.h>
+#include <gpu/shaders/generated/vdp1_raster_nx_hybrid_cover.layout.h>
+#include <gpu/shaders/generated/vdp1_raster_nx_hybrid_cover.spv.h>
+#include <gpu/shaders/generated/vdp1_raster_nx_overwrite_cover.layout.h>
+#include <gpu/shaders/generated/vdp1_raster_nx_overwrite_cover.spv.h>
 #include <gpu/shaders/generated/vdp1_erase.layout.h>
 #include <gpu/shaders/generated/vdp1_erase.spv.h>
 #include <gpu/shaders/generated/vdp1_erase_nx.layout.h>
@@ -116,6 +128,19 @@ const std::vector<ShaderCase> &Shaders() {
          sizeof(Vdp1BatchPushConstants), 64, 1, kRasterSharedMemorySize},
         {"vdp1_raster_nx_hybrid", sh::kVdp1RasterNxHybridSpv, kRasterNxWinnersBindings, sizeof(Vdp1BatchPushConstants),
          64, 1, kRasterSharedMemorySize},
+        // VDP1 crack fill, in kCoverPipelineBindings order
+        {"vdp1_raster_nx_cover", sh::kVdp1RasterNxCoverSpv, kRasterNxCoverBindings, sizeof(Vdp1CoverRasterPushConstants),
+         64, 1, kRasterSharedMemorySize},
+        {"vdp1_raster_nx_overwrite_cover", sh::kVdp1RasterNxOverwriteCoverSpv, kRasterNxWinnersCoverBindings,
+         sizeof(Vdp1CoverRasterPushConstants), 64, 1, kRasterSharedMemorySize},
+        {"vdp1_raster_nx_hybrid_cover", sh::kVdp1RasterNxHybridCoverSpv, kRasterNxWinnersCoverBindings,
+         sizeof(Vdp1CoverRasterPushConstants), 64, 1, kRasterSharedMemorySize},
+        {"vdp1_cover_erase", sh::kVdp1CoverEraseSpv, kCoverEraseBindings, sizeof(Vdp1EraseNxPushConstants),
+         kEraseGroupSize, kEraseGroupSize, 0},
+        {"vdp1_cover_fb_write", sh::kVdp1CoverFbWriteSpv, kCoverFbWriteBindings, sizeof(Vdp1CoverFbWritePushConstants),
+         64, 1, 0},
+        {"vdp1_crack_fill", sh::kVdp1CrackFillSpv, kCrackFillBindings, sizeof(Vdp1CrackFillPushConstants),
+         kCrackFillGroupSize, kCrackFillGroupSize, 0},
     };
     return shaders;
 }
@@ -399,6 +424,17 @@ TEST_CASE("VDP1 push-constant blocks are the host structs", "[vdp1][pipelines]")
     STATIC_CHECK(sh::kVdp1FbWriteNx_FbWriteNxParams_scale == offsetof(Vdp1FbWriteNxPushConstants, scale));
     STATIC_CHECK(sh::kVdp1RebuildNx_RebuildNxParams_size == sizeof(Vdp1RebuildNxPushConstants));
     STATIC_CHECK(sh::kVdp1RebuildNx_RebuildNxParams_scale == offsetof(Vdp1RebuildNxPushConstants, scale));
+    // VDP1 crack fill
+    STATIC_CHECK(sh::kVdp1RasterNxCover_CoverRasterParams_size == sizeof(Vdp1CoverRasterPushConstants));
+    STATIC_CHECK(sh::kVdp1RasterNxCover_CoverRasterParams_coverBase ==
+                 offsetof(Vdp1CoverRasterPushConstants, coverBase));
+    STATIC_CHECK(sh::kVdp1CoverFbWrite_CoverFbWriteParams_size == sizeof(Vdp1CoverFbWritePushConstants));
+    STATIC_CHECK(sh::kVdp1CoverFbWrite_CoverFbWriteParams_scale == offsetof(Vdp1CoverFbWritePushConstants, scale));
+    STATIC_CHECK(sh::kVdp1CoverFbWrite_CoverFbWriteParams_fb == offsetof(Vdp1CoverFbWritePushConstants, fb));
+    STATIC_CHECK(sh::kVdp1CrackFill_CrackFillParams_size == sizeof(Vdp1CrackFillPushConstants));
+    STATIC_CHECK(sh::kVdp1CrackFill_CrackFillParams_rasterFlags == offsetof(Vdp1CrackFillPushConstants, rasterFlags));
+    STATIC_CHECK(sh::kVdp1CrackFill_CrackFillParams_scale == offsetof(Vdp1CrackFillPushConstants, scale));
+    STATIC_CHECK(sh::kVdp1CrackFill_CrackFillParams_down == offsetof(Vdp1CrackFillPushConstants, down));
 }
 
 TEST_CASE("VDP1 dispatch shapes and groupshared sizes stay within the baseline", "[vdp1][pipelines]") {
@@ -495,7 +531,8 @@ TEST_CASE("Every VDP1 binding is used by a pass and declared by the layout probe
         INFO("shader: " << shader.name);
         for (const Binding &b : shader.bindings) {
             CHECK((uses(kLayoutProbeBindings, b.binding) ||
-                   (i >= kNativeShaderCount && uses(kNxLayoutProbeBindings, b.binding))));
+                   (i >= kNativeShaderCount && uses(kNxLayoutProbeBindings, b.binding)) ||
+                   (i >= kNativeShaderCount + kNxPipelineBindings.size() && b.binding == kBindingCoverMap)));
         }
     }
     bool nxSurface = false;
@@ -508,7 +545,11 @@ TEST_CASE("Every VDP1 binding is used by a pass and declared by the layout probe
     for (size_t i = 0; i < kPipelineBindings.size(); ++i) {
         CHECK(Shaders()[i].bindings.data() == kPipelineBindings[i].data());
     }
-    REQUIRE(Shaders().size() == kNativeShaderCount + kNxPipelineBindings.size());
+    constexpr size_t kNativeAndNx = kNativeShaderCount + kNxPipelineBindings.size();
+    REQUIRE(Shaders().size() == kNativeAndNx + kCoverPipelineBindings.size());
+    for (size_t i = 0; i < kCoverPipelineBindings.size(); ++i) {
+        CHECK(Shaders()[kNativeAndNx + i].bindings.data() == kCoverPipelineBindings[i].data());
+    }
     for (size_t i = 0; i < kNxPipelineBindings.size(); ++i) {
         CHECK(Shaders()[kNativeShaderCount + i].bindings.data() == kNxPipelineBindings[i].data());
     }

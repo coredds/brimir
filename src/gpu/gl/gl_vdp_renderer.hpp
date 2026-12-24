@@ -129,6 +129,8 @@ public:
     // Where the back halves log information rather than failures (VDP2's upload path, with its first Record; VDP1's
     // N x programs' compile time, at the first N > 1): SetLog's sink when unset. Kept across attaches.
     void SetInfoLog(std::function<void(const std::string &)> log);
+    // Test hook: the VDP1 crack fill's next command number (Vdp1GlBackend::SetCoverIdForTest; attached only).
+    void SetVdp1CoverIdForTest(uint32_t next) { m_vdp1Backend->SetCoverIdForTest(next); }
     // Test hook: the VDP1 back half's N x resources fail to allocate above `bytes` (0: no limit;
     // Vdp1GlBackend::SetNxAllocationLimitForTest), kept across back halves.
     void SetVdp1NxAllocationLimitForTest(uint64_t bytes);
@@ -179,6 +181,9 @@ private:
     bool Vdp1SetNxScale(uint32_t scale) override;
     std::string Vdp1NxFailureName() const override;
     uint64_t Vdp1NxMemoryBytes() const override;
+    bool Vdp1SetCrackFill(bool enabled) override;
+    bool Vdp1CrackFill() const override;
+    std::string Vdp1CrackFillFailureName() const override;
     bool Vdp1EnableTimestamps() override;
     double Vdp1TakeGpuSeconds() override;
     void Vdp1DestroyBackend() override;

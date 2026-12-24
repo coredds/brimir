@@ -990,6 +990,7 @@ struct FuzzResult {
     uint64_t fragmentSlots = 0, spans = 0, batches = 0;
     uint64_t lsmdSwitches = 0;
     uint64_t nxCompares = 0, nxDetailBlocks = 0;
+    uint64_t coverFilled = 0; // VDP1 crack fill: FbramResult's
     uint64_t nxOverwrite = 0, nxOverwriteOddBytes = 0, nxHybrid = 0, nxHybridPixel8 = 0, nxOrdered = 0; // by path
     uint64_t nxOffsetFills = 0; // OpenGL: the N x unit offsets' half fills (SceneNxStats::vdp1NxOffsetFills)
 };
@@ -1005,7 +1006,7 @@ uint64_t EnvU64(const char *name, uint64_t fallback) {
 // frames are compared at the sample points, with VDP2 showing the native sprite layer (random quads differ from native
 // at N x by design; the N x surface itself is checked against the reference).
 FuzzResult RunProgram(SceneGpu &sceneGpu, const FuzzProgram &p, bool hazardTracking = true, uint32_t nx = 0,
-                      uint32_t nxEvery = 1) {
+                      uint32_t nxEvery = 1, bool crackFill = false) {
     auto log = std::make_shared<FuzzLog>();
     RenderBothOptions options;
     options.compareFrame = [](uint32_t) { return true; };
@@ -1026,6 +1027,7 @@ FuzzResult RunProgram(SceneGpu &sceneGpu, const FuzzProgram &p, bool hazardTrack
     };
     if (nx > 1) {
         options.vdp1Upscaling = true;
+        options.vdp1CrackFill = crackFill;
         options.nativeSpriteLayers = true;
         options.scale = nx;
         options.nxCompareEvery = nxEvery;
@@ -1060,6 +1062,7 @@ FuzzResult RunProgram(SceneGpu &sceneGpu, const FuzzProgram &p, bool hazardTrack
     result.lsmdSwitches = log->lsmdSwitches;
     result.nxCompares = r.nxCompares;
     result.nxDetailBlocks = r.nxDetailBlocks;
+    result.coverFilled = r.coverFilled;
     std::string what;
     if (!r.error.empty() || !r.frame.error.empty() || !r.identical || !r.frame.identical) {
         what = r.Describe();
@@ -1078,7 +1081,7 @@ FuzzResult RunProgram(SceneGpu &sceneGpu, const FuzzProgram &p, bool hazardTrack
         result.kind = "harness";
     } else if (r.count > 0) {
         result.kind = "fbram";
-    } else if (r.nxCount > 0 || r.nxNativeCount > 0) {
+    } else if (r.nxCount > 0 || r.nxNativeCount > 0 || !r.coverWhere.empty()) {
         result.kind = "nx";
     } else if (!log->diff.empty()) {
         result.kind = log->diff.substr(log->diff.find(':') + 1, 24);
@@ -1263,6 +1266,32 @@ TEST_CASE("GPU VDP1 fuzz: VDP1 upscaling, the N x surface equal to the N x refer
         CHECK(compares > seeds * 5);
         CHECK(detail > 0);
         CHECK(fragmentSlots > 0);
+    }
+    sceneGpu->CloseAndCheck();
+}
+
+TEST_CASE("GPU VDP1 fuzz: VDP1 crack fill, surface and cover maps equal to the reference at 2x, 3x and 4x",
+          "[gpu][vdp1][fuzz][nx][crackfill]") {
+    // Overwrite-biased programs: every raster variant marks the maps
+    const OverwriteBias bias;
+    auto sceneGpu = OpenSceneGpu();
+    const uint64_t seeds = sceneGpu->IsCpuDevice() ? 2 : 12;
+    for (const uint32_t n : {2u, 3u, 4u}) {
+        uint64_t filled = 0, overwrite = 0, hybrid = 0, ordered = 0;
+        for (uint64_t seed = 5; seed < 5 + seeds; ++seed) {
+            const FuzzResult r = RunProgram(*sceneGpu, Generate(seed), true, n, 1, true);
+            INFO(n << "x, seed " << seed << ": " << r.what);
+            CHECK_FALSE(r.failed);
+            filled += r.coverFilled;
+            overwrite += r.nxOverwrite;
+            hybrid += r.nxHybrid;
+            ordered += r.nxOrdered;
+        }
+        INFO(n << "x");
+        CHECK(filled > 0);
+        CHECK(overwrite > 0);
+        CHECK(hybrid > 0);
+        CHECK(ordered > 0);
     }
     sceneGpu->CloseAndCheck();
 }

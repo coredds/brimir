@@ -294,6 +294,18 @@ uint64_t VulkanVDPRenderer::Vdp1NxMemoryBytes() const {
     return m_vdp1Backend->NxMemoryBytes();
 }
 
+bool VulkanVDPRenderer::Vdp1SetCrackFill(bool enabled) {
+    return m_vdp1Backend->SetCrackFill(enabled);
+}
+
+bool VulkanVDPRenderer::Vdp1CrackFill() const {
+    return m_vdp1Backend && m_vdp1Backend->CrackFill();
+}
+
+std::string VulkanVDPRenderer::Vdp1CrackFillFailureName() const {
+    return vk_util::ResultName(m_vdp1Backend->CrackFillFailure());
+}
+
 bool VulkanVDPRenderer::Vdp1EnableTimestamps() {
     return m_vdp1Backend->EnableTimestamps();
 }

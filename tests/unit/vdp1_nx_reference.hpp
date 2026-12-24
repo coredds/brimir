@@ -149,6 +149,10 @@ struct NxCover {
     void SetSlice(uint32 slice); // slices 0-3 (main, alternate): reserved, as uploaded or rebuilt content
 };
 std::string CompareCover(const NxCover &a, const NxCover &b);
+// A back half's map of one framebuffer against the reference's: equal, or equal but for the numbers of the commands,
+// which then must be in the same order (command buffers dropped and recorded again use up numbers). `filled`: the
+// entries the crack fill coloured.
+std::string CompareCoverOrder(const std::vector<uint32> &want, std::span<const uint32> got, uint64 *filled = nullptr);
 // The crack fill of one framebuffer: the across pass, then the down pass
 void CrackFill(const brimir::gpu::vdp1::Vdp1CrackFill &fill, NxFbram &nx, NxCover &cover);
 // Where RasterSpan's command `id` marks what it covers: the pixels it draws to the main plane, the transparent and
@@ -312,6 +316,9 @@ public:
     // Follows the cover map and applies the CrackFill ops (null: they do nothing)
     void SetCover(NxCover *cover) {
         m_cover = cover;
+    }
+    void SetCoverIdForTesting(uint32 next) {
+        m_coverIds.SetForTesting(next);
     }
 
     // `native` and `nx` hold the start state (nx usually ReplicateFrom(native)); VDP1 VRAM starts as `vram` (zero when

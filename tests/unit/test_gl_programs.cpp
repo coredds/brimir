@@ -17,6 +17,12 @@
 #include <gpu/shaders/generated/cs_frame_output.layout.h>
 #include <gpu/shaders/generated/vdp1_bucket_sums_nx.layout.h>
 #include <gpu/shaders/generated/vdp1_bucket_sums_nx_add.layout.h>
+#include <gpu/shaders/generated/vdp1_cover_erase.layout.h>
+#include <gpu/shaders/generated/vdp1_cover_fb_write.layout.h>
+#include <gpu/shaders/generated/vdp1_crack_fill.layout.h>
+#include <gpu/shaders/generated/vdp1_raster_nx_cover.layout.h>
+#include <gpu/shaders/generated/vdp1_raster_nx_hybrid_cover.layout.h>
+#include <gpu/shaders/generated/vdp1_raster_nx_overwrite_cover.layout.h>
 #include <gpu/shaders/generated/vdp1_erase.layout.h>
 #include <gpu/shaders/generated/vdp1_erase_nx.layout.h>
 #include <gpu/shaders/generated/vdp1_fb_write.layout.h>
@@ -119,6 +125,9 @@ const Program kPrograms[] = {
     {&shaders::kVdp1BucketSumsGl, nullptr, 0},
     {&shaders::kVdp1BucketSumsNxGl, "BatchParams", shaders::kVdp1BucketSumsNx_BatchParams_size},
     {&shaders::kVdp1BucketSumsNxAddGl, "BatchParams", shaders::kVdp1BucketSumsNxAdd_BatchParams_size},
+    {&shaders::kVdp1CoverEraseGl, "EraseNxParams", shaders::kVdp1CoverErase_EraseNxParams_size},
+    {&shaders::kVdp1CoverFbWriteGl, "CoverFbWriteParams", shaders::kVdp1CoverFbWrite_CoverFbWriteParams_size},
+    {&shaders::kVdp1CrackFillGl, "CrackFillParams", shaders::kVdp1CrackFill_CrackFillParams_size},
     {&shaders::kVdp1EraseGl, "EraseParams", shaders::kVdp1Erase_EraseParams_size},
     {&shaders::kVdp1EraseNxGl, "EraseNxParams", shaders::kVdp1EraseNx_EraseNxParams_size},
     {&shaders::kVdp1FbWriteGl, "FbWriteParams", shaders::kVdp1FbWrite_FbWriteParams_size},
@@ -130,8 +139,13 @@ const Program kPrograms[] = {
     {&shaders::kVdp1NxLayoutProbeGl, "NxProbePush", shaders::kVdp1NxLayoutProbe_NxProbePush_size},
     {&shaders::kVdp1RasterGl, "BatchParams", shaders::kVdp1Raster_BatchParams_size},
     {&shaders::kVdp1RasterNxGl, "BatchParams", shaders::kVdp1RasterNx_BatchParams_size},
+    {&shaders::kVdp1RasterNxCoverGl, "CoverRasterParams", shaders::kVdp1RasterNxCover_CoverRasterParams_size},
     {&shaders::kVdp1RasterNxHybridGl, "BatchParams", shaders::kVdp1RasterNxHybrid_BatchParams_size},
+    {&shaders::kVdp1RasterNxHybridCoverGl, "CoverRasterParams",
+     shaders::kVdp1RasterNxHybridCover_CoverRasterParams_size},
     {&shaders::kVdp1RasterNxOverwriteGl, "BatchParams", shaders::kVdp1RasterNxOverwrite_BatchParams_size},
+    {&shaders::kVdp1RasterNxOverwriteCoverGl, "CoverRasterParams",
+     shaders::kVdp1RasterNxOverwriteCover_CoverRasterParams_size},
     {&shaders::kVdp1RebuildNxGl, "RebuildNxParams", shaders::kVdp1RebuildNx_RebuildNxParams_size},
     {&shaders::kVdp1ResolveGl, "BatchParams", shaders::kVdp1Resolve_BatchParams_size},
     {&shaders::kVdp1ResolveFastNxGl, "BatchParams", shaders::kVdp1ResolveFastNx_BatchParams_size},
@@ -559,13 +573,20 @@ TEST_CASE("GL programs: the push array holds the Vulkan push block", "[gl-loader
 }
 
 TEST_CASE("GL programs: the limit minimums are the renderer programs' largest needs", "[gl-loader]") {
-    // The renderer's programs are every generated one but the test-only ones.
-    std::vector<const GlProgramSource *> expected;
+    // The renderer's programs are every generated one but the test-only ones and the VDP1 crack fill's (an option's,
+    // within what every GL 4.3 context has).
+    using brimir::gpu::gl::kCrackFillGlPrograms;
+    std::vector<const GlProgramSource *> expected, crackFill;
     for (const Program &program : kPrograms) {
-        if (!IsTestOnly(*program.source)) {
+        if (std::find(kCrackFillGlPrograms.begin(), kCrackFillGlPrograms.end(), program.source) !=
+            kCrackFillGlPrograms.end()) {
+            crackFill.push_back(program.source);
+            CHECK(UsageOf(*program.source).invocations <= 64);
+        } else if (!IsTestOnly(*program.source)) {
             expected.push_back(program.source);
         }
     }
+    CHECK(crackFill.size() == kCrackFillGlPrograms.size());
     CHECK(std::vector<const GlProgramSource *>(kRendererGlPrograms.begin(), kRendererGlPrograms.end()) == expected);
 
     GlProgramUsage most{};

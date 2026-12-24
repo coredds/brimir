@@ -46,6 +46,10 @@
 // sub-batches (vdp1_nx_front.hpp; the N x spans copied into the span buffer), an erase's erase_nx, a CPU write run's
 // fb_write_nx. RecordFbramUpload rebuilds the uploaded slices (rebuild_nx); a new surface is rebuilt whole from the GPU
 // FBRAM by the next Record or RecordFbramUpload, or by RecordPendingWork.
+//
+// VDP1 crack fill (SetCrackFill; Vdp1VulkanBackend's): while there is an N x surface, a cover map per framebuffer and
+// the 6 programs that mark, update and fill (compiled at the first use of the option). Off, none of them exist and
+// CrackFill ops do nothing.
 
 #include "gl_context_probe.hpp"
 #include "gl_functions.hpp"
@@ -118,7 +122,16 @@ public:
     uint32_t NxScale() const { return m_nxScale; }
     // The N x surface (0 without one): the layout of vdp1_hw_params.hpp (Vdp1NxFbramByteAddress).
     GLuint NxSurfaceBuffer() const { return m_nxBuffers[kNxSurface]; }
-    // The N x buffers' bytes (0 without them).
+    // VDP1 crack fill (Vdp1VulkanBackend::SetCrackFill's semantics). Needs the context current.
+    bool SetCrackFill(bool enabled);
+    bool CrackFill() const { return m_coverBuffers[0] != 0; }
+    // The last failure to make the maps or programs: NxFailure's texts.
+    const std::string &CrackFillFailure() const { return m_crackFillFailure; }
+    // Framebuffer fb's cover map (0 without one): uint[], Vdp1NxCoverIndex.
+    GLuint CoverBuffer(uint32_t fb) const { return m_coverBuffers[fb & 1]; }
+    // Test hook: the next draw batch's first command number (Vdp1CoverIds).
+    void SetCoverIdForTest(uint32_t next) { m_coverIds.SetForTesting(next); }
+    // The N x buffers' bytes, the cover maps included (0 without them).
     uint64_t NxMemoryBytes() const;
     // The last SetNxScale failure: "GL_OUT_OF_MEMORY" for an allocation (or the test limit), else the failure's text
     // (a program's GlProgram::Create error, "glGenBuffers failed").
@@ -129,7 +142,8 @@ public:
     // barriers of a Record), for a record call without ops; false when nothing was pending (nothing issued).
     bool HasPendingWork() const { return m_nxPendingRebuild != 0; }
     bool RecordPendingWork(uint32_t context);
-    // Test hook: SetNxScale fails when its buffers need more than `bytes` (0: no limit).
+    // Test hook: SetNxScale fails when its buffers need more than `bytes`, and the crack fill's maps when they do not
+    // fit in it with those (0: no limit).
     void SetNxAllocationLimitForTest(uint64_t bytes) { m_nxAllocationLimit = bytes; }
     // The overwrite-class fast path (kBatchOverwrite; on by default): off, every N x sub-batch is resolved ordered.
     void SetNxOverwritePath(bool enabled) { m_nxOverwritePath = enabled; }
@@ -185,6 +199,7 @@ public:
         // N x spans whose slots alone exceed a sub-batch's slot capacity (Vdp1NxStats::oversizedSpans)
         uint32_t nxOversizedSpans = 0;
         uint32_t nxOffsetFills = 0; // zero fills of a half of the N x unit offsets (hybrid and 8 bpp sub-batches)
+        uint32_t crackFills = 0;    // CrackFill ops issued (two passes each)
     };
     const RecordStats &StatsForTest() const { return m_stats; }
     // Ops and VRAM copies Record skipped as malformed since creation (the front half never produces one; the first is
@@ -254,6 +269,16 @@ private:
         kNxProgramCount
     };
     enum NxBuffer : uint32_t { kNxUnitCounts, kNxUnitOffsets, kNxScanSums, kNxSurface, kNxBufferCount };
+    // The crack fill's programs (vdp1_bindings.hpp kCoverPipelineBindings order)
+    enum CoverProgram : uint32_t {
+        kCoverRaster,
+        kCoverRasterOverwrite,
+        kCoverRasterHybrid,
+        kCoverErase,
+        kCoverFbWrite,
+        kCoverCrackFill,
+        kCoverProgramCount
+    };
 
     // Empty when everything was created, else what failed.
     std::string Init();
@@ -269,6 +294,11 @@ private:
     std::string AllocateNx(uint32_t scale);
     // Deletes the N x buffers (a context is current; the programs stay).
     void DestroyNxResources();
+    // The crack fill's programs (once; logged) and maps for the current N x scale: empty, or the failure (none left).
+    std::string AllocateCover();
+    void DestroyCover();
+    // The maps' halves of the slices in `sliceMask` (0-3): covered by no command.
+    void ReserveCover(uint32_t sliceMask) const;
     // A record call's start: the work barrier, then the pending rebuild of a new surface.
     void Prologue();
     void RecordNxRebuild(uint32_t sliceMask);
@@ -284,17 +314,21 @@ private:
     // The barrier before and after a record call's work (Vdp1VulkanBackend's Prologue and Epilogue).
     void WorkBarrier() const;
     // The program and every storage buffer it uses, bound by Vulkan binding: the GPU FBRAM, the N x surface, and with
-    // `nx` the N x unit counts, offsets and scan sums for the native ones.
-    void BindPass(const GlProgram &program, bool nx) const;
+    // `nx` the N x unit counts, offsets and scan sums for the native ones; `coverFb`'s cover map.
+    void BindPass(const GlProgram &program, bool nx, uint32_t coverFb = 0) const;
     // A pass with its push block (none when pushBytes is 0), followed by its barrier; N x programs always on the N x
     // buffers.
-    void Dispatch(const GlProgram &program, bool nx, const void *push, size_t pushBytes, uint32_t x,
-                  uint32_t y = 1) const;
+    void Dispatch(const GlProgram &program, bool nx, const void *push, size_t pushBytes, uint32_t x, uint32_t y = 1,
+                  uint32_t coverFb = 0) const;
     void Dispatch(Program program, const void *push, size_t pushBytes, uint32_t x, uint32_t y = 1) const {
         Dispatch(*m_programs[program], false, push, pushBytes, x, y);
     }
     void DispatchNx(NxProgram program, const void *push, size_t pushBytes, uint32_t x, uint32_t y = 1) const {
         Dispatch(*m_nxPrograms[program], true, push, pushBytes, x, y);
+    }
+    void DispatchCover(CoverProgram program, uint32_t fb, const void *push, size_t pushBytes, uint32_t x,
+                       uint32_t y = 1) const {
+        Dispatch(*m_coverPrograms[program], true, push, pushBytes, x, y, fb & 1);
     }
     // ... with the group counts at word `argsWord` of the batch state.
     void DispatchIndirect(const GlProgram &program, bool nx, const void *push, size_t pushBytes,
@@ -363,6 +397,14 @@ private:
         vdp1::Vdp1NxPath path = vdp1::Vdp1NxPath::Ordered;
     };
     std::vector<NxDraw> m_nxDraws; // per op of the Record
+
+    // VDP1 crack fill (SetCrackFill)
+    static constexpr uint32_t kCoverSlices = 0xF; // main and alternate, both framebuffers: no mesh map
+    bool m_crackFillWanted = false;
+    std::array<std::unique_ptr<GlProgram>, kCoverProgramCount> m_coverPrograms; // made once
+    std::array<GLuint, 2> m_coverBuffers{};
+    std::string m_crackFillFailure;
+    vdp1::Vdp1CoverIds m_coverIds;
 };
 
 } // namespace brimir::gpu::gl

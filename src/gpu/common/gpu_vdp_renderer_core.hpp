@@ -209,6 +209,13 @@ public:
     bool Vdp1UpscalingRequested() const { return m_vdp1Upscaling; }
     // The effective N x scale of the sprite surface (0: none).
     uint32_t Vdp1UpscaleScale() const;
+    // VDP1 crack fill (vdp1_hw_params.hpp "N x cover map"; the libretro core option brimir_vdp1_crack_fill): while the
+    // N x sprite surface exists, thin gaps between polygons in it are filled when a framebuffer is swapped to the
+    // display. Off until set. Applies at once while attached, with SetInternalScale's contract. When its resources
+    // cannot be made it stays off at that scale (logged) and upscaling goes on. Native FBRAM never changes.
+    void SetVdp1CrackFill(bool enabled);
+    bool Vdp1CrackFillRequested() const { return m_vdp1CrackFill; }
+    bool Vdp1CrackFillActive() const { return GpuVdp1() && Vdp1CrackFill(); }
     // VDP2 decodes the N x sprite surface (the frames show N x sprites).
     bool Vdp2NxSprites() const;
     // Test hook: VDP2 keeps the native sprite layers even with an N x surface (the surface is drawn, not shown).
@@ -222,13 +229,14 @@ public:
     NxRecordStats LastNxRecordStats() const { return m_lastNxStats; }
     // Test hook: what the GPU replayed, reported when its command buffer is submitted (Submitted; a dropped one is
     // reported when it is submitted again), and every change of the N x surface (Rescale: the surface was (re)created
-    // at `scale` and is rebuilt from the GPU FBRAM before any later work; 0 when it is gone).
+    // at `scale` and is rebuilt from the GPU FBRAM before any later work; 0 when it is gone), and of the crack fill's
+    // cover maps (CrackFill: new ones, or gone with scale 0; a Rescale drops them too).
     struct Vdp1WorkEvent {
-        enum class Kind { Ops, Upload, Rescale } kind = Kind::Ops;
+        enum class Kind { Ops, Upload, Rescale, CrackFill } kind = Kind::Ops;
         const vdp1::Vdp1OpList *ops = nullptr;  // Ops
         std::span<const uint8_t> fbram;          // Upload: all eight slices
         uint32_t sliceMask = 0;                  // Upload
-        uint32_t scale = 0;                      // Rescale
+        uint32_t scale = 0;                      // Rescale, CrackFill
     };
     void SetVdp1WorkObserverForTest(std::function<void(const Vdp1WorkEvent &)> observer) {
         m_vdp1WorkObserver = std::move(observer);
@@ -508,6 +516,11 @@ protected:
     // Why the last Vdp1SetNxScale failed (for the log).
     virtual std::string Vdp1NxFailureName() const = 0;
     virtual uint64_t Vdp1NxMemoryBytes() const = 0;
+    // The crack fill's cover maps next to the N x surface: made or freed (kept across Vdp1SetNxScale, which makes the
+    // new scale's), false when they cannot be made; whether they exist (false without a VDP1 back half); why not.
+    virtual bool Vdp1SetCrackFill(bool enabled) = 0;
+    virtual bool Vdp1CrackFill() const = 0;
+    virtual std::string Vdp1CrackFillFailureName() const = 0;
     virtual bool Vdp1EnableTimestamps() = 0;
     virtual double Vdp1TakeGpuSeconds() = 0;
     virtual void Vdp1DestroyBackend() = 0;
@@ -583,6 +596,8 @@ private:
     uint32_t Vdp1NxTarget(uint32_t n) const;
     void ApplyVdp1NxScale(uint32_t scale);
     void NotifyVdp1Rescale(uint32_t scale);
+    // The crack fill after a change of it or of the N x surface: the front half emits its ops while the maps exist
+    void SyncVdp1CrackFill();
     // Points VDP2's N x sprite pass at the VDP1 back half's N x surface (or none), as m_vdp2NxSprites and the scales say
     void SyncVdp2NxSprites();
     // Replays the pending work into the command buffer being recorded (see FramePolicy), then the readbacks of rule 2
@@ -644,6 +659,8 @@ private:
     uint32_t m_frameContexts = 0;             // the caller's; Gpu mode adds the sync context (index m_frameContexts)
     std::vector<GpuFence> m_contextFences;    // per context: its last committed command buffer's (None: completed)
     bool m_vdp1Upscaling = false;
+    bool m_vdp1CrackFill = false;
+    bool m_vdp1CrackFillNotified = false; // maps reported to m_vdp1WorkObserver
     bool m_vdp1RecordFailed = false;   // TakeVdp1RecordFailed
     uint32_t m_vdp1NxSuspendedAt = 0; // SuspendVdp1Upscaling: the internal resolution upscaling stays off at
     bool m_vdp2NxSprites = true; // SetVdp2NxSpritesForTest

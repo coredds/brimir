@@ -632,6 +632,7 @@ constexpr uint32_t Vdp1CrackFillLines(uint32_t rasterFlags) {
     return kFbramSliceSize / (Vdp1RasFbSizeH(rasterFlags) * (Vdp1RasPixel8(rasterFlags) ? 1u : 2u))
            << (Vdp1CrackFillFields(rasterFlags) ? 1 : 0);
 }
+inline constexpr uint32_t kCrackFillGroupSize = 8; // per axis, sub-pixels
 
 /// @brief N x rebuild pass (rebuild_nx): every N x word of the slices in sliceMask (bit s: slice s) becomes its native
 /// word.

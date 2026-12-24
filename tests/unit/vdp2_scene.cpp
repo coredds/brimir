@@ -759,7 +759,17 @@ public:
             }
             break;
         case Kind::Rescale: Rescale(e.scale); break;
+        case Kind::CrackFill:
+            m_cover = e.scale != 0 ? std::make_unique<vdp1nx::NxCover>(e.scale) : nullptr;
+            m_ref->SetCover(m_cover.get());
+            break;
         }
+    }
+    const vdp1nx::NxCover *Cover() const {
+        return m_cover.get();
+    }
+    void SetCoverId(uint32_t next) {
+        m_ref->SetCoverIdForTesting(next);
     }
     uint32_t Scale() const {
         return m_scale;
@@ -785,6 +795,7 @@ private:
             vram.assign(m_ref->Vram().begin(), m_ref->Vram().end());
         }
         m_ref.reset();
+        m_cover.reset();
         m_scale = n;
         m_surface = std::make_unique<vdp1nx::NxFbram>(std::max(n, 1u));
         m_surface->ReplicateFrom(*m_native);
@@ -793,6 +804,9 @@ private:
         m_ref = std::make_unique<vdp1nx::ReferenceNx>(*m_native, *m_surface, o, vram);
     }
     void ReplicateSlice(uint32_t slice) {
+        if (m_cover && slice < 4) {
+            m_cover->SetSlice(slice);
+        }
         const uint32_t sub = m_surface->Sub();
         uint16 *out = m_surface->slices[slice].data();
         const SpriteFB &s = Slice(slice);
@@ -806,6 +820,7 @@ private:
 
     std::unique_ptr<vdp1ref::Fbram> m_native;
     std::unique_ptr<vdp1nx::NxFbram> m_surface;
+    std::unique_ptr<vdp1nx::NxCover> m_cover;
     std::unique_ptr<vdp1nx::ReferenceNx> m_ref;
     uint32_t m_scale = 0;
 };
@@ -978,6 +993,9 @@ SceneResult RenderBoth(const Vdp2Scene &scene, SceneGpu &sceneGpu, const RenderB
         nxSpriteLayersShown = vdp1Upscaling && gpuVdp1 && !options.nativeSpriteLayers;
         if (vdp1Upscaling) {
             renderer->SetVdp1Upscaling(true);
+            const char *crackFillEnv = std::getenv("BRIMIR_VDP1_CRACK_FILL");
+            renderer->SetVdp1CrackFill(options.vdp1CrackFill ||
+                                       (crackFillEnv != nullptr && std::string(crackFillEnv) == "1"));
             if (options.fbram != nullptr) {
                 nxModel = std::make_shared<NxModel>();
                 renderer->SetVdp1WorkObserverForTest(
@@ -1177,6 +1195,23 @@ SceneResult RenderBoth(const Vdp2Scene &scene, SceneGpu &sceneGpu, const RenderB
                 }
             }
         }
+        if ((nxModel->Cover() != nullptr) != renderer->Vdp1CrackFillActive()) {
+            fbram->error = label + ": the reference and the renderer disagree on the crack fill";
+            fbramFailed = true;
+            return;
+        }
+        for (uint32_t fb = 0; nxModel->Cover() != nullptr && fb < 2; ++fb) {
+            const std::vector<uint8_t> bytes = sceneGpu.ReadNxCover(*renderer, nxScale, fb);
+            std::vector<uint32> cover(bytes.size() / sizeof(uint32));
+            std::memcpy(cover.data(), bytes.data(), bytes.size());
+            uint64 filled = 0;
+            const std::string diff = vdp1nx::CompareCoverOrder(nxModel->Cover()->fb[fb], cover, &filled);
+            ++fbram->coverCompares;
+            fbram->coverFilled = std::max(fbram->coverFilled, filled);
+            if (!diff.empty() && fbram->coverWhere.empty()) {
+                fbram->coverWhere = label + ", framebuffer " + std::to_string(fb) + ", " + diff;
+            }
+        }
         fbram->nxDetailBlocks = std::max(fbram->nxDetailBlocks, detail);
         if (options.nxInspect) {
             options.nxInspect(label, nxScale, std::span<const uint8_t>(nxBytesGpu, nxBytes),
@@ -1192,6 +1227,10 @@ SceneResult RenderBoth(const Vdp2Scene &scene, SceneGpu &sceneGpu, const RenderB
     for (uint32_t frame = 0; frame < scene.frames; ++frame) {
         currentFrame = frame;
         frameRecordedByCheckpoint = false;
+        if (frame == options.coverIdFrame && nxModel) {
+            nxModel->SetCoverId(options.coverId);
+            sceneGpu.SetCoverId(*renderer, options.coverId);
+        }
 #if BRIMIR_VULKAN
         if (options.beforeFrame) {
             options.beforeFrame(frame, *vulkan, vk->Device());
@@ -1327,7 +1366,7 @@ FbramResult RenderBothFBRAM(const Vdp2Scene &scene, SceneGpu &sceneGpu, RenderBo
         result.error = "no FBRAM checkpoint";
     }
     result.identical = result.error.empty() && result.frame.error.empty() && result.count == 0 &&
-                       result.nxCount == 0 && result.nxNativeCount == 0;
+                       result.nxCount == 0 && result.nxNativeCount == 0 && result.coverWhere.empty();
     return result;
 }
 
@@ -1361,6 +1400,10 @@ std::string FbramResult::Describe() const {
                 out << (nxCount != 0 ? "; " : "") << "the reference's native FBRAM differs from the GPU's at "
                     << nxNativeCount << " compares, first at " << nxNativeWhere;
             }
+        }
+        if (coverCompares > 0) {
+            out << "; cover maps: " << coverCompares << " compares, up to " << coverFilled << " filled, "
+                << (coverWhere.empty() ? "identical" : coverWhere);
         }
     }
     return out.str();

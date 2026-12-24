@@ -264,6 +264,10 @@ protected:
         calls.emplace_back("Vdp1NxMemoryBytes");
         return 0;
     }
+    // The crack fill's hooks are not in `calls`: the core asks for them at every detach
+    bool Vdp1SetCrackFill(bool) override { return true; }
+    bool Vdp1CrackFill() const override { return false; }
+    std::string Vdp1CrackFillFailureName() const override { return {}; }
     bool Vdp1EnableTimestamps() override {
         calls.emplace_back("Vdp1EnableTimestamps");
         return true;

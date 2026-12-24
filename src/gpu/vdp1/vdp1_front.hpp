@@ -46,8 +46,10 @@
 #include <ymir/hw/vdp/vdp_configs.hpp>
 #include <ymir/hw/vdp/vdp_state.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 namespace brimir::gpu::vdp1 {
@@ -95,6 +97,12 @@ struct Vdp1CrackFill {
     uint32_t fb;
     uint32_t rasterFlags; // of the last command drawn to it
 };
+
+/// @brief Whether one of the CPU framebuffer writes goes to framebuffer `fb`.
+inline bool Vdp1FbWritesReach(std::span<const Vdp1FbWrite> writes, uint32_t fb) {
+    return std::any_of(writes.begin(), writes.end(),
+                       [fb](const Vdp1FbWrite &w) { return Vdp1FbWriteFb(w.address) == fb; });
+}
 
 /// @brief ops[firstOp, + opCount).
 struct Vdp1Segment {
