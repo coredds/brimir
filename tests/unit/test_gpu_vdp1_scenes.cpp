@@ -705,6 +705,11 @@ SceneCase SceneChangedLoads() {
                       {.transparentMeshes = true}, 18)};
 }
 
+// Byte address of pixel (x, y) of a 16-bpp framebuffer 512 pixels wide (TVMR 0)
+constexpr uint32_t Pixel16(uint32_t x, uint32_t y) {
+    return (y * 512 + x) * 2;
+}
+
 // What the crack fill is for: a surface of polygons and distorted sprites that share their corners, erased around it
 // every frame (as games draw), with a checkpoint while the filled framebuffer is shown (blanking erases it).
 SceneCase SceneSurface(uint32_t frames = 4, ymir::vdp::config::Enhancements enhancements = {}, uint16_t tvmr = 0) {
@@ -747,6 +752,15 @@ SceneCase SceneSurface(uint32_t frames = 4, ymir::vdp::config::Enhancements enha
         }
         put(Vdp1Cmd::End());
         w.DrawVDP1();
+        // The CPU writes single bytes and words over it
+        for (uint32_t i = 0; i < 60; ++i) {
+            const uint32_t address = Pixel16(16 + Rand(rng, 280), 16 + Rand(rng, 180));
+            if (i % 3 != 0) {
+                w.FBRAM8(w.DrawFramebuffer(), address + i % 2, static_cast<uint8_t>(Rand(rng, 0x100)));
+            } else {
+                w.FBRAM16(w.DrawFramebuffer(), address, static_cast<uint16_t>(0x8000 | Rand(rng, 0x8000)));
+            }
+        }
     };
     c.line = [](Vdp2SceneWriter &w, std::mt19937 &, uint32_t, uint32_t y) {
         if (y == 100) {
@@ -1246,11 +1260,6 @@ namespace {
 
 using brimir::test::SyncSubmitCounter;
 using SyncKind = gpu::GpuVdpRendererCore::Vdp1SyncKind;
-
-// Byte address of pixel (x, y) of a 16-bpp framebuffer 512 pixels wide (TVMR 0)
-constexpr uint32_t Pixel16(uint32_t x, uint32_t y) {
-    return (y * 512 + x) * 2;
-}
 
 // A command table at 0 that draws one polygon (x0, y0)-(x1, y1) in `color` (replace).
 void WriteOverdraw(Vdp2SceneWriter &w, int x0, int y0, int x1, int y1, uint16_t color) {
@@ -2319,7 +2328,8 @@ TEST_CASE("GPU VDP1 crack fill: off or without an N x surface it makes and recor
                 CHECK(stats.vdp1CrackFills == 0);
                 CHECK(stats.vdp1NxMemoryBytes ==
                       (crackFill ? 0u
-                                 : gpu::vdp1::Vdp1NxUnitCountsBufferSize(2) + gpu::vdp1::Vdp1NxUnitOffsetsBufferSize(2) +
+                                 : gpu::vdp1::Vdp1NxUnitCountsBufferSize(2) +
+                                       gpu::vdp1::Vdp1NxUnitOffsetsBufferSize(2) +
                                        gpu::vdp1::Vdp1NxScanSumsBufferSize(2) + gpu::vdp1::Vdp1NxFbramBufferSize(2)));
             };
             const FbramResult r = CheckFbramScene(*sceneGpu, SceneEveryCommand().scene, options);
@@ -2340,8 +2350,8 @@ TEST_CASE("GPU VDP1 crack fill: the command numbers start again when they run ou
 
 TEST_CASE("GPU VDP1 crack fill: turned on and off between frames, across scales and with maps that do not fit",
           "[gpu][vdp1][scene][nx][crackfill]") {
-    // At 2x: off, on (an erase, a draw and a swap before the first fill), off, on; then 3x, whose maps do not fit (logged
-    // once, upscaling goes on), 2x again (made again), and off
+    // At 2x: off, on (an erase, a draw and a swap before the first fill), off, on; then 3x, whose maps do not fit
+    // (logged once, upscaling goes on), 2x again (made again), and off
     auto sceneGpu = OpenSceneGpu();
     std::vector<std::string> logs;
     std::vector<int> active, scales;

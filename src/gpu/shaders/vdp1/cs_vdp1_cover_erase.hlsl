@@ -1,7 +1,7 @@
 // Brimir: a VDP1 erase on the cover map (VDP1 crack fill), after erase_nx: nothing covers the erased native words'
 // blocks any more, in the erased framebuffer (its map is bound) and in the alternate field with its flag. The region,
-// word order, write limit and dispatch are erase_nx's (cs_vdp1_erase_nx.hlsl). Specified by the CPU reference's Erase of a
-// cover map (tests/unit/vdp1_nx_reference.cpp). Brimir only.
+// word order, write limit and dispatch are erase_nx's (cs_vdp1_erase_nx.hlsl). Specified by the CPU reference's Erase
+// of a cover map (tests/unit/vdp1_nx_reference.cpp). Brimir only.
 // Bindings (vdp1_bindings.hpp kCoverEraseBindings): cover map (25). Push constants: EraseNxParams (scale = N, 2 to 4).
 
 #include "vdp1_cover_nx.hlsli"

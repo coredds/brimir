@@ -129,8 +129,8 @@ const std::vector<ShaderCase> &Shaders() {
         {"vdp1_raster_nx_hybrid", sh::kVdp1RasterNxHybridSpv, kRasterNxWinnersBindings, sizeof(Vdp1BatchPushConstants),
          64, 1, kRasterSharedMemorySize},
         // VDP1 crack fill, in kCoverPipelineBindings order
-        {"vdp1_raster_nx_cover", sh::kVdp1RasterNxCoverSpv, kRasterNxCoverBindings, sizeof(Vdp1CoverRasterPushConstants),
-         64, 1, kRasterSharedMemorySize},
+        {"vdp1_raster_nx_cover", sh::kVdp1RasterNxCoverSpv, kRasterNxCoverBindings,
+         sizeof(Vdp1CoverRasterPushConstants), 64, 1, kRasterSharedMemorySize},
         {"vdp1_raster_nx_overwrite_cover", sh::kVdp1RasterNxOverwriteCoverSpv, kRasterNxWinnersCoverBindings,
          sizeof(Vdp1CoverRasterPushConstants), 64, 1, kRasterSharedMemorySize},
         {"vdp1_raster_nx_hybrid_cover", sh::kVdp1RasterNxHybridCoverSpv, kRasterNxWinnersCoverBindings,

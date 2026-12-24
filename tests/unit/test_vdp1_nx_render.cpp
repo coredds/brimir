@@ -329,8 +329,8 @@ TEST_CASE("VDP1 N x renders of a half-transparent mesh scene (BRIMIR_NX_RENDER_O
 
 namespace {
 
-// The see-through crack sub-pixels of the shown part of framebuffer fb: uncovered runs under one game pixel long, across
-// or down, with something drawn on both sides
+// The see-through crack sub-pixels of the shown part of framebuffer fb: uncovered runs under one game pixel long,
+// across or down, with something drawn on both sides
 uint64 CountCracks(const nx::NxCover &cover, uint32 fb, uint32 rasterFlags, uint32 width, uint32 height) {
     const uint32 n = cover.scale, pitch = gpu::Vdp1RasFbSizeH(rasterFlags);
     const bool fields = gpu::Vdp1CrackFillFields(rasterFlags), pixel8 = gpu::Vdp1RasPixel8(rasterFlags);

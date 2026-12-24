@@ -2,12 +2,12 @@
 // be shown: across (down = 0), then down (down = 1). Specified by the CPU reference's CrackFill
 // (tests/unit/vdp1_nx_reference.cpp). Brimir only.
 //
-// One thread per sub-pixel of the picture. An uncovered one looks for the nearest covered sub-pixels before and after it
-// in its row (column); when both exist, their commands differ and the run between them is under N sub-pixels, it takes
-// the nearer one's colour (the one before on a tie) and its entry that command with the pass's flag. A pass treats the
-// sub-pixels it writes as uncovered whatever it wrote (across: every flagged entry; down: kCoverDown), and never writes
-// a covered one, so the threads do not depend on each other. The across pass also clears the flagged entries it does not
-// fill: fills of an earlier picture that was not erased.
+// One thread per sub-pixel of the picture. An uncovered one looks for the nearest covered sub-pixels before and after
+// it in its row (column); when both exist, their commands differ and the run between them is under N sub-pixels, it
+// takes the nearer one's colour (the one before on a tie) and its entry that command with the pass's flag. A pass treats
+// the sub-pixels it writes as uncovered whatever it wrote (across: every flagged entry; down: kCoverDown), and never writes
+// a covered one, so the threads do not depend on each other. The across pass also clears the flagged entries it does
+// not fill: fills of an earlier picture that was not erased.
 // Dispatch: ceil(width N / 8) x ceil(lines N / 8) groups of 8 x 8 (Vdp1CrackFillLines).
 // Bindings (vdp1_bindings.hpp kCrackFillBindings): N x surface (24), the cover map of framebuffer `fb` (25). Push
 // constants: CrackFillParams (scale = N, 2 to 4).
