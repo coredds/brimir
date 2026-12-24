@@ -20,6 +20,7 @@
 // - before an op of another kind (erase, CPU framebuffer write);
 // - before a VRAM write into a range a command of the batch uses: its texture, colour look-up table (CMDCOLR * 8,
 //   32 bytes), Gouraud table and command table (32-byte granules);
+// - with crack fill, at the swap of a drawn framebuffer (SwapFramebuffer), before its CrackFill op;
 // - when the draw framebuffer changed (a swap between commands): Vdp1BatchPushConstants::drawFB is per batch;
 // - between spans at the fragment, span or command capacity (kMaxFragmentsPerBatch, kMaxSpansPerBatch,
 //   kMaxCommandsPerBatch; a command split there is repeated in the next batch);
@@ -80,12 +81,19 @@ struct Vdp1DrawBatch {
     Vdp1BatchEnd end;
 };
 
-enum class Vdp1OpKind : uint8_t { Draw, Erase, FbWrites };
+enum class Vdp1OpKind : uint8_t { Draw, Erase, FbWrites, CrackFill };
 
-/// @brief One op: index is into batches (Draw), erases (Erase) or fbWriteRuns (FbWrites).
+/// @brief One op: index is into batches (Draw), erases (Erase), fbWriteRuns (FbWrites) or crackFills (CrackFill).
 struct Vdp1Op {
     Vdp1OpKind kind;
     uint32_t index;
+};
+
+/// @brief VDP1 crack fill of framebuffer `fb`, about to be shown (vdp1_hw_params.hpp "N x cover map"). The native
+/// passes have nothing to do for it.
+struct Vdp1CrackFill {
+    uint32_t fb;
+    uint32_t rasterFlags; // of the last command drawn to it
 };
 
 /// @brief ops[firstOp, + opCount).
@@ -108,6 +116,7 @@ struct Vdp1OpList {
     std::vector<Vdp1ErasePushConstants> erases;
     std::vector<Vdp1FbWrite> fbWrites;
     std::vector<Vdp1FbWritePushConstants> fbWriteRuns; // [offset, + count) of fbWrites, applied in order
+    std::vector<Vdp1CrackFill> crackFills;             // only with SetCrackFill
 
     void Clear();
     bool Empty() const {
@@ -188,6 +197,13 @@ public:
     }
     /// @brief VDP1WriteVRAM, after VDPState wrote the new value: closes the open batch if it reads the written word.
     void WriteVRAM(uint32_t address);
+    /// @brief VDP1 crack fill (off by default): SwapFramebuffer then emits CrackFill ops.
+    void SetCrackFill(bool enabled) {
+        m_crackFill = enabled;
+    }
+    /// @brief VDP1SwapFramebuffer, before fbIndex flips: with crack fill, the draw framebuffer is filled if a command
+    /// drew to it since its last fill.
+    void SwapFramebuffer();
     /// @brief At VDP2EndFrame: the ops so far are replayed before that VDP2 frame.
     void MarkFrameBoundary();
 
@@ -224,6 +240,12 @@ private:
     uint32_t m_segmentStart = 0;
     Vdp1BatchLimits m_limits;
     bool m_hazardTracking = true;
+    bool m_crackFill = false;
+    struct FillState {
+        bool drawn = false; // since the last CrackFill op
+        uint32_t rasterFlags = 0;
+    };
+    std::array<FillState, 2> m_fillState{}; // by framebuffer
     Vdp1FrontStats m_stats;
 
     // Open batch (commands and spans are appended to m_ops directly)

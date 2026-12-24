@@ -97,6 +97,10 @@ struct Vdp1NxArena {
     std::vector<uint16_t> gouraudL, gouraudR;
 };
 
+/// @brief Whether the batch's first command continues the previous batch's last one: the front half split it at a
+/// capacity (the continuing batch follows the split one directly) and repeated its parameters; the quad step moves on.
+bool Vdp1FirstCommandContinues(const Vdp1OpList &ops, uint32_t batchIndex);
+
 /// @brief Appends the N x spans and sub-batches of ops.batches[batchIndex] at scale N (1 to kMaxNxScale) to the arena
 /// and returns the batch's sub-batches (valid until the next call; none when no N x span is left, for example a
 /// continuation or N x lines the system clip drops). Whether the batch's first command continues the previous batch's

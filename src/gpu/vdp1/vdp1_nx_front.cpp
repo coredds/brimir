@@ -750,9 +750,9 @@ private:
     Vdp1NxArena &m_arena;
 };
 
-// Whether the batch's first command continues the previous batch's last one: the front half split it at a capacity
-// (the continuing batch follows the split one directly) and repeated its parameters; the quad step moves on
-bool FirstCommandContinues(const Vdp1OpList &ops, uint32_t batchIndex) {
+} // namespace
+
+bool Vdp1FirstCommandContinues(const Vdp1OpList &ops, uint32_t batchIndex) {
     if (batchIndex == 0) {
         return false;
     }
@@ -767,8 +767,6 @@ bool FirstCommandContinues(const Vdp1OpList &ops, uint32_t batchIndex) {
            Vdp1SpanQuadStep(ops.spans[batch.spanOffset].stepTexV) >
                Vdp1SpanQuadStep(ops.spans[prev.spanOffset + prev.spanCount - 1].stepTexV);
 }
-
-} // namespace
 
 std::span<const Vdp1NxSubBatch> GenerateNx(const Vdp1OpList &ops, uint32_t batchIndex, uint32_t scale,
                                            Vdp1NxArena &arena) {
@@ -785,7 +783,7 @@ std::span<const Vdp1NxSubBatch> GenerateNx(const Vdp1OpList &ops, uint32_t batch
     const size_t firstSpan = arena.spans.size();
     const size_t firstSubBatch = arena.subBatches.size();
     Generator gen{ops, batch, scale, arena};
-    const bool continues = FirstCommandContinues(ops, batchIndex);
+    const bool continues = Vdp1FirstCommandContinues(ops, batchIndex);
 
     for (uint32_t first = 0; first < batch.spanCount;) {
         const uint32_t cmdIndex = gen.NativeSpan(first).cmdIndex;

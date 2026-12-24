@@ -89,6 +89,7 @@ struct Scenario {
     std::vector<Op> ops;
     gpu::Vdp1BatchLimits limits; // the front half's batch capacities (lowered in some random tables)
     bool hazardTracking = true;  // off only to show that the tests notice
+    bool crackFill = false;      // the front half's (SetCrackFill)
 
     uint32 nextCommand = kCommandBase;
     uint32 nextGouraud = kGouraudBase;

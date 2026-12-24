@@ -9,7 +9,8 @@ namespace brimir::gpu::vdp1 {
 
 namespace {
 
-constexpr char kMagic[8] = {'B', 'R', 'V', '1', 'O', 'P', 'S', '1'};
+constexpr char kMagic[8] = {'B', 'R', 'V', '1', 'O', 'P', 'S', '3'};
+constexpr char kMagicNoCrackFills[8] = {'B', 'R', 'V', '1', 'O', 'P', 'S', '1'}; // before the CrackFill ops
 constexpr uint32_t kMaxElements = 1u << 28;
 
 class Writer {
@@ -65,10 +66,10 @@ private:
 };
 
 template <typename Io, typename List>
-bool ListFields(Io &io, List &l) {
+bool ListFields(Io &io, List &l, bool crackFills) {
     return io.Vector(l.ops) && io.Vector(l.segments) && io.Vector(l.batches) && io.Vector(l.commands) &&
            io.Vector(l.spans) && io.Vector(l.vramCopies) && io.Vector(l.arena) && io.Vector(l.erases) &&
-           io.Vector(l.fbWrites) && io.Vector(l.fbWriteRuns);
+           io.Vector(l.fbWrites) && io.Vector(l.fbWriteRuns) && (!crackFills || io.Vector(l.crackFills));
 }
 
 void Fail(std::string *error, const std::string &text) {
@@ -104,6 +105,7 @@ bool WriteVdp1OpDump(const std::string &path, const Vdp1OpDump &d, std::string *
         w.Vector(l.erases);
         w.Vector(l.fbWrites);
         w.Vector(l.fbWriteRuns);
+        w.Vector(l.crackFills);
     }
     w.Vector(d.fbramEnd);
     w.Value(d.drawFB);
@@ -142,7 +144,8 @@ bool ReadVdp1OpDump(const std::string &path, Vdp1OpDump &d, std::string *error) 
     }
     char magic[sizeof(kMagic)] = {};
     in.read(magic, sizeof(magic));
-    if (!in || std::memcmp(magic, kMagic, sizeof(kMagic)) != 0) {
+    const bool crackFills = std::memcmp(magic, kMagic, sizeof(kMagic)) == 0;
+    if (!in || (!crackFills && std::memcmp(magic, kMagicNoCrackFills, sizeof(kMagic)) != 0)) {
         Fail(error, "not a VDP1 op dump: " + path);
         return false;
     }
@@ -152,7 +155,7 @@ bool ReadVdp1OpDump(const std::string &path, Vdp1OpDump &d, std::string *error) 
     if (ok) {
         d.lists.assign(lists, {});
         for (Vdp1OpList &l : d.lists) {
-            ok = ok && ListFields(r, l);
+            ok = ok && ListFields(r, l, crackFills);
         }
     }
     ok = ok && r.Vector(d.fbramEnd) && r.Value(d.drawFB) && r.Value(d.displayFB) && r.Value(d.hres) &&

@@ -36,6 +36,7 @@ gpu::Vdp1OpList SingleOp(const gpu::Vdp1OpList &ops, size_t i) {
         break;
     }
     case gpu::Vdp1OpKind::Erase: out.erases.push_back(ops.erases[op.index]); break;
+    case gpu::Vdp1OpKind::CrackFill: out.crackFills.push_back(ops.crackFills[op.index]); break;
     case gpu::Vdp1OpKind::FbWrites: {
         const gpu::Vdp1FbWritePushConstants run = ops.fbWriteRuns[op.index];
         out.fbWrites.assign(ops.fbWrites.begin() + run.offset, ops.fbWrites.begin() + run.offset + run.count);

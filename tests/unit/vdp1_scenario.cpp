@@ -117,6 +117,7 @@ ReferenceRun RunReference(const Scenario &s, ref::RasterOptions options, uint64 
     front.SetEnhancements({.deinterlace = s.deinterlace, .transparentMeshes = s.transparentMeshes});
     front.SetBatchLimitsForTesting(s.limits);
     front.SetHazardTrackingForTesting(s.hazardTracking);
+    front.SetCrackFill(s.crackFill);
     ref::ReferenceVDP1 reference{*run.fb, options, shuffleSeed};
     auto replay = [&](const gpu::Vdp1OpList &ops) {
         if (onOps) {
@@ -126,6 +127,9 @@ ReferenceRun RunReference(const Scenario &s, ref::RasterOptions options, uint64 
     };
 
     for (const Op &op : s.ops) {
+        if (op.kind == Op::Kind::Swap) {
+            front.SwapFramebuffer(); // before the flip, as VDP::VDP1SwapFramebuffer
+        }
         if (ApplyStateOp(op, state)) {
             continue;
         }

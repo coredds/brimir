@@ -31,6 +31,19 @@ struct ProbeContext {
 };
 thread_local ProbeContext t_probe;
 
+// RasterSpan's CoverMark while it runs
+thread_local CoverMark t_mark;
+
+void Mark(uint32 target, uint32 sub) {
+    if (t_mark.cover == nullptr || (target & ref::kTargetMeshBit) != 0) {
+        return;
+    }
+    const uint32 byte = (target & ref::kTargetWordMask) * 2 + ((target & ref::kTargetOddBit) != 0);
+    uint32 &entry = t_mark.cover->fb[t_mark.fb][gpu::Vdp1NxCoverIndex((target & ref::kTargetAltBit) != 0, byte, sub,
+                                                                      t_mark.cover->scale)];
+    entry = std::max(entry, t_mark.id << 2);
+}
+
 void ProbeRecord(uint32 target, uint32 sub, ProbeEvent::Status status, uint32 color) {
     const uint32 unit = target & ref::kTargetUnitMask;
     if (t_probe.probe == nullptr || !t_probe.probe->want(t_probe.drawFB, unit, sub)) {
@@ -574,13 +587,15 @@ public:
         }
         const ref::RasterState &s = m_state;
         if (!s.transparentMeshes && m_mode.meshEnable && ((x ^ y) & 1)) {
+            if (!OtherLine(y)) {
+                Mark(Target(x, y), sub);
+            }
             if (t_probe.probe != nullptr) {
                 ProbeRecord(Target(x, y), sub, ProbeEvent::Mesh, 0);
             }
             return true;
         }
-        if (s.doubleDensity && !s.deinterlace && s.dblInterlaceEnable &&
-            (y & 1) != static_cast<sint32>(s.dblInterlaceDrawLine)) {
+        if (OtherLine(y)) {
             if (t_probe.probe != nullptr) {
                 ProbeRecord(Target(x, y), sub, ProbeEvent::OtherLine, 0);
             }
@@ -592,22 +607,30 @@ public:
         f.sub = sub;
         f.color = color;
         m_out.push_back(f);
+        Mark(f.target, sub);
         if (t_probe.probe != nullptr) {
             ProbeRecord(f.target, sub, ProbeEvent::Drawn, color);
         }
         return true;
     }
 
-    // A step that draws nothing at (X, Y) (a transparent texel or an end code), for the probe
+    // A step that draws nothing at (X, Y) (a transparent texel or an end code), for the cover map and the probe
     void Skipped(sint32 X, sint32 Y, ProbeEvent::Status status) {
-        if (t_probe.probe == nullptr) {
-            return;
-        }
         const sint32 x = FloorDiv(X, m_n);
         const sint32 y = FloorDiv(Y, m_n);
         const uint32 sub =
             static_cast<uint32>(Y - y * m_n) * static_cast<uint32>(m_n) + static_cast<uint32>(X - x * m_n);
+        if (!PixelClipped(m_clip, x, y, m_mode.userClippingEnable, m_mode.clippingMode) && !OtherLine(y)) {
+            Mark(Target(x, y) | (m_targetMode & ref::kTargetMeshBit), sub);
+        }
         ProbeRecord(Target(x, y), sub, status, 0);
+    }
+
+    // Double interlace without deinterlacing: line y belongs to the field not drawn now
+    bool OtherLine(sint32 y) const {
+        const ref::RasterState &s = m_state;
+        return s.doubleDensity && !s.deinterlace && s.dblInterlaceEnable &&
+               (y & 1) != static_cast<sint32>(s.dblInterlaceDrawLine);
     }
 
     // The FB address bits of native pixel (x, y): word, alternate field, odd byte
@@ -1047,6 +1070,7 @@ void RasterReplicate(uint32 n, const ref::RasterState &state, const ref::Command
     for (const ref::Fragment &f : frags) {
         for (uint32 s = 0; s < sub; ++s) {
             out.push_back({span.slotBase + f.key * sub + s, f.target, s, f.color});
+            Mark(f.target, s);
         }
     }
 }
@@ -1152,7 +1176,11 @@ void RasterRect(uint32 n, const ref::RasterState &state, const ref::CommandParam
     for (uint32 p = 0; p < xs.size(); ++p) {
         for (uint32 i = 0; i < n; ++i) {
             const size_t index = forward || i == 0 ? size_t{p} * n + i : p == 0 ? 0 : size_t{p - 1} * n + (n - i);
-            if (index >= states.size() || !states[index].drawn) {
+            if (index >= states.size()) {
+                continue;
+            }
+            if (!states[index].drawn) {
+                writer.Skipped(sn * xs[p] + static_cast<sint32>(i), Y, ProbeEvent::Transparent);
                 continue;
             }
             const uint32 slot = forward || i == 0 ? i : n - i;
@@ -1226,7 +1254,7 @@ void RasterQuad(uint32 n, const ref::RasterState &state, const ref::CommandParam
         u.StepPixel();
         if (!(texel.hasEndCode || (texel.transparent && !mode.transparentPixelDisable))) {
             plotStep(line.step - 1, aa, texel.color);
-        } else if (t_probe.probe != nullptr) {
+        } else {
             const auto status = texel.hasEndCode ? ProbeEvent::EndCode : ProbeEvent::Transparent;
             writer.Skipped(line.x, line.y, status);
             if (aa) {
@@ -1449,12 +1477,14 @@ std::vector<std::pair<uint32, uint32>> SplitSubBatches(const Options &o, std::ve
 // Raster and resolve
 
 void RasterSpan(uint32 n, const ref::RasterState &state, const ref::CommandParams &cmd, const NxSpan &span,
-                const uint8 *vram, std::vector<NxFragment> &out) {
+                const uint8 *vram, std::vector<NxFragment> &out, const CoverMark &mark) {
+    t_mark = mark;
     switch (span.kind) {
     case SpanKind::Rect: RasterRect(n, state, cmd, span, vram, out); break;
     case SpanKind::Quad: RasterQuad(n, state, cmd, span, vram, out); break;
     case SpanKind::Replicate: RasterReplicate(n, state, cmd, span, vram, out); break;
     }
+    t_mark = {};
 }
 
 NxResolveStats Resolve(uint32 drawFB, std::vector<NxFragment> fragments, NxFbram &nx, ResolveOrder order) {
@@ -1643,6 +1673,159 @@ void ApplyFbWrites(std::span<const gpu::Vdp1FbWrite> writes, NxFbram &nx) {
 }
 
 // =====================================================================================================================
+// Crack fill
+
+NxCover::NxCover(uint32 n)
+    : scale(n) {
+    for (auto &map : fb) {
+        map.assign(gpu::Vdp1NxCoverBufferSize(n) / sizeof(uint32), gpu::kCoverReservedId << 2);
+    }
+}
+
+void NxCover::SetSlice(uint32 slice) {
+    const size_t half = fb[0].size() / 2;
+    std::fill_n(fb[slice & 1].begin() + (slice >= 2 ? half : 0), half, gpu::kCoverReservedId << 2);
+}
+
+std::string CompareCover(const NxCover &a, const NxCover &b) {
+    for (uint32 fb = 0; fb < 2; ++fb) {
+        const auto [x, y] = std::mismatch(a.fb[fb].begin(), a.fb[fb].end(), b.fb[fb].begin(), b.fb[fb].end());
+        if (x != a.fb[fb].end()) {
+            return "cover map " + std::to_string(fb) + " entry " + std::to_string(x - a.fb[fb].begin()) + ": " +
+                   std::to_string(*x) + " / " + std::to_string(*y);
+        }
+    }
+    return {};
+}
+
+void Erase(const gpu::Vdp1ErasePushConstants &params, NxCover &cover) {
+    const uint32 sub = cover.scale * cover.scale;
+    const uint32 width = params.x3 > params.x1 ? params.x3 - params.x1 : 0;
+    auto &map = cover.fb[gpu::Vdp1EraseFb(params.flags) & 1];
+    for (uint32 y = params.y1; y <= params.y3; y++) {
+        for (uint32 x = params.x1; x < params.x3; x++) {
+            if (static_cast<uint64>(y - params.y1) * width + (x - params.x1) >= params.writeLimit) {
+                continue;
+            }
+            const uint32 byte = (((y << params.offsetShift) + x) & gpu::kWordIndexMask) * 2;
+            for (const bool alt : {false, true}) {
+                if (!alt || gpu::Vdp1EraseMirrorAlt(params.flags)) {
+                    std::fill_n(map.begin() + gpu::Vdp1NxCoverIndex(alt, byte, 0, cover.scale), 2 * sub, 0u);
+                }
+            }
+        }
+    }
+}
+
+void ApplyFbWrites(std::span<const gpu::Vdp1FbWrite> writes, NxCover &cover) {
+    const uint32 sub = cover.scale * cover.scale;
+    for (const gpu::Vdp1FbWrite &w : writes) {
+        const uint32 byte = gpu::Vdp1FbWriteWord(w.address) * 2;
+        for (const uint32 odd : {0u, 1u}) {
+            if ((w.mask & (odd != 0 ? 0x00FFu : 0xFF00u)) == 0) {
+                continue;
+            }
+            for (const bool alt : {false, true}) {
+                if (!alt || gpu::Vdp1FbWriteMirrorAlt(w.address)) {
+                    std::fill_n(cover.fb[gpu::Vdp1FbWriteFb(w.address) & 1].begin() +
+                                    gpu::Vdp1NxCoverIndex(alt, byte + odd, 0, cover.scale),
+                                sub, gpu::kCoverReservedId << 2);
+                }
+            }
+        }
+    }
+}
+
+namespace {
+
+// The sub-pixels of the crack fill's picture (Vdp1CrackFillLines, Vdp1CrackFillFields)
+struct FillPicture {
+    const gpu::Vdp1CrackFill &fill;
+    NxFbram &nx;
+    std::vector<uint32> &map;
+    uint32 n = nx.scale;
+    bool pixel8 = gpu::Vdp1RasPixel8(fill.rasterFlags);
+    bool fields = gpu::Vdp1CrackFillFields(fill.rasterFlags);
+    uint32 pitch = gpu::Vdp1RasFbSizeH(fill.rasterFlags);
+    uint32 width = pitch * n;
+    uint32 height = gpu::Vdp1CrackFillLines(fill.rasterFlags) * n;
+
+    struct Place {
+        bool alt;
+        uint32 byte, sub;
+    };
+    Place At(uint32 X, uint32 Y) const {
+        const uint32 y = Y / n;
+        const uint32 pixel = (fields ? y >> 1 : y) * pitch + X / n;
+        return {fields && (y & 1) != 0, pixel8 ? pixel : pixel * 2, (Y % n) * n + X % n};
+    }
+    uint32 &Entry(const Place &p) {
+        return map[gpu::Vdp1NxCoverIndex(p.alt, p.byte, p.sub, n)];
+    }
+    // The command covering (X, Y) in this pass, 0: none
+    uint32 Id(uint32 X, uint32 Y, bool down) {
+        const Place p = At(X, Y);
+        uint32 e = Entry(p);
+        if (!pixel8) {
+            e = std::max(e, map[gpu::Vdp1NxCoverIndex(p.alt, p.byte + 1, p.sub, n)]);
+        }
+        return (e & (down ? gpu::kCoverDown : gpu::kCoverAcross | gpu::kCoverDown)) != 0 ? 0 : e >> 2;
+    }
+    uint16 &Word(const Place &p) {
+        const uint32 slice = p.alt ? gpu::Vdp1AltSlice(fill.fb) : gpu::Vdp1MainSlice(fill.fb);
+        return nx.slices[slice][size_t{p.byte >> 1} * n * n + p.sub];
+    }
+    void Copy(const Place &to, const Place &from) {
+        const uint16 v = Word(from);
+        if (!pixel8) {
+            Word(to) = v;
+            return;
+        }
+        const uint16 b = (from.byte & 1) != 0 ? v & 0xFF : v >> 8;
+        uint16 &w = Word(to);
+        w = static_cast<uint16>((to.byte & 1) != 0 ? (w & 0xFF00) | b : (w & 0xFF) | (b << 8));
+    }
+};
+
+} // namespace
+
+void CrackFill(const gpu::Vdp1CrackFill &fill, NxFbram &nx, NxCover &cover) {
+    FillPicture p{fill, nx, cover.fb[fill.fb & 1]};
+    for (const bool down : {false, true}) {
+        const uint32 rows = down ? p.width : p.height, length = down ? p.height : p.width;
+        std::vector<uint32> ids(length);
+        for (uint32 row = 0; row < rows; ++row) {
+            const auto at = [&](uint32 k) { return down ? p.At(row, k) : p.At(k, row); };
+            for (uint32 k = 0; k < length; ++k) {
+                ids[k] = down ? p.Id(row, k, true) : p.Id(k, row, false);
+            }
+            for (uint32 begin = 0; begin < length; ++begin) {
+                if (ids[begin] != 0) {
+                    continue;
+                }
+                uint32 end = begin + 1;
+                while (end < length && ids[end] == 0) {
+                    ++end;
+                }
+                const bool crack =
+                    begin > 0 && end < length && end - begin < p.n && ids[begin - 1] != ids[end];
+                for (uint32 k = begin; k < end; ++k) {
+                    const FillPicture::Place to = at(k);
+                    if (crack) {
+                        const uint32 from = k - begin <= end - 1 - k ? begin - 1 : end;
+                        p.Copy(to, at(from));
+                        p.Entry(to) = (ids[from] << 2) | (down ? gpu::kCoverDown : gpu::kCoverAcross);
+                    } else if (!down) {
+                        p.Entry(to) = 0;
+                    }
+                }
+                begin = end;
+            }
+        }
+    }
+}
+
+// =====================================================================================================================
 // Driver
 
 ReferenceNx::ReferenceNx(ref::Fbram &native, NxFbram &nx, Options options, std::span<const uint8> vram)
@@ -1665,6 +1848,9 @@ void ReferenceNx::Replay(const gpu::Vdp1OpList &ops) {
             const gpu::Vdp1ErasePushConstants &e = ops.erases.at(op.index);
             ref::Erase(e, m_native);
             Erase(e, m_nx);
+            if (m_cover != nullptr) {
+                Erase(e, *m_cover);
+            }
             m_prevCapacity = false;
             break;
         }
@@ -1676,9 +1862,18 @@ void ReferenceNx::Replay(const gpu::Vdp1OpList &ops) {
             const auto writes = std::span(ops.fbWrites).subspan(run.offset, run.count);
             ref::ApplyFbWrites(writes, m_native);
             ApplyFbWrites(writes, m_nx);
+            if (m_cover != nullptr) {
+                ApplyFbWrites(writes, *m_cover);
+            }
             m_prevCapacity = false;
             break;
         }
+        case gpu::Vdp1OpKind::CrackFill:
+            if (m_cover != nullptr) {
+                CrackFill(ops.crackFills.at(op.index), m_nx, *m_cover);
+            }
+            m_prevCapacity = false;
+            break;
         }
     }
 }
@@ -1749,6 +1944,10 @@ void ReferenceNx::DrawBatch(const gpu::Vdp1OpList &ops, const gpu::Vdp1DrawBatch
     in.firstCommandContinues = m_prevCapacity &&
                                std::memcmp(&firstCommand, &m_prevCommand, sizeof(gpu::Vdp1CommandParams)) == 0 &&
                                spans[0].quadStep > m_prevQuadStep;
+    const gpu::Vdp1CoverIds::Batch ids = m_coverIds.Next(batch.cmdCount, in.firstCommandContinues);
+    if (m_cover != nullptr && ids.restart) {
+        *m_cover = NxCover(m_cover->scale);
+    }
     t0 = Clock::now();
     std::vector<NxSpan> nxSpans = GenerateBatch(m_options, in, &m_stats.commands);
     const auto subBatches = SplitSubBatches(m_options, nxSpans);
@@ -1769,7 +1968,8 @@ void ReferenceNx::DrawBatch(const gpu::Vdp1OpList &ops, const gpu::Vdp1DrawBatch
             if (m_probe != nullptr) {
                 t_probe = ProbeContext{m_probe, m_stats.batches, batch.drawFB & 1u, span.cmdIndex, span.kind};
             }
-            RasterSpan(m_options.scale, states[span.cmdIndex], commands[span.cmdIndex], span, m_vram.data(), fragments);
+            RasterSpan(m_options.scale, states[span.cmdIndex], commands[span.cmdIndex], span, m_vram.data(), fragments,
+                       {m_cover, batch.drawFB & 1u, ids.base + span.cmdIndex});
             if (m_probe != nullptr) {
                 if (span.kind == SpanKind::Replicate) { // drawn without the pixel writer
                     for (size_t f = before; f < fragments.size(); ++f) {

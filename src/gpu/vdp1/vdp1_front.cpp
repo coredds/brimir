@@ -35,6 +35,7 @@ void Vdp1OpList::Clear() {
     erases.clear();
     fbWrites.clear();
     fbWriteRuns.clear();
+    crackFills.clear();
 }
 
 Vdp1FrontEnd::Vdp1FrontEnd(VDPState &state)
@@ -124,6 +125,18 @@ void Vdp1FrontEnd::WriteFB(uint32_t address, uint16_t value, uint16_t byteMask) 
                               static_cast<uint32_t>(value & byteMask), byteMask, 0});
     ++m_ops.fbWriteRuns.back().count;
     ++m_stats.fbWrites;
+}
+
+void Vdp1FrontEnd::SwapFramebuffer() {
+    const uint32_t fb = m_state.fbIndex.draw & 1u;
+    FillState &fill = m_fillState[fb];
+    if (!m_crackFill || !fill.drawn) {
+        return;
+    }
+    CloseAll(Vdp1BatchEnd::OpKind);
+    m_ops.ops.push_back({Vdp1OpKind::CrackFill, static_cast<uint32_t>(m_ops.crackFills.size())});
+    m_ops.crackFills.push_back({fb, fill.rasterFlags});
+    fill.drawn = false;
 }
 
 void Vdp1FrontEnd::WriteVRAM(uint32_t address) {
@@ -345,6 +358,7 @@ void Vdp1FrontEnd::AddSpan(CoordS32 a, CoordS32 b, uint32_t quadStep, uint32_t t
     }
     if (!m_cmdInBatch) {
         m_ops.commands.push_back(m_cmd);
+        m_fillState[m_batch.drawFB] = {true, m_cmd.rasterFlags};
         ++m_batch.cmdCount;
         m_cmdInBatch = true;
         for (uint32_t i = 0; i < m_cmdReadCount; ++i) {

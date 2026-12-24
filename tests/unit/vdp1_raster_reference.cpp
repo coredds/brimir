@@ -591,6 +591,7 @@ void ReferenceVDP1::Replay(const gpu::Vdp1OpList &ops) {
             m_stats.fbWrites += run.count;
             break;
         }
+        case gpu::Vdp1OpKind::CrackFill: break; // the N x surface only
         }
     }
 }

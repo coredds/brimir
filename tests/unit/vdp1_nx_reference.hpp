@@ -140,6 +140,25 @@ std::string CompareSamplePoints(const ref::Fbram &native, const NxFbram &nx, uin
 // First difference of two N x surfaces, or ""
 std::string CompareNx(const NxFbram &a, const NxFbram &b);
 
+// The cover map of the crack fill (vdp1_hw_params.hpp "N x cover map"), by framebuffer; index Vdp1NxCoverIndex
+struct NxCover {
+    uint32 scale = 1;
+    std::array<std::vector<uint32>, 2> fb;
+
+    explicit NxCover(uint32 n); // every entry reserved, as a new map
+    void SetSlice(uint32 slice); // slices 0-3 (main, alternate): reserved, as uploaded or rebuilt content
+};
+std::string CompareCover(const NxCover &a, const NxCover &b);
+// The crack fill of one framebuffer: the across pass, then the down pass
+void CrackFill(const brimir::gpu::vdp1::Vdp1CrackFill &fill, NxFbram &nx, NxCover &cover);
+// Where RasterSpan's command `id` marks what it covers: the pixels it draws to the main plane, the transparent and
+// end-code texels it steps on and its mesh's holes (a replicated span: only what it draws)
+struct CoverMark {
+    NxCover *cover = nullptr;
+    uint32 fb = 0;
+    uint32 id = 0;
+};
+
 // -----------------------------------------------------------------------------
 // Generator
 
@@ -194,7 +213,7 @@ struct NxFragment {
 
 // Appends the span's fragments (keys in [slotBase, slotBase + slots))
 void RasterSpan(uint32 n, const ref::RasterState &state, const ref::CommandParams &cmd, const NxSpan &span,
-                const uint8 *vram, std::vector<NxFragment> &out);
+                const uint8 *vram, std::vector<NxFragment> &out, const CoverMark &mark = {});
 
 struct NxResolveStats {
     uint64 fragments = 0;
@@ -212,6 +231,9 @@ NxResolveStats Resolve(uint32 drawFB, std::vector<NxFragment> fragments, NxFbram
 
 uint64 Erase(const brimir::gpu::vdp1::Vdp1ErasePushConstants &params, NxFbram &nx);
 void ApplyFbWrites(std::span<const brimir::gpu::vdp1::Vdp1FbWrite> writes, NxFbram &nx);
+// ... and what they do to the cover map
+void Erase(const brimir::gpu::vdp1::Vdp1ErasePushConstants &params, NxCover &cover);
+void ApplyFbWrites(std::span<const brimir::gpu::vdp1::Vdp1FbWrite> writes, NxCover &cover);
 
 // -----------------------------------------------------------------------------
 // Driver
@@ -287,6 +309,11 @@ public:
         m_probe = probe;
     }
 
+    // Follows the cover map and applies the CrackFill ops (null: they do nothing)
+    void SetCover(NxCover *cover) {
+        m_cover = cover;
+    }
+
     // `native` and `nx` hold the start state (nx usually ReplicateFrom(native)); VDP1 VRAM starts as `vram` (zero when
     // empty) and follows the batches' uploads
     ReferenceNx(ref::Fbram &native, NxFbram &nx, Options options, std::span<const uint8> vram = {});
@@ -318,6 +345,8 @@ private:
     std::function<void(const BatchObservation &)> m_observer;
     std::vector<ref::Fragment> m_observedFragments;
     RasterProbe *m_probe = nullptr;
+    NxCover *m_cover = nullptr;
+    brimir::gpu::vdp1::Vdp1CoverIds m_coverIds;
     // The previous batch's end, its last command and last span's quad step (capacity-split continuations)
     bool m_prevCapacity = false;
     brimir::gpu::vdp1::Vdp1CommandParams m_prevCommand{};
