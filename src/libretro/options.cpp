@@ -155,6 +155,24 @@ static struct retro_core_option_v2_definition option_defs[] = {
         },
         "enabled"
     },
+    {
+        // Live: applies at the next frame, like brimir_internal_resolution (VulkanOutput::SetVdp1CrackFill,
+        // GlOutput::SetVdp1CrackFill).
+        "brimir_vdp1_crack_fill",
+        "VDP1 Crack Fill",
+        nullptr,
+        "Closes the thin see-through gaps between polygons at higher internal resolutions. Only used with VDP1 "
+        "Upscaling at Internal Resolution 2x or more. Uses more video memory (up to 64 MB at 4x). Applies "
+        "immediately.",
+        nullptr,
+        "video",
+        {
+            { "disabled", "Disabled" },
+            { "enabled", "Enabled" },
+            { nullptr, nullptr }
+        },
+        "disabled"
+    },
 #endif
     {
         "brimir_deinterlacing",

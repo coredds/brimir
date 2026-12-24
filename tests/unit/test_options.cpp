@@ -363,6 +363,7 @@ TEST_CASE("Core options default values match OptionCache defaults", "[options][l
         { "brimir_renderer",             "software" },
         { "brimir_internal_resolution",  "1"        },
         { "brimir_vdp1_upscaling",       "enabled"  },
+        { "brimir_vdp1_crack_fill",      "disabled" },
 #endif
     };
 
@@ -730,6 +731,36 @@ TEST_CASE("Core options include the VDP1 upscaling option (GPU renderer builds)"
     CHECK(found->values[2].value == nullptr);
 }
 
+TEST_CASE("Core options include the VDP1 crack fill option, off by default (GPU renderer builds)",
+          "[options][libretro]") {
+    const struct retro_core_options_v2* options = brimir_get_core_options_v2();
+    REQUIRE(options != nullptr);
+    const retro_core_option_v2_definition* found = nullptr;
+    for (int i = 0; options->definitions[i].key != nullptr; ++i) {
+        if (std::strcmp(options->definitions[i].key, "brimir_vdp1_crack_fill") == 0) {
+            found = &options->definitions[i];
+            // Below the option it depends on
+            REQUIRE(i > 0);
+            CHECK(std::strcmp(options->definitions[i - 1].key, "brimir_vdp1_upscaling") == 0);
+            break;
+        }
+    }
+    REQUIRE(found != nullptr);
+    CHECK(std::strcmp(found->desc, "VDP1 Crack Fill") == 0);
+    REQUIRE(found->info != nullptr);
+    CHECK(std::strstr(found->info, "Only used with VDP1 Upscaling at Internal Resolution 2x or more.") != nullptr);
+    CHECK(std::strstr(found->info, "Applies immediately.") != nullptr);
+    REQUIRE(found->category_key != nullptr);
+    CHECK(std::strcmp(found->category_key, "video") == 0);
+    REQUIRE(found->default_value != nullptr);
+    CHECK(std::strcmp(found->default_value, "disabled") == 0);
+    REQUIRE(found->values[0].value != nullptr);
+    CHECK(std::strcmp(found->values[0].value, "disabled") == 0);
+    REQUIRE(found->values[1].value != nullptr);
+    CHECK(std::strcmp(found->values[1].value, "enabled") == 0);
+    CHECK(found->values[2].value == nullptr);
+}
+
 // The GPU option texts name only the renderers this build has (plan 4c decision 1)
 #if defined(BRIMIR_VULKAN) && defined(BRIMIR_OPENGL)
 TEST_CASE("The GPU option texts name Vulkan and OpenGL (builds with both)", "[options][libretro]") {
@@ -795,6 +826,7 @@ TEST_CASE("Core options have no internal resolution option without a GPU rendere
     for (int i = 0; options->definitions[i].key != nullptr; ++i) {
         CHECK(std::strcmp(options->definitions[i].key, "brimir_internal_resolution") != 0);
         CHECK(std::strcmp(options->definitions[i].key, "brimir_vdp1_upscaling") != 0);
+        CHECK(std::strcmp(options->definitions[i].key, "brimir_vdp1_crack_fill") != 0);
     }
 }
 #endif

@@ -497,6 +497,7 @@ struct VulkanOutput::Impl {
     bool scaleChangePending = false;
     // VDP1 upscaling (brimir_vdp1_upscaling): requested; a change is applied with the internal resolution's
     bool vdp1Upscaling = false;
+    bool vdp1CrackFill = false; // brimir_vdp1_crack_fill, as vdp1Upscaling
     // Diagnostics (brimir_vkhost checks; logged at detach): submitted frames whose VDP2 work decoded the N x sprite
     // surface, and the VDP1 N x passes the submits carried, in shown and hidden frames, since the attach
     gpu::NxFrameCounts nxShown, nxHidden;
@@ -1103,6 +1104,7 @@ bool VulkanOutput::Impl::AttachRendererTo(gpu::VulkanVDPRenderer &target, std::s
     // logged by the renderer).
     target.SetInternalScale(requestedScale);
     target.SetVdp1Upscaling(vdp1Upscaling);
+    target.SetVdp1CrackFill(vdp1CrackFill);
     std::string presenterError;
     for (uint32_t n = requestedScale; n >= 1 && n != computeImages->Scale(); --n) {
         std::string attemptError;
@@ -1150,14 +1152,16 @@ bool VulkanOutput::Impl::ApplyInternalScale(std::string &error) {
     const uint32_t target = requestedScale;
     const uint32_t before = renderer->InternalScale();
     const bool upscalingChanges = renderer->Vdp1UpscalingRequested() != vdp1Upscaling;
-    if (before == target && computeImages->Scale() == target && !upscalingChanges) {
+    const bool crackFillChanges = renderer->Vdp1CrackFillRequested() != vdp1CrackFill;
+    if (before == target && computeImages->Scale() == target && !upscalingChanges && !crackFillChanges) {
         scaleChangePending = false;
         return true;
     }
     if (before == 1 && target == 1 && computeImages->Scale() == 1 && renderer->Vdp1UpscaleScale() == 0) {
-        // Only VDP1 upscaling changes, at 1x: no N x resources either way, so nothing to wait for
+        // Only VDP1 upscaling or its crack fill changes, at 1x: no N x resources either way, so nothing to wait for
         scaleChangePending = false;
         renderer->SetVdp1Upscaling(vdp1Upscaling);
+        renderer->SetVdp1CrackFill(vdp1CrackFill);
         return true;
     }
     // SetInternalScale's contract: no submitted work of this output uses the renderer's resources (and no command
@@ -1169,10 +1173,21 @@ bool VulkanOutput::Impl::ApplyInternalScale(std::string &error) {
         return false;
     }
     scaleChangePending = false;
-    // 0. VDP1 upscaling turned off: its N x resources go first (the output images keep their size)
+    // 0. VDP1 upscaling or its crack fill turned off: their N x resources go first (the output images keep their size)
     if (upscalingChanges && !vdp1Upscaling) {
         renderer->SetVdp1Upscaling(false);
     }
+    if (crackFillChanges && !vdp1CrackFill) {
+        renderer->SetVdp1CrackFill(false);
+    }
+    const auto turnOn = [&] {
+        if (upscalingChanges && vdp1Upscaling) {
+            renderer->SetVdp1Upscaling(true);
+        }
+        if (crackFillChanges && vdp1CrackFill) {
+            renderer->SetVdp1CrackFill(true);
+        }
+    };
     // 1. Output images of the new scale, before anything changes: without them the renderer stays where it is.
     std::unique_ptr<gpu::OutputImages> grown;
     if (computeImages->Scale() < target) {
@@ -1181,9 +1196,7 @@ bool VulkanOutput::Impl::ApplyInternalScale(std::string &error) {
         if (!grown) {
             NegotiationLog(RETRO_LOG_WARN, "Internal resolution " + std::to_string(target) + "x: " + presenterError +
                                                "; staying at " + std::to_string(before) + "x");
-            if (upscalingChanges && vdp1Upscaling) {
-                renderer->SetVdp1Upscaling(true);
-            }
+            turnOn();
             return true;
         }
     }
@@ -1193,10 +1206,8 @@ bool VulkanOutput::Impl::ApplyInternalScale(std::string &error) {
                                            "x could not be allocated; staying at " + std::to_string(before) + "x");
     }
     const uint32_t effective = renderer->InternalScale();
-    // ... and VDP1 upscaling turned on: its N x resources at the new scale only
-    if (upscalingChanges && vdp1Upscaling) {
-        renderer->SetVdp1Upscaling(true);
-    }
+    // ... and VDP1 upscaling and its crack fill turned on: their N x resources at the new scale only
+    turnOn();
     // 3. The output images follow: the grown ones when the renderer got there (otherwise they are dropped, never handed
     // over), or smaller images when the scale went down (a failure is retried by the frame's FitOutput).
     if (grown && grown->Scale() == effective) {
@@ -2017,6 +2028,14 @@ void VulkanOutput::SetVdp1Upscaling(bool enabled) {
     if (enabled != m.vdp1Upscaling) {
         m.vdp1Upscaling = enabled;
         m.scaleChangePending = true; // applied by ApplyInternalScale with the next recorded frame
+    }
+}
+
+void VulkanOutput::SetVdp1CrackFill(bool enabled) {
+    Impl &m = *m_impl;
+    if (enabled != m.vdp1CrackFill) {
+        m.vdp1CrackFill = enabled;
+        m.scaleChangePending = true; // as SetVdp1Upscaling
     }
 }
 

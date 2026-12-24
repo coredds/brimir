@@ -169,6 +169,9 @@ public:
     // frame to record, after the same waits (ApplyInternalScale): the output images keep their size and the composite
     // stays valid (the woven field too); the frame shows the sprites as drawn under the new setting.
     void SetVdp1Upscaling(bool enabled);
+    // VDP1 crack fill (brimir_vdp1_crack_fill; GpuVdpRendererCore::SetVdp1CrackFill): kept and applied as VDP1
+    // upscaling is; it has resources only while upscaling is active.
+    void SetVdp1CrackFill(bool enabled);
 
     // Light gun crosshairs (brimir/peripheral_input.hpp) drawn on the frames handed over from now on, in every mode:
     // after the frame output pass, a few buffer-to-image copies of solid colour into the output image (never into the

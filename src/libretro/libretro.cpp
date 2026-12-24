@@ -368,6 +368,8 @@ struct OptionCache {
     // Live (the Vulkan or OpenGL renderer with VDP1 on the GPU, internal resolution above 1): applied at the next shown
     // frame.
     std::string vdp1_upscaling = "enabled";
+    // Live, as vdp1_upscaling.
+    std::string vdp1_crack_fill = "disabled";
     // Live: the next shown frame.
     std::string gun_crosshair = "cross";
     // Live: the next frame's input (CoreWrapper::SetInputSettings).
@@ -439,6 +441,11 @@ static void note_internal_resolution(void);
 // stage 4b)
 static bool vdp1_upscaling_requested(void) {
     return g_options.vdp1_upscaling != "disabled";
+}
+
+// brimir_vdp1_crack_fill (the thin gaps between upscaled polygons closed)
+static bool vdp1_crack_fill_requested(void) {
+    return g_options.vdp1_crack_fill == "enabled";
 }
 #endif
 
@@ -572,6 +579,18 @@ static void apply_core_options(bool force) {
 #ifdef BRIMIR_OPENGL
         if (g_glOutput) {
             g_glOutput->SetVdp1Upscaling(vdp1_upscaling_requested());
+        }
+#endif
+    });
+    apply("brimir_vdp1_crack_fill", g_options.vdp1_crack_fill, [](const char*) {
+#ifdef BRIMIR_VULKAN
+        if (g_vulkanOutput) {
+            g_vulkanOutput->SetVdp1CrackFill(vdp1_crack_fill_requested());
+        }
+#endif
+#ifdef BRIMIR_OPENGL
+        if (g_glOutput) {
+            g_glOutput->SetVdp1CrackFill(vdp1_crack_fill_requested());
         }
 #endif
     });
@@ -891,6 +910,7 @@ static void RETRO_CALLCONV vulkan_context_reset(void) {
     }
     g_vulkanOutput->SetInternalScale(requested_internal_resolution());
     g_vulkanOutput->SetVdp1Upscaling(vdp1_upscaling_requested());
+    g_vulkanOutput->SetVdp1CrackFill(vdp1_crack_fill_requested());
     std::string reason;
     const bool live = g_vulkanOutput->ContextReset(environ_cb, reason);
     g_vulkanPresentErrorLogged = false;
@@ -1060,6 +1080,7 @@ static void RETRO_CALLCONV gl_context_reset(void) {
     }
     g_glOutput->SetInternalScale(requested_internal_resolution());
     g_glOutput->SetVdp1Upscaling(vdp1_upscaling_requested());
+    g_glOutput->SetVdp1CrackFill(vdp1_crack_fill_requested());
     // A reset without a destroy (context loss) forgets the old context's objects, the renderer's back half included.
     std::string reason;
     const bool live = g_glOutput->ContextReset(reason);

@@ -357,6 +357,9 @@ void GpuVdpRendererCore::SyncVdp1CrackFill() {
     if (m_vdp1CrackFill && !active && GpuVdp1() && Vdp1NxScale() != 0) {
         Log("VDP1 crack fill off at this internal resolution: its cover maps could not be made (" +
             Vdp1CrackFillFailureName() + ")");
+    } else if (active) {
+        Log("VDP1 crack fill: cover maps at " + std::to_string(Vdp1NxScale()) + "x (" +
+            std::to_string(2 * vdp1::Vdp1NxCoverBufferSize(Vdp1NxScale()) / (1024 * 1024)) + " MiB)");
     }
     if (m_vdp1WorkObserver && (active || m_vdp1CrackFillNotified)) {
         Vdp1WorkEvent event;
