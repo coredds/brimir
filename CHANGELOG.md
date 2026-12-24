@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-24
+
 ### Added
 - **OpenGL renderer** - for RetroArch's `glcore` video driver (its `gl` driver is accepted too; Windows x64 and
   Linux builds): Renderer = `OpenGL` draws VDP2 (backgrounds) and VDP1 (polygons and sprites) on the GPU, as the
@@ -26,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in CI and under WSL; not tested on NVIDIA or Intel GPUs (README, OpenGL renderer, What was tested).
 
 ### Changed
+- Save states and saves are unchanged from 0.15.0 (format 14): states load in either version. Netplay peers should use
+  the same Brimir version.
 - **Internal Resolution and VDP1 Upscaling** - the options' labels no longer end in "(Vulkan)": both GPU renderers
   use them. Their keys are unchanged, so saved settings stay. Their texts name the renderers the build has (Vulkan
   only on Android).
@@ -71,8 +75,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   games as 59.94 fps games. PAL games now start at 50 fps on every driver; NTSC games are unchanged (59.94 fps).
 - **ST-V PDR2** - the SMPC's port 2 idle input pins read with bit 7 low, as in MAME (`0x7E | DO`, was `0xFE | DO`); no visible change in the tested games.
 
-## [0.15.0] - 2026-12-11
+### Known issues
+- At 2x-4x with VDP1 Upscaling on, small gaps can show between polygons with both GPU renderers (for example thin slits
+  in Sega Rally's distant road). The game gives the VDP1 whole-pixel corners, so polygons that touch at 1x may not at
+  4x. VDP1 Upscaling = Disabled avoids it.
 
+## [0.15.0] - 2026-12-11
 ### Added
 - **SH-2 underclocking** (issue #12) - the SH-2 clock option, renamed "SH-2 CPU Clock" (key `brimir_sh2_overclock`
   unchanged), now also offers 50%, 60%, 70%, 80% and 90%. Underclocking lowers the load on the device in games with

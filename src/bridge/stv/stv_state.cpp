@@ -102,7 +102,7 @@ bool DecodeSTVState(std::span<const uint8_t> in, STVStateBlock &out, std::string
         }
         return false;
     };
-    if (STVStateTailSizeIn(in) != in.size()) {
+    if (in.empty() || STVStateTailSizeIn(in) != in.size()) {
         return fail("the state has no ST-V block");
     }
     const size_t blockSize = in.size() - kSTVTrailerSize;

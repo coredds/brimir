@@ -281,6 +281,15 @@ TEST_CASE("stv state: a block with a wrong magic, version, size or trailer is re
     CHECK(refused([](auto &) {}));
 }
 
+TEST_CASE("stv state: an empty tail has no block and is not read", "[stv]") {
+    std::vector<uint8_t> bytes = Encoded(PatternBlock());
+    bytes.clear(); // the bytes stay in the allocation: a decoder that read them would find a valid header
+    stv::STVStateBlock out;
+    std::string why;
+    CHECK_FALSE(stv::DecodeSTVState(bytes, out, &why));
+    CHECK(why == "the state has no ST-V block");
+}
+
 TEST_CASE("stv state: a version 1 block (Brimir 0.10.0) decodes with the 315-5838 at its reset value", "[stv]") {
     stv::STVStateBlock block = PatternBlock();
     const std::vector<uint8_t> v1 = EncodedVersion1(block);

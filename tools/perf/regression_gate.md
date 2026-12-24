@@ -2607,7 +2607,7 @@ builds off). `libretro buildbot` did not run on it (no file of its paths changed
 51427062992 on `32b200b`, was green.
 
 After the gated commit only texts changed, in this entry's commit and the final review's fix wave. `git diff --stat
-abaab81..HEAD` names `CMakeLists.txt`, where the change is one comment (where `BRIMIR_VULKAN` is on by default), and
+abaab81..2b1a6ac` (the merge into `master`) names `CMakeLists.txt`, where the change is one comment (where `BRIMIR_VULKAN` is on by default), and
 otherwise documentation: this file, `README.md`, `CONTRIBUTING.md`, `THIRD_PARTY_NOTICES.txt`,
 `resources/info/brimir_libretro.info`, `src/gpu/gl/README.md` and `tools/perf/README.md`.
 
