@@ -576,6 +576,13 @@ public:
     void SetSH2JitEnabled(bool enable);
     bool IsSH2JitEnabled() const { return m_sh2JitEnabled; }
 
+    /// @brief Recovers the fractions of the VDP1 vertices that games round away (option brimir_vdp1_exact_corners; see
+    /// ymir::sh2::VertexTracker). Slower and 12 MiB larger while on, and the emulation stays the same. Instructions the
+    /// SH-2 JIT runs are not followed. Call between frames, after Initialize().
+    /// @return false when it could not be turned on
+    bool SetVertexTracking(bool enable);
+    bool IsVertexTrackingActive() const;
+
     /// @brief Select the JIT code backend (default: jit::DefaultBackend()). An unavailable kind
     /// selects the IR backend. Changing it drops both executors (and their compiled blocks); if the
     /// JIT is enabled they are recreated with the new backend. Remembered across Initialize().

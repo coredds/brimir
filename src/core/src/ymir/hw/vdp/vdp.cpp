@@ -1,5 +1,7 @@
 #include <ymir/hw/vdp/vdp.hpp>
 
+#include <ymir/hw/sh2/vertex_tracker.hpp> // Brimir
+
 #include <ymir/util/bit_ops.hpp>
 #include <ymir/util/dev_log.hpp>
 
@@ -1118,6 +1120,9 @@ void VDP::VDP1BeginFrame() {
         }
     }
     if (valid) {
+        if (m_vertexTracker != nullptr) { // Brimir
+            m_vertexTracker->DrawStart();
+        }
         m_renderer->VDP1BeginFrame();
 
         m_VDP1CtlState.drawing = true;
@@ -1164,6 +1169,15 @@ uint64 VDP::VDP1ProcessCommand() {
         if (!control.IsValid()) [[unlikely]] {
             devlog::debug<grp::vdp1_cmd>("Invalid command {:X}", static_cast<uint16>(control.command));
             return cycles;
+        }
+        if (m_vertexTracker != nullptr && m_vertexTracker->HasCornerLog()) [[unlikely]] { // Brimir: brimir_bench only
+            if (const uint32 type = control.u16 & 0xF; type >= 2 && type <= 7) {
+                std::array<uint16, 16> words;
+                for (uint32 i = 0; i < words.size(); ++i) {
+                    words[i] = VDP1ReadVRAM<uint16>(cmdAddress + i * sizeof(uint16));
+                }
+                m_vertexTracker->LogCommand(cmdAddress, words);
+            }
         }
         m_renderer->VDP1ExecuteCommand(cmdAddress, control);
         if (control.command == VDP1Command::CommandType::SystemClipping) {

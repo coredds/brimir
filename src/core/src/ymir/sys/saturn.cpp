@@ -764,6 +764,19 @@ uint64 Saturn::StepSlaveSH2Impl() {
     return slaveCycles;
 }
 
+bool Saturn::SetVertexTracking(bool enable) {
+    if (enable == (m_vertexTracker != nullptr)) {
+        return true;
+    }
+    std::unique_ptr<sh2::VertexTracker> tracker = enable ? sh2::VertexTracker::Create() : nullptr;
+    masterSH2.SetVertexTracker(tracker.get());
+    slaveSH2.SetVertexTracker(tracker.get());
+    SCU.SetVertexTracker(tracker.get());
+    VDP.SetVertexTracker(tracker.get());
+    m_vertexTracker = std::move(tracker);
+    return enable == (m_vertexTracker != nullptr);
+}
+
 void Saturn::UpdateFunctionPointers() {
     UpdateFunctionPointersTemplate(m_enableDebugTracing, m_emulateSH2Caches, m_cdblockLLE);
 }

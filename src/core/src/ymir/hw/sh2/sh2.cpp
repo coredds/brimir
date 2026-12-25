@@ -1,5 +1,7 @@
 #include <ymir/hw/sh2/sh2.hpp>
 
+#include <ymir/hw/sh2/vertex_tracker.hpp> // Brimir
+
 #include <ymir/util/bit_ops.hpp>
 #include <ymir/util/data_ops.hpp>
 #include <ymir/util/dev_assert.hpp>
@@ -509,6 +511,13 @@ FLATTEN uint64 SH2::Advance(uint64 cycles, uint64 spilloverCycles) {
         }
     }
 
+    // Brimir: vertex tracker. Its loop is separate, so that this one stays as it is without a tracker.
+    if constexpr (!debug) {
+        if (m_vertexTracker != nullptr) [[unlikely]] {
+            return AdvanceTracked<emulateCache>(cycles, spilloverCycles);
+        }
+    }
+
     // Brimir: the count is kept in a local and stored after every instruction (nothing in InterpretNext writes
     // m_cyclesExecuted; GetCurrentCycleCount reads the stored value), so the loop does not reload it from memory
     // (BRIMIR_FORK.md, performance).
@@ -555,6 +564,17 @@ FLATTEN uint64 SH2::Advance(uint64 cycles, uint64 spilloverCycles) {
         }
     }
     AdvanceDMA<debug, emulateCache>(m_cyclesExecuted - spilloverCycles);
+    return m_cyclesExecuted;
+}
+
+template <bool emulateCache>
+FLATTEN NO_INLINE uint64 SH2::AdvanceTracked(uint64 cycles, uint64 spilloverCycles) {
+    uint64 cyclesExecuted = m_cyclesExecuted;
+    while (cyclesExecuted < cycles) {
+        cyclesExecuted += InterpretNext<false, emulateCache, true>();
+        m_cyclesExecuted = cyclesExecuted;
+    }
+    AdvanceDMA<false, emulateCache>(m_cyclesExecuted - spilloverCycles);
     return m_cyclesExecuted;
 }
 
@@ -1022,6 +1042,10 @@ template <bool emulateCache>
 FLATTEN_EX FORCE_INLINE_EX uint32 SH2::MemPeekLong(uint32 address) {
     return MemRead<uint32, false, true, emulateCache>(address);
 }
+
+// Brimir: for vertex_tracker.cpp
+template uint16 SH2::MemPeekWord<false>(uint32 address);
+template uint32 SH2::MemPeekLong<false>(uint32 address);
 
 template <bool emulateCache>
 FLATTEN_EX FORCE_INLINE_EX void SH2::MemPokeByte(uint32 address, uint8 value) {
@@ -1995,6 +2019,10 @@ FORCE_INLINE bool SH2::StepDMAC(uint32 channel) {
     }
     }
 
+    if (m_vertexTracker != nullptr) [[unlikely]] { // Brimir
+        m_vertexTracker->DMACopy(ch.srcAddress, ch.dstAddress, xferSize);
+    }
+
     // Update address and remaining count
     ch.srcAddress += srcInc;
     ch.dstAddress += dstInc;
@@ -2310,7 +2338,7 @@ BRIMIR_SH2_COLD_INLINE uint64 SH2::EnterException(uint8 vectorNumber) {
 // -----------------------------------------------------------------------------
 // Instruction interpreters
 
-template <bool debug, bool emulateCache>
+template <bool debug, bool emulateCache, bool track>
 FORCE_INLINE uint64 SH2::InterpretNext() { // Brimir: forced into the Advance loop (BRIMIR_FORK.md, performance)
     if (std::bit_cast<uint16>(m_intrFlags) == kIntrFlagsPendingAllowed) [[unlikely]] {
         // Service interrupt
@@ -2351,6 +2379,10 @@ FORCE_INLINE uint64 SH2::InterpretNext() { // Brimir: forced into the Advance lo
     const uint32 pc = PC;
     const uint16 instr = FetchInstruction<emulateCache>(pc);
     TraceExecuteInstruction<debug>(m_tracer, pc, instr, m_delaySlot);
+
+    if constexpr (track) {
+        m_vertexTracker->FollowInstruction(*this, instr);
+    }
 
     const OpcodeType opcode = DecodeTable::s_instance.opcodes[m_delaySlot][instr];
 

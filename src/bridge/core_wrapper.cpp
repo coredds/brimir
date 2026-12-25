@@ -3049,6 +3049,14 @@ void CoreWrapper::SetSH2JitEnabled(bool enable) {
     }
 }
 
+bool CoreWrapper::SetVertexTracking(bool enable) {
+    return m_saturn ? m_saturn->SetVertexTracking(enable) : !enable;
+}
+
+bool CoreWrapper::IsVertexTrackingActive() const {
+    return m_saturn && m_saturn->GetVertexTracker() != nullptr;
+}
+
 bool CoreWrapper::IsSH2CacheEmulationActive() const {
     return m_saturn && m_saturn->IsSH2CacheEmulationEnabled();
 }

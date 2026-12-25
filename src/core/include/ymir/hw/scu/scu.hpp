@@ -31,6 +31,12 @@
 
 #include <iosfwd>
 
+namespace ymir::sh2 {
+
+class VertexTracker; // Brimir: vertex_tracker.hpp
+
+} // namespace ymir::sh2
+
 namespace ymir::scu {
 
 // SCU memory map
@@ -455,6 +461,15 @@ public:
 private:
     Probe m_probe{*this};
     debug::ISCUTracer *m_tracer = nullptr;
+
+    // Brimir: vertex tracker (see src/core/BRIMIR_FORK.md)
+    sh2::VertexTracker *m_vertexTracker = nullptr;
+
+public:
+    /// @brief Makes the tracker follow the DMA transfers (not the DSP's). Pass nullptr to stop.
+    void SetVertexTracker(sh2::VertexTracker *tracker) {
+        m_vertexTracker = tracker;
+    }
 };
 
 } // namespace ymir::scu

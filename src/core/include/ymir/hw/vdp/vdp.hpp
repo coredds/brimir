@@ -43,6 +43,12 @@
 #include <thread>
 #include <utility>
 
+namespace ymir::sh2 {
+
+class VertexTracker; // Brimir: vertex_tracker.hpp
+
+} // namespace ymir::sh2
+
 namespace ymir::vdp {
 
 // Contains both VDP1 and VDP2
@@ -559,6 +565,15 @@ public:
 
 private:
     Probe m_probe{*this};
+
+    // Brimir: vertex tracker (see src/core/BRIMIR_FORK.md)
+    sh2::VertexTracker *m_vertexTracker = nullptr;
+
+public:
+    /// @brief Tells the tracker when the VDP1 starts drawing, and what (for its corner log). Pass nullptr to stop.
+    void SetVertexTracker(sh2::VertexTracker *tracker) {
+        m_vertexTracker = tracker;
+    }
 };
 
 } // namespace ymir::vdp
