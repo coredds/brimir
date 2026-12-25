@@ -2611,6 +2611,39 @@ abaab81..2b1a6ac` (the merge into `master`) names `CMakeLists.txt`, where the ch
 otherwise documentation: this file, `README.md`, `CONTRIBUTING.md`, `THIRD_PARTY_NOTICES.txt`,
 `resources/info/brimir_libretro.info`, `src/gpu/gl/README.md` and `tools/perf/README.md`.
 
+### 2026-12-25, `feature/subpixel-corners` VDP1 crack fill (`ad439c8`, `5686114`) against `master` (`ddd3200`)
+
+The option `brimir_vdp1_crack_fill`, off in every run here. What a run with it off passes through: one small addition
+per VDP1 command in the front half (the part of the picture the system clips allow) and a check at each framebuffer
+swap. No shader of the base changed.
+
+Result: **no complete `GATE: PASS` in one run; every check passed on one of two builds that differ only in the writer
+of the VDP1 op dump file.**
+
+- Run 1, `ad439c8`, whole and at the defaults, 104 min: `GATE: FAIL`. The three speed checks and `sw-output` passed;
+  `vk-output` differed in 2 of 51 cases, `bios_2x_dump` and `vf2_state_1x_dump`. Their frames were identical; the dump
+  files were equal but for the format number and one empty list (4 zero bytes) per op list, compared byte by byte.
+- `5686114`: op dumps without crack fills keep their format.
+- Run 2, `5686114`, `-Skip 'sw-speed,sw-dll-speed,vk-speed'`, 25 min: `sw-output` and `vk-output` pass (18 pairs and
+  51 cases identical), `GATE: INCOMPLETE` because of the skipped checks. The speed was not measured again on this
+  commit: the changed code runs only when a dump is asked for.
+
+An earlier run on `8fa1008` is not counted: the worktree lacked a BIOS file, so three checks did not run.
+
+SHA-256 (first 16 digits): base bench `3613EA837824A315`, core `A82CBC686C517BEC`, vkhost `68E4C642219013D7`; `ad439c8` bench `446974746BD54FD5`, core `23C1143F4DFC728E`, vkhost `D475880F291CF58D`;
+`5686114` bench `2B5838F27DDFC86D`, core `A02642656172A0B1`, vkhost `58370F1716EEDCFD`.
+
+Machine: as the entry before (driver 32.0.32031.5009). InventorySvc `Stopped` before and after run 1; WhatsApp had a
+process open. No used run started above the 5 % load limit; none was rejected.
+
+| check (run 1) | result | largest change |
+|---|---|---|
+| sw-speed | pass, 6 cases | `sfz3` unthr +0.40 % (4/6, noise) |
+| sw-dll-speed | pass, 3 cases | `sfz3` +1.18 % (5/6, `SLOWER`, below the 2 % limit; this case moves by about +-3.7 % between sessions with identical builds) |
+| vk-speed | pass, 12 cases | total: `sfz3` 4x +0.20 % (4/6, noise); cpu: `pdz` 4x +0.39 % (5/6, `SLOWER`) |
+
+The gate does not test the OpenGL renderer, nor the option on.
+
 ## Stage 2 OpenGL speed
 
 The speed measurement that ends stage 2 (design question 1 of the OpenGL renderer: full speed, 60/50 fps, on the
