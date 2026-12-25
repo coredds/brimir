@@ -1730,6 +1730,65 @@ forbid_log(vdp1_fill_off "VDP1 crack fill")
 message(STATUS "vdp1_fill: VDP1 crack fill off by default; live changes with upscaling off/on and 2x -> 4x -> 3x, also "
                "with run-ahead, identical to software at the sample points; the state saved with it on equal")
 
+# vdp1_corners_*: VDP1 exact corners (brimir_vdp1_exact_corners, disabled by default) follow the option, the internal
+# resolution, VDP1 upscaling and the SH-2 JIT, whose instructions the tracker doesn't see. Shapes may move by parts of
+# a pixel; the menu has none that do at the sample points, so every frame stays identical to software there. The state
+# saved with them on equals software's.
+function(check_corners_log name)
+    string(REGEX MATCHALL "VDP1 exact corners [^\r\n]*" corners "${${name}_err}")
+    if(NOT "${corners}" STREQUAL "${ARGN}")
+        fail(${name} "log lines '${corners}', expected '${ARGN}'")
+    endif()
+endfunction()
+set(corners_on "VDP1 exact corners on")
+set(corners_off "VDP1 exact corners off")
+set(corners_jit "VDP1 exact corners have no effect with the SH-2 JIT")
+set(corners_state "${state_dir}/vdp1_corners.state")
+set(corners_toggles --internal-resolution 2 --set-option-at 70 brimir_vdp1_exact_corners=enabled
+                    --set-option-at 130 brimir_internal_resolution=1 --set-option-at 160 brimir_internal_resolution=4
+                    --set-option-at 200 brimir_vdp1_exact_corners=disabled
+                    --set-option-at 220 brimir_vdp1_exact_corners=enabled
+                    --set-option-at 240 brimir_vdp1_upscaling=disabled)
+run_vkhost(vdp1_corners_toggle --vulkan --gpu-vdp1 --hash-sample 1 --save-state-at 100 "${corners_state}"
+           ${corners_toggles})
+run_vkhost(vdp1_corners_toggle_runahead --vulkan --gpu-vdp1 --hash-sample 1 --runahead ${corners_toggles})
+check_run(vdp1_corners_toggle 300)
+check_run(vdp1_corners_toggle_runahead 300 REFERENCE software_runahead)
+foreach(name IN ITEMS vdp1_corners_toggle vdp1_corners_toggle_runahead)
+    check_corners_log(${name} ${corners_on} ${corners_off} ${corners_on} ${corners_off} ${corners_on} ${corners_off})
+endforeach()
+execute_process(COMMAND "${STATE_DIFF}" "${sw_state}" "${corners_state}"
+                OUTPUT_VARIABLE state_diff_out ERROR_VARIABLE state_diff_err RESULT_VARIABLE state_diff_code)
+if(NOT state_diff_code EQUAL 0)
+    fail(vdp1_corners_toggle "the software- and VDP1-exact-corners-saved states differ outside the allowlist (exit "
+                             "${state_diff_code}):\n${state_diff_out}${state_diff_err}")
+endif()
+run_vkhost(vdp1_corners_jit --vulkan --gpu-vdp1 --internal-resolution 2 --hash-sample 1
+           --option brimir_vdp1_exact_corners=enabled --option brimir_sh2_jit=enabled
+           --set-option-at 150 brimir_sh2_jit=disabled
+           --set-option-at 200 brimir_sh2_jit=enabled)
+check_run(vdp1_corners_jit 300)
+check_corners_log(vdp1_corners_jit ${corners_jit} ${corners_on} ${corners_jit})
+run_vkhost(vdp1_corners_jit_cache --vulkan --gpu-vdp1 --internal-resolution 2 --option brimir_vdp1_exact_corners=enabled
+           --option brimir_sh2_jit=enabled --option brimir_sh2_cache=enabled)
+check_run(vdp1_corners_jit_cache 300 ALLOWED 300)
+check_corners_log(vdp1_corners_jit_cache ${corners_on})
+run_vkhost(vdp1_corners_1x --vulkan --gpu-vdp1 --option brimir_vdp1_exact_corners=enabled)
+run_vkhost(vdp1_corners_native --vulkan --gpu-vdp1 --internal-resolution 2 --hash-sample 1
+           --option brimir_vdp1_exact_corners=enabled --option brimir_vdp1_upscaling=disabled)
+run_vkhost(vdp1_corners_software --option brimir_vdp1_exact_corners=enabled)
+run_vkhost(vdp1_corners_default --vulkan --gpu-vdp1 --internal-resolution 2)
+run_vkhost(vdp1_corners_off --vulkan --gpu-vdp1 --internal-resolution 2 --option brimir_vdp1_exact_corners=disabled)
+check_run(vdp1_corners_1x 300)
+check_run(vdp1_corners_native 300)
+check_run(vdp1_corners_software 0)
+check_run(vdp1_corners_off 300 REFERENCE vdp1_corners_default)
+foreach(name IN ITEMS vdp1_corners_1x vdp1_corners_native vdp1_corners_software vdp1_corners_default vdp1_corners_off)
+    check_corners_log(${name})
+endforeach()
+message(STATUS "vdp1_corners: VDP1 exact corners off by default; on and off with the option, 2x -> 1x -> 4x, VDP1 "
+               "upscaling and the SH-2 JIT, also with run-ahead; the state saved with them on equal")
+
 # Deterministic runs: --fixed-date pins the RTC (BRIMIR_RTC_FIXED: the virtual clock at brimir_bench's lockstep date).
 # Two software BIOS runs of 600 frames, started at different host times, are identical: every frame, and the states
 # after the last frame in every section (brimir_state_diff --strict), the SMPC RTC fields included.

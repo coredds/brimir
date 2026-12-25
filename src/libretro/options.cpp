@@ -173,6 +173,23 @@ static struct retro_core_option_v2_definition option_defs[] = {
         },
         "disabled"
     },
+    {
+        // Live: applies at the next frame (libretro.cpp, sync_vertex_tracking).
+        "brimir_vdp1_exact_corners",
+        "VDP1 Exact Corners (Heavy)",
+        nullptr,
+        "Recovers the precision games lose when they round polygon corners: 3D shakes less and distant objects are "
+        "clearer. Needs a fast CPU. Works best with VDP1 Crack Fill. Only used with VDP1 Upscaling at Internal "
+        "Resolution 2x or more. Has no effect with SH-2 JIT. Applies immediately.",
+        nullptr,
+        "video",
+        {
+            { "disabled", "Disabled" },
+            { "enabled", "Enabled" },
+            { nullptr, nullptr }
+        },
+        "disabled"
+    },
 #endif
     {
         "brimir_deinterlacing",
