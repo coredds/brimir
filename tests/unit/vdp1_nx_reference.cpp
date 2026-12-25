@@ -825,6 +825,18 @@ std::array<CoordS32, 4> NxVertices(const std::array<CoordS32, 4> &v, sint32 n, V
 // Exact corners: the header's rule. `start` is N * v plus the fraction (0 when unknown), `at` the corner's place.
 struct ExactCorners {
     std::array<CoordS32, 4> start{}, at{};
+    bool whole = false; // a rectangle, `at` the outer sub-pixels of its corners' N x blocks
+
+    void CoverPixels(sint32 n) {
+        const auto [minX, maxX] = std::minmax({start[0].x(), start[1].x()});
+        const auto [minY, maxY] = std::minmax({start[0].y(), start[3].y()});
+        const sint32 left = minX, right = maxX + n - 1, top = minY, bottom = maxY + n - 1;
+        const bool mirrored = start[1].x() < start[0].x(), upsideDown = start[3].y() < start[0].y();
+        const sint32 ax = mirrored ? right : left, bx = mirrored ? left : right;
+        const sint32 ay = upsideDown ? bottom : top, dy = upsideDown ? top : bottom;
+        at = {{{ax, ay}, {bx, ay}, {bx, dy}, {ax, dy}}};
+        whole = true;
+    }
 };
 
 std::optional<ExactCorners> PlaceExactly(const std::array<CoordS32, 4> &v, const std::array<sint16, 8> &fractions,
@@ -1481,15 +1493,24 @@ std::vector<NxSpan> GenerateBatch(const Options &o, const BatchInput &in, Comman
         CommandCounts::Class cls{};
         Kind kind = Classify(o, cmd, cls);
         std::optional<ExactCorners> exact;
-        const bool onePixel = std::all_of(cmd.vertices.begin(), cmd.vertices.end(), [&](CoordS32 p) {
-            return p.x() == cmd.vertices[0].x() && p.y() == cmd.vertices[0].y();
-        });
-        if (o.quadPath && (kind == Kind::Rect || kind == Kind::Quad || kind == Kind::Thin) && !onePixel &&
+        if (o.quadPath && (kind == Kind::Rect || kind == Kind::Quad || kind == Kind::Thin) &&
             cmdIndex < in.fractions.size()) {
             exact = PlaceExactly(cmd.vertices, in.fractions[cmdIndex], static_cast<sint32>(o.scale),
                                  in.states[cmdIndex].doubleV);
         }
-        if (exact) {
+        if (exact && IsRect(cmd.vertices)) {
+            if (IsRect(exact->start)) {
+                exact->CoverPixels(static_cast<sint32>(o.scale));
+            } else if (std::all_of(cmd.vertices.begin(), cmd.vertices.end(), [&](CoordS32 p) {
+                           return p.x() == cmd.vertices[0].x() && p.y() == cmd.vertices[0].y();
+                       })) {
+                exact.reset(); // a single pixel
+            }
+        }
+        if (exact && exact->whole) {
+            kind = Kind::Quad;
+            cls = CommandCounts::ExactQuad;
+        } else if (exact) {
             const bool thin = IsCollinear(cmd.vertices) && IsCollinear(exact->start);
             kind = thin ? Kind::Thin : Kind::Quad;
             cls = thin ? CommandCounts::ExactThin : CommandCounts::ExactQuad;

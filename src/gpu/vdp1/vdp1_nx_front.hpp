@@ -56,7 +56,7 @@ enum class Vdp1NxCommandClass : uint8_t {
     LineParallel,  // line or polyline: N parallel N x lines
     ReplicateWrap, // native counters wrap
     Continuation,  // a quad-kind command repeated after a capacity split (generated in an earlier batch)
-    ExactQuad,     // exact corners: a quad with at least one corner off the whole VDP1 pixels
+    ExactQuad,     // exact corners: a quad or rectangle with a corner off the whole VDP1 pixels
     ExactThin,     // exact corners: such a collinear quad, N parallel copies
     Count
 };

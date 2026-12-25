@@ -362,7 +362,7 @@ TEST_CASE("VDP1 N x generator equals the reference generator on seeded tables", 
     CHECK(total.prod.spans[gpu::kNxSpanReplicate] > 0);
 }
 
-TEST_CASE("VDP1 N x generator equals the reference generator: thin shapes that moved",
+TEST_CASE("VDP1 N x generator equals the reference generator: rectangles and thin shapes that moved",
           "[vdp1][nx][front][exactcorners]") {
     Totals total;
     for (const std::array<sint16, 8> &f : {std::array<sint16, 8>{2048, 0, 2048, 0, 2048, 0, 2048, 0},
@@ -373,7 +373,8 @@ TEST_CASE("VDP1 N x generator equals the reference generator: thin shapes that m
             const uint16 tex = s.AddTexture(RGBTexture(8, 8, 3));
             const uint16 g = s.AddGouraud({0x001F, 0x03E0, 0x7C00, 0x4210});
             s.Op0(Op::Kind::BeginFrame);
-            const std::array<std::array<CoordS32, 4>, 6> shapes{{{{{130, 20}, {130, 20}, {130, 60}, {130, 60}}},
+            const std::array<std::array<CoordS32, 4>, 7> shapes{{{{{170, 27}, {177, 27}, {177, 20}, {170, 20}}},
+                                                                 {{{130, 20}, {130, 20}, {130, 60}, {130, 60}}},
                                                                  {{{140, 60}, {140, 60}, {140, 20}, {140, 20}}},
                                                                  {{{150, 20}, {150, 60}, {150, 60}, {150, 20}}},
                                                                  {{{100, 80}, {140, 80}, {140, 80}, {100, 80}}},
@@ -393,8 +394,8 @@ TEST_CASE("VDP1 N x generator equals the reference generator: thin shapes that m
         }
     }
     CheckClassCounts(total);
-    CHECK(total.prod.commands[static_cast<size_t>(gpu::Vdp1NxCommandClass::ExactThin)] == 2 * 2 * 4 * 10);
-    CHECK(total.prod.commands[static_cast<size_t>(gpu::Vdp1NxCommandClass::Rect)] == 2 * 2 * 4 * 2);
+    CHECK(total.prod.commands[static_cast<size_t>(gpu::Vdp1NxCommandClass::ExactThin)] == 2 * 2 * 4 * 2);
+    CHECK(total.prod.commands[static_cast<size_t>(gpu::Vdp1NxCommandClass::ExactQuad)] == 2 * 2 * 4 * 12);
 }
 
 TEST_CASE("VDP1 N x generator equals the reference generator (long)", "[vdp1][nx][front][.]") {

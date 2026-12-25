@@ -42,11 +42,14 @@
 //     Exact corners (BatchInput::fractions; distorted sprites and polygons only): when at least one coordinate of a
 //     command has a known fraction f that is not 0, each coordinate with a known one is at
 //       N * v + ((N * (f << doubleV)) >> 12) + c   (doubleV: 0 for x; the shift rounds down),
-//     the others at N * v + c as above, and the command is a quad: a Rect too (its corners need not be parallel any
-//     more), a Thin one unless its corners are still on one line; that stays N copies, offset 0..N-1 from
-//     N * v + ((N * (f << doubleV)) >> 12) on the minor axis. Without such a coordinate nothing changes. The + c was
-//     chosen by the sub-pixels between polygons that stay open on ten captured frames of five games: slightly fewer
-//     than without it, and corners at whole coordinates stay where they are.
+//     the others at N * v + c as above, and the command is a quad. Three exceptions, all without the + c:
+//       a Rect that is still a rectangle covers the N x blocks of its corners whole, as a Rect does (2D games draw
+//       strips that end one pixel before the next one starts);
+//       corners on one line that are still on one are N copies, offset 0..N-1 on the minor axis;
+//       a single pixel that is no rectangle any more stays where it is.
+//     Without such a coordinate nothing changes. The + c was chosen by the sub-pixels between polygons that stay open
+//     on ten captured frames of five games: slightly fewer than without it, and corners at whole coordinates stay where
+//     they are.
 //   - Replicate: each native fragment of a native span becomes its N x N block, key = base + N^2 * nativeKey + j * N + i.
 //     For the commands whose native geometry wraps the 13-bit counters, decided from the command alone (so a command
 //     split over batches keeps one kind): an edge delta outside [-4096, 4095], a quad major delta of 2048 or more, or

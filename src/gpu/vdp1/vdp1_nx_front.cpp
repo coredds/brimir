@@ -379,7 +379,8 @@ uint32_t ClippedLength(Point a, Point b, int32_t maxX, int32_t maxY) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Classification (vdp1_nx_reference.cpp, Classify, with the default rules)
 
-enum class Kind : uint8_t { Rect, Quad, Thin, LineParallel, Replicate };
+// Box: a rectangle that exact corners moved
+enum class Kind : uint8_t { Rect, Box, Quad, Thin, LineParallel, Replicate };
 
 constexpr int32_t kMaxNativeLineMajor = 1364; // longer native lines wrap LineStepper's 13-bit counters (vdp1_clip.hpp)
 
@@ -650,7 +651,14 @@ public:
         for (uint32_t i = 0; i < 4; ++i) {
             base[i] = {blocks[i].x + c, blocks[i].y + c};
         }
-        if (kind == Kind::Thin) {
+        if (kind == Kind::Box) {
+            // Whole blocks, like Rect: 2D games draw strips that end one pixel before the next one starts
+            const bool right = blocks[1].x >= blocks[0].x, down = blocks[3].y >= blocks[0].y;
+            for (uint32_t i = 0; i < 4; ++i) {
+                const bool atB = i == 1 || i == 2, atD = i >= 2;
+                base[i] = {blocks[i].x + (atB == right ? m_sn - 1 : 0), blocks[i].y + (atD == down ? m_sn - 1 : 0)};
+            }
+        } else if (kind == Kind::Thin) {
             // T2: N copies offset 0..N-1 on the minor axis of the vertices' bounding box
             int32_t minX = blocks[0].x, maxX = minX, minY = blocks[0].y, maxY = minY;
             for (const Point &p : blocks) {
@@ -833,15 +841,16 @@ std::span<const Vdp1NxSubBatch> GenerateNx(const Vdp1OpList &ops, uint32_t batch
         Vdp1NxCommandClass cls{};
         Kind kind = Classify(cmd, v, cls);
         std::array<Point, 4> blocks = NxBlocks(v, static_cast<int32_t>(scale));
-        // A single pixel stays one: placed exactly it would be a sub-pixel
-        const bool pixel = kind == Kind::Rect && v[0].x == v[2].x && v[0].y == v[2].y;
         if (const size_t index = size_t{batch.cmdOffset} + cmdIndex;
-            index < ops.fractions.size() && !pixel &&
-            (kind == Kind::Rect || kind == Kind::Quad || kind == Kind::Thin) &&
+            index < ops.fractions.size() && (kind == Kind::Rect || kind == Kind::Quad || kind == Kind::Thin) &&
             AddFractions(blocks, ops.fractions[index], static_cast<int32_t>(scale), Vdp1RasDoubleV(cmd.rasterFlags))) {
-            const bool thin = IsCollinear(v) && IsCollinear(blocks); // (a thin shape can be a rectangle)
-            kind = thin ? Kind::Thin : Kind::Quad;
-            cls = thin ? Vdp1NxCommandClass::ExactThin : Vdp1NxCommandClass::ExactQuad;
+            const bool box = kind == Kind::Rect && IsRect(blocks);
+            const bool pixel = kind == Kind::Rect && v[0].x == v[2].x && v[0].y == v[2].y;
+            if (box || !pixel) { // a single pixel that isn't a rectangle any more would be a sub-pixel or two
+                const bool thin = !box && IsCollinear(v) && IsCollinear(blocks);
+                kind = box ? Kind::Box : thin ? Kind::Thin : Kind::Quad;
+                cls = thin ? Vdp1NxCommandClass::ExactThin : Vdp1NxCommandClass::ExactQuad;
+            }
         }
         switch (kind) {
         case Kind::Replicate:
@@ -850,6 +859,7 @@ std::span<const Vdp1NxSubBatch> GenerateNx(const Vdp1OpList &ops, uint32_t batch
             }
             break;
         case Kind::Rect: gen.Rect(cmdIndex, first, end); break;
+        case Kind::Box:
         case Kind::Quad:
         case Kind::Thin:
         case Kind::LineParallel:
