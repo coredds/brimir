@@ -112,12 +112,12 @@ Needs VDP1/VDP2 viewport manipulation or post-transform vertex adjustment. Requi
 Hook into `IVDPRenderer::VDP1WriteVRAM()` and `VDP1WriteFB()` to dump/intercept texture data. Dump on first write, hash, load replacement from disk.
 
 ### 23. Sub-Pixel Vertex Precision (PGXP-style)
-**Layer**: SH-2 (Brimir-owned), SCU DSP, renderers | **Target**: after 0.16.0, as core options, off by default
+**Layer**: SH-2 (Brimir-owned), renderers | **Target**: after 0.16.0, as core options, off by default
 
 Games compute where each polygon corner goes, then round it to a whole pixel for the VDP1. At 2x-4x the rounding shows as small gaps between polygons (Sega Rally's distant road), wobble and snapping. Two options for the Vulkan and OpenGL renderers at 2x-4x, each useful alone; off, the same frames and speed as today:
 
 1. **VDP1 Crack Fill** (done, unreleased): the renderer fills gaps thinner than one Saturn pixel between two polygons from the nearer one. No extra work for the emulated CPUs.
-2. **VDP1 Exact Corners** (next): keep the corner's fraction by following the values from the game's 3D maths (either SH-2, interpreter and JIT, or the SCU DSP) through memory and DMA to the VDP1 command table, as PGXP does on the PlayStation, and draw with the exact corners. This is the part that addresses wobble and snapping. A feasibility test on 2026-12-24 (five games) found it practical; it costs CPU time, and there is no single chip to watch as on the PlayStation, so some games may not work with it.
+2. **VDP1 Exact Corners** (done, unreleased): the core follows the values from the game's 3D maths on either SH-2 (interpreter) through memory and DMA to the VDP1 command table, keeps the fraction that was rounded away, and draws with the exact corners, as PGXP does on the PlayStation. This is the part that addresses wobble and snapping. It costs CPU time. Not covered: the SH-2 JIT (the option has no effect with it) and corners calculated on the SCU DSP.
 3. Perspective-correct textures, a possible later step: the VDP1 draws affine-textured quads.
 
 ### More Controller Types
