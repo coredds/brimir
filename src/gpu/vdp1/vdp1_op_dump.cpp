@@ -10,8 +10,13 @@ namespace brimir::gpu::vdp1 {
 
 namespace {
 
-constexpr char kMagic[8] = {'B', 'R', 'V', '1', 'O', 'P', 'S', '3'};
-constexpr char kMagicNoCrackFills[8] = {'B', 'R', 'V', '1', 'O', 'P', 'S', '1'}; // no CrackFill ops
+// The last character is the format: what the file has beyond what it had at first. A file is written in the lowest one
+// that holds its lists, so it stays what it was before the VDP1 enhancements existed when they are off. ('2' was a
+// trial's.)
+constexpr char kMagic[7] = {'B', 'R', 'V', '1', 'O', 'P', 'S'};
+constexpr char kFormatPlain = '1';
+constexpr char kFormatCrackFills = '3'; // and crackFills
+constexpr char kFormatFractions = '4';  // and crackFills and fractions
 constexpr uint32_t kMaxElements = 1u << 28;
 
 class Writer {
@@ -67,10 +72,11 @@ private:
 };
 
 template <typename Io, typename List>
-bool ListFields(Io &io, List &l, bool crackFills) {
+bool ListFields(Io &io, List &l, char format) {
     return io.Vector(l.ops) && io.Vector(l.segments) && io.Vector(l.batches) && io.Vector(l.commands) &&
            io.Vector(l.spans) && io.Vector(l.vramCopies) && io.Vector(l.arena) && io.Vector(l.erases) &&
-           io.Vector(l.fbWrites) && io.Vector(l.fbWriteRuns) && (!crackFills || io.Vector(l.crackFills));
+           io.Vector(l.fbWrites) && io.Vector(l.fbWriteRuns) && (format < kFormatCrackFills || io.Vector(l.crackFills)) &&
+           (format < kFormatFractions || io.Vector(l.fractions));
 }
 
 void Fail(std::string *error, const std::string &text) {
@@ -89,10 +95,13 @@ bool WriteVdp1OpDump(const std::string &path, const Vdp1OpDump &d, std::string *
         Fail(error, "cannot create " + tmp);
         return false;
     }
-    // Without crack fills the file stays what it was before they existed
-    const bool crackFills =
-        std::any_of(d.lists.begin(), d.lists.end(), [](const Vdp1OpList &l) { return !l.crackFills.empty(); });
-    out.write(crackFills ? kMagic : kMagicNoCrackFills, sizeof(kMagic));
+    char format = kFormatPlain;
+    for (const Vdp1OpList &l : d.lists) {
+        format = std::max({format, l.crackFills.empty() ? kFormatPlain : kFormatCrackFills,
+                           l.fractions.empty() ? kFormatPlain : kFormatFractions});
+    }
+    out.write(kMagic, sizeof(kMagic));
+    out.put(format);
     Writer w(out);
     w.Value(d.frame);
     w.Vector(d.fbramStart);
@@ -109,8 +118,11 @@ bool WriteVdp1OpDump(const std::string &path, const Vdp1OpDump &d, std::string *
         w.Vector(l.erases);
         w.Vector(l.fbWrites);
         w.Vector(l.fbWriteRuns);
-        if (crackFills) {
+        if (format >= kFormatCrackFills) {
             w.Vector(l.crackFills);
+        }
+        if (format >= kFormatFractions) {
+            w.Vector(l.fractions);
         }
     }
     w.Vector(d.fbramEnd);
@@ -150,8 +162,9 @@ bool ReadVdp1OpDump(const std::string &path, Vdp1OpDump &d, std::string *error) 
     }
     char magic[sizeof(kMagic)] = {};
     in.read(magic, sizeof(magic));
-    const bool crackFills = std::memcmp(magic, kMagic, sizeof(kMagic)) == 0;
-    if (!in || (!crackFills && std::memcmp(magic, kMagicNoCrackFills, sizeof(kMagic)) != 0)) {
+    const char format = static_cast<char>(in.get());
+    if (!in || std::memcmp(magic, kMagic, sizeof(kMagic)) != 0 ||
+        (format != kFormatPlain && format != kFormatCrackFills && format != kFormatFractions)) {
         Fail(error, "not a VDP1 op dump: " + path);
         return false;
     }
@@ -161,7 +174,7 @@ bool ReadVdp1OpDump(const std::string &path, Vdp1OpDump &d, std::string *error) 
     if (ok) {
         d.lists.assign(lists, {});
         for (Vdp1OpList &l : d.lists) {
-            ok = ok && ListFields(r, l, crackFills);
+            ok = ok && ListFields(r, l, format);
         }
     }
     ok = ok && r.Vector(d.fbramEnd) && r.Value(d.drawFB) && r.Value(d.displayFB) && r.Value(d.hres) &&

@@ -216,6 +216,11 @@ public:
     void SetVdp1CrackFill(bool enabled);
     bool Vdp1CrackFillRequested() const { return m_vdp1CrackFill; }
     bool Vdp1CrackFillActive() const { return GpuVdp1() && Vdp1CrackFill(); }
+    // VDP1 exact corners (the libretro core option brimir_vdp1_exact_corners): the N x sprite surface has the distorted
+    // sprites and polygons at the corners the game calculated, as far as the tracker knows them. Null (the default): at
+    // the whole VDP1 pixels it rounded them to. From the next command on. The tracker must outlive the renderer, or be
+    // taken away before it goes (CoreWrapper::SetVertexTracking does). Native FBRAM never changes.
+    void SetVertexTracker(const ymir::sh2::VertexTracker *tracker) { m_vdp1Front.SetVertexTracker(tracker); }
     // VDP2 decodes the N x sprite surface (the frames show N x sprites).
     bool Vdp2NxSprites() const;
     // Test hook: VDP2 keeps the native sprite layers even with an N x surface (the surface is drawn, not shown).

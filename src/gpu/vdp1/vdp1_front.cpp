@@ -37,6 +37,7 @@ void Vdp1OpList::Clear() {
     fbWrites.clear();
     fbWriteRuns.clear();
     crackFills.clear();
+    fractions.clear();
 }
 
 Vdp1FrontEnd::Vdp1FrontEnd(VDPState &state)
@@ -338,6 +339,17 @@ void Vdp1FrontEnd::BeginDrawCommand(uint32_t cmdAddress, VDP1Command::Control co
     m_cmdReadCount = 0;
     AddRead(cmdAddress, 0x20);
 
+    m_cmdHasFractions = false;
+    if (const uint32_t type = control.u16 & 0xF; m_vertexTracker != nullptr && type >= 2 && type <= 4) {
+        std::array<uint16_t, 8> words;
+        for (uint32_t i = 0; i < words.size(); ++i) {
+            words[i] = ReadVRAM16(cmdAddress + 0x0C + i * 2);
+        }
+        m_vertexTracker->Fractions((cmdAddress >> 1) + 6, words, m_cmdFractions);
+        m_cmdHasFractions = std::any_of(m_cmdFractions.begin(), m_cmdFractions.end(),
+                                        [](int16_t f) { return f != sh2::VertexTracker::kFractionUnknown; });
+    }
+
     const sint32 doubleV = static_cast<sint32>(m_doubleV);
     m_clipH = ctx.sysClipH;
     m_clipV = (static_cast<sint32>(ctx.sysClipV) << doubleV) | doubleV;
@@ -374,6 +386,12 @@ void Vdp1FrontEnd::AddSpan(CoordS32 a, CoordS32 b, uint32_t quadStep, uint32_t t
         OpenBatch();
     }
     if (!m_cmdInBatch) {
+        if (m_cmdHasFractions) {
+            constexpr int16_t kUnknown = sh2::VertexTracker::kFractionUnknown;
+            m_ops.fractions.resize(m_ops.commands.size(), {kUnknown, kUnknown, kUnknown, kUnknown, kUnknown, kUnknown,
+                                                           kUnknown, kUnknown}); // the commands before without any
+            m_ops.fractions.push_back(m_cmdFractions);
+        }
         m_ops.commands.push_back(m_cmd);
         m_fillState[m_batch.drawFB].Add(m_cmd.rasterFlags, m_clipH, m_clipV);
         ++m_batch.cmdCount;

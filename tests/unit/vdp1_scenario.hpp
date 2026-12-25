@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <functional>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -90,6 +91,7 @@ struct Scenario {
     gpu::Vdp1BatchLimits limits; // the front half's batch capacities (lowered in some random tables)
     bool hazardTracking = true;  // off only to show that the tests notice
     bool crackFill = false;      // the front half's (SetCrackFill)
+    std::map<uint32, std::array<sint16, 8>> fractions; // by command address: what a vertex tracker knows (none: empty)
 
     uint32 nextCommand = kCommandBase;
     uint32 nextGouraud = kGouraudBase;
@@ -114,6 +116,11 @@ struct Scenario {
         }
         ops.push_back({.kind = Op::Kind::Command, .address = nextCommand});
         nextCommand += 0x20;
+    }
+
+    // The fractions of the last command's corners (XA YA XB YB XC YC XD YD)
+    void Fractions(const std::array<sint16, 8> &f) {
+        fractions[nextCommand - 0x20] = f;
     }
 
     // Returns CMDSRCA (address / 8), or 0 if it does not fit
@@ -217,7 +224,12 @@ struct Coverage {
 
 void FillMain(const Scenario &s, std::array<vdp::SpriteFB, 2> &fbs);
 // The scenario's registers, clip state, VRAM and framebuffers in a fresh VDPState (both renderers start from this)
+// Random fractions for all the scenario's commands: a third unknown, some 0, most under a pixel, some up to 7
+void AddRandomFractions(Scenario &s, uint64 seed);
 void SetupState(const Scenario &s, vdp::VDPState &state);
+// A tracker that knows the scenario's fractions as long as VRAM holds the commands as they are at first; null: no
+// fractions
+std::unique_ptr<ymir::sh2::VertexTracker> MakeTracker(const Scenario &s);
 vdp::config::Enhancements EnhancementsOf(uint16 value);
 // The ops every runner applies to VDPState the way the VDP does (register writes, erase latches, swaps, the memory
 // writes before their renderer hooks); returns false for the ops it leaves to the runner

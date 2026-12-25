@@ -44,6 +44,7 @@
 
 #include <ymir/hw/vdp/vdp1_defs.hpp>
 #include <ymir/hw/vdp/vdp_configs.hpp>
+#include <ymir/hw/sh2/vertex_tracker.hpp>
 #include <ymir/hw/vdp/vdp_state.hpp>
 
 #include <algorithm>
@@ -130,6 +131,11 @@ struct Vdp1OpList {
     std::vector<Vdp1FbWritePushConstants> fbWriteRuns; // [offset, + count) of fbWrites, applied in order
     std::vector<Vdp1CrackFill> crackFills;             // only with SetCrackFill
 
+    // Only with SetVertexTracker: by index into commands, what the game rounded away from XA YA XB YB XC YC XD YD, in
+    // 1/VertexTracker::kFractionOne of a VDP1 pixel (before the vertical doubling of doubleV), kFractionUnknown where
+    // it isn't known. Shorter than commands (or empty): not known for the rest. The native passes don't use it.
+    std::vector<std::array<int16_t, 8>> fractions;
+
     void Clear();
     bool Empty() const {
         return ops.empty();
@@ -213,6 +219,11 @@ public:
     void SetCrackFill(bool enabled) {
         m_crackFill = enabled;
     }
+    /// @brief VDP1 exact corners: with a tracker the op lists have the fractions of the distorted sprites' and polygons'
+    /// corners. The tracker must outlive this object, or be taken away (nullptr, the default) before it goes.
+    void SetVertexTracker(const ymir::sh2::VertexTracker *tracker) {
+        m_vertexTracker = tracker;
+    }
     /// @brief VDP1SwapFramebuffer, before fbIndex flips: with crack fill, the draw framebuffer is filled if a command
     /// drew to it since its last fill.
     void SwapFramebuffer();
@@ -253,6 +264,7 @@ private:
     Vdp1BatchLimits m_limits;
     bool m_hazardTracking = true;
     bool m_crackFill = false;
+    const ymir::sh2::VertexTracker *m_vertexTracker = nullptr;
     struct FillState {
         bool drawn = false; // since the last CrackFill op
         uint32_t rasterFlags = 0;
@@ -274,6 +286,8 @@ private:
     Vdp1CommandParams m_cmd{};
     bool m_cmdInBatch = false;
     bool m_cmdHasSpans = false;
+    bool m_cmdHasFractions = false; // any of m_cmdFractions is known
+    std::array<int16_t, 8> m_cmdFractions{};
     struct Range {
         uint32_t address, size;
     };
