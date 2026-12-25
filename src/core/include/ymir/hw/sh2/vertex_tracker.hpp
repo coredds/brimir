@@ -5,11 +5,14 @@
 
 #include <ymir/core/types.hpp>
 
+#include <ymir/util/inline.hpp>
+
 #include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
 #include <span>
+
 
 namespace ymir::sh2 {
 
@@ -102,7 +105,7 @@ public:
 
     /// @brief Follows an instruction. Call right before the CPU executes it.
     /// @param[in] master whether `cpu` is the master SH-2
-    void FollowInstruction(SH2 &cpu, bool master, uint16 instr) {
+    FORCE_INLINE void FollowInstruction(SH2 &cpu, bool master, uint16 instr) {
         ++m_ops;
         Cpu &c = m_cpus[master ? 0 : 1];
         // Most instructions have no operand with a correction; those that only pass corrections on leave none then
@@ -111,13 +114,19 @@ public:
         }
     }
 
+
     /// @brief Follows one unit (1, 2, 4 or 16 bytes) copied by a DMA controller.
-    void DMACopy(uint32 src, uint32 dst, uint32 size);
+    NO_INLINE void DMACopy(uint32 src, uint32 dst, uint32 size);
     /// @brief Follows one unit (1, 2 or 4 bytes) written by a DMA controller from somewhere that isn't followed.
-    void DMAClear(uint32 dst, uint32 size);
+    NO_INLINE void DMAClear(uint32 dst, uint32 size);
+    /// @brief Follows one unit (1, 2 or 4 bytes) the SCU has just written.
+    /// @param[in] src the address of the longword read last
+    /// @param[in] srcInc what the source address was increased by before that read
+    /// @param[in] bufPos the byte in that longword behind the last one written
+    NO_INLINE void SCUDMAUnit(uint32 src, uint32 srcInc, uint32 bufPos, uint32 dst, uint32 size);
 
     /// @brief The VDP1 starts drawing.
-    void DrawStart();
+    NO_INLINE void DrawStart();
 
     /// @brief Looks up what coordinates in VDP1 VRAM lack.
     /// @param[in] vramWordAddress the first one's address in VDP1 VRAM, in 16-bit words
@@ -140,16 +149,14 @@ public:
         m_log = file;
     }
 
-    bool HasCornerLog() const {
-        return m_log != nullptr;
-    }
 
     /// @brief Sets the frame number of the records.
     void SetLogFrame(uint32 frame) {
         m_logFrame = frame;
     }
 
-    void LogCommand(uint32 cmdAddress, std::span<const uint16, 16> words);
+    /// @brief The VDP1 runs the command at `cmdAddress`.
+    NO_INLINE void LogCommand(uint32 cmdAddress, std::span<const uint8> vram);
 
     /// @brief The number of coordinates logged so far.
     uint64 GetLoggedCorners() const {

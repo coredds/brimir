@@ -76,6 +76,15 @@ For use with functions that heavily impact build times.
     #define FLATTEN
 #endif
 
+// Brimir: goes on a function in one of the core's hot sources that isn't part of the hot code. With MSVC it's put
+// behind the core's and the GPU renderers' sections (src/core/code_seg), so that it moves none of them: how fast they
+// run depends on their place (tools/perf/README.md, "Code layout").
+#if defined(_MSC_VER) && !defined(__clang__) && defined(NDEBUG)
+    #define BRIMIR_NOT_HOT __declspec(code_seg(".text$c0"))
+#else
+    #define BRIMIR_NOT_HOT
+#endif
+
 #if Ymir_EXTRA_INLINING && defined(__clang__)
     #define FORCE_INLINE_EX FORCE_INLINE
     #define FLATTEN_EX FLATTEN

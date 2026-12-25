@@ -979,10 +979,11 @@ private:
     // A transfer is active if DE = 1, DME = 1, TE = 0, NMIF = 0 and AE = 0.
     bool IsDMATransferActive(const DMAChannel &ch) const;
 
-    template <bool debug, bool emulateCache>
+    // Brimir: `track` tells the vertex tracker what's transferred.
+    template <bool debug, bool emulateCache, bool track = false>
     bool StepDMAC(uint32 channel);
 
-    template <bool debug, bool emulateCache>
+    template <bool debug, bool emulateCache, bool track = false>
     void AdvanceDMA(uint64 cycles);
 
     // --- WDT module ---
@@ -1220,7 +1221,7 @@ private:
     template <bool debug, bool emulateCache, bool track = false>
     uint64 InterpretNext();
 
-    // Brimir: the instruction loop of Advance<false, emulateCache>() with a vertex tracker, and what follows it.
+    // Brimir: the rest of Advance<false, emulateCache>() with a vertex tracker, from the instruction loop on.
     template <bool emulateCache>
     uint64 AdvanceTracked(uint64 cycles, uint64 spilloverCycles);
 

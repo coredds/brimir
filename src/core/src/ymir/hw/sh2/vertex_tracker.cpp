@@ -53,6 +53,7 @@
 
 #include <ymir/hw/sh2/sh2.hpp>
 
+#include <ymir/util/data_ops.hpp>
 #include <ymir/util/inline.hpp>
 
 #include <algorithm>
@@ -61,6 +62,11 @@
 #include <cstring>
 #include <new>
 #include <utility>
+
+// With MSVC behind all the code that runs without a tracker, like BRIMIR_NOT_HOT (ymir/util/inline.hpp)
+#if defined(_MSC_VER) && !defined(__clang__) && defined(NDEBUG)
+    #pragma code_seg(".text$c0")
+#endif
 
 namespace ymir::sh2 {
 
@@ -471,15 +477,13 @@ FORCE_INLINE Entry *VertexTracker::EntryAt(Cpu &c, const uint32 A) {
 // What's in memory, without side effects.
 template <typename T>
 FORCE_INLINE T VertexTracker::Peek(SH2 &cpu, const uint32 A) {
-    // Reads here purge a cache line, whoever does them.
-    if ((A >> 29) == 0x2) {
-        return 0;
-    }
-
-    if constexpr (sizeof(T) == 4) {
-        return cpu.MemPeekLong<false>(A & ~3u);
-    } else {
-        return cpu.MemPeekWord<false>(A & ~1u);
+    switch (A >> 29) {
+    case 0x0:
+    case 0x1:
+    case 0x5: return cpu.m_bus.Peek<T>(A & 0x7FFFFFF);
+    case 0x4:
+    case 0x6: return cpu.m_cache.ReadDataArray<T>(A & ~(uint32)(sizeof(T) - 1));
+    default: return 0; // Registers and the like; reading some of them has effects.
     }
 }
 
@@ -1475,6 +1479,21 @@ void VertexTracker::DMAClear(uint32 dst, uint32 size) {
     }
 }
 
+void VertexTracker::SCUDMAUnit(uint32 src, uint32 srcInc, uint32 bufPos, uint32 dst, uint32 size) {
+    const uint32 read = src & ~3u;
+
+    if (bufPos >= size) {
+        DMACopy(read + bufPos - size, dst, size);
+    } else if (size == 4 && bufPos == 2) {
+        const uint32 readBefore = (src - srcInc) & 0x7FF'FFFC;
+
+        DMACopy(readBefore + 2, dst, 2);
+        DMACopy(read, dst + 2, 2);
+    } else {
+        DMAClear(dst, size);
+    }
+}
+
 void VertexTracker::Fractions(uint32 vramWordAddress, std::span<const uint16> words, std::span<sint16> out) const {
     for (size_t i = 0; i < words.size(); i++) {
         const Entry &a = m_vram[(vramWordAddress + i) & 0x3FFFF];
@@ -1502,7 +1521,19 @@ void VertexTracker::DrawStart() {
     m_frame.start = m_ops;
 }
 
-void VertexTracker::LogCommand(uint32 cmdAddress, std::span<const uint16, 16> words) {
+void VertexTracker::LogCommand(uint32 cmdAddress, std::span<const uint8> vram) {
+    if (m_log == nullptr) {
+        return;
+    }
+
+    std::array<uint16, 16> words;
+    for (uint32 i = 0; i < words.size(); i++) {
+        words[i] = util::ReadBE<uint16>(&vram[(cmdAddress + i * sizeof(uint16)) & 0x7FFFE]);
+    }
+
+    if (const uint32 type = words[0] & 0xF; type < 2 || type > 7) {
+        return;
+    }
     struct Record {
         uint32 frame, address;
         uint16 words[16];
@@ -1517,7 +1548,7 @@ void VertexTracker::LogCommand(uint32 cmdAddress, std::span<const uint16, 16> wo
     r.address = cmdAddress;
     std::memcpy(r.words, words.data(), sizeof(r.words));
     std::fill_n(r.fractions, 8, kFractionUnknown);
-    Fractions((cmdAddress >> 1) + 6, words.subspan(6, count), r.fractions);
+    Fractions((cmdAddress >> 1) + 6, std::span(words).subspan(6, count), r.fractions);
 
     m_cornersTotal += count;
     m_cornersKnown += count - std::count(r.fractions, r.fractions + count, kFractionUnknown);

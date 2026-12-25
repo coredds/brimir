@@ -214,6 +214,10 @@ private:
     // The cycle counter is used to trigger delayed interrupt signals.
     void RunDMA(uint64 cycles);
 
+    // Brimir: RunDMA with and without telling the vertex tracker what's transferred
+    template <bool track>
+    void RunDMAImpl(uint64 cycles);
+
     void RecalcDMAChannel();
 
     void TriggerImmediateDMA(uint32 index);

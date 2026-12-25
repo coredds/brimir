@@ -687,7 +687,8 @@ void SCU::DMAReadIndirectTransfer(uint8 level) {
              true, baseIndirectSrc);
 }
 
-void SCU::RunDMA(uint64 cycles) {
+template <bool track>
+void SCU::RunDMAImpl(uint64 cycles) { // Brimir: was RunDMA
     for (uint32 level = 0; level < m_dmaChannels.size(); ++level) {
         auto &ch = m_dmaChannels[level];
         if (ch.intrDelay == 0) {
@@ -756,21 +757,10 @@ void SCU::RunDMA(uint64 cycles) {
             return value;
         };
 
-        // Brimir: tells the vertex tracker where the unit just written to dst came from. The last read left the source
-        // of its last byte at bufPos - 1 in the longword at currSrcAddr.
+        // Brimir: tells the vertex tracker about the unit just written to dst
         auto follow = [&](uint32 dst, uint32 size) {
-            if (m_vertexTracker == nullptr) [[likely]] {
-                return;
-            }
-            const uint32 src = ch.currSrcAddr & ~3u;
-            if (xfer.bufPos >= size) {
-                m_vertexTracker->DMACopy(src + xfer.bufPos - size, dst, size);
-            } else if (size == 4 && xfer.bufPos == 2) {
-                const uint32 prevSrc = (ch.currSrcAddr - ch.currSrcAddrInc) & 0x7FF'FFFC;
-                m_vertexTracker->DMACopy(prevSrc + 2, dst, 2);
-                m_vertexTracker->DMACopy(src, dst + 2, 2);
-            } else {
-                m_vertexTracker->DMAClear(dst, size);
+            if constexpr (track) {
+                m_vertexTracker->SCUDMAUnit(ch.currSrcAddr, ch.currSrcAddrInc, xfer.bufPos, dst, size);
             }
         };
 
@@ -1128,6 +1118,16 @@ void SCU::RunDMA(uint64 cycles) {
         }
     }
 }
+
+// Brimir: not inlined, which would move the code of its callers (tools/perf/README.md, "Code layout")
+NO_INLINE void SCU::RunDMA(uint64 cycles) {
+    if (m_vertexTracker != nullptr) [[unlikely]] { // Brimir
+        RunDMAImpl<true>(cycles);
+    } else {
+        RunDMAImpl<false>(cycles);
+    }
+}
+
 
 void SCU::RecalcDMAChannel() {
     m_activeDMAChannelLevel = m_dmaChannels.size();
