@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -515,4 +516,31 @@ TEST_CASE("VDP1 front half: crack fill ops at the swap", "[vdp1][front][crackfil
     REQUIRE(back.lists[0].crackFills.size() == 2);
     CHECK(back.lists[0].crackFills[1].rasterFlags == on.crackFills[1].rasterFlags);
     CHECK(back.lists[0].crackFills[1].width == on.crackFills[1].width);
+}
+
+TEST_CASE("VDP1 op dump: without crack fills the file keeps the format from before them", "[vdp1][crackfill]") {
+    gpu::Vdp1OpDump d;
+    d.fbramStart.assign(gpu::kFbramBufferSize, 1);
+    d.fbramEnd.assign(gpu::kFbramBufferSize, 2);
+    d.lists.resize(2);
+    const std::string path = (std::filesystem::temp_directory_path() / "brimir_crackfill_dump_off.bin").string();
+    const auto write = [&] {
+        REQUIRE(gpu::WriteVdp1OpDump(path, d, nullptr));
+        std::ifstream in(path, std::ios::binary);
+        std::string magic(8, '\0');
+        in.read(magic.data(), 8);
+        return std::pair{magic, std::filesystem::file_size(path)};
+    };
+    const auto [offMagic, offSize] = write();
+    CHECK(offMagic == "BRV1OPS1");
+    gpu::Vdp1OpDump back;
+    REQUIRE(gpu::ReadVdp1OpDump(path, back, nullptr));
+    CHECK(back.lists.size() == 2);
+    CHECK(back.fbramEnd == d.fbramEnd);
+
+    d.lists[1].crackFills.push_back({1, 0, 320, 224});
+    const auto [onMagic, onSize] = write();
+    CHECK(onMagic == "BRV1OPS3");
+    CHECK(onSize == offSize + 2 * sizeof(uint32) + sizeof(gpu::Vdp1CrackFill));
+    std::filesystem::remove(path);
 }

@@ -7,8 +7,9 @@
 // Replaying the lists from the start state with the CPU reference (tests/unit/vdp1_raster_reference.hpp) must give the
 // end slices.
 //
-// File: the magic "BRV1OPS1", then little-endian fields in the order of Vdp1OpDump; every vector is a uint32 element
-// count and the elements' raw bytes (the structs are the GPU structs, fixed layout). Vulkan-free.
+// File: the magic "BRV1OPS1" ("BRV1OPS3" when a list has crack fills: only then the lists' crackFills are in the file),
+// then little-endian fields in the order of Vdp1OpDump; every vector is a uint32 element count and the elements' raw
+// bytes (the structs are the GPU structs, fixed layout). Vulkan-free.
 
 #include "gpu/vdp1/vdp1_front.hpp"
 

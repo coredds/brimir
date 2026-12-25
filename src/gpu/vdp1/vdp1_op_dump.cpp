@@ -1,5 +1,6 @@
 #include "gpu/vdp1/vdp1_op_dump.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -10,7 +11,7 @@ namespace brimir::gpu::vdp1 {
 namespace {
 
 constexpr char kMagic[8] = {'B', 'R', 'V', '1', 'O', 'P', 'S', '3'};
-constexpr char kMagicNoCrackFills[8] = {'B', 'R', 'V', '1', 'O', 'P', 'S', '1'}; // before the CrackFill ops
+constexpr char kMagicNoCrackFills[8] = {'B', 'R', 'V', '1', 'O', 'P', 'S', '1'}; // no CrackFill ops
 constexpr uint32_t kMaxElements = 1u << 28;
 
 class Writer {
@@ -88,7 +89,10 @@ bool WriteVdp1OpDump(const std::string &path, const Vdp1OpDump &d, std::string *
         Fail(error, "cannot create " + tmp);
         return false;
     }
-    out.write(kMagic, sizeof(kMagic));
+    // Without crack fills the file stays what it was before they existed
+    const bool crackFills =
+        std::any_of(d.lists.begin(), d.lists.end(), [](const Vdp1OpList &l) { return !l.crackFills.empty(); });
+    out.write(crackFills ? kMagic : kMagicNoCrackFills, sizeof(kMagic));
     Writer w(out);
     w.Value(d.frame);
     w.Vector(d.fbramStart);
@@ -105,7 +109,9 @@ bool WriteVdp1OpDump(const std::string &path, const Vdp1OpDump &d, std::string *
         w.Vector(l.erases);
         w.Vector(l.fbWrites);
         w.Vector(l.fbWriteRuns);
-        w.Vector(l.crackFills);
+        if (crackFills) {
+            w.Vector(l.crackFills);
+        }
     }
     w.Vector(d.fbramEnd);
     w.Value(d.drawFB);
