@@ -2291,7 +2291,8 @@ TEST_CASE("GPU VDP1 crack fill: the stage 2 scenes, surface and cover maps equal
         uint64_t filled = 0;
         uint32_t compares = 0;
         for (const SceneCase &s : Stage2Scenes()) {
-            if (cpu && n == 4 && s.name != "every command type") {
+            // A CPU device at 4x: one scene that has gaps to fill
+            if (cpu && n == 4 && s.name != "erases with the VBlank cycle limit") {
                 continue;
             }
             INFO(n << "x: " << s.name);
@@ -2315,7 +2316,8 @@ TEST_CASE("GPU VDP1 crack fill: the cracks of a surface are filled as the refere
              {"two fields", SceneSurface(4, {.deinterlace = true, .transparentMeshes = true})}}};
         for (const auto &[name, s] : cases) {
             DYNAMIC_SECTION(n << "x, " << name) {
-                CHECK(RunCase(s, n, true).coverFilled > 0);
+                const FbramResult r = RunCase(s, n, true); // not in the CHECK: it SKIPs without a device
+                CHECK(r.coverFilled > 0);
             }
         }
     }
@@ -2336,7 +2338,8 @@ TEST_CASE("GPU VDP1 crack fill: a dropped command buffer is recorded again, its 
                     REQUIRE(vk.SetInternalScale(scale));
                 }
             };
-            CHECK(RunCase(s, 2, true).coverFilled > 0);
+            const FbramResult r = RunCase(s, 2, true);
+            CHECK(r.coverFilled > 0);
         }
     }
 }
@@ -2373,7 +2376,8 @@ TEST_CASE("GPU VDP1 crack fill: the command numbers start again when they run ou
     SceneCase s = SceneSurface(5);
     s.options.coverIdFrame = 2;
     s.options.coverId = gpu::vdp1::kCoverMaxId - 20;
-    CHECK(RunCase(s, 2, true).coverFilled > 0);
+    const FbramResult r = RunCase(s, 2, true);
+    CHECK(r.coverFilled > 0);
 }
 
 TEST_CASE("GPU VDP1 crack fill: turned on and off between frames, across scales and with maps that do not fit",

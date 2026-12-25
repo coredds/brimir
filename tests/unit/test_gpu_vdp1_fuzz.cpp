@@ -1275,10 +1275,17 @@ TEST_CASE("GPU VDP1 fuzz: VDP1 crack fill, surface and cover maps equal to the r
     // Overwrite-biased programs: every raster variant marks the maps
     const OverwriteBias bias;
     auto sceneGpu = OpenSceneGpu();
-    const uint64_t seeds = sceneGpu->IsCpuDevice() ? 2 : 12;
+    // On a CPU device two seeds that cover everything: 9 (every raster variant), 12 (gaps to fill)
+    std::vector<uint64_t> seedList{9, 12};
+    if (!sceneGpu->IsCpuDevice()) {
+        seedList.clear();
+        for (uint64_t seed = 5; seed <= 16; ++seed) {
+            seedList.push_back(seed);
+        }
+    }
     for (const uint32_t n : {2u, 3u, 4u}) {
         uint64_t filled = 0, overwrite = 0, hybrid = 0, ordered = 0;
-        for (uint64_t seed = 5; seed < 5 + seeds; ++seed) {
+        for (const uint64_t seed : seedList) {
             const FuzzResult r = RunProgram(*sceneGpu, Generate(seed), true, n, 1, true);
             INFO(n << "x, seed " << seed << ": " << r.what);
             CHECK_FALSE(r.failed);
