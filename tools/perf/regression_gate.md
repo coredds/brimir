@@ -2630,7 +2630,8 @@ of the VDP1 op dump file.**
 
 An earlier run on `8fa1008` is not counted: the worktree lacked a BIOS file, so three checks did not run.
 
-SHA-256 (first 16 digits): base bench `3613EA837824A315`, core `A82CBC686C517BEC`, vkhost `68E4C642219013D7`; `ad439c8` bench `446974746BD54FD5`, core `23C1143F4DFC728E`, vkhost `D475880F291CF58D`;
+SHA-256 (first 16 digits): base bench `3613EA837824A315`, core `A82CBC686C517BEC`, vkhost `68E4C642219013D7`;
+`ad439c8` bench `446974746BD54FD5`, core `23C1143F4DFC728E`, vkhost `D475880F291CF58D`;
 `5686114` bench `2B5838F27DDFC86D`, core `A02642656172A0B1`, vkhost `58370F1716EEDCFD`.
 
 Machine: as the entry before (driver 32.0.32031.5009). InventorySvc `Stopped` before and after run 1; WhatsApp had a
