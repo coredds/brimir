@@ -528,6 +528,37 @@ bool AddFractions(std::array<Point, 4> &blocks, const std::array<int16_t, 8> &fr
     return any;
 }
 
+// Exact corners: the kind, class and blocks of a Rect, Quad or Thin command with these fractions
+void PlaceExactly(std::array<Point, 4> v, const std::array<int16_t, 8> &fractions, int32_t n, uint32_t doubleV,
+                  Kind &kind, Vdp1NxCommandClass &cls, std::array<Point, 4> &blocks) {
+    const bool rect = kind == Kind::Rect;
+    int32_t extraLine = 0;
+    if (rect && doubleV != 0) {
+        // QuadVertices gives a rectangle's lower end the second line of its row; which end is lower can change here
+        extraLine = (v[0].y | v[2].y) & 1;
+        for (Point &p : v) {
+            p.y &= ~1;
+        }
+    }
+    std::array<Point, 4> moved = NxBlocks(v, n);
+    if (!AddFractions(moved, fractions, n, doubleV)) {
+        return;
+    }
+    const bool box = rect && IsRect(moved);
+    if (rect && !box && v[0].x == v[2].x && v[0].y == v[2].y) {
+        return; // a single pixel that isn't a rectangle any more would be a sub-pixel or two
+    }
+    if (box) {
+        const uint32_t low = moved[3].y >= moved[0].y ? 2 : 0;
+        moved[low].y += extraLine * n;
+        moved[low + 1].y += extraLine * n;
+    }
+    const bool thin = !box && IsCollinear(v) && IsCollinear(moved);
+    kind = box ? Kind::Box : thin ? Kind::Thin : Kind::Quad;
+    cls = thin ? Vdp1NxCommandClass::ExactThin : Vdp1NxCommandClass::ExactQuad;
+    blocks = moved;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Generation (the span's slot count is kept in slotBase until the sub-batch split)
 
@@ -842,15 +873,9 @@ std::span<const Vdp1NxSubBatch> GenerateNx(const Vdp1OpList &ops, uint32_t batch
         Kind kind = Classify(cmd, v, cls);
         std::array<Point, 4> blocks = NxBlocks(v, static_cast<int32_t>(scale));
         if (const size_t index = size_t{batch.cmdOffset} + cmdIndex;
-            index < ops.fractions.size() && (kind == Kind::Rect || kind == Kind::Quad || kind == Kind::Thin) &&
-            AddFractions(blocks, ops.fractions[index], static_cast<int32_t>(scale), Vdp1RasDoubleV(cmd.rasterFlags))) {
-            const bool box = kind == Kind::Rect && IsRect(blocks);
-            const bool pixel = kind == Kind::Rect && v[0].x == v[2].x && v[0].y == v[2].y;
-            if (box || !pixel) { // a single pixel that isn't a rectangle any more would be a sub-pixel or two
-                const bool thin = !box && IsCollinear(v) && IsCollinear(blocks);
-                kind = box ? Kind::Box : thin ? Kind::Thin : Kind::Quad;
-                cls = thin ? Vdp1NxCommandClass::ExactThin : Vdp1NxCommandClass::ExactQuad;
-            }
+            index < ops.fractions.size() && (kind == Kind::Rect || kind == Kind::Quad || kind == Kind::Thin)) {
+            PlaceExactly(v, ops.fractions[index], static_cast<int32_t>(scale), Vdp1RasDoubleV(cmd.rasterFlags), kind,
+                         cls, blocks);
         }
         switch (kind) {
         case Kind::Replicate:

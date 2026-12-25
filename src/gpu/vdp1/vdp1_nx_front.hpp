@@ -17,8 +17,8 @@
 //     parallel N x lines. Generated whole in the first batch holding the command; a continuation (the command repeated
 //     after a capacity split) generates nothing;
 //     Exact corners (Vdp1OpList::fractions): a distorted sprite or polygon with a corner coordinate off its whole VDP1
-//     pixel is a quad over v_N = N * v + floor(N * fraction) + floor((N - 1) / 2), also when its whole-pixel corners
-//     make a rectangle; it is thin only when those corners are collinear, too;
+//     pixel is a quad over v_N = N * v + floor(N * fraction) + floor((N - 1) / 2). A rectangle that is still one
+//     covers its corners' N x blocks whole; a quad is thin only when those corners are collinear, too;
 //   - Replicate: commands whose native counters wrap (13-bit edge deltas, quad major >= 2048, any native line longer
 //     than 1364 pixels), decided per command so a split command keeps one kind.
 //

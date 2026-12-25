@@ -334,7 +334,7 @@ TEST_CASE("Vertex tracker: DMA at addresses that aren't aligned", "[vertex-track
         CHECK(t.Fraction(k) == 2048);
     }
 
-    // The last longword of what's followed: nothing past it is touched
+    // The last longword of what's followed: only a memory checker would see an access past it
     t.tracker->DMACopy(0x05CFFFFE, 0x05CFFFFE, 4);
     t.tracker->DMACopy(0x05CFFFF2, 0x05CFFFF2, 16);
     t.tracker->DMAClear(0x05CFFFFE, 4);

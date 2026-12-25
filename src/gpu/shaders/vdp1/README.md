@@ -34,7 +34,8 @@ N×N block of words w·N² + j·N + i), with `batch_range`, `bucket` and `scatte
 
 VDP1 exact corners (the option `brimir_vdp1_exact_corners`, off by default) use the same passes: only the end points of
 the N x spans differ. The generator places a distorted sprite's or polygon's corners at the fractions the op list has
-beside the command (`Vdp1OpList::fractions`, from the core's vertex tracker), and draws such a rectangle as a quad.
+beside the command (`Vdp1OpList::fractions`, from the core's vertex tracker). It draws such a rectangle with quad spans,
+which cover the last row and column whole as long as it is still a rectangle.
 
 VDP1 crack fill (the option `brimir_vdp1_crack_fill`, off by default; specified by the same CPU reference, `CrackFill`
 and the cover maps). Polygon corners are whole Saturn pixels, so polygons that share an edge at 1x can leave thin

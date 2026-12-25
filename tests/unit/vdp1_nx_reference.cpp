@@ -827,10 +827,11 @@ struct ExactCorners {
     std::array<CoordS32, 4> start{}, at{};
     bool whole = false; // a rectangle, `at` the outer sub-pixels of its corners' N x blocks
 
-    void CoverPixels(sint32 n) {
+    // lines: how many of a corner's VDP1 pixel (2 in two fields)
+    void CoverPixels(sint32 n, sint32 lines) {
         const auto [minX, maxX] = std::minmax({start[0].x(), start[1].x()});
         const auto [minY, maxY] = std::minmax({start[0].y(), start[3].y()});
-        const sint32 left = minX, right = maxX + n - 1, top = minY, bottom = maxY + n - 1;
+        const sint32 left = minX, right = maxX + n - 1, top = minY, bottom = maxY + n * lines - 1;
         const bool mirrored = start[1].x() < start[0].x(), upsideDown = start[3].y() < start[0].y();
         const sint32 ax = mirrored ? right : left, bx = mirrored ? left : right;
         const sint32 ay = upsideDown ? bottom : top, dy = upsideDown ? top : bottom;
@@ -1493,16 +1494,26 @@ std::vector<NxSpan> GenerateBatch(const Options &o, const BatchInput &in, Comman
         CommandCounts::Class cls{};
         Kind kind = Classify(o, cmd, cls);
         std::optional<ExactCorners> exact;
+        // In two fields the front half makes a rectangle's lower corners odd; without that they're at their first line
+        std::array<CoordS32, 4> corners = cmd.vertices;
+        sint32 lines = 1;
+        if (IsRect(corners) && in.states[cmdIndex].doubleV != 0) {
+            for (CoordS32 &p : corners) {
+                const sint32 odd = p.y() - 2 * FloorDiv(p.y(), 2);
+                lines = std::max(lines, 1 + odd);
+                p.y() -= odd;
+            }
+        }
         if (o.quadPath && (kind == Kind::Rect || kind == Kind::Quad || kind == Kind::Thin) &&
             cmdIndex < in.fractions.size()) {
-            exact = PlaceExactly(cmd.vertices, in.fractions[cmdIndex], static_cast<sint32>(o.scale),
+            exact = PlaceExactly(corners, in.fractions[cmdIndex], static_cast<sint32>(o.scale),
                                  in.states[cmdIndex].doubleV);
         }
-        if (exact && IsRect(cmd.vertices)) {
+        if (exact && IsRect(corners)) {
             if (IsRect(exact->start)) {
-                exact->CoverPixels(static_cast<sint32>(o.scale));
-            } else if (std::all_of(cmd.vertices.begin(), cmd.vertices.end(), [&](CoordS32 p) {
-                           return p.x() == cmd.vertices[0].x() && p.y() == cmd.vertices[0].y();
+                exact->CoverPixels(static_cast<sint32>(o.scale), lines);
+            } else if (std::all_of(corners.begin(), corners.end(), [&](CoordS32 p) {
+                           return p.x() == corners[0].x() && p.y() == corners[0].y();
                        })) {
                 exact.reset(); // a single pixel
             }
@@ -1511,7 +1522,7 @@ std::vector<NxSpan> GenerateBatch(const Options &o, const BatchInput &in, Comman
             kind = Kind::Quad;
             cls = CommandCounts::ExactQuad;
         } else if (exact) {
-            const bool thin = IsCollinear(cmd.vertices) && IsCollinear(exact->start);
+            const bool thin = IsCollinear(corners) && IsCollinear(exact->start);
             kind = thin ? Kind::Thin : Kind::Quad;
             cls = thin ? CommandCounts::ExactThin : CommandCounts::ExactQuad;
         }

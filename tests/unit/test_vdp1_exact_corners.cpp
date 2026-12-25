@@ -387,6 +387,45 @@ TEST_CASE("VDP1 exact corners: rectangles and thin shapes", "[vdp1][nx][exactcor
     }
 }
 
+TEST_CASE("VDP1 exact corners: rectangles in two fields", "[vdp1][nx][exactcorners]") {
+    // Each VDP1 line is two lines of the surface, both of which a rectangle covers
+    const auto scene = [](std::array<CoordS32, 4> v, const Fractions &f) {
+        Scenario s = OnePolygon(v, f);
+        s.tvmd = 0x80C0;
+        s.deinterlace = true;
+        REQUIRE(gpu::Vdp1RasDoubleV(LastOps(s).commands.at(0).rasterFlags) == 1);
+        return s;
+    };
+    for (const uint32 n : {2u, 3u, 4u}) {
+        CAPTURE(n);
+        const sint32 sn = static_cast<sint32>(n);
+        for (const sint32 height : {1, 8}) {
+            for (const bool down : {false, true}) {
+                CAPTURE(height, down);
+                // 0.4 lines higher at the top, 0.4 lower at the bottom
+                const sint32 top = 20, bottom = 20 + height - 1;
+                const sint32 a = down ? top : bottom, d = down ? bottom : top;
+                const sint16 fa = down ? -1638 : 1638, fd = down ? 1638 : -1638;
+                const auto spans =
+                    Spans(scene({{{100, a}, {140, a}, {140, d}, {100, d}}}, {0, fa, 0, fa, 0, fd, 0, fd}), n);
+                REQUIRE(!spans.empty());
+                const sint32 first = sn * 2 * top + Part(n, 2 * -1638);
+                const sint32 last = sn * 2 * bottom + Part(n, 2 * 1638) + 2 * sn - 1;
+                CHECK(spans.size() == static_cast<size_t>(last - first + 1));
+                CHECK(Xy(spans.front().a) == Pair{sn * 100, down ? first : last});
+                CHECK(Xy(spans.back().b) == Pair{sn * 141 - 1, down ? last : first});
+            }
+        }
+        const std::array<CoordS32, 4> pixel{{{130, 20}, {130, 20}, {130, 20}, {130, 20}}};
+        CHECK(SameSpans(Spans(scene(pixel, {0, 0, 2048, 0, 2048, 2048, 2048, 0}), n), Spans(scene(pixel, {}), n)));
+
+        // A rectangle that isn't one any more is as high as any other quad
+        const auto quad = Spans(scene({{{100, 20}, {140, 20}, {140, 50}, {100, 50}}}, {0, 0, 0, 2048, 0, 0, 0, 0}), n);
+        REQUIRE(!quad.empty());
+        CHECK(Xy(quad.back().a) == Pair{sn * 100 + (sn - 1) / 2, sn * 100 + (sn - 1) / 2});
+    }
+}
+
 TEST_CASE("VDP1 exact corners: the size limits, and a command split over batches", "[vdp1][nx][exactcorners]") {
     constexpr sint16 kMax = 28671; // just under 7 pixels
     for (const uint32 n : {2u, 3u, 4u}) {

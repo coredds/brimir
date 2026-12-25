@@ -19,8 +19,8 @@
 */
 
 // Brimir: a port of src/ss/subpix.inc in https://github.com/rmccune83/Mednafen-Fork (commit 64458a2) to Ymir's SH-2
-// interpreter, changed on 2026-12-25. The logic of each instruction is the original's; the state is in a class (one per Saturn), and the
-// connection to the CPUs, DMA and VDP1 is Brimir's (BRIMIR_FORK.md, "Brimir changes").
+// interpreter, changed on 2026-12-25. The logic of each instruction is the original's; the state is in a class (one per
+// Saturn), and the connection to the CPUs, DMA and VDP1 is Brimir's (BRIMIR_FORK.md, "Brimir changes").
 
 // The VDP1 takes vertices in whole pixels, so a game has to round what it calculated. At the original resolution that's
 // lost among the stair steps of every edge, but in an enlarged picture the edges are smooth and their ends still jump

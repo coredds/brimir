@@ -44,7 +44,7 @@
 //       N * v + ((N * (f << doubleV)) >> 12) + c   (doubleV: 0 for x; the shift rounds down),
 //     the others at N * v + c as above, and the command is a quad. Three exceptions, all without the + c:
 //       a Rect that is still a rectangle covers the N x blocks of its corners whole, as a Rect does (2D games draw
-//       strips that end one pixel before the next one starts);
+//       strips that end one pixel before the next one starts), in two fields both lines of its lower corners;
 //       corners on one line that are still on one are N copies, offset 0..N-1 on the minor axis;
 //       a single pixel that is no rectangle any more stays where it is.
 //     Without such a coordinate nothing changes. The + c was chosen by the sub-pixels between polygons that stay open
