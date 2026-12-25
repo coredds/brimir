@@ -5,76 +5,107 @@ import collections
 import struct
 import sys
 
-REC = struct.Struct('<II16H8h'); ONE = 4096.0; UNK = -0x8000
-def s13(v): return ((v & 0x1FFF) ^ 0x1000) - 0x1000
-def load(path, start=0):
-    data = open(path, 'rb').read()
-    data = data[:len(data) // 56 * 56]
+RECORD = struct.Struct('<II16H8h')  # frame, command address, command table words, fractions
+WORDS = 2
+CORNERS = WORDS + 6
+FRACTIONS = WORDS + 16
+UNKNOWN = -0x8000
+ONE = 4096.0
+
+
+def sign13(value):
+    return ((value & 0x1FFF) ^ 0x1000) - 0x1000
+
+
+def coordinates(record):
+    return 4 if (record[WORDS] & 0xF) == 6 else 8
+
+
+def load(path, start):
+    with open(path, 'rb') as file:
+        data = file.read()
     frames = collections.OrderedDict()
-    for r in REC.iter_unpack(data):
-        if r[0] >= start: frames.setdefault(r[0], []).append(r)
+    for record in RECORD.iter_unpack(data[:len(data) // RECORD.size * RECORD.size]):
+        if record[0] >= start:
+            frames.setdefault(record[0], []).append(record)
     return frames
-def main():
-    path = sys.argv[1]; start = int(sys.argv[2]) if len(sys.argv) > 2 else 0
-    frames = load(path, start)
-    tot = known = nonzero = full = cmds = 0
-    fr = []; bytype = collections.Counter(); bytk = collections.Counter(); worst = []
-    big = 0
-    prev = None; hist = []
-    for f, rs in frames.items():
-        t = k = 0
-        for r in rs:
-            ty = r[2] & 0xF; n = 4 if ty == 6 else 8; fs = r[18:18 + n]
-            kn = sum(x != UNK for x in fs)
-            t += n; k += kn; cmds += 1; full += kn == n
-            nonzero += sum(x != UNK and x != 0 for x in fs)
-            bytype[ty] += n; bytk[ty] += kn
-            for x in fs:
-                if x != UNK:
-                    fr.append(x / ONE)
-                    big += abs(x) > ONE
-        tot += t; known += k
-        if t: worst.append((k / t, f, t // 8))
-        key = [r[2:10] + r[8:18] for r in rs]
-        if key != prev: hist.append((f, rs))
-        prev = key
-    if not tot: print(path, 'no 3D commands'); return
+
+
+def recovery(name, frames):
+    total = known = commands = 0
+    worst = []
+    for frame, records in frames.items():
+        frame_total = frame_known = 0
+        for record in records:
+            n = coordinates(record)
+            frame_total += n
+            frame_known += sum(f != UNKNOWN for f in record[FRACTIONS:FRACTIONS + n])
+        total += frame_total
+        known += frame_known
+        commands += len(records)
+        worst.append((frame_known / frame_total, frame))
     worst.sort()
-    m = sum(fr) / max(1, len(fr))
-    q = sorted(fr); p = lambda a: q[min(len(q) - 1, int(a * len(q)))] if q else 0
-    print(f'{path.split("/")[-1]}: frames {len(frames)} ({len(hist)} different) commands/frame {cmds/len(frames):.0f} known {100*known/tot:.2f}% '
-          f'nonzero {100*nonzero/tot:.2f}% fully-known commands {100*full/cmds:.2f}% | mean frac {m:.3f} p1 {p(.01):.2f} p10 {p(.1):.2f} p50 {p(.5):.2f} '
-          f'p90 {p(.9):.2f} p99 {p(.99):.2f} |f|>1px {100*big/max(1,len(fr)):.2f}%')
-    print('   by type', {t: f'{100*bytk[t]/bytype[t]:.2f}% of {bytype[t]//8}' for t in sorted(bytype)}, '| worst frames', [(f'{100*a:.1f}%', f) for a, f, _ in worst[:4]],
-          '| frames >=95%:', f'{100*sum(w[0] >= .95 for w in worst)/len(worst):.1f}%')
-    # wobble: second difference of the same corner over three successive different frames, integer against exact
-    def index(rs):
-        d = {}
-        seen = collections.Counter()
-        for r in rs:
-            w = r[2:18]; base = (w[0], w[2], w[3], w[4], w[5])
-            d.setdefault(base, []).append(r)
-        return {k: v[0] for k, v in d.items() if len(v) == 1}
-    si = []; se = []; n = 0; fx = []; fy = []
-    for _, rs in hist:
-        for r in rs:
-            fx += [v / ONE for v in r[18:26:2] if v != UNK]; fy += [v / ONE for v in r[19:26:2] if v != UNK]
-    print(f'   mean frac x {sum(fx)/len(fx):.3f} y {sum(fy)/len(fy):.3f}')
-    ix = [index(rs) for _, rs in hist]
-    for a, b, c, fa, fb, fc in zip(ix, ix[1:], ix[2:], hist, hist[1:], hist[2:]):
-        if fb[0] - fa[0] != fc[0] - fb[0]: continue
-        for k in a.keys() & b.keys() & c.keys():
-            ra, rb, rc = a[k], b[k], c[k]
-            for i in range(8 if (ra[2] & 0xF) != 6 else 4):
-                if UNK in (ra[18 + i], rb[18 + i], rc[18 + i]): continue
-                p = [s13(r[8 + i]) for r in (ra, rb, rc)]
-                e = [x + r[18 + i] / ONE for x, r in zip(p, (ra, rb, rc))]
-                v = abs(e[2] - e[0]) / 2
-                if v > 8 or max(map(abs, p)) > 600 or v == 0: continue
-                a2 = abs(p[0] - 2 * p[1] + p[2]); b2 = abs(e[0] - 2 * e[1] + e[2])
-                if a2 > 4 or b2 > 4 or v > 3: continue
-                n += 1; si.append(a2); se.append(b2)
-    if n:
-        md = lambda a: sorted(a)[len(a) // 2]
-        print(f'   wobble: corners moving under 3 px/frame, {n} samples: jitter mean rounded {sum(si)/n:.3f} exact {sum(se)/n:.3f}; median {md(si):.3f} / {md(se):.3f}; jumps of 1 px or more {100*sum(x >= 1 for x in si)/n:.1f}% / {100*sum(x >= 1 for x in se)/n:.1f}%')
+    print(f'{name}: {len(frames)} frames, {commands / len(frames):.0f} commands per frame, '
+          f'{100 * known / total:.2f} % of the coordinates known')
+    print('  worst frames: ' + ', '.join(f'{frame} ({100 * share:.1f} %)' for share, frame in worst[:4]))
+
+
+# The commands that are the only ones of a frame with their texture, colour and size
+def by_look(records):
+    found = {}
+    for record in records:
+        words = record[WORDS:FRACTIONS]
+        found.setdefault((words[0], *words[2:6]), []).append(record)
+    return {look: same[0] for look, same in found.items() if len(same) == 1}
+
+
+# How far the same corner is from an even motion over three different pictures in a row, rounded and exact
+def motion(frames):
+    pictures = []
+    previous = None
+    for frame, records in frames.items():
+        picture = [record[WORDS:CORNERS] + record[CORNERS:FRACTIONS] for record in records]
+        if picture != previous:
+            pictures.append((frame, by_look(records)))
+        previous = picture
+
+    rounded = []
+    exact = []
+    for (fa, a), (fb, b), (fc, c) in zip(pictures, pictures[1:], pictures[2:]):
+        if fb - fa != fc - fb:
+            continue
+        for look in a.keys() & b.keys() & c.keys():
+            three = (a[look], b[look], c[look])
+            for i in range(coordinates(three[0])):
+                if any(record[FRACTIONS + i] == UNKNOWN for record in three):
+                    continue
+                p = [sign13(record[CORNERS + i]) for record in three]
+                e = [x + record[FRACTIONS + i] / ONE for x, record in zip(p, three)]
+                speed = abs(e[2] - e[0]) / 2
+                off_rounded = abs(p[0] - 2 * p[1] + p[2])
+                off_exact = abs(e[0] - 2 * e[1] + e[2])
+                # Slow corners on the screen only, and no scene changes
+                if not 0 < speed <= 3 or max(map(abs, p)) > 600 or off_rounded > 4 or off_exact > 4:
+                    continue
+                rounded.append(off_rounded)
+                exact.append(off_exact)
+
+    if not rounded:
+        print('  no corner that moves slowly has known fractions')
+        return
+    for name, values in (('rounded', rounded), ('exact', exact)):
+        print(f'  {name}: off an even motion by {sum(values) / len(values):.3f} px on average, by 1 px or more in '
+              f'{100 * sum(v >= 1 for v in values) / len(values):.1f} % of {len(values)} cases')
+
+
+def main():
+    if len(sys.argv) not in (2, 3):
+        sys.exit('usage: corner_log.py <log> [from-frame]')
+    frames = load(sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 0)
+    if not frames:
+        sys.exit('no distorted sprites or polygons in the log')
+    recovery(sys.argv[1].replace('\\', '/').split('/')[-1], frames)
+    motion(frames)
+
+
 main()

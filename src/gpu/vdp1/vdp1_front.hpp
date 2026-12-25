@@ -219,8 +219,8 @@ public:
     void SetCrackFill(bool enabled) {
         m_crackFill = enabled;
     }
-    /// @brief VDP1 exact corners: with a tracker the op lists have the fractions of the distorted sprites' and polygons'
-    /// corners. The tracker must outlive this object, or be taken away (nullptr, the default) before it goes.
+    /// @brief VDP1 exact corners: with a tracker the op lists have the fractions of the corners of distorted sprites
+    /// and polygons. The tracker must outlive this object, or be taken away (nullptr, the default) before it goes.
     void SetVertexTracker(const ymir::sh2::VertexTracker *tracker) {
         m_vertexTracker = tracker;
     }

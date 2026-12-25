@@ -833,10 +833,13 @@ std::span<const Vdp1NxSubBatch> GenerateNx(const Vdp1OpList &ops, uint32_t batch
         Vdp1NxCommandClass cls{};
         Kind kind = Classify(cmd, v, cls);
         std::array<Point, 4> blocks = NxBlocks(v, static_cast<int32_t>(scale));
+        // A single pixel stays one: placed exactly it would be a sub-pixel
+        const bool pixel = kind == Kind::Rect && v[0].x == v[2].x && v[0].y == v[2].y;
         if (const size_t index = size_t{batch.cmdOffset} + cmdIndex;
-            index < ops.fractions.size() && (kind == Kind::Rect || kind == Kind::Quad || kind == Kind::Thin) &&
+            index < ops.fractions.size() && !pixel &&
+            (kind == Kind::Rect || kind == Kind::Quad || kind == Kind::Thin) &&
             AddFractions(blocks, ops.fractions[index], static_cast<int32_t>(scale), Vdp1RasDoubleV(cmd.rasterFlags))) {
-            const bool thin = kind == Kind::Thin && IsCollinear(blocks);
+            const bool thin = IsCollinear(v) && IsCollinear(blocks); // (a thin shape can be a rectangle)
             kind = thin ? Kind::Thin : Kind::Quad;
             cls = thin ? Vdp1NxCommandClass::ExactThin : Vdp1NxCommandClass::ExactQuad;
         }

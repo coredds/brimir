@@ -75,8 +75,8 @@ template <typename Io, typename List>
 bool ListFields(Io &io, List &l, char format) {
     return io.Vector(l.ops) && io.Vector(l.segments) && io.Vector(l.batches) && io.Vector(l.commands) &&
            io.Vector(l.spans) && io.Vector(l.vramCopies) && io.Vector(l.arena) && io.Vector(l.erases) &&
-           io.Vector(l.fbWrites) && io.Vector(l.fbWriteRuns) && (format < kFormatCrackFills || io.Vector(l.crackFills)) &&
-           (format < kFormatFractions || io.Vector(l.fractions));
+           io.Vector(l.fbWrites) && io.Vector(l.fbWriteRuns) &&
+           (format < kFormatCrackFills || io.Vector(l.crackFills)) && (format < kFormatFractions || io.Vector(l.fractions));
 }
 
 void Fail(std::string *error, const std::string &text) {

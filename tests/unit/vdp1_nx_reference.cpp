@@ -1481,13 +1481,16 @@ std::vector<NxSpan> GenerateBatch(const Options &o, const BatchInput &in, Comman
         CommandCounts::Class cls{};
         Kind kind = Classify(o, cmd, cls);
         std::optional<ExactCorners> exact;
-        if (o.quadPath && (kind == Kind::Rect || kind == Kind::Quad || kind == Kind::Thin) &&
+        const bool onePixel = std::all_of(cmd.vertices.begin(), cmd.vertices.end(), [&](CoordS32 p) {
+            return p.x() == cmd.vertices[0].x() && p.y() == cmd.vertices[0].y();
+        });
+        if (o.quadPath && (kind == Kind::Rect || kind == Kind::Quad || kind == Kind::Thin) && !onePixel &&
             cmdIndex < in.fractions.size()) {
             exact = PlaceExactly(cmd.vertices, in.fractions[cmdIndex], static_cast<sint32>(o.scale),
                                  in.states[cmdIndex].doubleV);
         }
         if (exact) {
-            const bool thin = kind == Kind::Thin && IsCollinear(exact->start);
+            const bool thin = IsCollinear(cmd.vertices) && IsCollinear(exact->start);
             kind = thin ? Kind::Thin : Kind::Quad;
             cls = thin ? CommandCounts::ExactThin : CommandCounts::ExactQuad;
         }

@@ -61,6 +61,7 @@ uint16_t Or(uint32_t n, uint32_t m) { return Nm(0x200B, n, m); }
 uint16_t SwapW(uint32_t n, uint32_t m) { return Nm(0x6009, n, m); }
 uint16_t Xtrct(uint32_t n, uint32_t m) { return Nm(0x200D, n, m); }
 uint16_t ExtuW(uint32_t n, uint32_t m) { return Nm(0x600D, n, m); }
+uint16_t MacL(uint32_t n, uint32_t m) { return Nm(0x000F, n, m); }
 uint16_t StsMach(uint32_t n) { return N(0x000A, n); }
 uint16_t StsMacl(uint32_t n) { return N(0x001A, n); }
 constexpr uint16_t kNop = 0x0009;
@@ -314,6 +315,58 @@ TEST_CASE("Vertex tracker: the SH-2 DMAC", "[vertex-tracker]") {
     }
 }
 
+TEST_CASE("Vertex tracker: DMA at addresses that aren't aligned", "[vertex-tracker]") {
+    // The SH-2 leaves the low address bits out
+    Tracked t;
+    for (uint32_t k = 0; k < 4; ++k) {
+        t.Run({Shar(1), MovWS(4, 1)}, {{1, k * 2 + 1}, {4, kData + k * 2}});
+    }
+    t.Write(0xFFFFFF80, 4, kData + 2);
+    t.Write(0xFFFFFF84, 4, kVram + 2);
+    t.Write(0xFFFFFF88, 4, 2);
+    t.Write(0xFFFFFF8C, 4, 0x5201 | (2 << 10)); // two longwords
+    t.Write(0xFFFFFFB0, 4, 1);
+    t.Run({kNop}, {});
+    REQUIRE(t.rig.State().dmac.channels[0].TCR == 0);
+    for (uint32_t k = 0; k < 4; ++k) {
+        CAPTURE(k);
+        CHECK(t.Value(k) == static_cast<int>(k));
+        CHECK(t.Fraction(k) == 2048);
+    }
+
+    // The last longword of what's followed: nothing past it is touched
+    t.tracker->DMACopy(0x05CFFFFE, 0x05CFFFFE, 4);
+    t.tracker->DMACopy(0x05CFFFF2, 0x05CFFFF2, 16);
+    t.tracker->DMAClear(0x05CFFFFE, 4);
+}
+
+TEST_CASE("Vertex tracker: an associative purge isn't done before the SH-2 does it",
+          "[vertex-tracker]") {
+    // MAC.L reads @R2 from the cache, which isn't what's in memory any more, and then purges that line with @R1
+    Rig plain;
+    Tracked tracked{true};
+    for (Rig *rig : {&plain, &tracked.rig}) {
+        auto &ctx = rig->sh2->GetJitContext();
+        ctx.write(ctx.sh2, 0xFFFFFE92, 1, 0x01);
+        rig->WriteCode(kCode, {MovLL(3, 2), MovLS(5, 4), MacL(2, 1), StsMacl(6), 0xAFFE, kNop});
+        rig->WriteCode(kData, {0, 3});
+        auto state = rig->BaseState(kCode);
+        state.R.fill(0);
+        state.R[1] = 0x40000000 | kData;
+        state.R[2] = kData;
+        state.R[4] = 7;
+        state.R[5] = 0x20000000 | kData;
+        rig->Load(state);
+        rig->sh2->PurgeCache();
+        rig->sh2->Advance<false, true>(400);
+    }
+    REQUIRE(plain.State().R[6] == static_cast<uint32_t>(0x23122312u * 3u));
+    CHECK(tracked.rig.State().R[6] == plain.State().R[6]);
+    const std::string diff = sh2test::DiffRigs(plain, tracked.rig, true);
+    INFO(diff);
+    CHECK(diff.empty());
+}
+
 namespace {
 
 // Vertex tracking on a whole Saturn; programs run on its master SH-2
@@ -455,6 +508,26 @@ TEST_CASE("Vertex tracker: the core option switch", "[vertex-tracker][lockstep]"
         CHECK(core->SetVertexTracking(false));
         REQUIRE(core->Initialize());
         brimir::PrepareLockstepCore(*core);
+
+        // The master SH-2 keeps halving a growing number and storing it to VDP1 VRAM, through work RAM
+        ymir::Saturn &saturn = *core->GetSaturn();
+        const std::vector<uint16_t> program{MovR(1, 2), Shar(1),     MovWS(4, 1), MovWL(3, 4),
+                                            MovWS(14, 3), AddI(2, 2), 0xAFF8,     kNop};
+        for (size_t i = 0; i < program.size(); ++i) {
+            saturn.mainBus.Write<uint16_t>(kCode + static_cast<uint32_t>(i * 2), program[i]);
+        }
+        ymir::savestate::SH2SaveState state{};
+        saturn.masterSH2.SaveState(state);
+        state.R.fill(0);
+        state.R[2] = 1;
+        state.R[4] = kData;
+        state.R[14] = kVram;
+        state.PC = kCode;
+        state.SR = 0xF0;
+        state.delaySlot = false;
+        state.sleep = false;
+        state.fetchedOpcodes = saturn.mainBus.Read<uint32_t>(kCode);
+        saturn.masterSH2.LoadState(state);
     }
     REQUIRE(brimir::SyncLockstepCores(off, on));
     REQUIRE(on.SetVertexTracking(true));
@@ -464,7 +537,12 @@ TEST_CASE("Vertex tracker: the core option switch", "[vertex-tracker][lockstep]"
     INFO(result.divergence);
     CHECK(result.divergence.empty());
 
-    // Nothing of it is in a save state
+    // It did follow the program, and nothing of it is in a save state
+    const std::array<uint16_t, 1> words{on.GetSaturn()->mainBus.Peek<uint16_t>(kVram)};
+    CHECK(words[0] != 0);
+    std::array<int16_t, 1> fraction{};
+    on.GetSaturn()->GetVertexTracker()->Fractions(0, words, fraction);
+    CHECK(fraction[0] == 2048);
     std::vector<uint8_t> a(on.GetStateSize());
     std::vector<uint8_t> b(off.GetStateSize());
     REQUIRE(on.SaveState(a.data(), a.size()));

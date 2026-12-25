@@ -307,23 +307,42 @@ TEST_CASE("VDP1 exact corners: rectangles and thin shapes", "[vdp1][nx][exactcor
         REQUIRE(!rect.empty());
         CHECK(Xy(rect.front().b) == Pair{sn * 120 + (sn - 1) / 2, sn * 20 + sn / 2 + (sn - 1) / 2});
 
-        // A post that moved by a fraction is N sub-pixels wide, as one that didn't
-        const auto post = Spans(OnePolygon({{{130, 20}, {130, 60}, {130, 60}, {130, 20}}},
-                                           {2048, 0, 2048, 0, 2048, 0, 2048, 0}),
-                                n, &counts);
-        CHECK(counts.counts[nx::CommandCounts::ExactThin] == 1);
-        std::vector<sint32> columns;
-        for (const nx::NxSpan &span : post) {
-            CHECK(span.a.x() == span.b.x());
-            columns.push_back(span.a.x());
+        // A post or bar that moved by a fraction is N sub-pixels wide, as one that didn't, in either order of corners
+        // (the second is a rectangle too)
+        const auto lines = [&](const std::vector<nx::NxSpan> &spans, bool post) {
+            std::vector<sint32> out;
+            for (const nx::NxSpan &span : spans) {
+                out.push_back(post ? span.a.x() : span.a.y());
+                CHECK((post ? span.b.x() : span.b.y()) == out.back());
+            }
+            std::sort(out.begin(), out.end());
+            out.erase(std::unique(out.begin(), out.end()), out.end());
+            return out;
+        };
+        for (const bool rectangle : {false, true}) {
+            CAPTURE(rectangle);
+            std::vector<sint32> columns, rows;
+            for (sint32 i = 0; i < sn; ++i) {
+                columns.push_back(sn * 130 + sn / 2 + i);
+                rows.push_back(sn * 20 + sn / 2 + i);
+            }
+            const std::array<CoordS32, 4> post =
+                rectangle ? std::array<CoordS32, 4>{{{130, 20}, {130, 20}, {130, 60}, {130, 60}}}
+                          : std::array<CoordS32, 4>{{{130, 20}, {130, 60}, {130, 60}, {130, 20}}};
+            CHECK(lines(Spans(OnePolygon(post, {2048, 0, 2048, 0, 2048, 0, 2048, 0}), n, &counts), true) == columns);
+            CHECK(counts.counts[nx::CommandCounts::ExactThin] == 1);
+            const std::array<CoordS32, 4> bar =
+                rectangle ? std::array<CoordS32, 4>{{{100, 20}, {140, 20}, {140, 20}, {100, 20}}}
+                          : std::array<CoordS32, 4>{{{100, 20}, {100, 20}, {140, 20}, {140, 20}}};
+            CHECK(lines(Spans(OnePolygon(bar, {0, 2048, 0, 2048, 0, 2048, 0, 2048}), n, &counts), false) == rows);
+            CHECK(counts.counts[nx::CommandCounts::ExactThin] == 1);
         }
-        std::sort(columns.begin(), columns.end());
-        columns.erase(std::unique(columns.begin(), columns.end()), columns.end());
-        std::vector<sint32> expected;
-        for (sint32 i = 0; i < sn; ++i) {
-            expected.push_back(sn * 130 + sn / 2 + i);
-        }
-        CHECK(columns == expected);
+
+        // A single pixel stays one
+        const Fractions some{2048, 1024, 2048, 1024, 3000, 1024, 2048, 0};
+        CHECK(SameSpans(Spans(OnePolygon({{{130, 20}, {130, 20}, {130, 20}, {130, 20}}}, some), n, &counts),
+                        Spans(OnePolygon({{{130, 20}, {130, 20}, {130, 20}, {130, 20}}}, {}), n)));
+        CHECK(counts.counts[nx::CommandCounts::Rect] == 1);
 
         // One whose sides are apart is a quad
         (void)Spans(OnePolygon({{{130, 20}, {130, 20}, {130, 60}, {130, 60}}}, {0, 0, 4000, 0, 4000, 0, 0, 0}), n,

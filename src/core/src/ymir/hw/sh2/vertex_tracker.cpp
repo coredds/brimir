@@ -19,7 +19,7 @@
 */
 
 // Brimir: a port of src/ss/subpix.inc in https://github.com/rmccune83/Mednafen-Fork (commit 64458a2) to Ymir's SH-2
-// interpreter. The logic of each instruction is the original's; the state is in a class (one per Saturn), and the
+// interpreter, changed on 2026-12-25. The logic of each instruction is the original's; the state is in a class (one per Saturn), and the
 // connection to the CPUs, DMA and VDP1 is Brimir's (BRIMIR_FORK.md, "Brimir changes").
 
 // The VDP1 takes vertices in whole pixels, so a game has to round what it calculated. At the original resolution that's
@@ -471,6 +471,11 @@ FORCE_INLINE Entry *VertexTracker::EntryAt(Cpu &c, const uint32 A) {
 // What's in memory, without side effects.
 template <typename T>
 FORCE_INLINE T VertexTracker::Peek(SH2 &cpu, const uint32 A) {
+    // Reads here purge a cache line, whoever does them.
+    if ((A >> 29) == 0x2) {
+        return 0;
+    }
+
     if constexpr (sizeof(T) == 4) {
         return cpu.MemPeekLong<false>(A & ~3u);
     } else {
@@ -1426,6 +1431,11 @@ void VertexTracker::DMACopy(uint32 src, uint32 dst, uint32 size) {
         DMACopy(src, dst, 4);
     }
 
+    if (size == 4) { // The CPU leaves the low bits out.
+        src &= ~3u;
+        dst &= ~3u;
+    }
+
     Entry *const db = m_map[(dst >> 20) & 0x7F];
 
     if (!db) {
@@ -1457,7 +1467,7 @@ void VertexTracker::DMAClear(uint32 dst, uint32 size) {
         return;
     }
 
-    Entry *const d = &db[(dst & 0xFFFFF) >> 1];
+    Entry *const d = &db[(dst & (size == 4 ? 0xFFFFC : 0xFFFFF)) >> 1];
 
     d[0].k = 0;
     if (size == 4) {

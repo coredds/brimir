@@ -419,7 +419,8 @@ TEST_CASE("VDP1 crack fill on captured frames (BRIMIR_VDP1_CAPTURES; BRIMIR_NX_R
             const auto picture = [&](const char *tag) {
                 if (outDir != nullptr) {
                     const auto word = [&](uint32 s, uint32 w, uint32 i, uint32 j) { return surface.Word(s, w, i, j); };
-                    const std::string file = name + "_" + std::to_string(n) + (exact ? "x_exact_" : "x_") + tag + ".ppm";
+                    const std::string file =
+                        name + "_" + std::to_string(n) + (exact ? "x_exact_" : "x_") + tag + ".ppm";
                     WritePpm(fs::path(outDir) / file, DecodeSprites(dec, fill.fb, n, word));
                 }
             };

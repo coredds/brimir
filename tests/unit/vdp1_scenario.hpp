@@ -223,9 +223,9 @@ struct Coverage {
 // Runs
 
 void FillMain(const Scenario &s, std::array<vdp::SpriteFB, 2> &fbs);
-// The scenario's registers, clip state, VRAM and framebuffers in a fresh VDPState (both renderers start from this)
 // Random fractions for all the scenario's commands: a third unknown, some 0, most under a pixel, some up to 7
 void AddRandomFractions(Scenario &s, uint64 seed);
+// The scenario's registers, clip state, VRAM and framebuffers in a fresh VDPState (both renderers start from this)
 void SetupState(const Scenario &s, vdp::VDPState &state);
 // A tracker that knows the scenario's fractions as long as VRAM holds the commands as they are at first; null: no
 // fractions
