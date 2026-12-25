@@ -435,6 +435,8 @@ TEST_CASE("VDP1 push-constant blocks are the host structs", "[vdp1][pipelines]")
     STATIC_CHECK(sh::kVdp1CrackFill_CrackFillParams_rasterFlags == offsetof(Vdp1CrackFillPushConstants, rasterFlags));
     STATIC_CHECK(sh::kVdp1CrackFill_CrackFillParams_scale == offsetof(Vdp1CrackFillPushConstants, scale));
     STATIC_CHECK(sh::kVdp1CrackFill_CrackFillParams_down == offsetof(Vdp1CrackFillPushConstants, down));
+    STATIC_CHECK(sh::kVdp1CrackFill_CrackFillParams_width == offsetof(Vdp1CrackFillPushConstants, width));
+    STATIC_CHECK(sh::kVdp1CrackFill_CrackFillParams_lines == offsetof(Vdp1CrackFillPushConstants, lines));
 }
 
 TEST_CASE("VDP1 dispatch shapes and groupshared sizes stay within the baseline", "[vdp1][pipelines]") {

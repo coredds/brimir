@@ -87,10 +87,11 @@ struct Picture {
         }
         return rows;
     }
-    void Fill() {
+    void Fill(uint32 width = 0, uint32 lines = 0) { // 0: all of the framebuffer
         const uint32 flags =
             gpu::Vdp1MakeRasterFlags(pixel8, fbSizeH, false, false, false, fields, fields, false, 0);
-        nx::CrackFill({0, flags}, *surface, cover);
+        nx::CrackFill({0, flags, width != 0 ? width : fbSizeH, lines != 0 ? lines : gpu::Vdp1CrackFillLines(flags)},
+                      *surface, cover);
     }
     // `rows` drawn, filled and read back; as columns with `down`
     std::vector<std::string> Filled(std::vector<std::string> rows, bool down = false, uint32 X = 40, uint32 Y = 24) {
@@ -367,6 +368,74 @@ TEST_CASE("VDP1 crack fill: command numbers go up, one per command, and start ag
     CHECK(first.base == gpu::kCoverFirstId);
 }
 
+TEST_CASE("VDP1 crack fill: only the part the commands could draw to is looked at", "[vdp1][nx][crackfill]") {
+    Picture p(2);
+    p.Draw(40, 24, {"a.b"}); // game pixels 20 and 21 of line 12
+    p.Fill(20, 200);
+    CHECK(p.Read(40, 24, 3, 1) == Rows{"a.b"});
+    p.Fill(200, 12);
+    CHECK(p.Read(40, 24, 3, 1) == Rows{"a.b"});
+    p.Fill(22, 13);
+    CHECK(p.Read(40, 24, 3, 1) == Rows{"aab"});
+}
+
+TEST_CASE("VDP1 crack fill: the part filled holds everything the commands covered", "[vdp1][nx][crackfill]") {
+    uint32 fills = 0, smaller = 0, outside = 0;
+    for (uint64 seed = 1; seed <= 200; ++seed) {
+        CAPTURE(seed);
+        Coverage cov;
+        Scenario s = RandomScenario(seed, cov);
+        s.crackFill = true;
+        std::vector<gpu::Vdp1OpList> lists;
+        RunReference(s, {}, 0, [&](const gpu::Vdp1OpList &ops) { lists.push_back(ops); });
+        auto native = std::make_unique<ref::Fbram>();
+        FillMain(s, native->main);
+        nx::NxFbram surface(2);
+        surface.ReplicateFrom(*native);
+        nx::NxCover cover(2);
+        nx::Options o;
+        o.scale = 2;
+        nx::ReferenceNx r{*native, surface, o};
+        r.SetCover(&cover);
+        for (const gpu::Vdp1OpList &l : lists) {
+            gpu::Vdp1OpList part = l;
+            part.ops.clear();
+            for (const gpu::Vdp1Op &op : l.ops) {
+                if (op.kind != gpu::Vdp1OpKind::CrackFill) {
+                    part.ops.push_back(op);
+                    continue;
+                }
+                r.Replay(part);
+                part.ops.clear();
+                const gpu::Vdp1CrackFill &fill = l.crackFills.at(op.index);
+                const uint32 pitch = gpu::Vdp1RasFbSizeH(fill.rasterFlags);
+                const uint32 lines = gpu::Vdp1CrackFillLines(fill.rasterFlags);
+                REQUIRE(fill.width <= pitch);
+                REQUIRE(fill.lines <= lines);
+                const bool pixel8 = gpu::Vdp1RasPixel8(fill.rasterFlags);
+                const bool fields = gpu::Vdp1CrackFillFields(fill.rasterFlags);
+                ++fills;
+                smaller += fill.width < pitch || fill.lines < lines;
+                auto &map = cover.fb[fill.fb];
+                for (size_t k = 0; k < map.size(); ++k) {
+                    if (map[k] >> 2 >= gpu::kCoverFirstId) {
+                        const uint32 byte = static_cast<uint32>(k / 4) & (gpu::kFbramSliceSize - 1);
+                        const uint32 pixel = pixel8 ? byte : byte / 2;
+                        const uint32 alt = k / 4 >= gpu::kFbramSliceSize ? 1 : 0;
+                        const uint32 y = fields ? pixel / pitch * 2 + alt : pixel / pitch;
+                        outside += pixel % pitch >= fill.width || y >= fill.lines;
+                    }
+                    map[k] = 0; // the next picture's marks only
+                }
+            }
+            r.Replay(part);
+        }
+        CHECK(outside == 0);
+    }
+    CHECK(fills > 50);
+    CHECK(smaller > 30);
+}
+
 TEST_CASE("VDP1 front half: crack fill ops at the swap", "[vdp1][front][crackfill]") {
     Scenario s;
     s.Op0(Op::Kind::BeginFrame);
@@ -401,6 +470,8 @@ TEST_CASE("VDP1 front half: crack fill ops at the swap", "[vdp1][front][crackfil
     CHECK(on.crackFills[1].fb == on.batches[1].drawFB);
     CHECK(on.crackFills[0].fb != on.crackFills[1].fb);
     CHECK(on.crackFills[0].rasterFlags == on.commands[0].rasterFlags);
+    CHECK(on.crackFills[0].width == gpu::Vdp1Lo16(on.commands[0].sysClip) + 1);
+    CHECK(on.crackFills[0].lines == gpu::Vdp1Hi16(on.commands[0].sysClip) + 1);
 
     // ... and in an op dump
     gpu::Vdp1OpDump d;
@@ -416,4 +487,5 @@ TEST_CASE("VDP1 front half: crack fill ops at the swap", "[vdp1][front][crackfil
     REQUIRE(back.lists.size() == 1);
     REQUIRE(back.lists[0].crackFills.size() == 2);
     CHECK(back.lists[0].crackFills[1].rasterFlags == on.crackFills[1].rasterFlags);
+    CHECK(back.lists[0].crackFills[1].width == on.crackFills[1].width);
 }

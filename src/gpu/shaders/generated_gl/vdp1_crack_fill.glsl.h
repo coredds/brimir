@@ -19,485 +19,581 @@ layout(binding = 1, std430) buffer type_RWStructuredBuffer_uint
     uint _m0[];
 } g_coverMap;
 
-uniform uvec4 type_PushConstant_CrackFillParams[1];
+uniform uvec4 type_PushConstant_CrackFillParams[2];
 void main()
 {
-    bool _59 = (type_PushConstant_CrackFillParams[0].y & 1u) != 0u;
-    bool _62 = ((type_PushConstant_CrackFillParams[0].y >> 6u) & 1u) != 0u;
-    bool _68;
-    if (_62)
+    bool _63 = (type_PushConstant_CrackFillParams[0].y & 1u) != 0u;
+    bool _72;
+    if (((type_PushConstant_CrackFillParams[0].y >> 6u) & 1u) != 0u)
     {
-        _68 = ((type_PushConstant_CrackFillParams[0].y >> 5u) & 1u) != 0u;
+        _72 = ((type_PushConstant_CrackFillParams[0].y >> 5u) & 1u) != 0u;
     }
     else
     {
-        _68 = false;
+        _72 = false;
     }
-    uint _73 = uint((((type_PushConstant_CrackFillParams[0].y >> 1u) & 1u) != 0u) ? 1024 : 512);
+    uint _77 = uint((((type_PushConstant_CrackFillParams[0].y >> 1u) & 1u) != 0u) ? 1024 : 512);
     do
     {
-        bool _81;
+        bool _85;
         if (type_PushConstant_CrackFillParams[0].z >= 2u)
         {
-            _81 = type_PushConstant_CrackFillParams[0].z > 4u;
+            _85 = type_PushConstant_CrackFillParams[0].z > 4u;
         }
         else
         {
-            _81 = true;
+            _85 = true;
         }
-        if (_81)
+        if (_85)
         {
             break;
         }
-        bool _92;
-        if (_62)
+        uvec2 _94 = uvec2(type_PushConstant_CrackFillParams[1].x, type_PushConstant_CrackFillParams[1].y) * uvec2(type_PushConstant_CrackFillParams[0].z);
+        bool _173;
+        if (!any(greaterThanEqual(gl_GlobalInvocationID.xy, _94)))
         {
-            _92 = ((type_PushConstant_CrackFillParams[0].y >> 5u) & 1u) != 0u;
-        }
-        else
-        {
-            _92 = false;
-        }
-        uvec2 _99 = uvec2(_73, (262144u / (_73 * (_59 ? 1u : 2u))) << (uint(int(_92)) & 31u)) * uvec2(type_PushConstant_CrackFillParams[0].z);
-        bool _159;
-        if (!any(greaterThanEqual(gl_GlobalInvocationID.xy, _99)))
-        {
-            uint _107 = gl_GlobalInvocationID.y / type_PushConstant_CrackFillParams[0].z;
-            uint _112;
-            if (_68)
+            bool _102 = type_PushConstant_CrackFillParams[0].z == 3u;
+            uint _111;
+            if (_102)
             {
-                _112 = _107 >> 1u;
+                _111 = (gl_GlobalInvocationID.x * 43691u) >> 17u;
             }
             else
             {
-                _112 = _107;
+                _111 = gl_GlobalInvocationID.x >> ((type_PushConstant_CrackFillParams[0].z >> 1u) & 31u);
             }
-            uint _116 = (_112 * _73) + (gl_GlobalInvocationID.x / type_PushConstant_CrackFillParams[0].z);
-            bool _121;
-            if (_68)
+            uint _121;
+            if (_102)
             {
-                _121 = (_107 & 1u) != 0u;
+                _121 = (gl_GlobalInvocationID.y * 43691u) >> 17u;
             }
             else
             {
-                _121 = false;
+                _121 = gl_GlobalInvocationID.y >> ((type_PushConstant_CrackFillParams[0].z >> 1u) & 31u);
             }
             uint _126;
-            if (_59)
+            if (_72)
             {
-                _126 = _116;
+                _126 = _121 >> 1u;
             }
             else
             {
-                _126 = _116 * 2u;
+                _126 = _121;
             }
-            uint _135 = ((((_121 ? 262144u : 0u) + _126) * type_PushConstant_CrackFillParams[0].z) * type_PushConstant_CrackFillParams[0].z) + (((gl_GlobalInvocationID.y % type_PushConstant_CrackFillParams[0].z) * type_PushConstant_CrackFillParams[0].z) + (gl_GlobalInvocationID.x % type_PushConstant_CrackFillParams[0].z));
-            uint _146;
-            if (!_59)
+            uint _128 = (_126 * _77) + _111;
+            bool _133;
+            if (_72)
             {
-                _146 = max(g_coverMap._m0[_135], g_coverMap._m0[_135 + (type_PushConstant_CrackFillParams[0].z * type_PushConstant_CrackFillParams[0].z)]);
+                _133 = (_121 & 1u) != 0u;
             }
             else
             {
-                _146 = g_coverMap._m0[_135];
+                _133 = false;
             }
-            uint _157;
-            if ((_146 & ((type_PushConstant_CrackFillParams[0].w != 0u) ? 2u : 3u)) != 0u)
+            uint _138;
+            if (_63)
             {
-                _157 = 0u;
+                _138 = _128;
             }
             else
             {
-                _157 = _146 >> 2u;
+                _138 = _128 * 2u;
             }
-            _159 = _157 != 0u;
+            uint _149 = ((((_133 ? 262144u : 0u) + _138) * type_PushConstant_CrackFillParams[0].z) * type_PushConstant_CrackFillParams[0].z) + (((gl_GlobalInvocationID.y - (_121 * type_PushConstant_CrackFillParams[0].z)) * type_PushConstant_CrackFillParams[0].z) + (gl_GlobalInvocationID.x - (_111 * type_PushConstant_CrackFillParams[0].z)));
+            uint _160;
+            if (!_63)
+            {
+                _160 = max(g_coverMap._m0[_149], g_coverMap._m0[_149 + (type_PushConstant_CrackFillParams[0].z * type_PushConstant_CrackFillParams[0].z)]);
+            }
+            else
+            {
+                _160 = g_coverMap._m0[_149];
+            }
+            uint _171;
+            if ((_160 & ((type_PushConstant_CrackFillParams[0].w != 0u) ? 2u : 3u)) != 0u)
+            {
+                _171 = 0u;
+            }
+            else
+            {
+                _171 = _160 >> 2u;
+            }
+            _173 = _171 != 0u;
         }
         else
         {
-            _159 = true;
+            _173 = true;
         }
-        if (_159)
+        if (_173)
         {
             break;
         }
-        bool _164 = type_PushConstant_CrackFillParams[0].w != 0u;
-        bvec2 _165 = bvec2(_164);
-        uvec2 _166 = uvec2(_165.x ? uvec2(0u, 1u).x : uvec2(1u, 0u).x, _165.y ? uvec2(0u, 1u).y : uvec2(1u, 0u).y);
-        uint _172;
-        if (_164)
+        bool _178 = type_PushConstant_CrackFillParams[0].w != 0u;
+        bvec2 _179 = bvec2(_178);
+        uvec2 _180 = uvec2(_179.x ? uvec2(0u, 1u).x : uvec2(1u, 0u).x, _179.y ? uvec2(0u, 1u).y : uvec2(1u, 0u).y);
+        uint _186;
+        if (_178)
         {
-            _172 = gl_GlobalInvocationID.y;
+            _186 = gl_GlobalInvocationID.y;
         }
         else
         {
-            _172 = gl_GlobalInvocationID.x;
+            _186 = gl_GlobalInvocationID.x;
         }
-        uint _178;
-        if (_164)
+        uint _192;
+        if (_178)
         {
-            _178 = _99.y;
+            _192 = _94.y;
         }
         else
         {
-            _178 = _99.x;
+            _192 = _94.x;
         }
-        uint _180;
-        _180 = 1u;
-        uint _184;
-        uint _247;
-        uint _183 = 0u;
+        uint _194;
+        _194 = 1u;
+        uint _198;
+        uint _280;
+        uint _197 = 0u;
         for (;;)
         {
-            bool _191;
-            if (_180 < type_PushConstant_CrackFillParams[0].z)
+            bool _205;
+            if (_194 < type_PushConstant_CrackFillParams[0].z)
             {
-                _191 = _180 <= _172;
+                _205 = _194 <= _186;
             }
             else
             {
-                _191 = false;
+                _205 = false;
             }
-            if (_191)
+            if (_205)
             {
-                uvec2 _195 = gl_GlobalInvocationID.xy - (_166 * uvec2(_180));
-                uint _196 = _195.y;
-                uint _197 = _196 / type_PushConstant_CrackFillParams[0].z;
-                uint _202;
-                if (_68)
+                uvec2 _209 = gl_GlobalInvocationID.xy - (_180 * uvec2(_194));
+                uint _210 = _209.x;
+                bool _211 = type_PushConstant_CrackFillParams[0].z == 3u;
+                uint _220;
+                if (_211)
                 {
-                    _202 = _197 >> 1u;
+                    _220 = (_210 * 43691u) >> 17u;
                 }
                 else
                 {
-                    _202 = _197;
+                    _220 = _210 >> ((type_PushConstant_CrackFillParams[0].z >> 1u) & 31u);
                 }
-                uint _204 = _195.x;
-                uint _206 = (_202 * _73) + (_204 / type_PushConstant_CrackFillParams[0].z);
-                bool _211;
-                if (_68)
+                uint _221 = _209.y;
+                uint _230;
+                if (_211)
                 {
-                    _211 = (_197 & 1u) != 0u;
-                }
-                else
-                {
-                    _211 = false;
-                }
-                uint _216;
-                if (_59)
-                {
-                    _216 = _206;
+                    _230 = (_221 * 43691u) >> 17u;
                 }
                 else
                 {
-                    _216 = _206 * 2u;
+                    _230 = _221 >> ((type_PushConstant_CrackFillParams[0].z >> 1u) & 31u);
                 }
-                uint _225 = ((((_211 ? 262144u : 0u) + _216) * type_PushConstant_CrackFillParams[0].z) * type_PushConstant_CrackFillParams[0].z) + (((_196 % type_PushConstant_CrackFillParams[0].z) * type_PushConstant_CrackFillParams[0].z) + (_204 % type_PushConstant_CrackFillParams[0].z));
-                uint _236;
-                if (!_59)
+                uint _235;
+                if (_72)
                 {
-                    _236 = max(g_coverMap._m0[_225], g_coverMap._m0[_225 + (type_PushConstant_CrackFillParams[0].z * type_PushConstant_CrackFillParams[0].z)]);
-                }
-                else
-                {
-                    _236 = g_coverMap._m0[_225];
-                }
-                if ((_236 & (_164 ? 2u : 3u)) != 0u)
-                {
-                    _184 = 0u;
+                    _235 = _230 >> 1u;
                 }
                 else
                 {
-                    _184 = _236 >> 2u;
+                    _235 = _230;
                 }
-                if (_184 != 0u)
+                uint _237 = (_235 * _77) + _220;
+                bool _242;
+                if (_72)
                 {
-                    _247 = _184;
+                    _242 = (_230 & 1u) != 0u;
+                }
+                else
+                {
+                    _242 = false;
+                }
+                uint _247;
+                if (_63)
+                {
+                    _247 = _237;
+                }
+                else
+                {
+                    _247 = _237 * 2u;
+                }
+                uint _258 = ((((_242 ? 262144u : 0u) + _247) * type_PushConstant_CrackFillParams[0].z) * type_PushConstant_CrackFillParams[0].z) + (((_221 - (_230 * type_PushConstant_CrackFillParams[0].z)) * type_PushConstant_CrackFillParams[0].z) + (_210 - (_220 * type_PushConstant_CrackFillParams[0].z)));
+                uint _269;
+                if (!_63)
+                {
+                    _269 = max(g_coverMap._m0[_258], g_coverMap._m0[_258 + (type_PushConstant_CrackFillParams[0].z * type_PushConstant_CrackFillParams[0].z)]);
+                }
+                else
+                {
+                    _269 = g_coverMap._m0[_258];
+                }
+                if ((_269 & (_178 ? 2u : 3u)) != 0u)
+                {
+                    _198 = 0u;
+                }
+                else
+                {
+                    _198 = _269 >> 2u;
+                }
+                if (_198 != 0u)
+                {
+                    _280 = _198;
                     break;
                 }
-                _180++;
-                _183 = _184;
+                _194++;
+                _197 = _198;
                 continue;
             }
             else
             {
-                _247 = _183;
+                _280 = _197;
                 break;
             }
         }
-        uint _249;
-        _249 = 1u;
-        uint _253;
-        uint _322;
-        uint _252 = 0u;
+        uint _282;
+        _282 = 1u;
+        uint _286;
+        uint _374;
+        uint _285 = 0u;
         for (;;)
         {
-            bool _261;
-            if (_247 != 0u)
+            bool _294;
+            if (_280 != 0u)
             {
-                _261 = (_180 + _249) <= type_PushConstant_CrackFillParams[0].z;
+                _294 = (_194 + _282) <= type_PushConstant_CrackFillParams[0].z;
             }
             else
             {
-                _261 = false;
+                _294 = false;
             }
-            bool _266;
-            if (_261)
+            bool _299;
+            if (_294)
             {
-                _266 = (_172 + _249) < _178;
+                _299 = (_186 + _282) < _192;
             }
             else
             {
-                _266 = false;
+                _299 = false;
             }
-            if (_266)
+            if (_299)
             {
-                uvec2 _270 = gl_GlobalInvocationID.xy + (_166 * uvec2(_249));
-                uint _271 = _270.y;
-                uint _272 = _271 / type_PushConstant_CrackFillParams[0].z;
-                uint _277;
-                if (_68)
+                uvec2 _303 = gl_GlobalInvocationID.xy + (_180 * uvec2(_282));
+                uint _304 = _303.x;
+                bool _305 = type_PushConstant_CrackFillParams[0].z == 3u;
+                uint _314;
+                if (_305)
                 {
-                    _277 = _272 >> 1u;
+                    _314 = (_304 * 43691u) >> 17u;
                 }
                 else
                 {
-                    _277 = _272;
+                    _314 = _304 >> ((type_PushConstant_CrackFillParams[0].z >> 1u) & 31u);
                 }
-                uint _279 = _270.x;
-                uint _281 = (_277 * _73) + (_279 / type_PushConstant_CrackFillParams[0].z);
-                bool _286;
-                if (_68)
+                uint _315 = _303.y;
+                uint _324;
+                if (_305)
                 {
-                    _286 = (_272 & 1u) != 0u;
-                }
-                else
-                {
-                    _286 = false;
-                }
-                uint _291;
-                if (_59)
-                {
-                    _291 = _281;
+                    _324 = (_315 * 43691u) >> 17u;
                 }
                 else
                 {
-                    _291 = _281 * 2u;
+                    _324 = _315 >> ((type_PushConstant_CrackFillParams[0].z >> 1u) & 31u);
                 }
-                uint _300 = ((((_286 ? 262144u : 0u) + _291) * type_PushConstant_CrackFillParams[0].z) * type_PushConstant_CrackFillParams[0].z) + (((_271 % type_PushConstant_CrackFillParams[0].z) * type_PushConstant_CrackFillParams[0].z) + (_279 % type_PushConstant_CrackFillParams[0].z));
-                uint _311;
-                if (!_59)
+                uint _329;
+                if (_72)
                 {
-                    _311 = max(g_coverMap._m0[_300], g_coverMap._m0[_300 + (type_PushConstant_CrackFillParams[0].z * type_PushConstant_CrackFillParams[0].z)]);
-                }
-                else
-                {
-                    _311 = g_coverMap._m0[_300];
-                }
-                if ((_311 & (_164 ? 2u : 3u)) != 0u)
-                {
-                    _253 = 0u;
+                    _329 = _324 >> 1u;
                 }
                 else
                 {
-                    _253 = _311 >> 2u;
+                    _329 = _324;
                 }
-                if (_253 != 0u)
+                uint _331 = (_329 * _77) + _314;
+                bool _336;
+                if (_72)
                 {
-                    _322 = _253;
+                    _336 = (_324 & 1u) != 0u;
+                }
+                else
+                {
+                    _336 = false;
+                }
+                uint _341;
+                if (_63)
+                {
+                    _341 = _331;
+                }
+                else
+                {
+                    _341 = _331 * 2u;
+                }
+                uint _352 = ((((_336 ? 262144u : 0u) + _341) * type_PushConstant_CrackFillParams[0].z) * type_PushConstant_CrackFillParams[0].z) + (((_315 - (_324 * type_PushConstant_CrackFillParams[0].z)) * type_PushConstant_CrackFillParams[0].z) + (_304 - (_314 * type_PushConstant_CrackFillParams[0].z)));
+                uint _363;
+                if (!_63)
+                {
+                    _363 = max(g_coverMap._m0[_352], g_coverMap._m0[_352 + (type_PushConstant_CrackFillParams[0].z * type_PushConstant_CrackFillParams[0].z)]);
+                }
+                else
+                {
+                    _363 = g_coverMap._m0[_352];
+                }
+                if ((_363 & (_178 ? 2u : 3u)) != 0u)
+                {
+                    _286 = 0u;
+                }
+                else
+                {
+                    _286 = _363 >> 2u;
+                }
+                if (_286 != 0u)
+                {
+                    _374 = _286;
                     break;
                 }
-                _249++;
-                _252 = _253;
+                _282++;
+                _285 = _286;
                 continue;
             }
             else
             {
-                _322 = _252;
+                _374 = _285;
                 break;
             }
         }
-        uint _324 = gl_GlobalInvocationID.y / type_PushConstant_CrackFillParams[0].z;
-        uint _329;
-        if (_68)
+        bool _376 = type_PushConstant_CrackFillParams[0].z == 3u;
+        uint _385;
+        if (_376)
         {
-            _329 = _324 >> 1u;
+            _385 = (gl_GlobalInvocationID.x * 43691u) >> 17u;
         }
         else
         {
-            _329 = _324;
+            _385 = gl_GlobalInvocationID.x >> ((type_PushConstant_CrackFillParams[0].z >> 1u) & 31u);
         }
-        uint _332 = gl_GlobalInvocationID.x / type_PushConstant_CrackFillParams[0].z;
-        uint _333 = (_329 * _73) + _332;
-        bool _338;
-        if (_68)
+        uint _395;
+        if (_376)
         {
-            _338 = (_324 & 1u) != 0u;
+            _395 = (gl_GlobalInvocationID.y * 43691u) >> 17u;
         }
         else
         {
-            _338 = false;
+            _395 = gl_GlobalInvocationID.y >> ((type_PushConstant_CrackFillParams[0].z >> 1u) & 31u);
         }
-        uint _343;
-        if (_59)
+        uint _400;
+        if (_72)
         {
-            _343 = _333;
-        }
-        else
-        {
-            _343 = _333 * 2u;
-        }
-        uint _347 = ((gl_GlobalInvocationID.y % type_PushConstant_CrackFillParams[0].z) * type_PushConstant_CrackFillParams[0].z) + (gl_GlobalInvocationID.x % type_PushConstant_CrackFillParams[0].z);
-        uint _352 = ((((_338 ? 262144u : 0u) + _343) * type_PushConstant_CrackFillParams[0].z) * type_PushConstant_CrackFillParams[0].z) + _347;
-        bool _357;
-        if (_322 != 0u)
-        {
-            _357 = _247 == _322;
+            _400 = _395 >> 1u;
         }
         else
         {
-            _357 = true;
+            _400 = _395;
         }
-        if (_357)
+        uint _402 = (_400 * _77) + _385;
+        bool _407;
+        if (_72)
         {
-            bool _366;
-            if (!_164)
+            _407 = (_395 & 1u) != 0u;
+        }
+        else
+        {
+            _407 = false;
+        }
+        uint _412;
+        if (_63)
+        {
+            _412 = _402;
+        }
+        else
+        {
+            _412 = _402 * 2u;
+        }
+        uint _423 = ((((_407 ? 262144u : 0u) + _412) * type_PushConstant_CrackFillParams[0].z) * type_PushConstant_CrackFillParams[0].z) + (((gl_GlobalInvocationID.y - (_395 * type_PushConstant_CrackFillParams[0].z)) * type_PushConstant_CrackFillParams[0].z) + (gl_GlobalInvocationID.x - (_385 * type_PushConstant_CrackFillParams[0].z)));
+        bool _428;
+        if (_374 != 0u)
+        {
+            _428 = _280 == _374;
+        }
+        else
+        {
+            _428 = true;
+        }
+        if (_428)
+        {
+            bool _437;
+            if (!_178)
             {
-                _366 = g_coverMap._m0[_352] != 0u;
+                _437 = g_coverMap._m0[_423] != 0u;
             }
             else
             {
-                _366 = false;
+                _437 = false;
             }
-            if (_366)
+            if (_437)
             {
-                g_coverMap._m0[_352] = 0u;
+                g_coverMap._m0[_423] = 0u;
             }
             break;
         }
-        bool _370 = _180 <= _249;
-        uint _375;
-        if (_68)
+        bool _441 = _194 <= _282;
+        uint _450;
+        if (_376)
         {
-            _375 = _324 >> 1u;
+            _450 = (gl_GlobalInvocationID.x * 43691u) >> 17u;
         }
         else
         {
-            _375 = _324;
+            _450 = gl_GlobalInvocationID.x >> ((type_PushConstant_CrackFillParams[0].z >> 1u) & 31u);
         }
-        uint _377 = (_375 * _73) + _332;
-        bool _382;
-        if (_68)
+        uint _459;
+        if (_376)
         {
-            _382 = (_324 & 1u) != 0u;
-        }
-        else
-        {
-            _382 = false;
-        }
-        uint _387;
-        if (_59)
-        {
-            _387 = _377;
+            _459 = (gl_GlobalInvocationID.y * 43691u) >> 17u;
         }
         else
         {
-            _387 = _377 * 2u;
+            _459 = gl_GlobalInvocationID.y >> ((type_PushConstant_CrackFillParams[0].z >> 1u) & 31u);
         }
-        uvec2 _397;
-        if (_370)
+        uint _464;
+        if (_72)
         {
-            _397 = gl_GlobalInvocationID.xy - (_166 * uvec2(_180));
-        }
-        else
-        {
-            _397 = gl_GlobalInvocationID.xy + (_166 * uvec2(_249));
-        }
-        uint _399 = _397.y / type_PushConstant_CrackFillParams[0].z;
-        uint _404;
-        if (_68)
-        {
-            _404 = _399 >> 1u;
+            _464 = _459 >> 1u;
         }
         else
         {
-            _404 = _399;
+            _464 = _459;
         }
-        uint _408 = (_404 * _73) + (_397.x / type_PushConstant_CrackFillParams[0].z);
-        bool _413;
-        if (_68)
+        uint _466 = (_464 * _77) + _450;
+        bool _471;
+        if (_72)
         {
-            _413 = (_399 & 1u) != 0u;
-        }
-        else
-        {
-            _413 = false;
-        }
-        uint _418;
-        if (_59)
-        {
-            _418 = _408;
+            _471 = (_459 & 1u) != 0u;
         }
         else
         {
-            _418 = _408 * 2u;
+            _471 = false;
         }
-        uint _433;
-        if (_413)
+        uint _476;
+        if (_63)
         {
-            _433 = 2u + (type_PushConstant_CrackFillParams[0].x & 1u);
+            _476 = _466;
         }
         else
         {
-            _433 = type_PushConstant_CrackFillParams[0].x & 1u;
+            _476 = _466 * 2u;
         }
-        uint _440 = (262144u * type_PushConstant_CrackFillParams[0].z) * type_PushConstant_CrackFillParams[0].z;
-        uint _443 = ((_433 & 7u) * _440) + (((((_418 >> 1u) * type_PushConstant_CrackFillParams[0].z) * type_PushConstant_CrackFillParams[0].z) + (((_397.y % type_PushConstant_CrackFillParams[0].z) * type_PushConstant_CrackFillParams[0].z) + (_397.x % type_PushConstant_CrackFillParams[0].z))) * 2u);
-        uint _447 = atomicOr(g_fbramNx._m0[(_443 & 4294967292u) >> 2u], 0u);
-        uint _451 = _447 >> (((_443 & 2u) * 8u) & 31u);
-        uint _456 = ((_451 >> 8u) & 255u) | ((_451 << 8u) & 65280u);
-        uint _472;
-        uint _473;
-        if (_59)
+        uvec2 _492;
+        if (_441)
         {
-            uint _466;
-            if ((_418 & 1u) != 0u)
+            _492 = gl_GlobalInvocationID.xy - (_180 * uvec2(_194));
+        }
+        else
+        {
+            _492 = gl_GlobalInvocationID.xy + (_180 * uvec2(_282));
+        }
+        uint _502;
+        if (_376)
+        {
+            _502 = (_492.x * 43691u) >> 17u;
+        }
+        else
+        {
+            _502 = _492.x >> ((type_PushConstant_CrackFillParams[0].z >> 1u) & 31u);
+        }
+        uint _512;
+        if (_376)
+        {
+            _512 = (_492.y * 43691u) >> 17u;
+        }
+        else
+        {
+            _512 = _492.y >> ((type_PushConstant_CrackFillParams[0].z >> 1u) & 31u);
+        }
+        uint _517;
+        if (_72)
+        {
+            _517 = _512 >> 1u;
+        }
+        else
+        {
+            _517 = _512;
+        }
+        uint _519 = (_517 * _77) + _502;
+        bool _524;
+        if (_72)
+        {
+            _524 = (_512 & 1u) != 0u;
+        }
+        else
+        {
+            _524 = false;
+        }
+        uint _529;
+        if (_63)
+        {
+            _529 = _519;
+        }
+        else
+        {
+            _529 = _519 * 2u;
+        }
+        uint _546;
+        if (_524)
+        {
+            _546 = 2u + (type_PushConstant_CrackFillParams[0].x & 1u);
+        }
+        else
+        {
+            _546 = type_PushConstant_CrackFillParams[0].x & 1u;
+        }
+        uint _553 = (262144u * type_PushConstant_CrackFillParams[0].z) * type_PushConstant_CrackFillParams[0].z;
+        uint _556 = ((_546 & 7u) * _553) + (((((_529 >> 1u) * type_PushConstant_CrackFillParams[0].z) * type_PushConstant_CrackFillParams[0].z) + (((_492.y - (_512 * type_PushConstant_CrackFillParams[0].z)) * type_PushConstant_CrackFillParams[0].z) + (_492.x - (_502 * type_PushConstant_CrackFillParams[0].z)))) * 2u);
+        uint _560 = atomicOr(g_fbramNx._m0[(_556 & 4294967292u) >> 2u], 0u);
+        uint _564 = _560 >> (((_556 & 2u) * 8u) & 31u);
+        uint _569 = ((_564 >> 8u) & 255u) | ((_564 << 8u) & 65280u);
+        uint _585;
+        uint _586;
+        if (_63)
+        {
+            uint _579;
+            if ((_529 & 1u) != 0u)
             {
-                _466 = _456 & 255u;
+                _579 = _569 & 255u;
             }
             else
             {
-                _466 = _456 >> 8u;
+                _579 = _569 >> 8u;
             }
-            _472 = uint(((_387 & 1u) != 0u) ? 255 : 65280);
-            _473 = _466 * 257u;
+            _585 = uint(((_476 & 1u) != 0u) ? 255 : 65280);
+            _586 = _579 * 257u;
         }
         else
         {
-            _472 = 65535u;
-            _473 = _456;
+            _585 = 65535u;
+            _586 = _569;
         }
-        uint _484;
-        if (_382)
+        uint _597;
+        if (_471)
         {
-            _484 = 2u + (type_PushConstant_CrackFillParams[0].x & 1u);
+)glsl",
+    R"glsl(            _597 = 2u + (type_PushConstant_CrackFillParams[0].x & 1u);
         }
         else
         {
-            _484 = type_PushConstant_CrackFillParams[0].x & 1u;
+            _597 = type_PushConstant_CrackFillParams[0].x & 1u;
         }
-        uint _492 = ((_484 & 7u) * _440) + (((((_387 >> 1u) * type_PushConstant_CrackFillParams[0].z) * type_PushConstant_CrackFillParams[0].z) + _347) * 2u);
-        uint _496 = _472 & 65535u;
-        uint _502 = ((_492 & 2u) * 8u) & 31u;
-        uint _503 = (((_496 >> 8u) & 255u) | ((_496 << 8u) & 65280u)) << _502;
-        uint _504 = (_492 & 4294967292u) >> 2u;
-        uint _507 = atomicAnd(g_fbramNx._m0[_504], ~_503);
-        uint _509 = (_473 & _472) & 65535u;
-        uint _516 = ((((_509 >> 8u) & 255u) | ((_509 << 8u) & 65280u)) << _502) & _503;
-        if (_516 != 0u)
+        uint _605 = ((_597 & 7u) * _553) + (((((_476 >> 1u) * type_PushConstant_CrackFillParams[0].z) * type_PushConstant_CrackFillParams[0].z) + (((gl_GlobalInvocationID.y - (_459 * type_PushConstant_CrackFillParams[0].z)) * type_PushConstant_CrackFillParams[0].z) + (gl_GlobalInvocationID.x - (_450 * type_PushConstant_CrackFillParams[0].z)))) * 2u);
+        uint _609 = _585 & 65535u;
+        uint _615 = ((_605 & 2u) * 8u) & 31u;
+        uint _616 = (((_609 >> 8u) & 255u) | ((_609 << 8u) & 65280u)) << _615;
+        uint _617 = (_605 & 4294967292u) >> 2u;
+        uint _620 = atomicAnd(g_fbramNx._m0[_617], ~_616);
+        uint _622 = (_586 & _585) & 65535u;
+        uint _629 = ((((_622 >> 8u) & 255u) | ((_622 << 8u) & 65280u)) << _615) & _616;
+        if (_629 != 0u)
         {
-            uint _520 = atomicOr(g_fbramNx._m0[_504], _516);
+            uint _633 = atomicOr(g_fbramNx._m0[_617], _629);
         }
-        g_coverMap._m0[_352] = ((_370 ? _247 : _322) << 2u) | (_164 ? 2u : 1u);
+        g_coverMap._m0[_423] = ((_441 ? _280 : _374) << 2u) | (_178 ? 2u : 1u);
         break;
     } while(false);
 }
@@ -513,11 +609,11 @@ inline constexpr GlBinding kVdp1CrackFillGlBindings[] = {
 inline constexpr GlProgramSource kVdp1CrackFillGl{
     .name = "vdp1_crack_fill",
     .chunks = kVdp1CrackFillGlslChunks,
-    .chunkCount = 1,
+    .chunkCount = 2,
     .bindings = kVdp1CrackFillGlBindings,
     .bindingCount = 2,
     .pushName = "type_PushConstant_CrackFillParams",
-    .pushVec4Count = 1,
+    .pushVec4Count = 2,
     .localSize = {8, 8, 1},
 };
 

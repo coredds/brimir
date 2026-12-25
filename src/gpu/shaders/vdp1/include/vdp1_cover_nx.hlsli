@@ -33,14 +33,12 @@ struct CrackFillParams {
     uint rasterFlags;
     uint scale;
     uint down;
+    uint width; // the part filled, in game pixels
+    uint lines;
 };
 
 bool Vdp1CrackFillFields(uint rasterFlags) {
     return Vdp1RasDeinterlace(rasterFlags) && Vdp1RasDoubleDensity(rasterFlags);
-}
-uint Vdp1CrackFillLines(uint rasterFlags) {
-    return (kFbramSliceSize / (Vdp1RasFbSizeH(rasterFlags) * (Vdp1RasPixel8(rasterFlags) ? 1u : 2u)))
-           << (Vdp1CrackFillFields(rasterFlags) ? 1 : 0);
 }
 
 #endif

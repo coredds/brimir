@@ -96,6 +96,10 @@ struct Vdp1Op {
 struct Vdp1CrackFill {
     uint32_t fb;
     uint32_t rasterFlags; // of the last command drawn to it
+    // The part filled, in game pixels from the top left (lines as Vdp1CrackFillLines): what the system clips of the
+    // commands drawn since the last fill let them reach
+    uint32_t width;
+    uint32_t lines;
 };
 
 /// @brief Whether one of the CPU framebuffer writes goes to framebuffer `fb`.
@@ -252,6 +256,8 @@ private:
     struct FillState {
         bool drawn = false; // since the last CrackFill op
         uint32_t rasterFlags = 0;
+        uint32_t width = 0, lines = 0;
+        void Add(uint32_t flags, sint32 clipH, sint32 clipV);
     };
     std::array<FillState, 2> m_fillState{}; // by framebuffer
     Vdp1FrontStats m_stats;

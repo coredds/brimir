@@ -382,7 +382,8 @@ TEST_CASE("VDP1 crack fill on captured frames (BRIMIR_VDP1_CAPTURES; BRIMIR_NX_R
         for (const gpu::Vdp1OpList &l : d.lists) {
             if (!l.batches.empty()) {
                 const gpu::Vdp1DrawBatch &b = l.batches.back();
-                fill = {b.drawFB & 1u, l.commands[b.cmdOffset + b.cmdCount - 1].rasterFlags};
+                const uint32 flags = l.commands[b.cmdOffset + b.cmdCount - 1].rasterFlags;
+                fill = {b.drawFB & 1u, flags, gpu::Vdp1RasFbSizeH(flags), gpu::Vdp1CrackFillLines(flags)};
                 ++batches;
             }
         }

@@ -1159,10 +1159,11 @@ bool Vdp1VulkanBackend::Record(const Vdp1OpList &ops, const Vdp1Segment &segment
                 break;
             }
             const Vdp1CrackFill &fill = ops.crackFills[op.index];
-            const uint32_t gx = Groups(Vdp1RasFbSizeH(fill.rasterFlags) * nx, kCrackFillGroupSize);
-            const uint32_t gy = Groups(Vdp1CrackFillLines(fill.rasterFlags) * nx, kCrackFillGroupSize);
+            const uint32_t gx = Groups(fill.width * nx, kCrackFillGroupSize);
+            const uint32_t gy = Groups(fill.lines * nx, kCrackFillGroupSize);
             for (const uint32_t down : {0u, 1u}) {
-                const Vdp1CrackFillPushConstants fpc{fill.fb & 1u, fill.rasterFlags, nx, down};
+                const Vdp1CrackFillPushConstants fpc{fill.fb & 1u, fill.rasterFlags, nx,
+                                                     down, fill.width, fill.lines};
                 DispatchCover(cmd, kCoverCrackFill, fill.fb, &fpc, gx, gy);
             }
             ++m_stats.crackFills;

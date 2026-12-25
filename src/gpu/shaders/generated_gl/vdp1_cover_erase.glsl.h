@@ -31,69 +31,205 @@ void main()
 {
     do
     {
-        bool _60;
+        bool _83;
         if (EraseParams(type_PushConstant_EraseNxParams[0].x, type_PushConstant_EraseNxParams[0].y, type_PushConstant_EraseNxParams[0].z, type_PushConstant_EraseNxParams[0].w, type_PushConstant_EraseNxParams[1].x, type_PushConstant_EraseNxParams[1].y, type_PushConstant_EraseNxParams[1].z, type_PushConstant_EraseNxParams[1].w).x3 > EraseParams(type_PushConstant_EraseNxParams[0].x, type_PushConstant_EraseNxParams[0].y, type_PushConstant_EraseNxParams[0].z, type_PushConstant_EraseNxParams[0].w, type_PushConstant_EraseNxParams[1].x, type_PushConstant_EraseNxParams[1].y, type_PushConstant_EraseNxParams[1].z, type_PushConstant_EraseNxParams[1].w).x1)
         {
-            _60 = EraseParams(type_PushConstant_EraseNxParams[0].x, type_PushConstant_EraseNxParams[0].y, type_PushConstant_EraseNxParams[0].z, type_PushConstant_EraseNxParams[0].w, type_PushConstant_EraseNxParams[1].x, type_PushConstant_EraseNxParams[1].y, type_PushConstant_EraseNxParams[1].z, type_PushConstant_EraseNxParams[1].w).y3 < EraseParams(type_PushConstant_EraseNxParams[0].x, type_PushConstant_EraseNxParams[0].y, type_PushConstant_EraseNxParams[0].z, type_PushConstant_EraseNxParams[0].w, type_PushConstant_EraseNxParams[1].x, type_PushConstant_EraseNxParams[1].y, type_PushConstant_EraseNxParams[1].z, type_PushConstant_EraseNxParams[1].w).y1;
+            _83 = EraseParams(type_PushConstant_EraseNxParams[0].x, type_PushConstant_EraseNxParams[0].y, type_PushConstant_EraseNxParams[0].z, type_PushConstant_EraseNxParams[0].w, type_PushConstant_EraseNxParams[1].x, type_PushConstant_EraseNxParams[1].y, type_PushConstant_EraseNxParams[1].z, type_PushConstant_EraseNxParams[1].w).y3 < EraseParams(type_PushConstant_EraseNxParams[0].x, type_PushConstant_EraseNxParams[0].y, type_PushConstant_EraseNxParams[0].z, type_PushConstant_EraseNxParams[0].w, type_PushConstant_EraseNxParams[1].x, type_PushConstant_EraseNxParams[1].y, type_PushConstant_EraseNxParams[1].z, type_PushConstant_EraseNxParams[1].w).y1;
         }
         else
         {
-            _60 = true;
+            _83 = true;
         }
-        bool _65;
-        if (!_60)
+        bool _88;
+        if (!_83)
         {
-            _65 = type_PushConstant_EraseNxParams[2].x < 2u;
+            _88 = type_PushConstant_EraseNxParams[2].x < 2u;
         }
         else
         {
-            _65 = true;
+            _88 = true;
         }
-        bool _70;
-        if (!_65)
+        bool _93;
+        if (!_88)
         {
-            _70 = type_PushConstant_EraseNxParams[2].x > 4u;
+            _93 = type_PushConstant_EraseNxParams[2].x > 4u;
         }
         else
         {
-            _70 = true;
+            _93 = true;
         }
-        if (_70)
+        if (_93)
         {
             break;
         }
-        uint _73 = EraseParams(type_PushConstant_EraseNxParams[0].x, type_PushConstant_EraseNxParams[0].y, type_PushConstant_EraseNxParams[0].z, type_PushConstant_EraseNxParams[0].w, type_PushConstant_EraseNxParams[1].x, type_PushConstant_EraseNxParams[1].y, type_PushConstant_EraseNxParams[1].z, type_PushConstant_EraseNxParams[1].w).x3 - EraseParams(type_PushConstant_EraseNxParams[0].x, type_PushConstant_EraseNxParams[0].y, type_PushConstant_EraseNxParams[0].z, type_PushConstant_EraseNxParams[0].w, type_PushConstant_EraseNxParams[1].x, type_PushConstant_EraseNxParams[1].y, type_PushConstant_EraseNxParams[1].z, type_PushConstant_EraseNxParams[1].w).x1;
-        bool _82;
-        if (gl_GlobalInvocationID.x < _73)
+        uint _96 = EraseParams(type_PushConstant_EraseNxParams[0].x, type_PushConstant_EraseNxParams[0].y, type_PushConstant_EraseNxParams[0].z, type_PushConstant_EraseNxParams[0].w, type_PushConstant_EraseNxParams[1].x, type_PushConstant_EraseNxParams[1].y, type_PushConstant_EraseNxParams[1].z, type_PushConstant_EraseNxParams[1].w).x3 - EraseParams(type_PushConstant_EraseNxParams[0].x, type_PushConstant_EraseNxParams[0].y, type_PushConstant_EraseNxParams[0].z, type_PushConstant_EraseNxParams[0].w, type_PushConstant_EraseNxParams[1].x, type_PushConstant_EraseNxParams[1].y, type_PushConstant_EraseNxParams[1].z, type_PushConstant_EraseNxParams[1].w).x1;
+        bool _105;
+        if (gl_GlobalInvocationID.x < _96)
         {
-            _82 = gl_GlobalInvocationID.y >= ((EraseParams(type_PushConstant_EraseNxParams[0].x, type_PushConstant_EraseNxParams[0].y, type_PushConstant_EraseNxParams[0].z, type_PushConstant_EraseNxParams[0].w, type_PushConstant_EraseNxParams[1].x, type_PushConstant_EraseNxParams[1].y, type_PushConstant_EraseNxParams[1].z, type_PushConstant_EraseNxParams[1].w).y3 - EraseParams(type_PushConstant_EraseNxParams[0].x, type_PushConstant_EraseNxParams[0].y, type_PushConstant_EraseNxParams[0].z, type_PushConstant_EraseNxParams[0].w, type_PushConstant_EraseNxParams[1].x, type_PushConstant_EraseNxParams[1].y, type_PushConstant_EraseNxParams[1].z, type_PushConstant_EraseNxParams[1].w).y1) + 1u);
+            _105 = gl_GlobalInvocationID.y >= ((EraseParams(type_PushConstant_EraseNxParams[0].x, type_PushConstant_EraseNxParams[0].y, type_PushConstant_EraseNxParams[0].z, type_PushConstant_EraseNxParams[0].w, type_PushConstant_EraseNxParams[1].x, type_PushConstant_EraseNxParams[1].y, type_PushConstant_EraseNxParams[1].z, type_PushConstant_EraseNxParams[1].w).y3 - EraseParams(type_PushConstant_EraseNxParams[0].x, type_PushConstant_EraseNxParams[0].y, type_PushConstant_EraseNxParams[0].z, type_PushConstant_EraseNxParams[0].w, type_PushConstant_EraseNxParams[1].x, type_PushConstant_EraseNxParams[1].y, type_PushConstant_EraseNxParams[1].z, type_PushConstant_EraseNxParams[1].w).y1) + 1u);
         }
         else
         {
-            _82 = true;
+            _105 = true;
         }
-        bool _90;
-        if (!_82)
+        bool _113;
+        if (!_105)
         {
-            _90 = ((gl_GlobalInvocationID.y * _73) + gl_GlobalInvocationID.x) >= EraseParams(type_PushConstant_EraseNxParams[0].x, type_PushConstant_EraseNxParams[0].y, type_PushConstant_EraseNxParams[0].z, type_PushConstant_EraseNxParams[0].w, type_PushConstant_EraseNxParams[1].x, type_PushConstant_EraseNxParams[1].y, type_PushConstant_EraseNxParams[1].z, type_PushConstant_EraseNxParams[1].w).writeLimit;
+            _113 = ((gl_GlobalInvocationID.y * _96) + gl_GlobalInvocationID.x) >= EraseParams(type_PushConstant_EraseNxParams[0].x, type_PushConstant_EraseNxParams[0].y, type_PushConstant_EraseNxParams[0].z, type_PushConstant_EraseNxParams[0].w, type_PushConstant_EraseNxParams[1].x, type_PushConstant_EraseNxParams[1].y, type_PushConstant_EraseNxParams[1].z, type_PushConstant_EraseNxParams[1].w).writeLimit;
         }
         else
         {
-            _90 = true;
+            _113 = true;
         }
-        if (_90)
+        if (_113)
         {
             break;
         }
-        uint _100 = (((((EraseParams(type_PushConstant_EraseNxParams[0].x, type_PushConstant_EraseNxParams[0].y, type_PushConstant_EraseNxParams[0].z, type_PushConstant_EraseNxParams[0].w, type_PushConstant_EraseNxParams[1].x, type_PushConstant_EraseNxParams[1].y, type_PushConstant_EraseNxParams[1].z, type_PushConstant_EraseNxParams[1].w).y1 + gl_GlobalInvocationID.y) << (EraseParams(type_PushConstant_EraseNxParams[0].x, type_PushConstant_EraseNxParams[0].y, type_PushConstant_EraseNxParams[0].z, type_PushConstant_EraseNxParams[0].w, type_PushConstant_EraseNxParams[1].x, type_PushConstant_EraseNxParams[1].y, type_PushConstant_EraseNxParams[1].z, type_PushConstant_EraseNxParams[1].w).offsetShift & 31u)) + EraseParams(type_PushConstant_EraseNxParams[0].x, type_PushConstant_EraseNxParams[0].y, type_PushConstant_EraseNxParams[0].z, type_PushConstant_EraseNxParams[0].w, type_PushConstant_EraseNxParams[1].x, type_PushConstant_EraseNxParams[1].y, type_PushConstant_EraseNxParams[1].z, type_PushConstant_EraseNxParams[1].w).x1) + gl_GlobalInvocationID.x) & 131071u) * 2u;
-        uint _102 = (_100 * type_PushConstant_EraseNxParams[2].x) * type_PushConstant_EraseNxParams[2].x;
-        uint _105 = ((262144u + _100) * type_PushConstant_EraseNxParams[2].x) * type_PushConstant_EraseNxParams[2].x;
-        for (uint _107 = 0u; _107 < ((2u * type_PushConstant_EraseNxParams[2].x) * type_PushConstant_EraseNxParams[2].x); _107++)
+        uint _123 = (((((EraseParams(type_PushConstant_EraseNxParams[0].x, type_PushConstant_EraseNxParams[0].y, type_PushConstant_EraseNxParams[0].z, type_PushConstant_EraseNxParams[0].w, type_PushConstant_EraseNxParams[1].x, type_PushConstant_EraseNxParams[1].y, type_PushConstant_EraseNxParams[1].z, type_PushConstant_EraseNxParams[1].w).y1 + gl_GlobalInvocationID.y) << (EraseParams(type_PushConstant_EraseNxParams[0].x, type_PushConstant_EraseNxParams[0].y, type_PushConstant_EraseNxParams[0].z, type_PushConstant_EraseNxParams[0].w, type_PushConstant_EraseNxParams[1].x, type_PushConstant_EraseNxParams[1].y, type_PushConstant_EraseNxParams[1].z, type_PushConstant_EraseNxParams[1].w).offsetShift & 31u)) + EraseParams(type_PushConstant_EraseNxParams[0].x, type_PushConstant_EraseNxParams[0].y, type_PushConstant_EraseNxParams[0].z, type_PushConstant_EraseNxParams[0].w, type_PushConstant_EraseNxParams[1].x, type_PushConstant_EraseNxParams[1].y, type_PushConstant_EraseNxParams[1].z, type_PushConstant_EraseNxParams[1].w).x1) + gl_GlobalInvocationID.x) & 131071u) * 2u;
+        uint _125 = (_123 * type_PushConstant_EraseNxParams[2].x) * type_PushConstant_EraseNxParams[2].x;
+        bool _126 = type_PushConstant_EraseNxParams[2].x == 4u;
+        if (_126)
         {
-            g_coverMap._m0[_102 + _107] = 0u;
-            if (((EraseParams(type_PushConstant_EraseNxParams[0].x, type_PushConstant_EraseNxParams[0].y, type_PushConstant_EraseNxParams[0].z, type_PushConstant_EraseNxParams[0].w, type_PushConstant_EraseNxParams[1].x, type_PushConstant_EraseNxParams[1].y, type_PushConstant_EraseNxParams[1].z, type_PushConstant_EraseNxParams[1].w).flags >> 1u) & 1u) != 0u)
+            g_coverMap._m0[_125] = 0u;
+            g_coverMap._m0[_125 + 1u] = 0u;
+            g_coverMap._m0[_125 + 2u] = 0u;
+            g_coverMap._m0[_125 + 3u] = 0u;
+            g_coverMap._m0[_125 + 4u] = 0u;
+            g_coverMap._m0[_125 + 5u] = 0u;
+            g_coverMap._m0[_125 + 6u] = 0u;
+            g_coverMap._m0[_125 + 7u] = 0u;
+            g_coverMap._m0[_125 + 8u] = 0u;
+            g_coverMap._m0[_125 + 9u] = 0u;
+            g_coverMap._m0[_125 + 10u] = 0u;
+            g_coverMap._m0[_125 + 11u] = 0u;
+            g_coverMap._m0[_125 + 12u] = 0u;
+            g_coverMap._m0[_125 + 13u] = 0u;
+            g_coverMap._m0[_125 + 14u] = 0u;
+            g_coverMap._m0[_125 + 15u] = 0u;
+            g_coverMap._m0[_125 + 16u] = 0u;
+            g_coverMap._m0[_125 + 17u] = 0u;
+            g_coverMap._m0[_125 + 18u] = 0u;
+            g_coverMap._m0[_125 + 19u] = 0u;
+            g_coverMap._m0[_125 + 20u] = 0u;
+            g_coverMap._m0[_125 + 21u] = 0u;
+            g_coverMap._m0[_125 + 22u] = 0u;
+            g_coverMap._m0[_125 + 23u] = 0u;
+            g_coverMap._m0[_125 + 24u] = 0u;
+            g_coverMap._m0[_125 + 25u] = 0u;
+            g_coverMap._m0[_125 + 26u] = 0u;
+            g_coverMap._m0[_125 + 27u] = 0u;
+            g_coverMap._m0[_125 + 28u] = 0u;
+            g_coverMap._m0[_125 + 29u] = 0u;
+            g_coverMap._m0[_125 + 30u] = 0u;
+            g_coverMap._m0[_125 + 31u] = 0u;
+        }
+        else
+        {
+            if (type_PushConstant_EraseNxParams[2].x == 3u)
             {
-                g_coverMap._m0[_105 + _107] = 0u;
+                g_coverMap._m0[_125] = 0u;
+                g_coverMap._m0[_125 + 1u] = 0u;
+                g_coverMap._m0[_125 + 2u] = 0u;
+                g_coverMap._m0[_125 + 3u] = 0u;
+                g_coverMap._m0[_125 + 4u] = 0u;
+                g_coverMap._m0[_125 + 5u] = 0u;
+                g_coverMap._m0[_125 + 6u] = 0u;
+                g_coverMap._m0[_125 + 7u] = 0u;
+                g_coverMap._m0[_125 + 8u] = 0u;
+                g_coverMap._m0[_125 + 9u] = 0u;
+                g_coverMap._m0[_125 + 10u] = 0u;
+                g_coverMap._m0[_125 + 11u] = 0u;
+                g_coverMap._m0[_125 + 12u] = 0u;
+                g_coverMap._m0[_125 + 13u] = 0u;
+                g_coverMap._m0[_125 + 14u] = 0u;
+                g_coverMap._m0[_125 + 15u] = 0u;
+                g_coverMap._m0[_125 + 16u] = 0u;
+                g_coverMap._m0[_125 + 17u] = 0u;
+            }
+            else
+            {
+                g_coverMap._m0[_125] = 0u;
+                g_coverMap._m0[_125 + 1u] = 0u;
+                g_coverMap._m0[_125 + 2u] = 0u;
+                g_coverMap._m0[_125 + 3u] = 0u;
+                g_coverMap._m0[_125 + 4u] = 0u;
+                g_coverMap._m0[_125 + 5u] = 0u;
+                g_coverMap._m0[_125 + 6u] = 0u;
+                g_coverMap._m0[_125 + 7u] = 0u;
+            }
+        }
+        if (((EraseParams(type_PushConstant_EraseNxParams[0].x, type_PushConstant_EraseNxParams[0].y, type_PushConstant_EraseNxParams[0].z, type_PushConstant_EraseNxParams[0].w, type_PushConstant_EraseNxParams[1].x, type_PushConstant_EraseNxParams[1].y, type_PushConstant_EraseNxParams[1].z, type_PushConstant_EraseNxParams[1].w).flags >> 1u) & 1u) != 0u)
+        {
+            uint _254 = ((262144u + _123) * type_PushConstant_EraseNxParams[2].x) * type_PushConstant_EraseNxParams[2].x;
+            if (_126)
+            {
+                g_coverMap._m0[_254] = 0u;
+                g_coverMap._m0[_254 + 1u] = 0u;
+                g_coverMap._m0[_254 + 2u] = 0u;
+                g_coverMap._m0[_254 + 3u] = 0u;
+                g_coverMap._m0[_254 + 4u] = 0u;
+                g_coverMap._m0[_254 + 5u] = 0u;
+                g_coverMap._m0[_254 + 6u] = 0u;
+                g_coverMap._m0[_254 + 7u] = 0u;
+                g_coverMap._m0[_254 + 8u] = 0u;
+                g_coverMap._m0[_254 + 9u] = 0u;
+                g_coverMap._m0[_254 + 10u] = 0u;
+                g_coverMap._m0[_254 + 11u] = 0u;
+                g_coverMap._m0[_254 + 12u] = 0u;
+                g_coverMap._m0[_254 + 13u] = 0u;
+                g_coverMap._m0[_254 + 14u] = 0u;
+                g_coverMap._m0[_254 + 15u] = 0u;
+                g_coverMap._m0[_254 + 16u] = 0u;
+                g_coverMap._m0[_254 + 17u] = 0u;
+                g_coverMap._m0[_254 + 18u] = 0u;
+                g_coverMap._m0[_254 + 19u] = 0u;
+                g_coverMap._m0[_254 + 20u] = 0u;
+                g_coverMap._m0[_254 + 21u] = 0u;
+                g_coverMap._m0[_254 + 22u] = 0u;
+                g_coverMap._m0[_254 + 23u] = 0u;
+                g_coverMap._m0[_254 + 24u] = 0u;
+                g_coverMap._m0[_254 + 25u] = 0u;
+                g_coverMap._m0[_254 + 26u] = 0u;
+                g_coverMap._m0[_254 + 27u] = 0u;
+                g_coverMap._m0[_254 + 28u] = 0u;
+                g_coverMap._m0[_254 + 29u] = 0u;
+                g_coverMap._m0[_254 + 30u] = 0u;
+                g_coverMap._m0[_254 + 31u] = 0u;
+            }
+            else
+            {
+                if (type_PushConstant_EraseNxParams[2].x == 3u)
+                {
+                    g_coverMap._m0[_254] = 0u;
+                    g_coverMap._m0[_254 + 1u] = 0u;
+                    g_coverMap._m0[_254 + 2u] = 0u;
+                    g_coverMap._m0[_254 + 3u] = 0u;
+                    g_coverMap._m0[_254 + 4u] = 0u;
+                    g_coverMap._m0[_254 + 5u] = 0u;
+                    g_coverMap._m0[_254 + 6u] = 0u;
+                    g_coverMap._m0[_254 + 7u] = 0u;
+                    g_coverMap._m0[_254 + 8u] = 0u;
+                    g_coverMap._m0[_254 + 9u] = 0u;
+                    g_coverMap._m0[_254 + 10u] = 0u;
+                    g_coverMap._m0[_254 + 11u] = 0u;
+                    g_coverMap._m0[_254 + 12u] = 0u;
+                    g_coverMap._m0[_254 + 13u] = 0u;
+                    g_coverMap._m0[_254 + 14u] = 0u;
+                    g_coverMap._m0[_254 + 15u] = 0u;
+                    g_coverMap._m0[_254 + 16u] = 0u;
+                    g_coverMap._m0[_254 + 17u] = 0u;
+                }
+                else
+                {
+                    g_coverMap._m0[_254] = 0u;
+                    g_coverMap._m0[_254 + 1u] = 0u;
+                    g_coverMap._m0[_254 + 2u] = 0u;
+                    g_coverMap._m0[_254 + 3u] = 0u;
+                    g_coverMap._m0[_254 + 4u] = 0u;
+                    g_coverMap._m0[_254 + 5u] = 0u;
+                    g_coverMap._m0[_254 + 6u] = 0u;
+                    g_coverMap._m0[_254 + 7u] = 0u;
+                }
             }
         }
         break;

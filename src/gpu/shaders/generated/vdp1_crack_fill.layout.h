@@ -10,6 +10,8 @@ inline constexpr uint32_t kVdp1CrackFill_CrackFillParams_fb = 0;
 inline constexpr uint32_t kVdp1CrackFill_CrackFillParams_rasterFlags = 4;
 inline constexpr uint32_t kVdp1CrackFill_CrackFillParams_scale = 8;
 inline constexpr uint32_t kVdp1CrackFill_CrackFillParams_down = 12;
-inline constexpr uint32_t kVdp1CrackFill_CrackFillParams_size = 16;
+inline constexpr uint32_t kVdp1CrackFill_CrackFillParams_width = 16;
+inline constexpr uint32_t kVdp1CrackFill_CrackFillParams_lines = 20;
+inline constexpr uint32_t kVdp1CrackFill_CrackFillParams_size = 24;
 
 } // namespace brimir::gpu::shaders

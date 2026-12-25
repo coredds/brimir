@@ -1767,7 +1767,7 @@ void ApplyFbWrites(std::span<const gpu::Vdp1FbWrite> writes, NxCover &cover) {
 
 namespace {
 
-// The sub-pixels of the crack fill's picture (Vdp1CrackFillLines, Vdp1CrackFillFields)
+// The sub-pixels of the crack fill's picture (Vdp1CrackFill, Vdp1CrackFillFields)
 struct FillPicture {
     const gpu::Vdp1CrackFill &fill;
     NxFbram &nx;
@@ -1776,8 +1776,8 @@ struct FillPicture {
     bool pixel8 = gpu::Vdp1RasPixel8(fill.rasterFlags);
     bool fields = gpu::Vdp1CrackFillFields(fill.rasterFlags);
     uint32 pitch = gpu::Vdp1RasFbSizeH(fill.rasterFlags);
-    uint32 width = pitch * n;
-    uint32 height = gpu::Vdp1CrackFillLines(fill.rasterFlags) * n;
+    uint32 width = fill.width * n;
+    uint32 height = fill.lines * n;
 
     struct Place {
         bool alt;

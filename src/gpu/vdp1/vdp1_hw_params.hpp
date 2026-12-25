@@ -620,8 +620,10 @@ struct Vdp1CrackFillPushConstants {
     HLSLuint rasterFlags; // of the last command drawn to it (Ras*): pixel depth, width, field layout
     HLSLuint scale;
     HLSLuint down; // 0: across, 1: down
+    HLSLuint width; // the part filled, in game pixels (Vdp1CrackFill)
+    HLSLuint lines;
 };
-static_assert(sizeof(Vdp1CrackFillPushConstants) == 16);
+static_assert(sizeof(Vdp1CrackFillPushConstants) == 24);
 
 /// @brief The crack fill's picture in game pixels: all of the framebuffer, a deinterlaced double-density one with its
 /// two fields' lines in turn (line y: line y >> 1 of field y & 1).

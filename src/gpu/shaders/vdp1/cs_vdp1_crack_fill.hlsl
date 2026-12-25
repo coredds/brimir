@@ -8,7 +8,7 @@
 // treats the sub-pixels it writes as uncovered whatever it wrote (across: every flagged entry; down: kCoverDown), and
 // never writes a covered one, so the threads do not depend on each other. The across pass also clears the flagged
 // entries it does not fill: fills of an earlier picture that was not erased.
-// Dispatch: ceil(width N / 8) x ceil(lines N / 8) groups of 8 x 8 (Vdp1CrackFillLines).
+// Dispatch: ceil(width N / 8) x ceil(lines N / 8) groups of 8 x 8, the part the commands could draw to.
 // Bindings (vdp1_bindings.hpp kCrackFillBindings): N x surface (24), the cover map of framebuffer `fb` (25). Push
 // constants: CrackFillParams (scale = N, 2 to 4).
 
@@ -32,13 +32,19 @@ struct Place {
     uint sub;
 };
 
+// v / N for v below 3 * 2^15, without the division
+uint Native(uint v) {
+    return kScale == 3 ? (v * 43691) >> 17 : v >> (kScale >> 1);
+}
+
 Place PlaceOf(uint2 pos) {
-    const uint y = pos.y / kScale;
-    const uint pixel = (kFields ? y >> 1 : y) * kPitch + pos.x / kScale;
+    const uint x = Native(pos.x);
+    const uint y = Native(pos.y);
+    const uint pixel = (kFields ? y >> 1 : y) * kPitch + x;
     Place p;
     p.alt = kFields && (y & 1) != 0;
     p.byte = kPixel8 ? pixel : pixel * 2;
-    p.sub = (pos.y % kScale) * kScale + pos.x % kScale;
+    p.sub = (pos.y - y * kScale) * kScale + (pos.x - x * kScale);
     return p;
 }
 
@@ -66,7 +72,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
     if (kScale < 2 || kScale > kMaxNxScale) {
         return;
     }
-    const uint2 size = uint2(kPitch, Vdp1CrackFillLines(g_params.rasterFlags)) * kScale;
+    const uint2 size = uint2(g_params.width, g_params.lines) * kScale;
     const uint2 pos = id.xy;
     if (any(pos >= size) || CoverId(pos) != 0) {
         return;
