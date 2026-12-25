@@ -60,6 +60,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <utility>
 
 namespace ymir::sh2 {
 
@@ -157,7 +158,9 @@ enum : uint8 {
     SPO_LDS_MACH,
     SPO_LDS_MACL,
     SPO_LDSL_MACH,
-    SPO_LDSL_MACL
+    SPO_LDSL_MACL,
+
+    SPO_COUNT
 };
 
 static uint8 Decode(const uint16 instr) {
@@ -311,6 +314,53 @@ static uint8 Decode(const uint16 instr) {
     }
 
     return SPO_NONE;
+}
+
+// The registers whose corrections an operation passes on. If none of them has one, there's none in the result either,
+// and nothing to do; 0 if there's something to do anyway.
+static uint32 Operands(const uint8 op, const uint16 instr) {
+    const uint32 n = 1u << ((instr >> 8) & 0xF);
+    const uint32 m = 1u << ((instr >> 4) & 0xF);
+
+    switch (op) {
+    case SPO_CLR_0:
+    case SPO_ANDI:
+    case SPO_ORI:
+    case SPO_XORI: return 1;
+
+    case SPO_CLR_N:
+    case SPO_ADDI:
+    case SPO_DT:
+    case SPO_SHLL:
+    case SPO_SHLL2:
+    case SPO_SHLL8:
+    case SPO_SHLL16:
+    case SPO_SHLR:
+    case SPO_SHLR2:
+    case SPO_SHLR8:
+    case SPO_SHLR16:
+    case SPO_ROTCR: return n;
+
+    case SPO_MOV:
+    case SPO_SWAPW:
+    case SPO_XTRCT:
+    case SPO_ADD:
+    case SPO_ADDC:
+    case SPO_SUB:
+    case SPO_SUBC:
+    case SPO_NEG:
+    case SPO_NEGC:
+    case SPO_NOT:
+    case SPO_AND:
+    case SPO_OR:
+    case SPO_XOR:
+    case SPO_EXTSB:
+    case SPO_EXTSW:
+    case SPO_EXTUB:
+    case SPO_EXTUW: return n | m;
+    }
+
+    return 0;
 }
 
 // The upper half's correction, for a value that's one 32-bit number: the lower half.
@@ -671,8 +721,8 @@ FORCE_INLINE void VertexTracker::Accumulate(Cpu &c, const uint64 mac, const uint
     }
 }
 
-void VertexTracker::Follow(SH2 &cpu, const uint16 instr, const uint8 op) {
-    Cpu &c = m_cpus[cpu.IsMaster() ? 0 : 1];
+// `op` is a constant in every call.
+FORCE_INLINE void VertexTracker::Follow(SH2 &cpu, Cpu &c, const uint16 instr, const uint8 op) {
     const unsigned n = (instr >> 8) & 0xF;
     const unsigned m = (instr >> 4) & 0xF;
     Reg *const S = c.R;
@@ -1315,6 +1365,26 @@ void VertexTracker::Follow(SH2 &cpu, const uint16 instr, const uint8 op) {
 #undef SPHI
 }
 
+template <uint8 op>
+void VertexTracker::FollowOp(SH2 &cpu, Cpu &c, const uint16 instr) {
+    Follow(cpu, c, instr, op);
+
+    if constexpr (op >= SPO_ST8_AT_N && op <= SPO_ST32_GBR) {
+        return; // No register changes (a correction voided by SPSYNC may keep its bit).
+    }
+
+    // No operation changes other registers
+    const unsigned n = (instr >> 8) & 0xF;
+    const unsigned m = (instr >> 4) & 0xF;
+    c.known = (c.known & ~((1u << n) | (1u << m) | 1u)) | (uint32{c.R[n].k != 0} << n) | (uint32{c.R[m].k != 0} << m) |
+              uint32{c.R[0].k != 0};
+}
+
+const std::array<VertexTracker::FollowOpFn, VertexTracker::kOpCount> VertexTracker::s_followOps =
+    []<size_t... ops>(std::index_sequence<ops...>) {
+        return std::array<FollowOpFn, kOpCount>{&VertexTracker::FollowOp<static_cast<uint8>(ops)>...};
+    }(std::make_index_sequence<kOpCount>{});
+
 std::unique_ptr<VertexTracker> VertexTracker::Create() {
     std::unique_ptr<VertexTracker> tracker{new (std::nothrow) VertexTracker()};
 
@@ -1326,8 +1396,14 @@ std::unique_ptr<VertexTracker> VertexTracker::Create() {
 }
 
 VertexTracker::VertexTracker() {
+    static_assert(kOpCount == SPO_COUNT);
+
     for (uint32 i = 0; i < m_opTable.size(); i++) {
-        m_opTable[i] = Decode(static_cast<uint16>(i));
+        const uint16 instr = static_cast<uint16>(i);
+        if (const uint8 op = Decode(instr); op != SPO_NONE) {
+            const uint32 operands = Operands(op, instr);
+            m_opTable[i] = (uint32{op} << kOpShift) | (operands != 0 ? operands : kOpAlways);
+        }
     }
 
     // Zeroed, and the operating system gives the memory only for the parts that are used.

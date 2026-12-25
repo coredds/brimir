@@ -2381,7 +2381,7 @@ FORCE_INLINE uint64 SH2::InterpretNext() { // Brimir: forced into the Advance lo
     TraceExecuteInstruction<debug>(m_tracer, pc, instr, m_delaySlot);
 
     if constexpr (track) {
-        m_vertexTracker->FollowInstruction(*this, instr);
+        m_vertexTracker->FollowInstruction(*this, IsMaster(), instr);
     }
 
     const OpcodeType opcode = DecodeTable::s_instance.opcodes[m_delaySlot][instr];

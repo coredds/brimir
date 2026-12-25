@@ -29,10 +29,27 @@ namespace vertex_tracker {
         float lo;
         float hi;
         uint32 k; // As above
+
+        // Field by field: they were usually written that way just before, and a 16-byte read of four 4-byte writes has
+        // to wait for them to reach the cache.
+        Reg() = default;
+        Reg(const Reg &o)
+            : v(o.v)
+            , lo(o.lo)
+            , hi(o.hi)
+            , k(o.k) {}
+        Reg &operator=(const Reg &o) {
+            v = o.v;
+            lo = o.lo;
+            hi = o.hi;
+            k = o.k;
+            return *this;
+        }
     };
 
     struct Cpu {
         Reg R[16];
+        uint32 known; // Registers (by bit) that may have a correction: a clear bit means that R[].k is 0
 
         uint64 mac_v;
         double mac_f; // In units of bit 0
@@ -84,10 +101,13 @@ public:
     VertexTracker &operator=(const VertexTracker &) = delete;
 
     /// @brief Follows an instruction. Call right before the CPU executes it.
-    void FollowInstruction(SH2 &cpu, uint16 instr) {
+    /// @param[in] master whether `cpu` is the master SH-2
+    void FollowInstruction(SH2 &cpu, bool master, uint16 instr) {
         ++m_ops;
-        if (const uint8 op = m_opTable[instr]) {
-            Follow(cpu, instr, op);
+        Cpu &c = m_cpus[master ? 0 : 1];
+        // Most instructions have no operand with a correction; those that only pass corrections on leave none then
+        if (const uint32 op = m_opTable[instr]; op & (c.known | kOpAlways)) {
+            (this->*s_followOps[op >> kOpShift])(cpu, c, instr);
         }
     }
 
@@ -147,6 +167,8 @@ private:
     using Cpu = vertex_tracker::Cpu;
 
     static constexpr size_t kBankEntries = 1024 * 1024 / 2;
+    static constexpr uint32 kOpAlways = 1u << 16;
+    static constexpr uint32 kOpShift = 24;
 
     struct Free {
         void operator()(void *p) const {
@@ -174,7 +196,9 @@ private:
     } m_frame{};
 
     std::array<Cpu, 2> m_cpus{};              // Master, slave
-    std::array<uint8, 0x10000> m_opTable{}; // By instruction: what Follow() has to do, 0 for nothing
+    // By instruction: what Follow() has to do (from bit kOpShift), and when: if one of the registers in bits 0 to 15 is
+    // in Cpu::known, or always (kOpAlways). 0 for nothing
+    std::array<uint32, 0x10000> m_opTable{};
 
     std::FILE *m_log = nullptr;
     uint32 m_logFrame = 0;
@@ -183,7 +207,14 @@ private:
 
     VertexTracker();
 
-    void Follow(SH2 &cpu, uint16 instr, uint8 op);
+    // A function per operation, so that each one saves only the registers it uses
+    static constexpr size_t kOpCount = 78;
+    using FollowOpFn = void (VertexTracker::*)(SH2 &cpu, Cpu &c, uint16 instr);
+    static const std::array<FollowOpFn, kOpCount> s_followOps;
+
+    template <uint8 op>
+    void FollowOp(SH2 &cpu, Cpu &c, uint16 instr);
+    void Follow(SH2 &cpu, Cpu &c, uint16 instr, uint8 op);
 
     uint32 PickOld(Reg &a, Reg &b);
     uint32 Pick(Reg &a, Reg &b);
