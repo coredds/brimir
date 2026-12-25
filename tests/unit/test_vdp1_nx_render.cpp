@@ -391,7 +391,13 @@ TEST_CASE("VDP1 crack fill on captured frames (BRIMIR_VDP1_CAPTURES; BRIMIR_NX_R
             continue;
         }
         ++frames;
-        for (const uint32 n : {2u, 3u, 4u}) {
+        const bool fractions =
+            std::any_of(d.lists.begin(), d.lists.end(), [](const gpu::Vdp1OpList &l) { return !l.fractions.empty(); });
+        for (const auto &[n, exact] : std::vector<std::pair<uint32, bool>>{
+                 {2, false}, {2, true}, {3, false}, {3, true}, {4, false}, {4, true}}) {
+            if (exact && !fractions) {
+                continue;
+            }
             auto native = std::make_unique<ref::Fbram>();
             ToFbram(d.fbramStart, *native);
             nx::NxFbram surface(n);
@@ -403,6 +409,9 @@ TEST_CASE("VDP1 crack fill on captured frames (BRIMIR_VDP1_CAPTURES; BRIMIR_NX_R
             nx::ReferenceNx r{*native, surface, nx::Options{.scale = n}, d.vramStart};
             r.SetCover(&cover);
             for (gpu::Vdp1OpList l : d.lists) {
+                if (!exact) {
+                    l.fractions.clear();
+                }
                 std::erase_if(l.ops, [](const gpu::Vdp1Op &op) { return op.kind == gpu::Vdp1OpKind::CrackFill; });
                 r.Replay(l);
             }
@@ -410,8 +419,8 @@ TEST_CASE("VDP1 crack fill on captured frames (BRIMIR_VDP1_CAPTURES; BRIMIR_NX_R
             const auto picture = [&](const char *tag) {
                 if (outDir != nullptr) {
                     const auto word = [&](uint32 s, uint32 w, uint32 i, uint32 j) { return surface.Word(s, w, i, j); };
-                    WritePpm(fs::path(outDir) / (name + "_" + std::to_string(n) + "x_" + tag + ".ppm"),
-                             DecodeSprites(dec, fill.fb, n, word));
+                    const std::string file = name + "_" + std::to_string(n) + (exact ? "x_exact_" : "x_") + tag + ".ppm";
+                    WritePpm(fs::path(outDir) / file, DecodeSprites(dec, fill.fb, n, word));
                 }
             };
             const uint64 before = CountCracks(cover, fill.fb, fill.rasterFlags, d.hres, d.vres);
@@ -419,10 +428,10 @@ TEST_CASE("VDP1 crack fill on captured frames (BRIMIR_VDP1_CAPTURES; BRIMIR_NX_R
             nx::CrackFill(fill, surface, cover);
             const uint64 after = CountCracks(cover, fill.fb, fill.rasterFlags, d.hres, d.vres);
             picture("fill");
-            std::printf("%-14s %ux fields %d: %5llu -> %4llu\n", name.c_str(), n,
+            std::printf("%-14s %ux %s fields %d: %5llu -> %4llu\n", name.c_str(), n, exact ? "exact" : "whole",
                         gpu::Vdp1CrackFillFields(fill.rasterFlags), static_cast<unsigned long long>(before),
                         static_cast<unsigned long long>(after));
-            CAPTURE(name, n, before, after);
+            CAPTURE(name, n, exact, before, after);
             CHECK(after * 100 <= before * 15);
         }
     }

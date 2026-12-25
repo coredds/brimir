@@ -16,6 +16,9 @@
 //     steppers, N x termination and system clip; thin (collinear) quads as N parallel copies; lines and polylines as N
 //     parallel N x lines. Generated whole in the first batch holding the command; a continuation (the command repeated
 //     after a capacity split) generates nothing;
+//     Exact corners (Vdp1OpList::fractions): a distorted sprite or polygon with a corner coordinate off its whole VDP1
+//     pixel is a quad over v_N = N * v + floor(N * fraction) + floor((N - 1) / 2), also when its whole-pixel corners
+//     make a rectangle; it is thin only when those corners are collinear, too;
 //   - Replicate: commands whose native counters wrap (13-bit edge deltas, quad major >= 2048, any native line longer
 //     than 1364 pixels), decided per command so a split command keeps one kind.
 //
@@ -53,6 +56,8 @@ enum class Vdp1NxCommandClass : uint8_t {
     LineParallel,  // line or polyline: N parallel N x lines
     ReplicateWrap, // native counters wrap
     Continuation,  // a quad-kind command repeated after a capacity split (generated in an earlier batch)
+    ExactQuad,     // exact corners: a quad with at least one corner off the whole VDP1 pixels
+    ExactThin,     // exact corners: such a collinear quad, N parallel copies
     Count
 };
 

@@ -990,7 +990,8 @@ struct FuzzResult {
     uint64_t fragmentSlots = 0, spans = 0, batches = 0;
     uint64_t lsmdSwitches = 0;
     uint64_t nxCompares = 0, nxDetailBlocks = 0;
-    uint64_t coverFilled = 0; // VDP1 crack fill: FbramResult's
+    uint64_t coverFilled = 0;   // VDP1 crack fill: FbramResult's
+    uint64_t exactCommands = 0; // VDP1 exact corners: FbramResult's
     uint64_t nxOverwrite = 0, nxOverwriteOddBytes = 0, nxHybrid = 0, nxHybridPixel8 = 0, nxOrdered = 0; // by path
     uint64_t nxOffsetFills = 0; // OpenGL: the N x unit offsets' half fills (SceneNxStats::vdp1NxOffsetFills)
 };
@@ -1006,7 +1007,7 @@ uint64_t EnvU64(const char *name, uint64_t fallback) {
 // frames are compared at the sample points, with VDP2 showing the native sprite layer (random quads differ from native
 // at N x by design; the N x surface itself is checked against the reference).
 FuzzResult RunProgram(SceneGpu &sceneGpu, const FuzzProgram &p, bool hazardTracking = true, uint32_t nx = 0,
-                      uint32_t nxEvery = 1, bool crackFill = false) {
+                      uint32_t nxEvery = 1, bool crackFill = false, bool exactCorners = false) {
     auto log = std::make_shared<FuzzLog>();
     RenderBothOptions options;
     options.compareFrame = [](uint32_t) { return true; };
@@ -1028,6 +1029,7 @@ FuzzResult RunProgram(SceneGpu &sceneGpu, const FuzzProgram &p, bool hazardTrack
     if (nx > 1) {
         options.vdp1Upscaling = true;
         options.vdp1CrackFill = crackFill;
+        options.vdp1ExactCorners = exactCorners;
         options.nativeSpriteLayers = true;
         options.scale = nx;
         options.nxCompareEvery = nxEvery;
@@ -1063,6 +1065,7 @@ FuzzResult RunProgram(SceneGpu &sceneGpu, const FuzzProgram &p, bool hazardTrack
     result.nxCompares = r.nxCompares;
     result.nxDetailBlocks = r.nxDetailBlocks;
     result.coverFilled = r.coverFilled;
+    result.exactCommands = r.exactCommands;
     std::string what;
     if (!r.error.empty() || !r.frame.error.empty() || !r.identical || !r.frame.identical) {
         what = r.Describe();
@@ -1299,6 +1302,29 @@ TEST_CASE("GPU VDP1 fuzz: VDP1 crack fill, surface and cover maps equal to the r
         CHECK(overwrite > 0);
         CHECK(hybrid > 0);
         CHECK(ordered > 0);
+    }
+    sceneGpu->CloseAndCheck();
+}
+
+TEST_CASE("GPU VDP1 fuzz: VDP1 exact corners, surface equal to the reference at 2x, 3x and 4x",
+          "[gpu][vdp1][fuzz][nx][exactcorners]") {
+    const OverwriteBias bias;
+    auto sceneGpu = OpenSceneGpu();
+    std::vector<uint64_t> seedList{9, 12};
+    if (!sceneGpu->IsCpuDevice()) {
+        seedList = {5, 6, 7, 8, 9, 10, 11, 12};
+    }
+    for (const uint32_t n : {2u, 3u, 4u}) {
+        uint64_t exact = 0;
+        for (const uint64_t seed : seedList) {
+            const bool crackFill = seed % 2 == 0;
+            const FuzzResult r = RunProgram(*sceneGpu, Generate(seed), true, n, 1, crackFill, true);
+            INFO(n << "x, seed " << seed << ", crack fill " << crackFill << ": " << r.what);
+            CHECK_FALSE(r.failed);
+            exact += r.exactCommands;
+        }
+        INFO(n << "x");
+        CHECK(exact > 0);
     }
     sceneGpu->CloseAndCheck();
 }

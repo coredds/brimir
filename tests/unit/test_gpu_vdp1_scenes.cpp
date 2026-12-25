@@ -801,9 +801,10 @@ SceneCase SceneSurface(uint32_t frames = 4, ymir::vdp::config::Enhancements enha
                       enhancements, 47)};
 }
 
-FbramResult RunCase(const SceneCase &s, uint32_t nx = 0, bool crackFill = false) {
+FbramResult RunCase(const SceneCase &s, uint32_t nx = 0, bool crackFill = false, bool exactCorners = false) {
     RenderBothOptions options = s.options;
     options.vdp1CrackFill = crackFill;
+    options.vdp1ExactCorners = exactCorners;
     if (nx != 0) {
         // The surface against the reference; frames with the native sprite layer (the scenes have quad-path content)
         options.vdp1Upscaling = true;
@@ -2413,6 +2414,42 @@ TEST_CASE("GPU VDP1 crack fill: turned on and off between frames, across scales 
     CHECK(std::count_if(logs.begin(), logs.end(), [](const std::string &text) {
               return text.find("VDP1 crack fill off") != std::string::npos;
           }) == 1);
+}
+
+TEST_CASE("GPU VDP1 exact corners: the stage 2 scenes, surface equal to the reference",
+          "[gpu][vdp1][scene][nx][exactcorners]") {
+    const bool cpu = CpuDevice();
+    for (const uint32_t n : NxScales(cpu)) {
+        uint64_t exact = 0;
+        for (const SceneCase &s : Stage2Scenes()) {
+            if (cpu && n == 4 && s.name != "every command type") {
+                continue;
+            }
+            INFO(n << "x: " << s.name);
+            exact += RunCase(s, n, false, true).exactCommands;
+        }
+        INFO(n << "x");
+        CHECK(exact > 0);
+    }
+}
+
+TEST_CASE("GPU VDP1 exact corners: a surface of polygons with shared corners, alone and with crack fill",
+          "[gpu][vdp1][scene][nx][exactcorners]") {
+    for (const uint32_t n : NxScales(CpuDevice())) {
+        const std::array<std::pair<const char *, SceneCase>, 3> cases{
+            {{"16 bpp", SceneSurface()},
+             {"8 bpp", SceneSurface(4, {}, 1)},
+             {"two fields", SceneSurface(4, {.deinterlace = true, .transparentMeshes = true})}}};
+        for (const auto &[name, s] : cases) {
+            for (const bool crackFill : {false, true}) {
+                DYNAMIC_SECTION(n << "x, " << name << ", crack fill " << crackFill) {
+                    const FbramResult r = RunCase(s, n, crackFill, true);
+                    CHECK(r.exactCommands > 100);
+                    CHECK((r.coverFilled > 0) == crackFill);
+                }
+            }
+        }
+    }
 }
 
 TEST_CASE("GPU VDP1 N x: upscaling off or at 1x allocates and records nothing N x", "[gpu][vdp1][scene][nx]") {

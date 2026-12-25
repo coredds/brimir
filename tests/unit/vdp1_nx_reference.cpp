@@ -6,6 +6,7 @@
 #include <cstring>
 #include <limits>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -821,6 +822,32 @@ std::array<CoordS32, 4> NxVertices(const std::array<CoordS32, 4> &v, sint32 n, V
     return out;
 }
 
+// Exact corners: the header's rule. `start` is N * v plus the fraction (0 when unknown), `at` the corner's place.
+struct ExactCorners {
+    std::array<CoordS32, 4> start{}, at{};
+};
+
+std::optional<ExactCorners> PlaceExactly(const std::array<CoordS32, 4> &v, const std::array<sint16, 8> &fractions,
+                                         sint32 n, uint32 doubleV) {
+    constexpr sint16 kUnknown = ymir::sh2::VertexTracker::kFractionUnknown;
+    if (std::all_of(fractions.begin(), fractions.end(), [](sint16 f) { return f == kUnknown || f == 0; })) {
+        return std::nullopt;
+    }
+    const sint32 c = (n - 1) / 2;
+    std::array<sint32, 8> start{};
+    for (uint32 i = 0; i < 8; ++i) {
+        const sint32 coord = i & 1 ? v[i / 2].y() : v[i / 2].x();
+        const sint32 f = fractions[i] != kUnknown ? fractions[i] * (i & 1 && doubleV != 0 ? 2 : 1) : 0;
+        start[i] = n * coord + FloorDiv(n * f, 4096);
+    }
+    ExactCorners e;
+    for (uint32 i = 0; i < 4; ++i) {
+        e.start[i] = {start[2 * i], start[2 * i + 1]};
+        e.at[i] = {start[2 * i] + c, start[2 * i + 1] + c};
+    }
+    return e;
+}
+
 // -----------------------------------------------------------------------------
 // Generation per kind
 
@@ -933,13 +960,17 @@ public:
         }
     }
 
-    void Quad(uint32 cmdIndex, Kind kind) {
+    void Quad(uint32 cmdIndex, Kind kind, const ExactCorners *exact) {
         const ref::CommandParams &cmd = m_in.commands[cmdIndex];
         const auto &v = cmd.vertices;
-        const std::array<CoordS32, 4> base = NxVertices(v, m_n, m_o.rules.vertex);
+        const std::array<CoordS32, 4> base = exact != nullptr ? exact->at : NxVertices(v, m_n, m_o.rules.vertex);
+        std::array<CoordS32, 4> start{}; // the N x blocks' first sub-pixels
+        for (uint32 i = 0; i < 4; ++i) {
+            start[i] = exact != nullptr ? exact->start[i] : CoordS32{m_n * v[i].x(), m_n * v[i].y()};
+        }
         if (kind == Kind::Thin && m_o.rules.thin == ThinRule::Parallel) {
-            sint32 minX = v[0].x(), maxX = minX, minY = v[0].y(), maxY = minY;
-            for (const CoordS32 &c : v) {
+            sint32 minX = start[0].x(), maxX = minX, minY = start[0].y(), maxY = minY;
+            for (const CoordS32 &c : start) {
                 minX = std::min(minX, c.x());
                 maxX = std::max(maxX, c.x());
                 minY = std::min(minY, c.y());
@@ -949,8 +980,8 @@ public:
             for (sint32 o = 0; o < m_n; ++o) {
                 std::array<CoordS32, 4> copy = base;
                 for (uint32 i = 0; i < 4; ++i) {
-                    copy[i] = xMajor ? CoordS32{base[i].x(), m_n * v[i].y() + o}
-                                     : CoordS32{m_n * v[i].x() + o, base[i].y()};
+                    copy[i] = xMajor ? CoordS32{base[i].x(), start[i].y() + o}
+                                     : CoordS32{start[i].x() + o, base[i].y()};
                 }
                 QuadSpans(cmdIndex, copy);
             }
@@ -1326,7 +1357,8 @@ const char *Name(SpanKind kind) {
 const char *CommandCounts::Name(uint32 c) {
     static constexpr const char *kNames[Count] = {"rect",           "quad",          "thin (hairline)",
                                                   "thin (N-parallel)", "line (N-parallel)", "replicate (13-bit wrap)",
-                                                  "replicate (line)", "replicate (no quad path)", "continuation"};
+                                                  "replicate (line)", "replicate (no quad path)", "continuation",
+                                                  "exact quad", "exact thin (N-parallel)"};
     return c < Count ? kNames[c] : "?";
 }
 
@@ -1427,6 +1459,13 @@ std::string CompareNx(const NxFbram &a, const NxFbram &b) {
 // =====================================================================================================================
 // Generator
 
+std::span<const std::array<sint16, 8>> BatchFractions(const gpu::Vdp1OpList &ops, const gpu::Vdp1DrawBatch &batch) {
+    const std::span<const std::array<sint16, 8>> all = ops.fractions;
+    return batch.cmdOffset < all.size()
+               ? all.subspan(batch.cmdOffset, std::min<size_t>(batch.cmdCount, all.size() - batch.cmdOffset))
+               : std::span<const std::array<sint16, 8>>{};
+}
+
 std::vector<NxSpan> GenerateBatch(const Options &o, const BatchInput &in, CommandCounts *counts) {
     std::vector<NxSpan> out;
     out.reserve(in.spans.size() * o.scale);
@@ -1440,7 +1479,18 @@ std::vector<NxSpan> GenerateBatch(const Options &o, const BatchInput &in, Comman
         }
         const ref::CommandParams &cmd = in.commands[cmdIndex];
         CommandCounts::Class cls{};
-        const Kind kind = Classify(o, cmd, cls);
+        Kind kind = Classify(o, cmd, cls);
+        std::optional<ExactCorners> exact;
+        if (o.quadPath && (kind == Kind::Rect || kind == Kind::Quad || kind == Kind::Thin) &&
+            cmdIndex < in.fractions.size()) {
+            exact = PlaceExactly(cmd.vertices, in.fractions[cmdIndex], static_cast<sint32>(o.scale),
+                                 in.states[cmdIndex].doubleV);
+        }
+        if (exact) {
+            const bool thin = kind == Kind::Thin && IsCollinear(exact->start);
+            kind = thin ? Kind::Thin : Kind::Quad;
+            cls = thin ? CommandCounts::ExactThin : CommandCounts::ExactQuad;
+        }
         const bool continuation = cmdIndex == 0 && in.firstCommandContinues;
         switch (kind) {
         case Kind::Replicate:
@@ -1458,7 +1508,7 @@ std::vector<NxSpan> GenerateBatch(const Options &o, const BatchInput &in, Comman
             } else if (kind == Kind::LineParallel) {
                 gen.ParallelLines(cmdIndex);
             } else {
-                gen.Quad(cmdIndex, kind);
+                gen.Quad(cmdIndex, kind, exact ? &*exact : nullptr);
             }
             break;
         }
@@ -1984,6 +2034,7 @@ void ReferenceNx::DrawBatch(const gpu::Vdp1OpList &ops, const gpu::Vdp1DrawBatch
     in.states = states;
     in.spans = spans;
     in.spanSlots = slots;
+    in.fractions = BatchFractions(ops, batch);
     in.firstCommandContinues = m_prevCapacity &&
                                std::memcmp(&firstCommand, &m_prevCommand, sizeof(gpu::Vdp1CommandParams)) == 0 &&
                                spans[0].quadStep > m_prevQuadStep;

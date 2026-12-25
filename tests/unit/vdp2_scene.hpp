@@ -179,6 +179,9 @@ public:
     /// and a frame restart), the first attached state and the writer.
     std::function<void(const Vdp2SceneWriter &, const ymir::vdp::VDPState &, uint32_t y)> lineObserver;
 
+    /// @brief Called right before every VDP1 command with its address and the state it runs on.
+    std::function<void(uint32_t address, const ymir::vdp::VDPState &)> commandObserver;
+
     /// @brief Runs a whole scene: setup, then `frames` frames.
     void Run(const Vdp2Scene &scene);
 
@@ -363,6 +366,10 @@ struct RenderBothOptions {
     // are compared with the reference's too (SceneGpu::ReadNxCover). BRIMIR_VDP1_CRACK_FILL=1 turns it on for every
     // scene.
     bool vdp1CrackFill = false;
+    // VDP1 exact corners: the GPU renderer has a vertex tracker that knows a made-up fraction for most coordinates of
+    // every command (the same for the same coordinate, so shapes that share corners still do). With vdp1Upscaling the
+    // reference places the corners from the same op lists.
+    bool vdp1ExactCorners = false;
     // Before frame coverIdFrame the next command number becomes coverId, in the renderer and the reference
     // (Vdp1CoverIds)
     uint32_t coverIdFrame = UINT32_MAX;
@@ -429,6 +436,8 @@ struct FbramResult {
     uint32_t coverCompares = 0;
     std::string coverWhere;
     uint64_t coverFilled = 0;
+    // VDP1 exact corners: commands the reference drew at N x with a corner off the whole VDP1 pixels
+    uint64_t exactCommands = 0;
     std::string Describe() const;
 };
 

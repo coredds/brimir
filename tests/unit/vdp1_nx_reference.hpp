@@ -39,6 +39,14 @@
 //     Degenerate quads (all four vertices collinear) follow ThinRule (T2: N copies offset 0..N-1 on the minor axis). A
 //     quad command is generated whole in the first native batch that holds one of its spans (a command the front half
 //     split at a batch capacity is skipped in the next batch: CommandCounts::Continuation).
+//     Exact corners (BatchInput::fractions; distorted sprites and polygons only): when at least one coordinate of a
+//     command has a known fraction f that is not 0, each coordinate with a known one is at
+//       N * v + ((N * (f << doubleV)) >> 12) + c   (doubleV: 0 for x; the shift rounds down),
+//     the others at N * v + c as above, and the command is a quad: a Rect too (its corners need not be parallel any
+//     more), a Thin one unless its corners are still on one line; that stays N copies, offset 0..N-1 from
+//     N * v + ((N * (f << doubleV)) >> 12) on the minor axis. Without such a coordinate nothing changes. The + c was
+//     chosen by the sub-pixels between polygons that stay open on ten captured frames of five games: slightly fewer
+//     than without it, and corners at whole coordinates stay where they are.
 //   - Replicate: each native fragment of a native span becomes its N x N block, key = base + N^2 * nativeKey + j * N + i.
 //     For the commands whose native geometry wraps the 13-bit counters, decided from the command alone (so a command
 //     split over batches keeps one kind): an edge delta outside [-4096, 4095], a quad major delta of 2048 or more, or
@@ -185,7 +193,7 @@ struct NxSpan {
 struct CommandCounts {
     enum Class : uint32 {
         Rect, Quad, Thin, ThinParallel, LineParallel, ReplicateWrap, ReplicateLine, ReplicateNoQuadPath, Continuation,
-        Count
+        ExactQuad, ExactThin, Count
     };
     std::array<uint64, Count> counts{};
     static const char *Name(uint32 c);
@@ -196,8 +204,13 @@ struct BatchInput {
     std::span<const ref::RasterState> states;
     std::span<const ref::Span> spans;    // the native spans (fragBase as recorded)
     std::span<const uint32> spanSlots;   // their native slot counts
+    std::span<const std::array<sint16, 8>> fractions; // Vdp1OpList::fractions of the commands; may be shorter
     bool firstCommandContinues = false;  // command 0 continues the previous batch's last command (capacity split)
 };
+
+// BatchInput::fractions of a batch
+std::span<const std::array<sint16, 8>> BatchFractions(const brimir::gpu::vdp1::Vdp1OpList &ops,
+                                                      const brimir::gpu::vdp1::Vdp1DrawBatch &batch);
 
 // The batch's N x spans, in order (slotBase unset)
 std::vector<NxSpan> GenerateBatch(const Options &options, const BatchInput &input, CommandCounts *counts = nullptr);

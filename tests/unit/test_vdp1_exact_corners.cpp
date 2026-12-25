@@ -2,6 +2,7 @@
 // Licensed under GPL-3.0
 
 #include "catch_amalgamated.hpp"
+#include "vdp1_nx_reference.hpp"
 #include "vdp1_scenario.hpp"
 
 #include <gpu/vdp1/vdp1_op_dump.hpp>
@@ -11,6 +12,8 @@
 #include <fstream>
 
 using namespace brimir::test::vdp1scene;
+
+namespace nx = brimir::test::vdp1nx;
 
 namespace {
 
@@ -164,4 +167,197 @@ TEST_CASE("VDP1 op dump: fractions have a format of their own", "[vdp1][exactcor
     }
     CHECK_FALSE(gpu::ReadVdp1OpDump(path, back, nullptr));
     std::filesystem::remove(path);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The CPU reference's rule (vdp1_nx_reference.hpp, "Exact corners")
+
+namespace {
+
+// The N x spans of the scenario's draws
+std::vector<nx::NxSpan> Spans(const Scenario &s, uint32 n, nx::CommandCounts *counts = nullptr) {
+    std::vector<nx::NxSpan> out;
+    for (const gpu::Vdp1OpList &ops : {LastOps(s)}) {
+        nx::Options o;
+        o.scale = n;
+        nx::NxFbram surface(n);
+        const auto native = std::make_unique<ref::Fbram>();
+        nx::ReferenceNx r{*native, surface, o};
+        r.SetBatchObserver([&](const nx::BatchObservation &b) {
+            out.insert(out.end(), b.nxSpans.begin(), b.nxSpans.end());
+        });
+        r.Replay(ops);
+        if (counts != nullptr) {
+            *counts = r.GetStats().commands;
+        }
+    }
+    return out;
+}
+
+using Pair = std::array<sint32, 2>;
+Pair Xy(CoordS32 c) {
+    return {c.x(), c.y()};
+}
+
+bool SameSpans(const std::vector<nx::NxSpan> &a, const std::vector<nx::NxSpan> &b) {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    return std::equal(a.begin(), a.end(), b.begin(), [](const nx::NxSpan &x, const nx::NxSpan &y) {
+        return x.kind == y.kind && x.antiAlias == y.antiAlias && x.cmdIndex == y.cmdIndex && Xy(x.a) == Xy(y.a) &&
+               Xy(x.b) == Xy(y.b) && x.subRow == y.subRow && x.texV == y.texV && x.gouraudL.u16 == y.gouraudL.u16 &&
+               x.gouraudR.u16 == y.gouraudR.u16 && x.slots == y.slots;
+    });
+}
+
+// floor(n * f / 4096), by counting
+sint32 Part(uint32 n, sint32 f) {
+    sint32 k = -64;
+    while ((k + 1) * 4096 <= static_cast<sint32>(n) * f) {
+        ++k;
+    }
+    return k;
+}
+
+Scenario OnePolygon(std::array<CoordS32, 4> v, const Fractions &f, uint16 tvmr = 0, uint16 fbcr = 0) {
+    Scenario s;
+    s.tvmr = tvmr;
+    s.fbcr = fbcr;
+    s.Op0(Op::Kind::BeginFrame);
+    s.Polygon(0x00C0, 0x801F, v[0], v[1], v[2], v[3]);
+    s.Fractions(f);
+    s.Op0(Op::Kind::EndFrame);
+    return s;
+}
+
+} // namespace
+
+TEST_CASE("VDP1 exact corners: where the reference puts them", "[vdp1][nx][exactcorners]") {
+    for (const uint32 n : {2u, 3u, 4u}) {
+        CAPTURE(n);
+        const sint32 sn = static_cast<sint32>(n), c = (sn - 1) / 2;
+        // 0.25, 0.5, 0.75, -0.25, one that isn't known, 1.5 and two whole ones
+        const Scenario s = OnePolygon({{{10, 20}, {60, 24}, {64, 50}, {8, 48}}},
+                                      {1024, 2048, 3072, -1024, kUnknown, 6144, 0, 0});
+        nx::CommandCounts counts;
+        const auto spans = Spans(s, n, &counts);
+        CHECK(counts.counts[nx::CommandCounts::ExactQuad] == 1);
+        REQUIRE(!spans.empty());
+        CHECK(Xy(spans.front().a) == Pair{sn * 10 + Part(n, 1024) + c, sn * 20 + Part(n, 2048) + c});
+        CHECK(Xy(spans.front().b) == Pair{sn * 60 + Part(n, 3072) + c, sn * 24 + Part(n, -1024) + c});
+        CHECK(Xy(spans.back().a) == Pair{sn * 8 + c, sn * 48 + c});
+        CHECK(Xy(spans.back().b) == Pair{sn * 64 + c, sn * 50 + Part(n, 6144) + c});
+    }
+    // Lines drawn twice as high (double interlace, both fields): Y fractions count twice
+    Scenario s = OnePolygon({{{10, 20}, {60, 24}, {64, 50}, {8, 48}}}, {1024, 1024, 0, 0, 0, 0, 0, 0});
+    s.tvmd = 0x80C0;
+    s.deinterlace = true;
+    const gpu::Vdp1OpList ops = LastOps(s);
+    REQUIRE(ops.commands.size() == 1);
+    REQUIRE(gpu::Vdp1RasDoubleV(ops.commands[0].rasterFlags) == 1);
+    const auto spans = Spans(s, 4);
+    REQUIRE(!spans.empty());
+    CHECK(Xy(spans.front().a) == Pair{4 * 10 + 1 + 1, 4 * static_cast<sint32>(ops.commands[0].vertex[1]) + 2 + 1});
+}
+
+TEST_CASE("VDP1 exact corners: commands that stay as they are", "[vdp1][nx][exactcorners]") {
+    for (const uint32 n : {2u, 3u, 4u}) {
+        CAPTURE(n);
+        // Without a fraction that is known and not 0: a quad, a rectangle, a thin shape, a row of 1:1 distorted sprites
+        Scenario s;
+        const uint16 tex = s.AddTexture(RGBTexture(8, 8, 3));
+        s.Op0(Op::Kind::BeginFrame);
+        s.Polygon(0x00C0, 0x801F, {10, 20}, {60, 24}, {64, 50}, {8, 48});
+        s.Polygon(0x00C0, 0x801F, {100, 20}, {120, 20}, {120, 50}, {100, 50});
+        s.Polygon(0x00C0, 0x801F, {130, 20}, {130, 60}, {130, 60}, {130, 20});
+        for (sint32 k = 0; k < 6; ++k) {
+            s.Distorted(0, 0x00E8, 0, tex, 0x0108, {20 + 8 * k, 80}, {27 + 8 * k, 80}, {27 + 8 * k, 87},
+                        {20 + 8 * k, 87});
+        }
+        s.Op0(Op::Kind::EndFrame);
+        const auto plain = Spans(s, n);
+        for (const Fractions &f : {Fractions{}, Fractions{0, kUnknown, 0, 0, kUnknown, 0, 0, 0}}) {
+            Scenario known = s;
+            for (uint32 k = 0; k < 9; ++k) {
+                known.fractions[k * 0x20] = f;
+            }
+            CHECK(LastOps(known).fractions.size() == 9);
+            CHECK(SameSpans(Spans(known, n), plain));
+        }
+        // Commands other than distorted sprites and polygons have none; a command that wraps stays replicated
+        Scenario wrap = OnePolygon({{{-1000, 20}, {1000, 24}, {1000, 50}, {-1000, 48}}},
+                                   {1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024});
+        nx::CommandCounts counts;
+        const auto spans = Spans(wrap, n, &counts);
+        CHECK(counts.counts[nx::CommandCounts::ReplicateWrap] == 1);
+        wrap.fractions.clear();
+        CHECK(SameSpans(spans, Spans(wrap, n)));
+    }
+}
+
+TEST_CASE("VDP1 exact corners: rectangles and thin shapes", "[vdp1][nx][exactcorners]") {
+    for (const uint32 n : {2u, 3u, 4u}) {
+        CAPTURE(n);
+        const sint32 sn = static_cast<sint32>(n);
+        nx::CommandCounts counts;
+        // A rectangle's corners may leave it
+        const auto rect = Spans(OnePolygon({{{100, 20}, {120, 20}, {120, 50}, {100, 50}}}, {0, 0, 0, 2048, 0, 0, 0, 0}),
+                                n, &counts);
+        CHECK(counts.counts[nx::CommandCounts::ExactQuad] == 1);
+        REQUIRE(!rect.empty());
+        CHECK(Xy(rect.front().b) == Pair{sn * 120 + (sn - 1) / 2, sn * 20 + sn / 2 + (sn - 1) / 2});
+
+        // A post that moved by a fraction is N sub-pixels wide, as one that didn't
+        const auto post = Spans(OnePolygon({{{130, 20}, {130, 60}, {130, 60}, {130, 20}}},
+                                           {2048, 0, 2048, 0, 2048, 0, 2048, 0}),
+                                n, &counts);
+        CHECK(counts.counts[nx::CommandCounts::ExactThin] == 1);
+        std::vector<sint32> columns;
+        for (const nx::NxSpan &span : post) {
+            CHECK(span.a.x() == span.b.x());
+            columns.push_back(span.a.x());
+        }
+        std::sort(columns.begin(), columns.end());
+        columns.erase(std::unique(columns.begin(), columns.end()), columns.end());
+        std::vector<sint32> expected;
+        for (sint32 i = 0; i < sn; ++i) {
+            expected.push_back(sn * 130 + sn / 2 + i);
+        }
+        CHECK(columns == expected);
+
+        // One whose sides are apart is a quad
+        (void)Spans(OnePolygon({{{130, 20}, {130, 20}, {130, 60}, {130, 60}}}, {0, 0, 4000, 0, 4000, 0, 0, 0}), n,
+                    &counts);
+        CHECK(counts.counts[nx::CommandCounts::ExactQuad] == 1);
+    }
+}
+
+TEST_CASE("VDP1 exact corners: the size limits, and a command split over batches", "[vdp1][nx][exactcorners]") {
+    constexpr sint16 kMax = 28671; // just under 7 pixels
+    for (const uint32 n : {2u, 3u, 4u}) {
+        CAPTURE(n);
+        const sint32 sn = static_cast<sint32>(n);
+        nx::CommandCounts counts;
+        // The longest native line that isn't replicated, 1364 pixels, made longer at both ends
+        const auto spans = Spans(OnePolygon({{{-682, 20}, {682, 22}, {682, 50}, {-682, 48}}},
+                                            {static_cast<sint16>(-kMax), 0, kMax, 0, kMax, kMax, 0, 0}),
+                                 n, &counts);
+        CHECK(counts.counts[nx::CommandCounts::ExactQuad] == 1);
+        REQUIRE(!spans.empty());
+        for (const nx::NxSpan &span : spans) {
+            CHECK(span.a.x() >= sn * -690);
+            CHECK(span.b.x() <= sn * 690 + sn);
+            CHECK(span.a.y() >= sn * 19);
+            CHECK(span.b.y() <= sn * 58);
+            CHECK(span.slots <= 2 * sn * (320 + 8)); // clipped to the screen
+        }
+
+        Scenario s = OnePolygon({{{10, 20}, {60, 24}, {64, 50}, {8, 48}}}, {1024, 2048, 3072, -1024, 0, 0, 0, 0});
+        const auto whole = Spans(s, n);
+        s.limits.spans = 4;
+        REQUIRE(LastOps(s).batches.size() > 4);
+        CHECK(SameSpans(Spans(s, n, &counts), whole));
+        CHECK(counts.counts[nx::CommandCounts::ExactQuad] == 1);
+        CHECK(counts.counts[nx::CommandCounts::Continuation] > 3);
+    }
 }

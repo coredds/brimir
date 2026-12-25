@@ -497,6 +497,36 @@ Kind Classify(const Vdp1CommandParams &cmd, const std::array<Point, 4> &v, Vdp1N
     return Kind::Quad;
 }
 
+// The first sub-pixels of the N x blocks the corners lie in
+std::array<Point, 4> NxBlocks(const std::array<Point, 4> &v, int32_t n) {
+    std::array<Point, 4> out;
+    for (uint32_t i = 0; i < 4; ++i) {
+        out[i] = {n * v[i].x, n * v[i].y};
+    }
+    return out;
+}
+
+// Exact corners: moves NxBlocks by the known fractions; false when they leave every corner on its whole VDP1 pixel
+bool AddFractions(std::array<Point, 4> &blocks, const std::array<int16_t, 8> &fractions, int32_t n, uint32_t doubleV) {
+    using ymir::sh2::VertexTracker;
+    static_assert(VertexTracker::kFractionOne == 1 << 12);
+    bool any = false;
+    for (uint32_t i = 0; i < 8; ++i) {
+        const int32_t f = fractions[i];
+        if (f == VertexTracker::kFractionUnknown || f == 0) {
+            continue;
+        }
+        any = true;
+        Point &p = blocks[i / 2];
+        if (i & 1) {
+            p.y += (n * f * (1 << doubleV)) >> 12;
+        } else {
+            p.x += (n * f) >> 12;
+        }
+    }
+    return any;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Generation (the span's slot count is kept in slotBase until the sub-batch split)
 
@@ -613,18 +643,17 @@ public:
         }
     }
 
-    void QuadCommand(uint32_t cmdIndex, Kind kind) {
-        const Vdp1CommandParams &cmd = Command(cmdIndex);
-        std::array<Point, 4> v, base;
+    // blocks: the first sub-pixels of the N x blocks the corners lie in
+    void QuadCommand(uint32_t cmdIndex, Kind kind, const std::array<Point, 4> &blocks) {
+        std::array<Point, 4> base;
         const int32_t c = (m_sn - 1) / 2; // R1
         for (uint32_t i = 0; i < 4; ++i) {
-            v[i] = Vertex(cmd, i);
-            base[i] = {m_sn * v[i].x + c, m_sn * v[i].y + c};
+            base[i] = {blocks[i].x + c, blocks[i].y + c};
         }
         if (kind == Kind::Thin) {
             // T2: N copies offset 0..N-1 on the minor axis of the vertices' bounding box
-            int32_t minX = v[0].x, maxX = minX, minY = v[0].y, maxY = minY;
-            for (const Point &p : v) {
+            int32_t minX = blocks[0].x, maxX = minX, minY = blocks[0].y, maxY = minY;
+            for (const Point &p : blocks) {
                 minX = std::min(minX, p.x);
                 maxX = std::max(maxX, p.x);
                 minY = std::min(minY, p.y);
@@ -634,7 +663,7 @@ public:
             for (int32_t o = 0; o < m_sn; ++o) {
                 std::array<Point, 4> copy;
                 for (uint32_t i = 0; i < 4; ++i) {
-                    copy[i] = xMajor ? Point{base[i].x, m_sn * v[i].y + o} : Point{m_sn * v[i].x + o, base[i].y};
+                    copy[i] = xMajor ? Point{base[i].x, blocks[i].y + o} : Point{blocks[i].x + o, base[i].y};
                 }
                 QuadSpans(cmdIndex, copy);
             }
@@ -802,7 +831,15 @@ std::span<const Vdp1NxSubBatch> GenerateNx(const Vdp1OpList &ops, uint32_t batch
             v[i] = Vertex(cmd, i);
         }
         Vdp1NxCommandClass cls{};
-        const Kind kind = Classify(cmd, v, cls);
+        Kind kind = Classify(cmd, v, cls);
+        std::array<Point, 4> blocks = NxBlocks(v, static_cast<int32_t>(scale));
+        if (const size_t index = size_t{batch.cmdOffset} + cmdIndex;
+            index < ops.fractions.size() && (kind == Kind::Rect || kind == Kind::Quad || kind == Kind::Thin) &&
+            AddFractions(blocks, ops.fractions[index], static_cast<int32_t>(scale), Vdp1RasDoubleV(cmd.rasterFlags))) {
+            const bool thin = kind == Kind::Thin && IsCollinear(blocks);
+            kind = thin ? Kind::Thin : Kind::Quad;
+            cls = thin ? Vdp1NxCommandClass::ExactThin : Vdp1NxCommandClass::ExactQuad;
+        }
         switch (kind) {
         case Kind::Replicate:
             for (uint32_t s = first; s < end; ++s) {
@@ -819,7 +856,7 @@ std::span<const Vdp1NxSubBatch> GenerateNx(const Vdp1OpList &ops, uint32_t batch
             } else if (kind == Kind::LineParallel) {
                 gen.ParallelLines(cmdIndex);
             } else {
-                gen.QuadCommand(cmdIndex, kind);
+                gen.QuadCommand(cmdIndex, kind, blocks);
             }
             break;
         }

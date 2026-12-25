@@ -32,7 +32,8 @@ namespace nx = brimir::test::vdp1nx;
 // The reference generator's command classes the production classes correspond to (the others need non-default rules)
 constexpr nx::CommandCounts::Class kRefClass[] = {
     nx::CommandCounts::Rect,         nx::CommandCounts::Quad,          nx::CommandCounts::ThinParallel,
-    nx::CommandCounts::LineParallel, nx::CommandCounts::ReplicateWrap, nx::CommandCounts::Continuation};
+    nx::CommandCounts::LineParallel, nx::CommandCounts::ReplicateWrap, nx::CommandCounts::Continuation,
+    nx::CommandCounts::ExactQuad,    nx::CommandCounts::ExactThin};
 static_assert(std::size(kRefClass) == static_cast<size_t>(gpu::Vdp1NxCommandClass::Count));
 
 struct Totals {
@@ -157,6 +158,7 @@ std::string CompareList(const gpu::Vdp1OpList &ops, uint32 n, const gpu::Vdp1NxL
         in.states = states;
         in.spans = spans;
         in.spanSlots = slots;
+        in.fractions = nx::BatchFractions(ops, batch);
         const gpu::Vdp1CommandParams &firstCommand = ops.commands[batch.cmdOffset];
         in.firstCommandContinues = st.prevCapacity &&
                                    std::memcmp(&firstCommand, &st.prevCommand, sizeof(gpu::Vdp1CommandParams)) == 0 &&
@@ -283,9 +285,15 @@ gpu::Vdp1NxLimits SmallLimits(uint64 seed) {
     return {97 + static_cast<uint32>(seed % 500), 3 + static_cast<uint32>(seed % 7)};
 }
 
+// A class only commands with fractions have
+bool IsExact(size_t c) {
+    return c >= static_cast<size_t>(gpu::Vdp1NxCommandClass::ExactQuad);
+}
+
 void InfoTotals(const Totals &t) {
     static constexpr const char *kNames[] = {"rect", "quad", "thin (N-parallel)", "line (N-parallel)",
-                                             "replicate (13-bit wrap)", "continuation"};
+                                             "replicate (13-bit wrap)", "continuation",
+                                             "exact quad", "exact thin (N-parallel)"};
     for (size_t c = 0; c < std::size(kNames); ++c) {
         UNSCOPED_INFO("commands " << kNames[c] << ": " << t.prod.commands[c]);
     }
@@ -308,11 +316,16 @@ void CheckClassCounts(const Totals &t) {
 TEST_CASE("VDP1 N x generator equals the reference generator on seeded tables", "[vdp1][nx][front]") {
     // 10,000 random tables (every command type and colour mode, Gouraud, mesh, MSB-on, 8 bpp, DIE/DIL, deinterlace,
     // end codes, HSS, clipping, raw large clips, 13-bit wraps, erases, CPU writes, swaps, front-half batch splits,
-    // takes) at N = 1 to 4; every third with small sub-batch capacities
+    // takes) at N = 1 to 4; every third with small sub-batch capacities. Then with fractions (exact corners).
+    const bool exact = GENERATE(false, true);
+    CAPTURE(exact);
     constexpr uint64 kFirst = 1, kCount = 10'000;
-    const auto outcomes = ForSeeds(kFirst, kCount, [](uint64 seed) {
+    const auto outcomes = ForSeeds(kFirst, kCount, [exact](uint64 seed) {
         Coverage cov;
-        const Scenario s = RandomScenario(seed, cov);
+        Scenario s = RandomScenario(seed, cov);
+        if (exact) {
+            AddRandomFractions(s, seed);
+        }
         SeedOutcome out;
         const uint32 n = 1 + static_cast<uint32>(seed % 4);
         const gpu::Vdp1NxLimits limits = seed % 3 == 0 ? SmallLimits(seed) : gpu::Vdp1NxLimits{};
@@ -337,7 +350,11 @@ TEST_CASE("VDP1 N x generator equals the reference generator on seeded tables", 
     CHECK(failures == 0);
     CheckClassCounts(total);
     for (size_t c = 0; c < std::size(kRefClass); ++c) {
-        CHECK(total.prod.commands[c] > 0);
+        if (exact == IsExact(c)) {
+            CHECK(total.prod.commands[c] > 0);
+        } else if (!exact) {
+            CHECK(total.prod.commands[c] == 0);
+        }
     }
     CHECK(total.splitBatches > 0);
     CHECK(total.prod.spans[gpu::kNxSpanRect] > 0);
@@ -349,7 +366,10 @@ TEST_CASE("VDP1 N x generator equals the reference generator (long)", "[vdp1][nx
     constexpr uint64 kFirst = 1'000'001, kCount = 200'000;
     const auto outcomes = ForSeeds(kFirst, kCount, [](uint64 seed) {
         Coverage cov;
-        const Scenario s = RandomScenario(seed, cov);
+        Scenario s = RandomScenario(seed, cov);
+        if (seed % 2 == 0) {
+            AddRandomFractions(s, seed);
+        }
         SeedOutcome out;
         const uint32 n = 1 + static_cast<uint32>(seed % 4);
         out.error = CompareScenario(s, n, seed % 3 == 0 ? SmallLimits(seed) : gpu::Vdp1NxLimits{}, out.totals);
@@ -520,8 +540,13 @@ std::vector<std::pair<std::string, Scenario>> TargetedScenes() {
 } // namespace
 
 TEST_CASE("VDP1 N x generator equals the reference generator on targeted scenes", "[vdp1][nx][front]") {
+    const bool exact = GENERATE(false, true);
+    CAPTURE(exact);
     Totals total;
-    for (const auto &[name, s] : TargetedScenes()) {
+    for (auto &[name, s] : TargetedScenes()) {
+        if (exact) {
+            AddRandomFractions(s, s.ops.size());
+        }
         for (uint32 n = 1; n <= 4; ++n) {
             for (const bool small : {false, true}) {
                 CAPTURE(name, n, small);
@@ -535,7 +560,11 @@ TEST_CASE("VDP1 N x generator equals the reference generator on targeted scenes"
     InfoTotals(total);
     CheckClassCounts(total);
     for (size_t c = 0; c < std::size(kRefClass); ++c) {
-        CHECK(total.prod.commands[c] > 0);
+        if (exact ? c == static_cast<size_t>(gpu::Vdp1NxCommandClass::ExactQuad) : !IsExact(c)) {
+            CHECK(total.prod.commands[c] > 0);
+        } else if (!exact) {
+            CHECK(total.prod.commands[c] == 0);
+        }
     }
 }
 
@@ -545,7 +574,10 @@ TEST_CASE("VDP1 N x generator: capacity splits fall between the unsplit generati
     uint64 cuts = 0;
     for (uint64 seed = 40'001; seed <= 40'300; ++seed) {
         Coverage cov;
-        const Scenario s = RandomScenario(seed, cov);
+        Scenario s = RandomScenario(seed, cov);
+        if (seed % 2 == 0) {
+            AddRandomFractions(s, seed);
+        }
         std::vector<gpu::Vdp1OpList> lists;
         RunReference(s, {}, 0, [&](const gpu::Vdp1OpList &ops) { lists.push_back(ops); });
         const uint32 n = 2 + static_cast<uint32>(seed % 3);

@@ -32,6 +32,10 @@ N×N block of words w·N² + j·N + i), with `batch_range`, `bucket` and `scatte
 | `cs_vdp1_rebuild_nx.hlsl` | the slices of a mask replicated from native FBRAM (attach, reset, load, scale change) | N²·1024 × 8 |
 | `cs_vdp1_nx_layout_probe.hlsl` | not dispatched: the N x structs' layouts and accessors for the params test | — |
 
+VDP1 exact corners (the option `brimir_vdp1_exact_corners`, off by default) use the same passes: only the end points of
+the N x spans differ. The generator places a distorted sprite's or polygon's corners at the fractions the op list has
+beside the command (`Vdp1OpList::fractions`, from the core's vertex tracker), and draws such a rectangle as a quad.
+
 VDP1 crack fill (the option `brimir_vdp1_crack_fill`, off by default; specified by the same CPU reference, `CrackFill`
 and the cover maps). Polygon corners are whole Saturn pixels, so polygons that share an edge at 1x can leave thin
 see-through gaps at N x. While the option is on, a cover map per framebuffer (binding 25: one uint per N x byte of main

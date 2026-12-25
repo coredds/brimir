@@ -143,6 +143,9 @@ bool Vdp2SceneWriter::DrawVDP1Partial(uint32_t first, uint32_t count) {
             }
             if (!control.skip && control.IsValid()) {
                 t.state->regs1.currCommandAddress = address;
+                if (commandObserver) {
+                    commandObserver(address, *t.state);
+                }
                 t.renderer->VDP1ExecuteCommand(address, control);
             }
         }
@@ -379,6 +382,9 @@ void Vdp2SceneWriter::DrawVDP1() {
             }
             if (!control.skip && control.IsValid()) {
                 t.state->regs1.currCommandAddress = address;
+                if (commandObserver) {
+                    commandObserver(address, *t.state);
+                }
                 t.renderer->VDP1ExecuteCommand(address, control);
             }
         }
@@ -774,6 +780,12 @@ public:
     uint32_t Scale() const {
         return m_scale;
     }
+    // Commands drawn at N x with exact corners
+    uint64_t ExactCommands() const {
+        using Counts = vdp1nx::CommandCounts;
+        const auto &counts = m_ref->GetStats().commands.counts;
+        return m_exactBefore + (m_scale > 1 ? counts[Counts::ExactQuad] + counts[Counts::ExactThin] : 0);
+    }
     const vdp1nx::NxFbram &Surface() const {
         return *m_surface;
     }
@@ -792,6 +804,7 @@ private:
     void Rescale(uint32_t n) {
         std::vector<uint8> vram;
         if (m_ref) {
+            m_exactBefore = ExactCommands();
             vram.assign(m_ref->Vram().begin(), m_ref->Vram().end());
         }
         m_ref.reset();
@@ -823,7 +836,18 @@ private:
     std::unique_ptr<vdp1nx::NxCover> m_cover;
     std::unique_ptr<vdp1nx::ReferenceNx> m_ref;
     uint32_t m_scale = 0;
+    uint64_t m_exactBefore = 0; // of the references before
 };
+
+// RenderBothOptions::vdp1ExactCorners: what the tracker knows about a coordinate, by its value and axis
+sint16 MadeUpFraction(uint16 value, bool y) {
+    const uint32_t h = ((value * 2u + y + 1u) * 0x9E3779B1u) >> 8;
+    if (h % 5 == 0) {
+        return ymir::sh2::VertexTracker::kFractionUnknown;
+    }
+    const sint32 range = h % 16 == 1 ? 28671 : 4095;
+    return static_cast<sint16>(static_cast<sint32>((h >> 4) % (2 * range + 1)) - range);
+}
 
 // RenderBoth's VDP1 mode: options.vdp1, else BRIMIR_VDP1_MODE=gpu (every scene with VDP1 on the GPU), else Software;
 // FBRAM checkpoints (RenderBothFBRAM) need it on the GPU.
@@ -966,6 +990,7 @@ SceneResult RenderBoth(const Vdp2Scene &scene, SceneGpu &sceneGpu, const RenderB
         out.width = w;
         out.height = h;
     });
+    std::unique_ptr<ymir::sh2::VertexTracker> tracker; // must outlive the renderer
     std::unique_ptr<gpu::GpuVdpRendererCore> renderer = sceneGpu.CreateRenderer(*gpuState, gpuDebug, access);
     uint32_t gpuWidth = 0, gpuHeight = 0;
     renderer->FrameReady = [&](uint32_t w, uint32_t h) {
@@ -1027,6 +1052,17 @@ SceneResult RenderBoth(const Vdp2Scene &scene, SceneGpu &sceneGpu, const RenderB
     Vdp2SceneWriter writer{scene.enhancements};
     writer.Attach(*swState, *software);
     writer.Attach(*gpuState, *renderer);
+    if (options.vdp1ExactCorners) {
+        tracker = ymir::sh2::VertexTracker::Create();
+        renderer->SetVertexTracker(tracker.get());
+        writer.commandObserver = [&tracker](uint32_t address, const VDPState &state) {
+            for (uint32_t i = 0; i < 8; ++i) {
+                const uint32_t word = address + 0x0C + i * 2;
+                const uint16 value = state.mem1.ReadVRAM<uint16>(word);
+                tracker->SetFractionForTesting(word / 2, value, MadeUpFraction(value, (i & 1) != 0));
+            }
+        };
+    }
     // The excluded sample-point lattice of the composite rows, from the lines that last wrote them.
     std::vector<SampleLatticeRow> lattice;
     writer.lineObserver = [&](const Vdp2SceneWriter &w, const VDPState &state, uint32_t y) {
@@ -1213,6 +1249,7 @@ SceneResult RenderBoth(const Vdp2Scene &scene, SceneGpu &sceneGpu, const RenderB
             }
         }
         fbram->nxDetailBlocks = std::max(fbram->nxDetailBlocks, detail);
+        fbram->exactCommands = nxModel->ExactCommands();
         if (options.nxInspect) {
             options.nxInspect(label, nxScale, std::span<const uint8_t>(nxBytesGpu, nxBytes),
                               std::span<const uint8_t>(gpuBytes, size_t{8} * kSlice));
