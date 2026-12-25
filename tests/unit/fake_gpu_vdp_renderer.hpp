@@ -100,6 +100,13 @@ public:
     std::vector<std::array<uint32_t, 3>> vdp2Creates;    // contexts, scale, fallbackScale per Vdp2CreateBackend
     std::vector<uint32_t> vdp1Creates;                   // contexts per Vdp1CreateBackend
     std::vector<bool> vdp1CreateGpuVdp1;                 // GpuVdp1() inside each Vdp1CreateBackend
+    // VDP1's N x surface (nxModel: Vdp1SetNxScale makes it; else there is never one) and the crack fill's cover maps
+    // with it. !spriteNxFitsBesideMaps: VDP2's N x sprite images fit only without the maps.
+    bool nxModel = false;
+    uint32_t nxScale = 0;
+    bool crackFillWanted = false;
+    bool coverMaps = false;
+    bool spriteNxFitsBesideMaps = true;
 
 private:
     // The completion model. submittedFence: per context, the fence of its last submitted work (0: completed).
@@ -170,9 +177,9 @@ protected:
         return true;
     }
     void Vdp2ReleaseSpriteSurfaceNx() override { calls.emplace_back("Vdp2ReleaseSpriteSurfaceNx"); }
-    bool Vdp2ShowSpriteSurfaceNx(bool) override {
+    bool Vdp2ShowSpriteSurfaceNx(bool show) override {
         calls.emplace_back("Vdp2ShowSpriteSurfaceNx");
-        return true;
+        return !show || !coverMaps || spriteNxFitsBesideMaps;
     }
     bool Vdp2ShowsNxSprites() const override {
         calls.emplace_back("Vdp2ShowsNxSprites");
@@ -250,10 +257,14 @@ protected:
     }
     uint32_t Vdp1NxScale() const override {
         calls.emplace_back("Vdp1NxScale");
-        return 0;
+        return nxScale;
     }
-    bool Vdp1SetNxScale(uint32_t) override {
+    bool Vdp1SetNxScale(uint32_t scale) override {
         calls.emplace_back("Vdp1SetNxScale");
+        if (nxModel) {
+            nxScale = scale;
+            coverMaps = crackFillWanted && scale != 0;
+        }
         return true;
     }
     std::string Vdp1NxFailureName() const override {
@@ -265,8 +276,12 @@ protected:
         return 0;
     }
     // The crack fill's hooks are not in `calls`: the core asks for them at every detach
-    bool Vdp1SetCrackFill(bool) override { return true; }
-    bool Vdp1CrackFill() const override { return false; }
+    bool Vdp1SetCrackFill(bool enabled) override {
+        crackFillWanted = enabled;
+        coverMaps = enabled && nxScale != 0;
+        return true;
+    }
+    bool Vdp1CrackFill() const override { return coverMaps; }
     std::string Vdp1CrackFillFailureName() const override { return {}; }
     bool Vdp1EnableTimestamps() override {
         calls.emplace_back("Vdp1EnableTimestamps");

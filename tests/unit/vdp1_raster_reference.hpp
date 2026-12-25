@@ -553,6 +553,9 @@ struct RasterOptions {
     bool earlyBreak = true;
     // Descending only to show that the tests are sensitive to the order
     ResolveOrder resolveOrder = ResolveOrder::Ascending;
+    // Gets the pixels inside the clip that RasterSpan steps on and leaves out: mesh holes, transparent and end-code
+    // texels (the N x cover map's, tests/unit/vdp1_nx_reference.cpp)
+    std::vector<CoordS32> *leftOut = nullptr;
 };
 
 // -----------------------------------------------------------------------------

@@ -52,14 +52,13 @@ uint EntryIndex(Place p) {
     return Vdp1NxCoverIndex(p.alt, p.byte, p.sub, kScale);
 }
 
-// The command covering `pos` in this pass, 0: none
+// The command covering `pos` in this pass, 0: none. The odd byte's entry of a 16 bpp pixel (a CPU write) is never
+// filled, so it counts whatever the fill does with the pixel's own.
 uint CoverId(uint2 pos) {
     const uint at = EntryIndex(PlaceOf(pos));
-    uint e = g_coverMap[at];
-    if (!kPixel8) {
-        e = max(e, g_coverMap[at + kScale * kScale]); // the odd byte's
-    }
-    return (e & (g_params.down != 0 ? kCoverDown : kCoverAcross | kCoverDown)) != 0 ? 0 : e >> 2;
+    const uint e = g_coverMap[at];
+    const uint covering = (e & (g_params.down != 0 ? kCoverDown : kCoverAcross | kCoverDown)) != 0 ? 0 : e >> 2;
+    return kPixel8 ? covering : max(covering, g_coverMap[at + kScale * kScale] >> 2);
 }
 
 uint WordAddress(Place p) {

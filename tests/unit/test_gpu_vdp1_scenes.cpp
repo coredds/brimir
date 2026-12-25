@@ -712,14 +712,23 @@ constexpr uint32_t Pixel16(uint32_t x, uint32_t y) {
 
 // What the crack fill is for: a surface of polygons and distorted sprites that share their corners, erased around it
 // every frame (as games draw), with a checkpoint while the filled framebuffer is shown (blanking erases it).
-SceneCase SceneSurface(uint32_t frames = 4, ymir::vdp::config::Enhancements enhancements = {}, uint16_t tvmr = 0) {
+// `kept`: erased only in the first three frames (a new map has no gaps before its first erase), the same surface every
+// frame, and many odd bytes written by the CPU: the fill meets its own earlier work and pixels of which the CPU wrote
+// one half.
+SceneCase SceneSurface(uint32_t frames = 4, ymir::vdp::config::Enhancements enhancements = {}, uint16_t tvmr = 0,
+                       bool kept = false) {
     FrameControl c = AutoSwap(0);
     const auto program = c.program;
-    c.program = [program, tvmr](Vdp2SceneWriter &w, std::mt19937 &rng, uint32_t f) {
+    c.program = [program, tvmr, kept](Vdp2SceneWriter &w, std::mt19937 &rng, uint32_t f) {
         program(w, rng, f);
         w.VDP1Reg(TVMR, tvmr);
+        if (kept && f >= 3) {
+            w.VDP1Reg(EWRR, 0); // an empty region
+        }
     };
-    c.draw = [](Vdp2SceneWriter &w, std::mt19937 &rng, uint32_t, bool) {
+    c.draw = [kept](Vdp2SceneWriter &w, std::mt19937 &sceneRng, uint32_t, bool) {
+        std::mt19937 keptRng(5);
+        std::mt19937 &rng = kept ? keptRng : sceneRng;
         const Assets a = WriteAssets(w, rng);
         constexpr int kColumns = 28, kRows = 20;
         std::array<std::array<std::pair<int, int>, kColumns + 1>, kRows + 1> corner;
@@ -732,7 +741,18 @@ SceneCase SceneSurface(uint32_t frames = 4, ymir::vdp::config::Enhancements enha
         const auto put = [&](const Vdp1Cmd &cmd) { w.VDP1Command(0x20 * slot++, cmd); };
         put(Vdp1Cmd::SystemClip(319, 223));
         put(Vdp1Cmd::Local(0, 0));
-        for (int j = 0; j < kRows; ++j) {
+        // kept: bands of polygons whose lower corners, rounded to pixels, lie along the next band's one long edge
+        for (int j = 0; kept && j < 9; ++j) {
+            const auto edge = [](int band, int x) { return 12 + band * 20 + x * (5 + band * 2) / 300; };
+            put(Vdp1Cmd::Polygon(0, static_cast<uint16_t>(0x8000 | Rand(rng, 0x8000)), 10, edge(j, 0), 310,
+                                 edge(j, 300), 310, edge(j, 300) + 9, 10, edge(j, 0) + 9));
+            for (int i = 0; i < 10; ++i) {
+                const int l = i * 30, r = l + 30;
+                put(Vdp1Cmd::Polygon(0, static_cast<uint16_t>(0x8000 | Rand(rng, 0x8000)), 10 + l, edge(j, l) + 10,
+                                     10 + r, edge(j, r) + 10, 10 + r, edge(j + 1, r) - 1, 10 + l, edge(j + 1, l) - 1));
+            }
+        }
+        for (int j = 0; !kept && j < kRows; ++j) {
             for (int i = 0; i < kColumns; ++i) {
                 const auto [ax, ay] = corner[j][i];
                 const auto [bx, by] = corner[j][i + 1];
@@ -750,6 +770,9 @@ SceneCase SceneSurface(uint32_t frames = 4, ymir::vdp::config::Enhancements enha
                 }
             }
         }
+        // Below it, two shapes too large for the N x paths, with holes: a mesh and a sprite with transparent texels
+        put(Vdp1Cmd::Polygon(0x0100, 0x83E0, -1000, 213, 1200, 214, 1200, 218, -1000, 217));
+        put(Vdp1Cmd::Distorted(0x00A8, 0, a.srca[5], Vdp1Size(16, 16), -1000, 218, 1200, 219, 1200, 223, -1000, 222));
         put(Vdp1Cmd::End());
         w.DrawVDP1();
         // The CPU writes single bytes and words over it
@@ -760,6 +783,10 @@ SceneCase SceneSurface(uint32_t frames = 4, ymir::vdp::config::Enhancements enha
             } else {
                 w.FBRAM16(w.DrawFramebuffer(), address, static_cast<uint16_t>(0x8000 | Rand(rng, 0x8000)));
             }
+        }
+        for (uint32_t i = 0; kept && i < 10000; ++i) {
+            const uint32_t address = Pixel16(10 + Rand(sceneRng, 300), 12 + Rand(sceneRng, 200));
+            w.FBRAM8(w.DrawFramebuffer(), address + 1, static_cast<uint8_t>(Rand(sceneRng, 0x100)));
         }
     };
     c.line = [](Vdp2SceneWriter &w, std::mt19937 &, uint32_t, uint32_t y) {
@@ -2281,8 +2308,9 @@ TEST_CASE("GPU VDP1 crack fill: the stage 2 scenes, surface and cover maps equal
 TEST_CASE("GPU VDP1 crack fill: the cracks of a surface are filled as the reference fills them",
           "[gpu][vdp1][scene][nx][crackfill]") {
     for (const uint32_t n : NxScales(CpuDevice())) {
-        const std::array<std::pair<const char *, SceneCase>, 3> cases{
+        const std::array<std::pair<const char *, SceneCase>, 4> cases{
             {{"16 bpp", SceneSurface()},
+             {"16 bpp, kept", SceneSurface(9, {}, 0, true)},
              {"8 bpp", SceneSurface(4, {}, 1)},
              {"two fields", SceneSurface(4, {.deinterlace = true, .transparentMeshes = true})}}};
         for (const auto &[name, s] : cases) {

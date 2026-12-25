@@ -35,7 +35,8 @@
 // VDP1 crack fill (SetCrackFill; vdp1_hw_params.hpp "N x cover map"): while there is an N x surface the back half also
 // owns a cover map per framebuffer. The N x raster then runs in its variants that mark the map, an erase and a CPU
 // write run also update it, uploaded and rebuilt slices become covered by no command, and a CrackFill op runs the
-// fill's two passes on the N x surface. Off, none of its pipelines or buffers exist and CrackFill ops do nothing.
+// fill's two passes on the N x surface. Off, its buffers do not exist and CrackFill ops do nothing; its pipelines are
+// made at the first use and then kept.
 
 #include "gpu/gpu_pass_profile.hpp"
 #include "gpu/vdp1/vdp1_bindings.hpp"

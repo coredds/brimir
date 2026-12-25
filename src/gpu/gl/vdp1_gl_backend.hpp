@@ -48,8 +48,8 @@
 // FBRAM by the next Record or RecordFbramUpload, or by RecordPendingWork.
 //
 // VDP1 crack fill (SetCrackFill; Vdp1VulkanBackend's): while there is an N x surface, a cover map per framebuffer and
-// the 6 programs that mark, update and fill (compiled at the first use of the option). Off, none of them exist and
-// CrackFill ops do nothing.
+// the 6 programs that mark, update and fill (compiled at the first use of the option, then kept). Off, there are no
+// maps and CrackFill ops do nothing.
 
 #include "gl_context_probe.hpp"
 #include "gl_functions.hpp"

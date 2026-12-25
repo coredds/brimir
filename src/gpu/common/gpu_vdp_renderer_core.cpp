@@ -334,6 +334,9 @@ void GpuVdpRendererCore::ApplyVdp1NxScale(uint32_t scale) {
             Log("VDP1 upscaling: sprite surface at " + std::to_string(scale) + "x (" +
                 std::to_string(Vdp1NxMemoryBytes() / (1024 * 1024)) + " MiB)");
         }
+        if (scale == 0) {
+            Vdp1SetCrackFill(m_vdp1CrackFill); // maps given up for memory are tried again with the next surface
+        }
         NotifyVdp1Rescale(Vdp1NxScale());
         SyncVdp1CrackFill();
     }
@@ -348,15 +351,21 @@ void GpuVdpRendererCore::SetVdp1CrackFill(bool enabled) {
     if (GpuVdp1()) {
         Vdp1SetCrackFill(enabled);
         SyncVdp1CrackFill();
+        if (!enabled && Vdp2Attached() && Vdp1NxScale() == 0) {
+            // VDP1 upscaling given up for memory: without the maps it may fit
+            m_vdp1NxSuspendedAt = 0;
+            ApplyVdp1NxScale(Vdp1NxTarget(m_internalScale));
+        }
     }
 }
 
-void GpuVdpRendererCore::SyncVdp1CrackFill() {
+void GpuVdpRendererCore::SyncVdp1CrackFill(bool givenUp) {
     const bool active = Vdp1CrackFillActive();
     m_vdp1Front.SetCrackFill(active);
     if (m_vdp1CrackFill && !active && GpuVdp1() && Vdp1NxScale() != 0) {
-        Log("VDP1 crack fill off at this internal resolution: its cover maps could not be made (" +
-            Vdp1CrackFillFailureName() + ")");
+        Log("VDP1 crack fill off at this internal resolution: " +
+            (givenUp ? "the GPU is short of memory"
+                     : "its cover maps could not be made (" + Vdp1CrackFillFailureName() + ")"));
     } else if (active) {
         Log("VDP1 crack fill: cover maps at " + std::to_string(Vdp1NxScale()) + "x (" +
             std::to_string(2 * vdp1::Vdp1NxCoverBufferSize(Vdp1NxScale()) / (1024 * 1024)) + " MiB)");
@@ -376,7 +385,14 @@ void GpuVdpRendererCore::SyncVdp2NxSprites() {
     }
     const uint32_t nx = GpuVdp1() ? Vdp1NxScale() : 0;
     const bool show = m_vdp2NxSprites && nx > 1 && nx == Vdp2Scale();
-    if (!Vdp2ShowSpriteSurfaceNx(show)) {
+    bool shown = Vdp2ShowSpriteSurfaceNx(show);
+    if (!shown && Vdp1CrackFill()) {
+        // The crack fill's maps go before VDP1 upscaling does
+        Vdp1SetCrackFill(false);
+        SyncVdp1CrackFill(true);
+        shown = Vdp2ShowSpriteSurfaceNx(show);
+    }
+    if (!shown) {
         // Logged by the back half: no N x sprites at this scale, and no surface nobody shows
         Log("VDP1 upscaling off at this internal resolution");
         if (GpuVdp1()) {

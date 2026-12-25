@@ -221,7 +221,7 @@ public:
     bool RecordAndDrop(gpu::GpuVdpRendererCore &renderer, uint32_t frame, uint32_t context, std::string &error);
 
 private:
-    // uffer's first ytes bytes, after the work submitted before (empty on failure)
+    // buffer's first bytes bytes, after the work submitted before (empty on failure)
     std::vector<uint8_t> ReadNxBuffer(VkBuffer buffer, VkDeviceSize bytes);
 
     struct Run;      // what Attach prepares for one RenderBoth run

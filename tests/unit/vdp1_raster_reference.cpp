@@ -175,6 +175,9 @@ void RasterSpan(const RasterState &state, const CommandParams &cmd, const Span &
         const sint32 x = coord.x();
         sint32 y = coord.y();
         if (!state.transparentMeshes && mode.meshEnable && ((x ^ y) & 1)) {
+            if (options.leftOut != nullptr) {
+                options.leftOut->push_back(coord);
+            }
             return true;
         }
         const bool altFB = state.deinterlace && state.doubleDensity && (y & 1);
@@ -324,6 +327,13 @@ void RasterSpan(const RasterState &state, const CommandParams &cmd, const Span &
         uStepper.StepPixel();
 
         if (hasEndCode || (transparent && !mode.transparentPixelDisable)) {
+            if (options.leftOut != nullptr) {
+                for (const CoordS32 coord : {line.Coord(), aa ? line.AACoord() : line.Coord()}) {
+                    if (!PixelClipped(clip, coord, mode.userClippingEnable, mode.clippingMode)) {
+                        options.leftOut->push_back(coord);
+                    }
+                }
+            }
             if (mode.gouraudEnable) {
                 gouraud.Step();
             }

@@ -211,6 +211,10 @@ TEST_CASE("VDP1 crack fill: an entry of a 16 bpp pixel's odd byte counts as cove
     p.cover.fb[0][p.Of(42, 24).entry + 16] = gpu::kCoverReservedId << 2; // the odd byte's entry, 4 * 4 further
     p.Fill();
     CHECK(p.Read(40, 24, 5, 1) == Rows{"aa.bb"});
+    // ... also where the fill had coloured the pixel before the CPU wrote its odd byte
+    p.cover.fb[0][p.Of(42, 24).entry] = (2u << 2) | gpu::kCoverAcross;
+    p.Fill();
+    CHECK(p.Read(40, 24, 5, 1) == Rows{"aa.bb"});
 }
 
 TEST_CASE("VDP1 crack fill: what a command covers", "[vdp1][nx][crackfill]") {
@@ -254,6 +258,29 @@ TEST_CASE("VDP1 crack fill: what a command covers", "[vdp1][nx][crackfill]") {
     Scenario clipped = s;
     clipped.clip.sysClipH = 15;
     CHECK(Entry(RunCover(clipped, n), 0, 16 * n, 12 * n) == 0);
+}
+
+TEST_CASE("VDP1 crack fill: a shape too large for the N x paths covers its holes too", "[vdp1][nx][crackfill]") {
+    const uint32 n = GENERATE(2u, 3u, 4u);
+    CAPTURE(n);
+    Scenario s;
+    std::vector<uint8> texels(8 * 2 * 8, 0x80);
+    for (uint32 y = 0; y < 8; ++y) {
+        texels[(y * 8 + 3) * 2] = 0; // column 3 transparent: x -175 to 100 below
+        texels[(y * 8 + 3) * 2 + 1] = 0;
+    }
+    const uint16 tex = s.AddTexture(texels);
+    s.Op0(Op::Kind::BeginFrame);
+    s.Polygon(0x01C0, 0x83E0, {-1000, 20}, {1200, 22}, {1200, 60}, {-1000, 58});                // id 2: mesh
+    s.Distorted(0, 0x00A8, 0, tex, 0x0108, {-1000, 100}, {1200, 102}, {1200, 140}, {-1000, 138}); // id 3
+    s.Op0(Op::Kind::EndFrame);
+    const CoverRun r = RunCover(s, n);
+    for (const auto &[x, y, id] : {std::array<uint32, 3>{100, 40, 2}, {101, 40, 2}, {50, 120, 3}, {150, 120, 3}}) {
+        CAPTURE(x, y);
+        for (uint32 sub = 0; sub < n * n; ++sub) {
+            CHECK(Entry(r, 0, x * n + sub % n, y * n + sub / n) == id << 2);
+        }
+    }
 }
 
 TEST_CASE("VDP1 crack fill: transparent meshes neither cover nor fill", "[vdp1][nx][crackfill]") {

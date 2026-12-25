@@ -156,7 +156,7 @@ std::string CompareCoverOrder(const std::vector<uint32> &want, std::span<const u
 // The crack fill of one framebuffer: the across pass, then the down pass
 void CrackFill(const brimir::gpu::vdp1::Vdp1CrackFill &fill, NxFbram &nx, NxCover &cover);
 // Where RasterSpan's command `id` marks what it covers: the pixels it draws to the main plane, the transparent and
-// end-code texels it steps on and its mesh's holes (a replicated span: only what it draws)
+// end-code texels it steps on and its mesh's holes
 struct CoverMark {
     NxCover *cover = nullptr;
     uint32 fb = 0;

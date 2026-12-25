@@ -597,7 +597,7 @@ private:
     void ApplyVdp1NxScale(uint32_t scale);
     void NotifyVdp1Rescale(uint32_t scale);
     // The crack fill after a change of it or of the N x surface: the front half emits its ops while the maps exist
-    void SyncVdp1CrackFill();
+    void SyncVdp1CrackFill(bool givenUp = false);
     // Points VDP2's N x sprite pass at the VDP1 back half's N x surface (or none), as m_vdp2NxSprites and the scales say
     void SyncVdp2NxSprites();
     // Replays the pending work into the command buffer being recorded (see FramePolicy), then the readbacks of rule 2

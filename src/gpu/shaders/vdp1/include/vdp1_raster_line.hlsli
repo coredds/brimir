@@ -113,6 +113,11 @@ void WriteSlot(inout SlotWriter w, uint slot, uint unit, uint target, uint color
     s_unitHi = max(s_unitHi, unit + 1);
 }
 
+#if VDP1_RASTER_NX && VDP1_NX_COVER
+// The command steps on native pixel (x, y) and leaves it out (cs_vdp1_raster_nx.hlsl)
+void NxLeaveOutNative(CommandParams cmd, int x, int y);
+#endif
+
 #if VDP1_RASTER_NX
 static uint s_scale = 1; // N (the N x raster sets it)
 #endif
@@ -262,6 +267,15 @@ void RasterNativeLine(CommandParams cmd, int ax, int ay, int bx, int by, uint go
     texel.hasEndCode = false;
     texel.endCodeCount = useHighSpeedShrink ? kIntMin : 0;
 
+#if VDP1_RASTER_NX && VDP1_NX_COVER
+#define LEAVE_OUT(cond, px, py)                                                                                        \
+    if (cond) {                                                                                                        \
+        NxLeaveOutNative(cmd, px, py);                                                                                 \
+    }
+#else
+#define LEAVE_OUT(cond, px, py)
+#endif
+
     // VDP1PlotPixel up to the write: false only when clipped
 #define PLOT(px, py, isAA, plotColor, outPlotted)                                                                      \
     {                                                                                                                  \
@@ -275,6 +289,7 @@ void RasterNativeLine(CommandParams cmd, int ax, int ay, int bx, int by, uint go
             const bool altFB = deinterlace && doubleDensity && (plotY & 1) != 0;                                       \
             const bool dieSkip = doubleDensity && !deinterlace && dblInterlaceEnable &&                                \
                                  (plotY & 1) != dblInterlaceDrawLine;                                                  \
+            LEAVE_OUT(meshSkip, plotX, plotY)                                                                          \
             if (!meshSkip && !dieSkip) {                                                                               \
                 if ((deinterlace && doubleDensity) || dblInterlaceEnable) {                                            \
                     plotY >>= 1;                                                                                       \
@@ -341,6 +356,8 @@ void RasterNativeLine(CommandParams cmd, int ax, int ay, int bx, int by, uint go
             TextureStepPixel(uStepper);
 
             if (texel.hasEndCode || (texel.transparent && !transparentPixelDisable)) {
+                LEAVE_OUT(true, ln.x, ln.y)
+                LEAVE_OUT(aa, ln.x + ln.aaXInc, ln.y + ln.aaYInc)
                 if (gouraudEnable) {
                     GouraudStep(gouraud);
                 }

@@ -187,6 +187,15 @@ void NxLeaveOut(NxPlotter p, int X, int Y) {
     }
     InterlockedMax(g_coverMap[Vdp1NxCoverIndex(altFB, fbOffset & 0x3FFFF, sub, uint(p.n))], s_coverId << 2);
 }
+
+void NxLeaveOutNative(CommandParams cmd, int x, int y) {
+    const NxPlotter p = MakePlotter(cmd, s_scale);
+    for (int j = 0; j < p.n; ++j) {
+        for (int i = 0; i < p.n; ++i) {
+            NxLeaveOut(p, x * p.n + i, y * p.n + j);
+        }
+    }
+}
 #endif
 
 // The N x pixel (X, Y) at `slot`: false only when clipped

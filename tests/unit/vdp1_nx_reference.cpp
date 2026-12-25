@@ -588,9 +588,7 @@ public:
         }
         const ref::RasterState &s = m_state;
         if (!s.transparentMeshes && m_mode.meshEnable && ((x ^ y) & 1)) {
-            if (!OtherLine(y)) {
-                Mark(Target(x, y), sub);
-            }
+            LeaveOut(x, y, sub);
             if (t_probe.probe != nullptr) {
                 ProbeRecord(Target(x, y), sub, ProbeEvent::Mesh, 0);
             }
@@ -621,10 +619,17 @@ public:
         const sint32 y = FloorDiv(Y, m_n);
         const uint32 sub =
             static_cast<uint32>(Y - y * m_n) * static_cast<uint32>(m_n) + static_cast<uint32>(X - x * m_n);
-        if (!PixelClipped(m_clip, x, y, m_mode.userClippingEnable, m_mode.clippingMode) && !OtherLine(y)) {
-            Mark(Target(x, y) | (m_targetMode & ref::kTargetMeshBit), sub);
+        if (!PixelClipped(m_clip, x, y, m_mode.userClippingEnable, m_mode.clippingMode)) {
+            LeaveOut(x, y, sub);
         }
         ProbeRecord(Target(x, y), sub, status, 0);
+    }
+
+    // Sub-texel sub of native pixel (x, y), inside the clip, is covered but not drawn
+    void LeaveOut(sint32 x, sint32 y, uint32 sub) const {
+        if (!OtherLine(y)) {
+            Mark(Target(x, y) | (m_targetMode & ref::kTargetMeshBit), sub);
+        }
     }
 
     // Double interlace without deinterlacing: line y belongs to the field not drawn now
@@ -1065,9 +1070,19 @@ void RasterReplicate(uint32 n, const ref::RasterState &state, const ref::Command
     native.gouraudR = span.gouraudR;
     native.fragBase = 0;
     thread_local std::vector<ref::Fragment> frags;
+    thread_local std::vector<CoordS32> leftOut;
     frags.clear();
-    ref::RasterSpan(state, cmd, native, vram, ref::RasterOptions{}, frags);
+    leftOut.clear();
+    ref::RasterOptions options;
+    options.leftOut = &leftOut;
+    ref::RasterSpan(state, cmd, native, vram, options, frags);
     const uint32 sub = n * n;
+    PixelWriter writer{n, state, cmd, out};
+    for (const CoordS32 &c : leftOut) {
+        for (uint32 s = 0; s < sub; ++s) {
+            writer.LeaveOut(c.x(), c.y(), s);
+        }
+    }
     for (const ref::Fragment &f : frags) {
         for (uint32 s = 0; s < sub; ++s) {
             out.push_back({span.slotBase + f.key * sub + s, f.target, s, f.color});
@@ -1791,14 +1806,13 @@ struct FillPicture {
     uint32 &Entry(const Place &p) {
         return map[gpu::Vdp1NxCoverIndex(p.alt, p.byte, p.sub, n)];
     }
-    // The command covering (X, Y) in this pass, 0: none
+    // The command covering (X, Y) in this pass, 0: none. The odd byte's entry of a 16 bpp pixel (a CPU write) is never
+    // filled, so it counts whatever the fill did with the pixel's own.
     uint32 Id(uint32 X, uint32 Y, bool down) {
         const Place p = At(X, Y);
-        uint32 e = Entry(p);
-        if (!pixel8) {
-            e = std::max(e, map[gpu::Vdp1NxCoverIndex(p.alt, p.byte + 1, p.sub, n)]);
-        }
-        return (e & (down ? gpu::kCoverDown : gpu::kCoverAcross | gpu::kCoverDown)) != 0 ? 0 : e >> 2;
+        const uint32 e = Entry(p);
+        const uint32 id = (e & (down ? gpu::kCoverDown : gpu::kCoverAcross | gpu::kCoverDown)) != 0 ? 0 : e >> 2;
+        return pixel8 ? id : std::max(id, map[gpu::Vdp1NxCoverIndex(p.alt, p.byte + 1, p.sub, n)] >> 2);
     }
     uint16 &Word(const Place &p) {
         const uint32 slice = p.alt ? gpu::Vdp1AltSlice(fill.fb) : gpu::Vdp1MainSlice(fill.fb);
