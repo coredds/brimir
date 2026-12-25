@@ -32,6 +32,22 @@ N×N block of words w·N² + j·N + i), with `batch_range`, `bucket` and `scatte
 | `cs_vdp1_rebuild_nx.hlsl` | the slices of a mask replicated from native FBRAM (attach, reset, load, scale change) | N²·1024 × 8 |
 | `cs_vdp1_nx_layout_probe.hlsl` | not dispatched: the N x structs' layouts and accessors for the params test | — |
 
+VDP1 crack fill (the option `brimir_vdp1_crack_fill`, off by default; specified by the same CPU reference, `CrackFill`
+and the cover maps). Polygon corners are whole Saturn pixels, so polygons that share an edge at 1x can leave thin
+see-through gaps at N x. While the option is on, a cover map per framebuffer (binding 25: one uint per N x byte of main
+and alt, "N x cover map" in `vdp1_hw_params.hpp`) holds which command covered each sub-pixel. When a framebuffer comes
+to be shown, runs under one Saturn pixel (N sub-pixels) with nothing drawn on them, between two different commands,
+take the nearer side's colour, across and then down. Mesh holes and transparent texels count as covered, so they stay
+open; runs of N or more stay open too. Off, the maps do not exist; the pipelines are made when the option is first
+used and then kept.
+
+| Shader | Does | Dispatch |
+|---|---|---|
+| `cs_vdp1_raster_nx_cover.hlsl`, `cs_vdp1_raster_nx_overwrite_cover.hlsl`, `cs_vdp1_raster_nx_hybrid_cover.hlsl` | `raster_nx` and its variants, which also mark the map (`VDP1_NX_COVER`); used in their place while the option is on | ceil(spans / 64) |
+| `cs_vdp1_cover_erase.hlsl` | after `erase_nx`: the erased words' blocks are covered by nothing | as `erase_nx` |
+| `cs_vdp1_cover_fb_write.hlsl` | after `fb_write_nx`: the written bytes' blocks belong to no command | ceil(records / 64) |
+| `cs_vdp1_crack_fill.hlsl` | the fill, one pass across and one down, on the N x surface and the map | 8×8 over the part the picture's system clips allow, twice |
+
 Headers: `include/vdp1_defs.hlsli` (constants and packed-field accessors), `include/vdp1_params.hlsli` (the uint-only
 structs), `include/vdp1_steppers.hlsli` (32-bit ports of `LineStepper<13>`, `TextureStepper`, the Gouraud steppers;
 the line stepper also without the 13-bit shift for the N x quad path), `include/vdp1_raster_line.hlsli` (the native

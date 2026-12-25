@@ -112,15 +112,13 @@ Needs VDP1/VDP2 viewport manipulation or post-transform vertex adjustment. Requi
 Hook into `IVDPRenderer::VDP1WriteVRAM()` and `VDP1WriteFB()` to dump/intercept texture data. Dump on first write, hash, load replacement from disk.
 
 ### 23. Sub-Pixel Vertex Precision (PGXP-style)
-**Layer**: SH-2 (Brimir-owned), SCU DSP, renderers | **Target**: after 0.16.0, as a core option, off by default
+**Layer**: SH-2 (Brimir-owned), SCU DSP, renderers | **Target**: after 0.16.0, as core options, off by default
 
-Games compute where each polygon corner goes, then round it to a whole pixel for the VDP1. At 2x-4x the rounding shows as small gaps between polygons (Sega Rally's distant road), wobble and snapping. The fix is to keep the fraction: follow the values from the game's 3D maths (either SH-2, interpreter and JIT, or the SCU DSP) through memory and DMA to the VDP1 command table, as PGXP does on the PlayStation, and give the GPU renderers the exact corners. There is no single chip to watch as on the PlayStation, so some games may not work with it.
+Games compute where each polygon corner goes, then round it to a whole pixel for the VDP1. At 2x-4x the rounding shows as small gaps between polygons (Sega Rally's distant road), wobble and snapping. Two options for the Vulkan and OpenGL renderers at 2x-4x, each useful alone; off, the same frames and speed as today:
 
-Steps:
-1. Feasibility: in two or three games (Sega Rally, Virtua Fighter 2), measure how many corners can be traced to their exact position. Too few: stop.
-2. The option, for the Vulkan and OpenGL renderers at 2x-4x. Off: the same frames and speed as today.
-3. For corners that cannot be traced, a fallback that fills pixels left empty inside solid areas from the 1x picture (tried in the CPU model on 2026-12-24: it closed nearly all the visible slits in Sega Rally).
-4. Perspective-correct textures, a possible second step: the VDP1 draws affine-textured quads.
+1. **VDP1 Crack Fill** (done, unreleased): the renderer fills gaps thinner than one Saturn pixel between two polygons from the nearer one. No extra work for the emulated CPUs.
+2. **VDP1 Exact Corners** (next): keep the corner's fraction by following the values from the game's 3D maths (either SH-2, interpreter and JIT, or the SCU DSP) through memory and DMA to the VDP1 command table, as PGXP does on the PlayStation, and draw with the exact corners. This is the part that addresses wobble and snapping. A feasibility test on 2026-12-24 (five games) found it practical; it costs CPU time, and there is no single chip to watch as on the PlayStation, so some games may not work with it.
+3. Perspective-correct textures, a possible later step: the VDP1 draws affine-textured quads.
 
 ### More Controller Types
 **Layer**: Upstream (Ymir)

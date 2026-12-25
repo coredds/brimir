@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **VDP1 Crack Fill** (core option, off by default; Vulkan and OpenGL renderers at 2x-4x with VDP1 Upscaling) - closes
+  the thin see-through gaps between polygons that show at higher internal resolutions, such as the slits in Sega
+  Rally's distant road. Games round polygon corners to whole Saturn pixels, so surfaces that meet at 1x can leave a
+  gap thinner than one pixel at 2x-4x; the fill colours it from the nearer of the two polygons beside it. The game's
+  own transparency (mesh, transparent texels) and gaps a Saturn pixel wide or more are left alone. It applies at once
+  and does not change save states. It adds 16, 36 or 64 MiB of GPU memory at 2x, 3x or 4x, and 0.3-0.9 ms of GPU
+  time per frame at 4x in the five games measured (Radeon RX 9060 XT).
+
 ## [0.16.0] - 2026-12-24
 
 ### Added

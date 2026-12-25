@@ -432,6 +432,7 @@ With any other video driver the core uses the software renderer; it never asks R
 | Renderer (restart required) | Software (default), Vulkan, OpenGL (Windows x64 and Linux builds) | Applies on content load |
 | Internal Resolution | 1x (Native, default), 2x, 3x, 4x | Live. Vulkan and OpenGL renderers. 3x and 4x of the high-resolution modes are above 1080p. Android: 1x only (see [Android](#android)) |
 | VDP1 Upscaling | Enabled (default), Disabled | Live. Vulkan and OpenGL renderers. Disabled keeps polygons and sprites at native resolution (backgrounds still upscale); use it if a game shows gaps, seams or misplaced lines at 2x-4x |
+| VDP1 Crack Fill | Disabled (default), Enabled | Live. Vulkan and OpenGL renderers at 2x-4x with VDP1 Upscaling. Closes the thin see-through gaps between polygons that the higher resolution uncovers (Sega Rally's distant road, for example). The game's own transparency is kept. Gaps a whole Saturn pixel wide or more stay. Adds 16, 36 or 64 MiB of GPU memory at 2x, 3x or 4x, and at 4x about 0.3-0.9 ms of GPU time per frame on the test GPU (a Radeon RX 9060 XT; most in high-resolution games such as Virtua Fighter 2) |
 
 ### GPU memory (the core's device memory, measured)
 
@@ -451,7 +452,8 @@ A live change of the internal resolution needs about 20-40 MiB more for a moment
 - The GPU is short of memory: VDP1 upscaling is turned off at that resolution first, then a lower internal resolution
   is used (logged; the requested one is tried again later), then VDP1 is drawn in software. The picture never stops.
   VDP1 upscaling turned off for memory at the requested resolution stays off until the Internal Resolution or VDP1
-  Upscaling option changes, the content is loaded again or the video driver is reinitialised.
+  Upscaling option changes, VDP1 Crack Fill is turned off, the content is loaded again or the video driver
+  is reinitialised.
   Once VDP1 has moved to software it stays there until the content is loaded again or the video driver is
   reinitialised; the internal resolution itself comes back automatically.
 - A lost GPU device: the software renderer continues from the last state the GPU handed back; a few frames of VDP1

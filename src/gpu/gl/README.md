@@ -693,6 +693,15 @@ after the bucket and filter passes' writes" (seeds 5, 6, 8, 9 and 11 at 2x and 4
 skipped; without the barrier it still passed 20 of 20 runs on AMD and on llvmpipe, so it is evidence, not proof, and
 the bit stays for the GL memory model.
 
+**VDP1 crack fill** (`brimir_vdp1_crack_fill`, off by default; `Vdp1GlBackend::SetCrackFill`, as Vulkan's; what it
+does: `../shaders/vdp1/README.md`). While it is on and there is an N x surface, the back half has two more buffers, the
+cover maps (8 N^2 MiB both: 16, 36 and 64 MiB at 2x, 3x and 4x; in `NxMemoryBytes()`), marks them with the N x work and
+issues the fill's two passes for each `CrackFill` op. Its 6 programs are compiled the first time it is turned on with a
+surface (logged, as the N x programs) and need no storage block more than the renderer already does. Maps that cannot
+be made leave the fill off at that scale (`VDP1 crack fill off at this internal resolution: ...`) and upscaling on, and
+maps that leave no room for VDP2's N x sprite images are given up before upscaling is; the fill is tried again at the
+next scale or change of the option. `SuspendVdp1Upscaling` frees them with the surface.
+
 **VDP2's N x sprites** (`Vdp2GlBackend`, decision 6). `SetSpriteSurfaceNx(surface)` makes, for a surface at a scale
 above 1, two immutable 2D array textures of 704N x 512N texels and 2 layers each, the N x sprite layers (`RGBA8UI`)
 and attributes (`R32UI`), the native ones' formats (`SpriteNxImageBytes`: 22, 49 and 88 MiB at 2x, 3x and 4x); a
@@ -718,8 +727,8 @@ never holds a deleted surface. `AbandonContext` forgets all of it with no GL cal
 upload space with upscaling active (a driver's late `GL_OUT_OF_MEMORY`; `TakeVdp1RecordFailed`), `PresentRenderer`,
 before anything of the next frame is recorded, waits (`glFinish`, counted in `fallbacks`) and calls
 `SuspendVdp1Upscaling`: `VDP1 upscaling off at Nx: the GPU is short of memory`, the internal resolution kept.
-Upscaling stays off at that scale until the internal resolution or VDP1 upscaling option changes, or the renderer is
-attached again (a context reset: `AttachRenderer`'s `SetInternalScale` clears the suspension). A texture that
+Upscaling stays off at that scale until the internal resolution or VDP1 upscaling option changes, VDP1 crack fill is
+turned off, or the renderer is attached again (a context reset: `AttachRenderer`'s `SetInternalScale` clears the suspension). A texture that
 cannot be made at the renderer's scale frees VDP1 upscaling first too (`FallBackOutput`: `Internal resolution Nx:
 <reason>; using Nx without VDP1 upscaling`). At 4x the N x surface buffers and sprite layers take about 168 MiB
 (`gl_checks`' `vdp1_nx_memory`: 168.2 MiB over the same 4x run with upscaling disabled, `lowvram_base`).
