@@ -1128,7 +1128,6 @@ NO_INLINE void SCU::RunDMA(uint64 cycles) {
     }
 }
 
-
 void SCU::RecalcDMAChannel() {
     m_activeDMAChannelLevel = m_dmaChannels.size();
 

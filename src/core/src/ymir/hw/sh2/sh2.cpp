@@ -23,7 +23,6 @@
     #define BRIMIR_SH2_COLD_INLINE FORCE_INLINE
 #endif
 
-
 namespace ymir::sh2 {
 
 // -----------------------------------------------------------------------------
@@ -1043,7 +1042,6 @@ template <bool emulateCache>
 FLATTEN_EX FORCE_INLINE_EX uint32 SH2::MemPeekLong(uint32 address) {
     return MemRead<uint32, false, true, emulateCache>(address);
 }
-
 
 template <bool emulateCache>
 FLATTEN_EX FORCE_INLINE_EX void SH2::MemPokeByte(uint32 address, uint8 value) {

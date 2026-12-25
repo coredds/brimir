@@ -13,7 +13,6 @@
 #include <memory>
 #include <span>
 
-
 namespace ymir::sh2 {
 
 class SH2;
@@ -114,7 +113,6 @@ public:
         }
     }
 
-
     /// @brief Follows one unit (1, 2, 4 or 16 bytes) copied by a DMA controller.
     NO_INLINE void DMACopy(uint32 src, uint32 dst, uint32 size);
     /// @brief Follows one unit (1, 2 or 4 bytes) written by a DMA controller from somewhere that isn't followed.
@@ -148,7 +146,6 @@ public:
     void SetCornerLog(std::FILE *file) {
         m_log = file;
     }
-
 
     /// @brief Sets the frame number of the records.
     void SetLogFrame(uint32 frame) {

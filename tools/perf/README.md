@@ -453,6 +453,11 @@ therefore has a fixed place at the start of `.text`, and the GPU code a Vulkan f
   - `.text$a1`: the rest of the core;
   - `.text$b0`: the API-neutral GPU code (`brimir-vdp2-front`, `brimir-vdp1-front`, `brimir-gpu-common`);
   - `.text$b1`: the Vulkan renderer (`brimir-gpu`; Vulkan builds only).
+- `.text$c0`, behind those four, holds the core's code that only runs with an option on and would move the code above
+  if it were among it: the vertex tracker of VDP1 Exact Corners (a pragma in `vertex_tracker.cpp`) and, in the hot
+  sources, the functions marked `BRIMIR_NOT_HOT` (`ymir/util/inline.hpp`). With the tracker in `.text$a0`, Vulkan
+  `cpu` time with the option off was 0.5 to 1.9 % higher in all 12 cases; with it in `.text$a1` the Vulkan code still
+  moved 64 to 87 KB. The check below does not look at this section.
 - The GPU libraries got their sections because their code moved too: with the core fixed, every `brimir-gpu`,
   `brimir-gpu-common` and VDP front-end function still moved 27 to 74 KB in the DLL when the frontend and the OpenGL
   renderer grew, and Vulkan `cpu` time on one game moved 0.6-1.3 % with it (`regression_gate.md`, the entry "2026-12-17,

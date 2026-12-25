@@ -20,11 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **VDP1 Exact Corners** (core option, off by default, "Heavy"; Vulkan and OpenGL renderers at 2x-4x with VDP1
   Upscaling) - polygons are drawn with the corners the game calculated instead of the whole Saturn pixels it rounded
   them to, so 3D shakes less and distant objects are clearer. The core follows both SH-2s and their DMA for it, which
-  takes CPU time; the emulation and the save states stay the same. It recovers 99 % or more of the rounded corners in
-  the five games measured (among them Sega Rally and Virtua Fighter 2). It works best with VDP1 Crack Fill: exact
-  corners alone show about 30 % more of the thin gaps than whole ones, and the fill closes nearly all of them. It has
-  no effect with SH-2 JIT, and corners calculated on the SCU DSP stay as they are. The vertex tracker is a port of
-  rmccune83's work for Mednafen.
+  takes CPU time: 7 % more per frame in Sega Rally, 18 % in Virtua Fighter 2 and 22 % in Fighters Megamix (0.3, 1.2
+  and 1.6 ms on a Ryzen 7 5700G). The emulation and the save states stay the same. It recovers 99 % or more of the
+  rounded corners in the five games measured. It works best with VDP1 Crack Fill: exact corners alone show about 30 %
+  more of the thin gaps than whole ones, and the fill closes nearly all of them. It has no effect with SH-2 JIT, and
+  corners calculated on the SCU DSP stay as they are. The vertex tracker is a port of rmccune83's work for Mednafen.
 
 ## [0.16.0] - 2026-12-24
 
