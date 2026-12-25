@@ -133,6 +133,16 @@ tools\perf\measure.ps1 -A <bin dir> -B <bin dir> -Windows 'vf2,megamix' -Modes u
 - **Self-check window.** Threaded vf2 can't serve as a self-check window on a busy desktop: its deinterlacer threads
   gave a 13 % A-vs-A spread in the final round. Use `-SelfCheckWindows gh` (1-2 % spread).
 
+## corner_log.py - what VDP1 exact corners recover
+
+```powershell
+brimir_bench ... --vertex-tracking --corner-log rally.log
+python3 tools/perf/corner_log.py rally.log
+```
+
+Prints how many corner coordinates have a known fraction, and how often a slowly moving corner jumps by a pixel or more
+with the rounded and with the exact coordinates.
+
 ## gpu_measure.ps1 - paired timing of the Vulkan renderer
 
 ```powershell
