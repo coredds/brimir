@@ -165,6 +165,8 @@ add_executable(brimir_tests
     unit/test_bench_trace.cpp
     # ST-V: zip reader (stored/deflated entries, case-insensitive base names), I/O board, 93C46 EEPROM, protection state
     unit/test_stv_zip.cpp
+    # ST-V: 7z reader (archives made by 7-Zip, damaged and unsupported ones), the reader a file name gets
+    unit/test_stv_7z.cpp
     unit/test_stv_io.cpp
     unit/test_stv_detect.cpp
     unit/test_stv_loader.cpp
@@ -192,6 +194,7 @@ target_link_libraries(brimir_tests PRIVATE
     brimir-gpu-common
     brimir_stv_db_gen_lib
     zlibstatic
+    lzma # tests/unit/stv_test_7z.hpp writes archives
 )
 if(ANDROID)
     # Catch2 writes its debug output to the Android log (__android_log_write).

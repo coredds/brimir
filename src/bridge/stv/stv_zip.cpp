@@ -7,7 +7,6 @@
 #include <zlib.h>
 
 #include <algorithm>
-#include <cctype>
 
 namespace brimir::stv {
 
@@ -28,18 +27,6 @@ static uint32_t ReadU32LE(const uint8 *p) {
 
 static uint16_t ReadU16LE(const uint8 *p) {
     return static_cast<uint16_t>(p[0] | (p[1] << 8));
-}
-
-static std::string BaseName(const std::string &name) {
-    const auto slash = name.find_last_of("/\\");
-    return (slash != std::string::npos) ? name.substr(slash + 1) : name;
-}
-
-static std::string LookupKey(const std::string &name) {
-    std::string key = BaseName(name);
-    std::transform(key.begin(), key.end(), key.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return key;
 }
 
 ZipReader::ZipReader(const std::filesystem::path &path) {
@@ -135,10 +122,10 @@ bool ZipReader::ScanEntries() {
         parsed++;
 
         // Directory entries have no base name
-        const std::string baseName = BaseName(filename);
+        const std::string baseName = EntryBaseName(filename);
         if (baseName.empty()) continue;
 
-        const std::string key = LookupKey(baseName);
+        const std::string key = EntryKey(baseName);
         if (m_entries.find(key) == m_entries.end()) {
             m_names.push_back(baseName);
         }
@@ -157,12 +144,12 @@ bool ZipReader::ScanEntries() {
 }
 
 std::optional<uint32_t> ZipReader::EntryCRC(const std::string &name) const {
-    const auto it = m_entries.find(LookupKey(name));
+    const auto it = m_entries.find(EntryKey(name));
     if (it == m_entries.end()) return std::nullopt;
     return it->second.crc32;
 }
 bool ZipReader::HasEntry(const std::string &name) const {
-    return m_entries.find(LookupKey(name)) != m_entries.end();
+    return m_entries.find(EntryKey(name)) != m_entries.end();
 }
 
 bool ZipReader::ReadEntry(const std::string &name, std::vector<uint8> &out) {
@@ -179,7 +166,7 @@ bool ZipReader::ReadEntry(const std::string &name, std::vector<uint8> &out, std:
         return false;
     };
 
-    auto it = m_entries.find(LookupKey(name));
+    auto it = m_entries.find(EntryKey(name));
     if (it == m_entries.end()) return fail("not in the archive");
 
     const auto &entry = it->second;
