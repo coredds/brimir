@@ -379,7 +379,8 @@ uint32_t ClippedLength(Point a, Point b, int32_t maxX, int32_t maxY) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Classification (vdp1_nx_reference.cpp, Classify, with the default rules)
 
-enum class Kind : uint8_t { Rect, Quad, Thin, LineParallel, Replicate };
+// Box: a rectangle that exact corners moved
+enum class Kind : uint8_t { Rect, Box, Quad, Thin, LineParallel, Replicate };
 
 constexpr int32_t kMaxNativeLineMajor = 1364; // longer native lines wrap LineStepper's 13-bit counters (vdp1_clip.hpp)
 
@@ -495,6 +496,67 @@ Kind Classify(const Vdp1CommandParams &cmd, const std::array<Point, 4> &v, Vdp1N
     }
     cls = Vdp1NxCommandClass::Quad;
     return Kind::Quad;
+}
+
+// The first sub-pixels of the N x blocks the corners lie in
+std::array<Point, 4> NxBlocks(const std::array<Point, 4> &v, int32_t n) {
+    std::array<Point, 4> out;
+    for (uint32_t i = 0; i < 4; ++i) {
+        out[i] = {n * v[i].x, n * v[i].y};
+    }
+    return out;
+}
+
+// Exact corners: moves NxBlocks by the known fractions; false when they leave every corner on its whole VDP1 pixel
+bool AddFractions(std::array<Point, 4> &blocks, const std::array<int16_t, 8> &fractions, int32_t n, uint32_t doubleV) {
+    using ymir::sh2::VertexTracker;
+    static_assert(VertexTracker::kFractionOne == 1 << 12);
+    bool any = false;
+    for (uint32_t i = 0; i < 8; ++i) {
+        const int32_t f = fractions[i];
+        if (f == VertexTracker::kFractionUnknown || f == 0) {
+            continue;
+        }
+        any = true;
+        Point &p = blocks[i / 2];
+        if (i & 1) {
+            p.y += (n * f * (1 << doubleV)) >> 12;
+        } else {
+            p.x += (n * f) >> 12;
+        }
+    }
+    return any;
+}
+
+// Exact corners: the kind, class and blocks of a Rect, Quad or Thin command with these fractions
+void PlaceExactly(std::array<Point, 4> v, const std::array<int16_t, 8> &fractions, int32_t n, uint32_t doubleV,
+                  Kind &kind, Vdp1NxCommandClass &cls, std::array<Point, 4> &blocks) {
+    const bool rect = kind == Kind::Rect;
+    int32_t extraLine = 0;
+    if (rect && doubleV != 0) {
+        // QuadVertices gives a rectangle's lower end the second line of its row; which end is lower can change here
+        extraLine = (v[0].y | v[2].y) & 1;
+        for (Point &p : v) {
+            p.y &= ~1;
+        }
+    }
+    std::array<Point, 4> moved = NxBlocks(v, n);
+    if (!AddFractions(moved, fractions, n, doubleV)) {
+        return;
+    }
+    const bool box = rect && IsRect(moved);
+    if (rect && !box && v[0].x == v[2].x && v[0].y == v[2].y) {
+        return; // a single pixel that isn't a rectangle any more would be a sub-pixel or two
+    }
+    if (box) {
+        const uint32_t low = moved[3].y >= moved[0].y ? 2 : 0;
+        moved[low].y += extraLine * n;
+        moved[low + 1].y += extraLine * n;
+    }
+    const bool thin = !box && IsCollinear(v) && IsCollinear(moved);
+    kind = box ? Kind::Box : thin ? Kind::Thin : Kind::Quad;
+    cls = thin ? Vdp1NxCommandClass::ExactThin : Vdp1NxCommandClass::ExactQuad;
+    blocks = moved;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -613,18 +675,24 @@ public:
         }
     }
 
-    void QuadCommand(uint32_t cmdIndex, Kind kind) {
-        const Vdp1CommandParams &cmd = Command(cmdIndex);
-        std::array<Point, 4> v, base;
+    // blocks: the first sub-pixels of the N x blocks the corners lie in
+    void QuadCommand(uint32_t cmdIndex, Kind kind, const std::array<Point, 4> &blocks) {
+        std::array<Point, 4> base;
         const int32_t c = (m_sn - 1) / 2; // R1
         for (uint32_t i = 0; i < 4; ++i) {
-            v[i] = Vertex(cmd, i);
-            base[i] = {m_sn * v[i].x + c, m_sn * v[i].y + c};
+            base[i] = {blocks[i].x + c, blocks[i].y + c};
         }
-        if (kind == Kind::Thin) {
+        if (kind == Kind::Box) {
+            // Whole blocks, like Rect: 2D games draw strips that end one pixel before the next one starts
+            const bool right = blocks[1].x >= blocks[0].x, down = blocks[3].y >= blocks[0].y;
+            for (uint32_t i = 0; i < 4; ++i) {
+                const bool atB = i == 1 || i == 2, atD = i >= 2;
+                base[i] = {blocks[i].x + (atB == right ? m_sn - 1 : 0), blocks[i].y + (atD == down ? m_sn - 1 : 0)};
+            }
+        } else if (kind == Kind::Thin) {
             // T2: N copies offset 0..N-1 on the minor axis of the vertices' bounding box
-            int32_t minX = v[0].x, maxX = minX, minY = v[0].y, maxY = minY;
-            for (const Point &p : v) {
+            int32_t minX = blocks[0].x, maxX = minX, minY = blocks[0].y, maxY = minY;
+            for (const Point &p : blocks) {
                 minX = std::min(minX, p.x);
                 maxX = std::max(maxX, p.x);
                 minY = std::min(minY, p.y);
@@ -634,7 +702,7 @@ public:
             for (int32_t o = 0; o < m_sn; ++o) {
                 std::array<Point, 4> copy;
                 for (uint32_t i = 0; i < 4; ++i) {
-                    copy[i] = xMajor ? Point{base[i].x, m_sn * v[i].y + o} : Point{m_sn * v[i].x + o, base[i].y};
+                    copy[i] = xMajor ? Point{base[i].x, blocks[i].y + o} : Point{blocks[i].x + o, base[i].y};
                 }
                 QuadSpans(cmdIndex, copy);
             }
@@ -750,9 +818,9 @@ private:
     Vdp1NxArena &m_arena;
 };
 
-// Whether the batch's first command continues the previous batch's last one: the front half split it at a capacity
-// (the continuing batch follows the split one directly) and repeated its parameters; the quad step moves on
-bool FirstCommandContinues(const Vdp1OpList &ops, uint32_t batchIndex) {
+} // namespace
+
+bool Vdp1FirstCommandContinues(const Vdp1OpList &ops, uint32_t batchIndex) {
     if (batchIndex == 0) {
         return false;
     }
@@ -767,8 +835,6 @@ bool FirstCommandContinues(const Vdp1OpList &ops, uint32_t batchIndex) {
            Vdp1SpanQuadStep(ops.spans[batch.spanOffset].stepTexV) >
                Vdp1SpanQuadStep(ops.spans[prev.spanOffset + prev.spanCount - 1].stepTexV);
 }
-
-} // namespace
 
 std::span<const Vdp1NxSubBatch> GenerateNx(const Vdp1OpList &ops, uint32_t batchIndex, uint32_t scale,
                                            Vdp1NxArena &arena) {
@@ -785,7 +851,7 @@ std::span<const Vdp1NxSubBatch> GenerateNx(const Vdp1OpList &ops, uint32_t batch
     const size_t firstSpan = arena.spans.size();
     const size_t firstSubBatch = arena.subBatches.size();
     Generator gen{ops, batch, scale, arena};
-    const bool continues = FirstCommandContinues(ops, batchIndex);
+    const bool continues = Vdp1FirstCommandContinues(ops, batchIndex);
 
     for (uint32_t first = 0; first < batch.spanCount;) {
         const uint32_t cmdIndex = gen.NativeSpan(first).cmdIndex;
@@ -804,7 +870,13 @@ std::span<const Vdp1NxSubBatch> GenerateNx(const Vdp1OpList &ops, uint32_t batch
             v[i] = Vertex(cmd, i);
         }
         Vdp1NxCommandClass cls{};
-        const Kind kind = Classify(cmd, v, cls);
+        Kind kind = Classify(cmd, v, cls);
+        std::array<Point, 4> blocks = NxBlocks(v, static_cast<int32_t>(scale));
+        if (const size_t index = size_t{batch.cmdOffset} + cmdIndex;
+            index < ops.fractions.size() && (kind == Kind::Rect || kind == Kind::Quad || kind == Kind::Thin)) {
+            PlaceExactly(v, ops.fractions[index], static_cast<int32_t>(scale), Vdp1RasDoubleV(cmd.rasterFlags), kind,
+                         cls, blocks);
+        }
         switch (kind) {
         case Kind::Replicate:
             for (uint32_t s = first; s < end; ++s) {
@@ -812,6 +884,7 @@ std::span<const Vdp1NxSubBatch> GenerateNx(const Vdp1OpList &ops, uint32_t batch
             }
             break;
         case Kind::Rect: gen.Rect(cmdIndex, first, end); break;
+        case Kind::Box:
         case Kind::Quad:
         case Kind::Thin:
         case Kind::LineParallel:
@@ -821,7 +894,7 @@ std::span<const Vdp1NxSubBatch> GenerateNx(const Vdp1OpList &ops, uint32_t batch
             } else if (kind == Kind::LineParallel) {
                 gen.ParallelLines(cmdIndex);
             } else {
-                gen.QuadCommand(cmdIndex, kind);
+                gen.QuadCommand(cmdIndex, kind, blocks);
             }
             break;
         }

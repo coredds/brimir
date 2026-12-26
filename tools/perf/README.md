@@ -122,6 +122,9 @@ tools\perf\measure.ps1 -A <bin dir> -B <bin dir> -Windows 'vf2,megamix' -Modes u
   so only the change under test differs.
 - **Keep/drop decisions:** measure the windows and mode the task targets with `-Windows ... -Modes ... -Rounds 8` or
   more on a quiet machine (nothing else running: no ctest, WSL or builds), after a `-SelfCheck`.
+- **The display must not go on or off during a session** (its idle timeout, or input that wakes it): the Vulkan run it
+  falls into was 4 to 10 % slower in `cpu`, which failed the gate's self-check twice (`regression_gate.md`, 2026-12-25).
+  Keep it on, for example with a process that calls `SetThreadExecutionState(ES_DISPLAY_REQUIRED)` now and then.
 - **Exit codes.** 0: every window x mode has a result. 2 (after the outputs are written): a used run failed, or a cell
   has no p50 result (verdict `n/a`: fewer than two paired rounds). 3: the self-check failed; nothing was measured. 1:
   the script stopped on an error (a wrong parameter, a missing input) when run with `pwsh -File`. There is no exit
@@ -132,6 +135,16 @@ tools\perf\measure.ps1 -A <bin dir> -B <bin dir> -Windows 'vf2,megamix' -Modes u
 
 - **Self-check window.** Threaded vf2 can't serve as a self-check window on a busy desktop: its deinterlacer threads
   gave a 13 % A-vs-A spread in the final round. Use `-SelfCheckWindows gh` (1-2 % spread).
+
+## corner_log.py - what VDP1 exact corners recover
+
+```powershell
+brimir_bench ... --vertex-tracking --corner-log rally.log
+python3 tools/perf/corner_log.py rally.log
+```
+
+Prints how many corner coordinates have a known fraction, and how often a slowly moving corner jumps by a pixel or more
+with the rounded and with the exact coordinates.
 
 ## gpu_measure.ps1 - paired timing of the Vulkan renderer
 
@@ -443,6 +456,11 @@ therefore has a fixed place at the start of `.text`, and the GPU code a Vulkan f
   - `.text$a1`: the rest of the core;
   - `.text$b0`: the API-neutral GPU code (`brimir-vdp2-front`, `brimir-vdp1-front`, `brimir-gpu-common`);
   - `.text$b1`: the Vulkan renderer (`brimir-gpu`; Vulkan builds only).
+- `.text$c0`, behind those four, holds the core's code that only runs with an option on and would move the code above
+  if it were among it: the vertex tracker of VDP1 Exact Corners (a pragma in `vertex_tracker.cpp`) and, in the hot
+  sources, the functions marked `BRIMIR_NOT_HOT` (`ymir/util/inline.hpp`). With the tracker in `.text$a0`, Vulkan
+  `cpu` time with the option off was 0.5 to 1.9 % higher in all 12 cases; with it in `.text$a1` the Vulkan code still
+  moved 64 to 87 KB. The check below does not look at this section.
 - The GPU libraries got their sections because their code moved too: with the core fixed, every `brimir-gpu`,
   `brimir-gpu-common` and VDP front-end function still moved 27 to 74 KB in the DLL when the frontend and the OpenGL
   renderer grew, and Vulkan `cpu` time on one game moved 0.6-1.3 % with it (`regression_gate.md`, the entry "2026-12-17,

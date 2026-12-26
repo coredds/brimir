@@ -163,6 +163,7 @@ struct GlOutput::Impl {
     // context's storage blocks allow (D3; its line logged once per output) and the scale of the last frame drawn.
     uint32_t requestedScale = 1;
     bool vdp1Upscaling = false;
+    bool vdp1CrackFill = false; // brimir_vdp1_crack_fill, as vdp1Upscaling
     bool scaleChangePending = false;
     uint32_t scaleCap = GlFrameOutput::kMaxScale;
     bool scaleCapLogged = false;
@@ -453,23 +454,36 @@ struct GlOutput::Impl {
         const uint32_t target = TargetScale();
         const uint32_t before = renderer->InternalScale();
         const bool upscalingChanges = renderer->Vdp1UpscalingRequested() != vdp1Upscaling;
+        const bool crackFillChanges = renderer->Vdp1CrackFillRequested() != vdp1CrackFill;
         scaleChangePending = false;
-        if (before == target && !upscalingChanges) {
+        if (before == target && !upscalingChanges && !crackFillChanges) {
             return;
         }
         if (before == 1 && target == 1 && renderer->Vdp1UpscaleScale() == 0) {
-            // Only VDP1 upscaling changes, at 1x: no N x resources either way, so nothing to wait for
+            // Only VDP1 upscaling or its crack fill changes, at 1x: no N x resources either way, so nothing to wait for
             renderer->SetVdp1Upscaling(vdp1Upscaling);
+            renderer->SetVdp1CrackFill(vdp1CrackFill);
             return;
         }
         // D5: the core's work on the resources a change frees is done first (the GL defers deleting objects that
         // queued work uses; this bounds the memory both scales hold to one frame's)
         ++optionChangeWaits;
         gl.glFinish();
-        // 0. VDP1 upscaling turned off: its N x resources go first
+        // 0. VDP1 upscaling or its crack fill turned off: their N x resources go first
         if (upscalingChanges && !vdp1Upscaling) {
             renderer->SetVdp1Upscaling(false);
         }
+        if (crackFillChanges && !vdp1CrackFill) {
+            renderer->SetVdp1CrackFill(false);
+        }
+        const auto turnOn = [&] {
+            if (upscalingChanges && vdp1Upscaling) {
+                renderer->SetVdp1Upscaling(true);
+            }
+            if (crackFillChanges && vdp1CrackFill) {
+                renderer->SetVdp1CrackFill(true);
+            }
+        };
         // 1. The texture of a larger scale, before anything changes: without it the renderer stays where it is.
         // GlFrameOutput::Fit deletes the old texture first, so a failed grow needs one more allocation to get the old
         // size back (the frame's fit, PresentRenderer): short of memory, GL can end one scale lower than Vulkan, which
@@ -479,9 +493,7 @@ struct GlOutput::Impl {
             if (!FitTexture(target, textureError)) {
                 Log(RETRO_LOG_WARN, "Internal resolution " + std::to_string(target) + "x: " + textureError +
                                         "; staying at " + std::to_string(before) + "x");
-                if (upscalingChanges && vdp1Upscaling) {
-                    renderer->SetVdp1Upscaling(true);
-                }
+                turnOn();
                 return;
             }
         }
@@ -490,10 +502,8 @@ struct GlOutput::Impl {
             Log(RETRO_LOG_WARN, "Internal resolution " + std::to_string(target) +
                                     "x could not be allocated; staying at " + std::to_string(before) + "x");
         }
-        // ... and VDP1 upscaling turned on: at the new scale only
-        if (upscalingChanges && vdp1Upscaling) {
-            renderer->SetVdp1Upscaling(true);
-        }
+        // ... and VDP1 upscaling and its crack fill turned on: at the new scale only
+        turnOn();
         if (renderer->BackHalfLost()) {
             return; // the caller detaches it
         }
@@ -744,6 +754,7 @@ bool GlOutput::AttachRenderer(gpu::gl::GlVDPRenderer &renderer, std::string &err
     // tries that scale, then its previous effective scale, then 1, each allocated directly (fallbacks logged by it).
     renderer.SetInternalScale(m.requestedScale);
     renderer.SetVdp1Upscaling(m.vdp1Upscaling);
+    renderer.SetVdp1CrackFill(m.vdp1CrackFill);
     // A flag left set (the frontend's, a driver's late GL_OUT_OF_MEMORY) fails none of the fits below
     m.TakeFrontendErrors();
     const uint32_t target = m.TargetScale();
@@ -1093,6 +1104,14 @@ void GlOutput::SetVdp1Upscaling(bool enabled) {
     if (enabled != m.vdp1Upscaling) {
         m.vdp1Upscaling = enabled;
         m.scaleChangePending = true; // applied by ApplyInternalScale with the next recorded frame
+    }
+}
+
+void GlOutput::SetVdp1CrackFill(bool enabled) {
+    Impl &m = *m_impl;
+    if (enabled != m.vdp1CrackFill) {
+        m.vdp1CrackFill = enabled;
+        m.scaleChangePending = true; // as SetVdp1Upscaling
     }
 }
 

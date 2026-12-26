@@ -155,6 +155,41 @@ static struct retro_core_option_v2_definition option_defs[] = {
         },
         "enabled"
     },
+    {
+        // Live: applies at the next frame, like brimir_internal_resolution (VulkanOutput::SetVdp1CrackFill,
+        // GlOutput::SetVdp1CrackFill).
+        "brimir_vdp1_crack_fill",
+        "VDP1 Crack Fill (Experimental)",
+        nullptr,
+        "Experimental. Closes the thin see-through gaps between polygons at higher internal resolutions. Only used "
+        "with VDP1 Upscaling at Internal Resolution 2x or more. Uses more video memory (up to 64 MB at 4x). Applies "
+        "immediately.",
+        nullptr,
+        "video",
+        {
+            { "disabled", "Disabled" },
+            { "enabled", "Enabled" },
+            { nullptr, nullptr }
+        },
+        "disabled"
+    },
+    {
+        // Live: applies at the next frame (libretro.cpp, sync_vertex_tracking).
+        "brimir_vdp1_exact_corners",
+        "VDP1 Exact Corners (Experimental, Heavy)",
+        nullptr,
+        "Experimental. Recovers the precision games lose when they round polygon corners: 3D shakes less and distant "
+        "objects are clearer. Needs a fast CPU. Works best with VDP1 Crack Fill. Only used with VDP1 Upscaling at "
+        "Internal Resolution 2x or more. Has no effect with SH-2 JIT. Applies immediately.",
+        nullptr,
+        "video",
+        {
+            { "disabled", "Disabled" },
+            { "enabled", "Enabled" },
+            { nullptr, nullptr }
+        },
+        "disabled"
+    },
 #endif
     {
         "brimir_deinterlacing",

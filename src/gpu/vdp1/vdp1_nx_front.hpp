@@ -16,6 +16,9 @@
 //     steppers, N x termination and system clip; thin (collinear) quads as N parallel copies; lines and polylines as N
 //     parallel N x lines. Generated whole in the first batch holding the command; a continuation (the command repeated
 //     after a capacity split) generates nothing;
+//     Exact corners (Vdp1OpList::fractions): a distorted sprite or polygon with a corner coordinate off its whole VDP1
+//     pixel is a quad over v_N = N * v + floor(N * fraction) + floor((N - 1) / 2). A rectangle that is still one
+//     covers its corners' N x blocks whole; a quad is thin only when those corners are collinear, too;
 //   - Replicate: commands whose native counters wrap (13-bit edge deltas, quad major >= 2048, any native line longer
 //     than 1364 pixels), decided per command so a split command keeps one kind.
 //
@@ -53,6 +56,8 @@ enum class Vdp1NxCommandClass : uint8_t {
     LineParallel,  // line or polyline: N parallel N x lines
     ReplicateWrap, // native counters wrap
     Continuation,  // a quad-kind command repeated after a capacity split (generated in an earlier batch)
+    ExactQuad,     // exact corners: a quad or rectangle with a corner off the whole VDP1 pixels
+    ExactThin,     // exact corners: such a collinear quad, N parallel copies
     Count
 };
 
@@ -96,6 +101,10 @@ struct Vdp1NxArena {
     std::vector<int32_t> texV;
     std::vector<uint16_t> gouraudL, gouraudR;
 };
+
+/// @brief Whether the batch's first command continues the previous batch's last one: the front half split it at a
+/// capacity (the continuing batch follows the split one directly) and repeated its parameters; the quad step moves on.
+bool Vdp1FirstCommandContinues(const Vdp1OpList &ops, uint32_t batchIndex);
 
 /// @brief Appends the N x spans and sub-batches of ops.batches[batchIndex] at scale N (1 to kMaxNxScale) to the arena
 /// and returns the batch's sub-batches (valid until the next call; none when no N x span is left, for example a

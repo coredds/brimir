@@ -109,6 +109,8 @@ public:
     // Gpu mode: replays the pending VDP1 ops into cmd without a VDP2 frame (the ops-only submit; with a frame pending,
     // only the ops before its end). False when nothing was recorded or recording failed (the ops stay pending).
     bool RecordPendingVdp1Work(uint32_t context, VkCommandBuffer cmd);
+    // Test hook: the VDP1 crack fill's next command number (Vdp1VulkanBackend::SetCoverIdForTest; attached only).
+    void SetVdp1CoverIdForTest(uint32_t next) { m_vdp1Backend->SetCoverIdForTest(next); }
     // Test hook: the VDP1 back half's N x resources fail to allocate above `bytes` (0: no limit), kept across attaches.
     void SetVdp1NxAllocationLimitForTest(VkDeviceSize bytes);
     // The VDP1 back half's overwrite-class fast path at N x (Vdp1VulkanBackend::SetNxOverwritePath; on by default),
@@ -155,6 +157,9 @@ private:
     bool Vdp1SetNxScale(uint32_t scale) override;
     std::string Vdp1NxFailureName() const override;
     uint64_t Vdp1NxMemoryBytes() const override;
+    bool Vdp1SetCrackFill(bool enabled) override;
+    bool Vdp1CrackFill() const override;
+    std::string Vdp1CrackFillFailureName() const override;
     bool Vdp1EnableTimestamps() override;
     double Vdp1TakeGpuSeconds() override;
     void Vdp1DestroyBackend() override;

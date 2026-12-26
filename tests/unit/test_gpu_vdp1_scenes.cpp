@@ -705,8 +705,106 @@ SceneCase SceneChangedLoads() {
                       {.transparentMeshes = true}, 18)};
 }
 
-FbramResult RunCase(const SceneCase &s, uint32_t nx = 0) {
+// Byte address of pixel (x, y) of a 16-bpp framebuffer 512 pixels wide (TVMR 0)
+constexpr uint32_t Pixel16(uint32_t x, uint32_t y) {
+    return (y * 512 + x) * 2;
+}
+
+// What the crack fill is for: a surface of polygons and distorted sprites that share their corners, erased around it
+// every frame (as games draw), with a checkpoint while the filled framebuffer is shown (blanking erases it).
+// `kept`: erased only in the first three frames (a new map has no gaps before its first erase), the same surface every
+// frame, and many odd bytes written by the CPU: the fill meets its own earlier work and pixels of which the CPU wrote
+// one half.
+SceneCase SceneSurface(uint32_t frames = 4, ymir::vdp::config::Enhancements enhancements = {}, uint16_t tvmr = 0,
+                       bool kept = false) {
+    FrameControl c = AutoSwap(0);
+    const auto program = c.program;
+    c.program = [program, tvmr, kept](Vdp2SceneWriter &w, std::mt19937 &rng, uint32_t f) {
+        program(w, rng, f);
+        w.VDP1Reg(TVMR, tvmr);
+        if (kept && f >= 3) {
+            w.VDP1Reg(EWRR, 0); // an empty region
+        }
+    };
+    c.draw = [kept](Vdp2SceneWriter &w, std::mt19937 &sceneRng, uint32_t, bool) {
+        std::mt19937 keptRng(5);
+        std::mt19937 &rng = kept ? keptRng : sceneRng;
+        const Assets a = WriteAssets(w, rng);
+        constexpr int kColumns = 28, kRows = 20;
+        std::array<std::array<std::pair<int, int>, kColumns + 1>, kRows + 1> corner;
+        for (int j = 0; j <= kRows; ++j) {
+            for (int i = 0; i <= kColumns; ++i) {
+                corner[j][i] = {8 + i * 11 + RandI(rng, -4, 4), 8 + j * 10 + RandI(rng, -4, 4)};
+            }
+        }
+        uint32_t slot = 0;
+        const auto put = [&](const Vdp1Cmd &cmd) { w.VDP1Command(0x20 * slot++, cmd); };
+        put(Vdp1Cmd::SystemClip(319, 223));
+        put(Vdp1Cmd::Local(0, 0));
+        // kept: bands of polygons whose lower corners, rounded to pixels, lie along the next band's one long edge
+        for (int j = 0; kept && j < 9; ++j) {
+            const auto edge = [](int band, int x) { return 12 + band * 20 + x * (5 + band * 2) / 300; };
+            put(Vdp1Cmd::Polygon(0, static_cast<uint16_t>(0x8000 | Rand(rng, 0x8000)), 10, edge(j, 0), 310,
+                                 edge(j, 300), 310, edge(j, 300) + 9, 10, edge(j, 0) + 9));
+            for (int i = 0; i < 10; ++i) {
+                const int l = i * 30, r = l + 30;
+                put(Vdp1Cmd::Polygon(0, static_cast<uint16_t>(0x8000 | Rand(rng, 0x8000)), 10 + l, edge(j, l) + 10,
+                                     10 + r, edge(j, r) + 10, 10 + r, edge(j + 1, r) - 1, 10 + l, edge(j + 1, l) - 1));
+            }
+        }
+        for (int j = 0; !kept && j < kRows; ++j) {
+            for (int i = 0; i < kColumns; ++i) {
+                const auto [ax, ay] = corner[j][i];
+                const auto [bx, by] = corner[j][i + 1];
+                const auto [cx, cy] = corner[j + 1][i + 1];
+                const auto [dx, dy] = corner[j + 1][i];
+                // Replace, half-transparent, mesh; colour mode 5 with transparent texels
+                const uint32_t kind = Rand(rng, 8);
+                const uint16_t mode = kind == 0 ? 0x0003 : kind == 1 ? 0x0100 : 0x0000;
+                if (Rand(rng, 2) != 0) {
+                    put(Vdp1Cmd::Polygon(mode, static_cast<uint16_t>(0x8000 | Rand(rng, 0x8000)), ax, ay, bx, by, cx,
+                                         cy, dx, dy));
+                } else {
+                    put(Vdp1Cmd::Distorted(static_cast<uint16_t>(mode | 0x00A8), 0, a.srca[5], Vdp1Size(16, 16), ax,
+                                           ay, bx, by, cx, cy, dx, dy));
+                }
+            }
+        }
+        // Below it, two shapes too large for the N x paths, with holes: a mesh and a sprite with transparent texels
+        put(Vdp1Cmd::Polygon(0x0100, 0x83E0, -1000, 213, 1200, 214, 1200, 218, -1000, 217));
+        put(Vdp1Cmd::Distorted(0x00A8, 0, a.srca[5], Vdp1Size(16, 16), -1000, 218, 1200, 219, 1200, 223, -1000, 222));
+        put(Vdp1Cmd::End());
+        w.DrawVDP1();
+        // The CPU writes single bytes and words over it
+        for (uint32_t i = 0; i < 60; ++i) {
+            const uint32_t address = Pixel16(16 + Rand(rng, 280), 16 + Rand(rng, 180));
+            if (i % 3 != 0) {
+                w.FBRAM8(w.DrawFramebuffer(), address + i % 2, static_cast<uint8_t>(Rand(rng, 0x100)));
+            } else {
+                w.FBRAM16(w.DrawFramebuffer(), address, static_cast<uint16_t>(0x8000 | Rand(rng, 0x8000)));
+            }
+        }
+        for (uint32_t i = 0; kept && i < 10000; ++i) {
+            const uint32_t address = Pixel16(10 + Rand(sceneRng, 300), 12 + Rand(sceneRng, 200));
+            w.FBRAM8(w.DrawFramebuffer(), address + 1, static_cast<uint8_t>(Rand(sceneRng, 0x100)));
+        }
+    };
+    c.line = [](Vdp2SceneWriter &w, std::mt19937 &, uint32_t, uint32_t y) {
+        if (y == 100) {
+            w.Checkpoint();
+        }
+    };
+    const uint16_t tvmd = enhancements.deinterlace ? kDisp | kDoubleDensity : kDisp;
+    const uint16_t spctl = tvmr != 0 ? 0x0008 : 0x0020;
+    return {"a surface of polygons with shared corners",
+            Vdp1Scene([tvmd, spctl](Vdp2SceneWriter &w, std::mt19937 &rng) { Display(w, rng, tvmd, spctl); }, c, frames,
+                      enhancements, 47)};
+}
+
+FbramResult RunCase(const SceneCase &s, uint32_t nx = 0, bool crackFill = false, bool exactCorners = false) {
     RenderBothOptions options = s.options;
+    options.vdp1CrackFill = crackFill;
+    options.vdp1ExactCorners = exactCorners;
     if (nx != 0) {
         // The surface against the reference; frames with the native sprite layer (the scenes have quad-path content)
         options.vdp1Upscaling = true;
@@ -1190,11 +1288,6 @@ namespace {
 
 using brimir::test::SyncSubmitCounter;
 using SyncKind = gpu::GpuVdpRendererCore::Vdp1SyncKind;
-
-// Byte address of pixel (x, y) of a 16-bpp framebuffer 512 pixels wide (TVMR 0)
-constexpr uint32_t Pixel16(uint32_t x, uint32_t y) {
-    return (y * 512 + x) * 2;
-}
 
 // A command table at 0 that draws one polygon (x0, y0)-(x1, y1) in `color` (replace).
 void WriteOverdraw(Vdp2SceneWriter &w, int x0, int y0, int x1, int y1, uint16_t color) {
@@ -2187,6 +2280,173 @@ TEST_CASE("GPU VDP1 N x: the stage 2 scenes, the N x surface equal to the refere
             }
             DYNAMIC_SECTION(n << "x: " << s.name) {
                 RunCase(s, n);
+            }
+        }
+    }
+}
+
+TEST_CASE("GPU VDP1 crack fill: the stage 2 scenes, surface and cover maps equal to the reference",
+          "[gpu][vdp1][scene][nx][crackfill]") {
+    const bool cpu = CpuDevice();
+    for (const uint32_t n : NxScales(cpu)) {
+        uint64_t filled = 0;
+        uint32_t compares = 0;
+        for (const SceneCase &s : Stage2Scenes()) {
+            // A CPU device at 4x: one scene that has gaps to fill
+            if (cpu && n == 4 && s.name != "erases with the VBlank cycle limit") {
+                continue;
+            }
+            INFO(n << "x: " << s.name);
+            const FbramResult r = RunCase(s, n, true);
+            compares += r.coverCompares;
+            filled += r.coverFilled;
+        }
+        INFO(n << "x");
+        CHECK(compares > 0);
+        CHECK(filled > 0);
+    }
+}
+
+TEST_CASE("GPU VDP1 crack fill: the cracks of a surface are filled as the reference fills them",
+          "[gpu][vdp1][scene][nx][crackfill]") {
+    for (const uint32_t n : NxScales(CpuDevice())) {
+        const std::array<std::pair<const char *, SceneCase>, 4> cases{
+            {{"16 bpp", SceneSurface()},
+             {"16 bpp, kept", SceneSurface(9, {}, 0, true)},
+             {"8 bpp", SceneSurface(4, {}, 1)},
+             {"two fields", SceneSurface(4, {.deinterlace = true, .transparentMeshes = true})}}};
+        for (const auto &[name, s] : cases) {
+            DYNAMIC_SECTION(n << "x, " << name) {
+                const FbramResult r = RunCase(s, n, true); // not in the CHECK: it SKIPs without a device
+                CHECK(r.coverFilled > 0);
+            }
+        }
+    }
+}
+
+#if BRIMIR_VULKAN
+TEST_CASE("GPU VDP1 crack fill: a dropped command buffer is recorded again, its fill and marks with it",
+          "[gpu][vdp1][scene][nx][crackfill]") {
+    SkipUnlessVulkan("GL never drops a recorded frame");
+    // The dropped frame carries only its marks and fill, or also a new map's first state (2x to 4x)
+    for (const uint32_t scale : {2u, 4u}) {
+        DYNAMIC_SECTION("at " << scale << "x from the dropped frame on") {
+            SceneCase s = SceneSurface(6);
+            s.options.dropFrame = 3;
+            s.skipFrame = 3;
+            s.options.beforeFrame = [scale](uint32_t f, gpu::VulkanVDPRenderer &vk, gpu::VulkanDevice &) {
+                if (f == 3) {
+                    REQUIRE(vk.SetInternalScale(scale));
+                }
+            };
+            const FbramResult r = RunCase(s, 2, true);
+            CHECK(r.coverFilled > 0);
+        }
+    }
+}
+#endif
+
+TEST_CASE("GPU VDP1 crack fill: off or without an N x surface it makes and records nothing",
+          "[gpu][vdp1][scene][nx][crackfill]") {
+    for (const bool crackFill : {false, true}) {
+        const uint32_t scale = crackFill ? 1 : 2;
+        DYNAMIC_SECTION("crack fill " << crackFill << ", " << scale << "x") {
+            auto sceneGpu = OpenSceneGpu();
+            RenderBothOptions options = NxOptions(scale);
+            options.vdp1CrackFill = crackFill;
+            options.afterFrameCore = [&](uint32_t, gpu::GpuVdpRendererCore &renderer) {
+                const brimir::test::SceneNxStats stats = sceneGpu->NxStats(renderer);
+                CHECK_FALSE(renderer.Vdp1CrackFillActive());
+                CHECK(stats.vdp1CrackFills == 0);
+                CHECK(stats.vdp1NxMemoryBytes ==
+                      (crackFill ? 0u
+                                 : gpu::vdp1::Vdp1NxUnitCountsBufferSize(2) +
+                                       gpu::vdp1::Vdp1NxUnitOffsetsBufferSize(2) +
+                                       gpu::vdp1::Vdp1NxScanSumsBufferSize(2) + gpu::vdp1::Vdp1NxFbramBufferSize(2)));
+            };
+            const FbramResult r = CheckFbramScene(*sceneGpu, SceneEveryCommand().scene, options);
+            CHECK(r.coverCompares == 0);
+            sceneGpu->CloseAndCheck();
+        }
+    }
+}
+
+TEST_CASE("GPU VDP1 crack fill: the command numbers start again when they run out",
+          "[gpu][vdp1][scene][nx][crackfill]") {
+    // Few numbers left at frame 2: its first batch starts again, with both maps covered by no command
+    SceneCase s = SceneSurface(5);
+    s.options.coverIdFrame = 2;
+    s.options.coverId = gpu::vdp1::kCoverMaxId - 20;
+    const FbramResult r = RunCase(s, 2, true);
+    CHECK(r.coverFilled > 0);
+}
+
+TEST_CASE("GPU VDP1 crack fill: turned on and off between frames, across scales and with maps that do not fit",
+          "[gpu][vdp1][scene][nx][crackfill]") {
+    // At 2x: off, on (an erase, a draw and a swap before the first fill), off, on; then 3x, whose maps do not fit
+    // (logged once, upscaling goes on), 2x again (made again), and off
+    auto sceneGpu = OpenSceneGpu();
+    std::vector<std::string> logs;
+    std::vector<int> active, scales;
+    RenderBothOptions options = NxOptions(2);
+    options.beforeFrameCore = [&](uint32_t f, gpu::GpuVdpRendererCore &renderer) {
+        switch (f) {
+        case 0:
+            renderer.SetLog([&logs](const std::string &text) { logs.push_back(text); });
+            sceneGpu->SetNxFaults(renderer, 60u * 1024 * 1024, false); // 3x: 45 MiB and 36 MiB of maps
+            break;
+        case 1:
+        case 6: renderer.SetVdp1CrackFill(true); break;
+        case 5: renderer.SetVdp1CrackFill(false); break;
+        case 7: REQUIRE(renderer.SetInternalScale(3)); break;
+        case 9: REQUIRE(renderer.SetInternalScale(2)); break;
+        case 13: renderer.SetVdp1CrackFill(false); break;
+        default: break;
+        }
+        active.push_back(renderer.Vdp1CrackFillActive());
+        scales.push_back(static_cast<int>(renderer.Vdp1UpscaleScale()));
+    };
+    const FbramResult r = CheckFbramScene(*sceneGpu, SceneSurface(14).scene, options);
+    sceneGpu->CloseAndCheck();
+    CHECK(active == std::vector<int>{0, 1, 1, 1, 1, 0, 1, 0, 0, 1, 1, 1, 1, 0});
+    CHECK(scales == std::vector<int>{2, 2, 2, 2, 2, 2, 2, 3, 3, 2, 2, 2, 2, 2});
+    CHECK(r.coverFilled > 0);
+    CHECK(std::count_if(logs.begin(), logs.end(), [](const std::string &text) {
+              return text.find("VDP1 crack fill off") != std::string::npos;
+          }) == 1);
+}
+
+TEST_CASE("GPU VDP1 exact corners: the stage 2 scenes, surface equal to the reference",
+          "[gpu][vdp1][scene][nx][exactcorners]") {
+    const bool cpu = CpuDevice();
+    for (const uint32_t n : NxScales(cpu)) {
+        uint64_t exact = 0;
+        for (const SceneCase &s : Stage2Scenes()) {
+            if (cpu && n == 4 && s.name != "every command type") {
+                continue;
+            }
+            INFO(n << "x: " << s.name);
+            exact += RunCase(s, n, false, true).exactCommands;
+        }
+        INFO(n << "x");
+        CHECK(exact > 0);
+    }
+}
+
+TEST_CASE("GPU VDP1 exact corners: a surface of polygons with shared corners, alone and with crack fill",
+          "[gpu][vdp1][scene][nx][exactcorners]") {
+    for (const uint32_t n : NxScales(CpuDevice())) {
+        const std::array<std::pair<const char *, SceneCase>, 3> cases{
+            {{"16 bpp", SceneSurface()},
+             {"8 bpp", SceneSurface(4, {}, 1)},
+             {"two fields", SceneSurface(4, {.deinterlace = true, .transparentMeshes = true})}}};
+        for (const auto &[name, s] : cases) {
+            for (const bool crackFill : {false, true}) {
+                DYNAMIC_SECTION(n << "x, " << name << ", crack fill " << crackFill) {
+                    const FbramResult r = RunCase(s, n, crackFill, true);
+                    CHECK(r.exactCommands > 100);
+                    CHECK((r.coverFilled > 0) == crackFill);
+                }
             }
         }
     }

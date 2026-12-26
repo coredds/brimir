@@ -143,6 +143,9 @@ bool Vdp2SceneWriter::DrawVDP1Partial(uint32_t first, uint32_t count) {
             }
             if (!control.skip && control.IsValid()) {
                 t.state->regs1.currCommandAddress = address;
+                if (commandObserver) {
+                    commandObserver(address, *t.state);
+                }
                 t.renderer->VDP1ExecuteCommand(address, control);
             }
         }
@@ -379,6 +382,9 @@ void Vdp2SceneWriter::DrawVDP1() {
             }
             if (!control.skip && control.IsValid()) {
                 t.state->regs1.currCommandAddress = address;
+                if (commandObserver) {
+                    commandObserver(address, *t.state);
+                }
                 t.renderer->VDP1ExecuteCommand(address, control);
             }
         }
@@ -759,10 +765,26 @@ public:
             }
             break;
         case Kind::Rescale: Rescale(e.scale); break;
+        case Kind::CrackFill:
+            m_cover = e.scale != 0 ? std::make_unique<vdp1nx::NxCover>(e.scale) : nullptr;
+            m_ref->SetCover(m_cover.get());
+            break;
         }
+    }
+    const vdp1nx::NxCover *Cover() const {
+        return m_cover.get();
+    }
+    void SetCoverId(uint32_t next) {
+        m_ref->SetCoverIdForTesting(next);
     }
     uint32_t Scale() const {
         return m_scale;
+    }
+    // Commands drawn at N x with exact corners
+    uint64_t ExactCommands() const {
+        using Counts = vdp1nx::CommandCounts;
+        const auto &counts = m_ref->GetStats().commands.counts;
+        return m_exactBefore + (m_scale > 1 ? counts[Counts::ExactQuad] + counts[Counts::ExactThin] : 0);
     }
     const vdp1nx::NxFbram &Surface() const {
         return *m_surface;
@@ -782,9 +804,11 @@ private:
     void Rescale(uint32_t n) {
         std::vector<uint8> vram;
         if (m_ref) {
+            m_exactBefore = ExactCommands();
             vram.assign(m_ref->Vram().begin(), m_ref->Vram().end());
         }
         m_ref.reset();
+        m_cover.reset();
         m_scale = n;
         m_surface = std::make_unique<vdp1nx::NxFbram>(std::max(n, 1u));
         m_surface->ReplicateFrom(*m_native);
@@ -793,6 +817,9 @@ private:
         m_ref = std::make_unique<vdp1nx::ReferenceNx>(*m_native, *m_surface, o, vram);
     }
     void ReplicateSlice(uint32_t slice) {
+        if (m_cover && slice < 4) {
+            m_cover->SetSlice(slice);
+        }
         const uint32_t sub = m_surface->Sub();
         uint16 *out = m_surface->slices[slice].data();
         const SpriteFB &s = Slice(slice);
@@ -806,9 +833,21 @@ private:
 
     std::unique_ptr<vdp1ref::Fbram> m_native;
     std::unique_ptr<vdp1nx::NxFbram> m_surface;
+    std::unique_ptr<vdp1nx::NxCover> m_cover;
     std::unique_ptr<vdp1nx::ReferenceNx> m_ref;
     uint32_t m_scale = 0;
+    uint64_t m_exactBefore = 0; // of the references before
 };
+
+// RenderBothOptions::vdp1ExactCorners: what the tracker knows about a coordinate, by its value and axis
+sint16 MadeUpFraction(uint16 value, bool y) {
+    const uint32_t h = ((value * 2u + y + 1u) * 0x9E3779B1u) >> 8;
+    if (h % 5 == 0) {
+        return ymir::sh2::VertexTracker::kFractionUnknown;
+    }
+    const sint32 range = h % 16 == 1 ? 28671 : 4095;
+    return static_cast<sint16>(static_cast<sint32>((h >> 4) % (2 * range + 1)) - range);
+}
 
 // RenderBoth's VDP1 mode: options.vdp1, else BRIMIR_VDP1_MODE=gpu (every scene with VDP1 on the GPU), else Software;
 // FBRAM checkpoints (RenderBothFBRAM) need it on the GPU.
@@ -951,6 +990,7 @@ SceneResult RenderBoth(const Vdp2Scene &scene, SceneGpu &sceneGpu, const RenderB
         out.width = w;
         out.height = h;
     });
+    std::unique_ptr<ymir::sh2::VertexTracker> tracker; // must outlive the renderer
     std::unique_ptr<gpu::GpuVdpRendererCore> renderer = sceneGpu.CreateRenderer(*gpuState, gpuDebug, access);
     uint32_t gpuWidth = 0, gpuHeight = 0;
     renderer->FrameReady = [&](uint32_t w, uint32_t h) {
@@ -978,6 +1018,9 @@ SceneResult RenderBoth(const Vdp2Scene &scene, SceneGpu &sceneGpu, const RenderB
         nxSpriteLayersShown = vdp1Upscaling && gpuVdp1 && !options.nativeSpriteLayers;
         if (vdp1Upscaling) {
             renderer->SetVdp1Upscaling(true);
+            const char *crackFillEnv = std::getenv("BRIMIR_VDP1_CRACK_FILL");
+            renderer->SetVdp1CrackFill(options.vdp1CrackFill ||
+                                       (crackFillEnv != nullptr && std::string(crackFillEnv) == "1"));
             if (options.fbram != nullptr) {
                 nxModel = std::make_shared<NxModel>();
                 renderer->SetVdp1WorkObserverForTest(
@@ -1009,6 +1052,17 @@ SceneResult RenderBoth(const Vdp2Scene &scene, SceneGpu &sceneGpu, const RenderB
     Vdp2SceneWriter writer{scene.enhancements};
     writer.Attach(*swState, *software);
     writer.Attach(*gpuState, *renderer);
+    if (options.vdp1ExactCorners) {
+        tracker = ymir::sh2::VertexTracker::Create();
+        renderer->SetVertexTracker(tracker.get());
+        writer.commandObserver = [&tracker](uint32_t address, const VDPState &state) {
+            for (uint32_t i = 0; i < 8; ++i) {
+                const uint32_t word = address + 0x0C + i * 2;
+                const uint16 value = state.mem1.ReadVRAM<uint16>(word);
+                tracker->SetFractionForTesting(word / 2, value, MadeUpFraction(value, (i & 1) != 0));
+            }
+        };
+    }
     // The excluded sample-point lattice of the composite rows, from the lines that last wrote them.
     std::vector<SampleLatticeRow> lattice;
     writer.lineObserver = [&](const Vdp2SceneWriter &w, const VDPState &state, uint32_t y) {
@@ -1177,7 +1231,25 @@ SceneResult RenderBoth(const Vdp2Scene &scene, SceneGpu &sceneGpu, const RenderB
                 }
             }
         }
+        if ((nxModel->Cover() != nullptr) != renderer->Vdp1CrackFillActive()) {
+            fbram->error = label + ": the reference and the renderer disagree on the crack fill";
+            fbramFailed = true;
+            return;
+        }
+        for (uint32_t fb = 0; nxModel->Cover() != nullptr && fb < 2; ++fb) {
+            const std::vector<uint8_t> bytes = sceneGpu.ReadNxCover(*renderer, nxScale, fb);
+            std::vector<uint32> cover(bytes.size() / sizeof(uint32));
+            std::memcpy(cover.data(), bytes.data(), bytes.size());
+            uint64 filled = 0;
+            const std::string diff = vdp1nx::CompareCoverOrder(nxModel->Cover()->fb[fb], cover, &filled);
+            ++fbram->coverCompares;
+            fbram->coverFilled = std::max(fbram->coverFilled, filled);
+            if (!diff.empty() && fbram->coverWhere.empty()) {
+                fbram->coverWhere = label + ", framebuffer " + std::to_string(fb) + ", " + diff;
+            }
+        }
         fbram->nxDetailBlocks = std::max(fbram->nxDetailBlocks, detail);
+        fbram->exactCommands = nxModel->ExactCommands();
         if (options.nxInspect) {
             options.nxInspect(label, nxScale, std::span<const uint8_t>(nxBytesGpu, nxBytes),
                               std::span<const uint8_t>(gpuBytes, size_t{8} * kSlice));
@@ -1192,6 +1264,10 @@ SceneResult RenderBoth(const Vdp2Scene &scene, SceneGpu &sceneGpu, const RenderB
     for (uint32_t frame = 0; frame < scene.frames; ++frame) {
         currentFrame = frame;
         frameRecordedByCheckpoint = false;
+        if (frame == options.coverIdFrame && nxModel) {
+            nxModel->SetCoverId(options.coverId);
+            sceneGpu.SetCoverId(*renderer, options.coverId);
+        }
 #if BRIMIR_VULKAN
         if (options.beforeFrame) {
             options.beforeFrame(frame, *vulkan, vk->Device());
@@ -1327,7 +1403,7 @@ FbramResult RenderBothFBRAM(const Vdp2Scene &scene, SceneGpu &sceneGpu, RenderBo
         result.error = "no FBRAM checkpoint";
     }
     result.identical = result.error.empty() && result.frame.error.empty() && result.count == 0 &&
-                       result.nxCount == 0 && result.nxNativeCount == 0;
+                       result.nxCount == 0 && result.nxNativeCount == 0 && result.coverWhere.empty();
     return result;
 }
 
@@ -1361,6 +1437,10 @@ std::string FbramResult::Describe() const {
                 out << (nxCount != 0 ? "; " : "") << "the reference's native FBRAM differs from the GPU's at "
                     << nxNativeCount << " compares, first at " << nxNativeWhere;
             }
+        }
+        if (coverCompares > 0) {
+            out << "; cover maps: " << coverCompares << " compares, up to " << coverFilled << " filled, "
+                << (coverWhere.empty() ? "identical" : coverWhere);
         }
     }
     return out.str();

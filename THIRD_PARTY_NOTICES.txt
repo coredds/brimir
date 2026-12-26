@@ -32,7 +32,7 @@ Index
     4. MAME - serial EEPROM (eeprom_serial_93cxx_device)
     5. MAME - ST-V driver (src/mame/sega/stv.cpp, MAME 0.289 and master 6743eb6)
     6. cppcoro (lightweight_manual_reset_event)
-    7. Mednafen and Yabause (data adapted in Ymir)
+    7. Mednafen and Yabause (data adapted in Ymir; vertex tracker)
     8. ares (Motorola 68000 NBCD instruction, adapted in Ymir)
   Libraries compiled into the core
     9. fmt
@@ -232,16 +232,19 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-7. Mednafen and Yabause (data adapted in Ymir)
+7. Mednafen and Yabause (data adapted in Ymir; vertex tracker)
 ==============================================================================
 URL:      https://mednafen.github.io/ and https://yabause.org/
 Licence:  GPL-2.0-or-later (both)
-Used in:  all downloads (src/core/src/ymir/db/game_db.cpp, src/core/include/ymir/hw/cdblock/cdblock_defs.hpp)
+Used in:  all downloads (src/core/src/ymir/db/game_db.cpp, src/core/include/ymir/hw/cdblock/cdblock_defs.hpp,
+          src/core/src/ymir/hw/sh2/vertex_tracker.cpp)
 
 ------------------------------------------------------------------------------
 Ymir's Saturn game database table was initially adapted from Mednafen's
 src/ss/db.cpp (copyright the Mednafen team), and its CD block serial transfer
-timings are adapted from Yabause (copyright the Yabause team). Both projects are
+timings are adapted from Yabause (copyright the Yabause team). Brimir's vertex
+tracker (VDP1 Exact Corners) is a port of src/ss/subpix.inc of rmccune83's fork of
+Mednafen, https://github.com/rmccune83/Mednafen-Fork (commit 64458a2). All are
 licensed under the GNU General Public License, version 2 or (at your option) any
 later version; Brimir uses that material under the GPL-3.0 (the file LICENSE next
 to this one).

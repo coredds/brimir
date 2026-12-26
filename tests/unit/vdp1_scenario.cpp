@@ -107,6 +107,39 @@ std::unique_ptr<SoftwareRun> RunSoftware(const Scenario &s) {
     return run;
 }
 
+void AddRandomFractions(Scenario &s, uint64 seed) {
+    TestRng rng{seed ^ 0xF4AC};
+    for (const Op &op : s.ops) {
+        if (op.kind != Op::Kind::Command) {
+            continue;
+        }
+        const bool same = rng.Chance(20); // the whole shape moved
+        const sint16 dx = static_cast<sint16>(rng.Range(-4095, 4095)), dy = static_cast<sint16>(rng.Range(-4095, 4095));
+        std::array<sint16, 8> &f = s.fractions[op.address];
+        for (uint32 i = 0; i < f.size(); ++i) {
+            const sint32 range = rng.Chance(15) ? 28671 : 4095;
+            f[i] = same              ? (i & 1 ? dy : dx)
+                   : rng.Chance(33) ? ymir::sh2::VertexTracker::kFractionUnknown
+                   : rng.Chance(10) ? sint16{0}
+                                    : static_cast<sint16>(rng.Range(-range, range));
+        }
+    }
+}
+
+std::unique_ptr<ymir::sh2::VertexTracker> MakeTracker(const Scenario &s) {
+    if (s.fractions.empty()) {
+        return nullptr;
+    }
+    auto tracker = ymir::sh2::VertexTracker::Create();
+    for (const auto &[address, fractions] : s.fractions) {
+        for (uint32 i = 0; i < fractions.size(); ++i) {
+            const uint32 word = address + 0x0C + i * 2;
+            tracker->SetFractionForTesting(word / 2, util::ReadBE<uint16>(&s.vram[word]), fractions[i]);
+        }
+    }
+    return tracker;
+}
+
 ReferenceRun RunReference(const Scenario &s, ref::RasterOptions options, uint64 shuffleSeed, const OpListHook &onOps) {
     ReferenceRun run;
     auto &state = *run.state;
@@ -117,6 +150,9 @@ ReferenceRun RunReference(const Scenario &s, ref::RasterOptions options, uint64 
     front.SetEnhancements({.deinterlace = s.deinterlace, .transparentMeshes = s.transparentMeshes});
     front.SetBatchLimitsForTesting(s.limits);
     front.SetHazardTrackingForTesting(s.hazardTracking);
+    front.SetCrackFill(s.crackFill);
+    const auto tracker = MakeTracker(s);
+    front.SetVertexTracker(tracker.get());
     ref::ReferenceVDP1 reference{*run.fb, options, shuffleSeed};
     auto replay = [&](const gpu::Vdp1OpList &ops) {
         if (onOps) {
@@ -126,6 +162,9 @@ ReferenceRun RunReference(const Scenario &s, ref::RasterOptions options, uint64 
     };
 
     for (const Op &op : s.ops) {
+        if (op.kind == Op::Kind::Swap) {
+            front.SwapFramebuffer(); // before the flip, as VDP::VDP1SwapFramebuffer
+        }
         if (ApplyStateOp(op, state)) {
             continue;
         }

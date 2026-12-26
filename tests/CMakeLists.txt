@@ -86,6 +86,8 @@ add_executable(brimir_tests
     unit/test_sh2_state_diff.cpp
     # SH-2 interpreter cycle-exact digests (timers, interrupts, DMAC, fetch across pages/remaps) for the speed-ups
     unit/test_sh2_exact.cpp
+    # The vertex tracker (VDP1 vertex fractions the games round away): what it recovers, and that it changes nothing
+    unit/test_vertex_tracker.cpp
     # util::Event::SpinWait (threaded deinterlacer hand-off)
     unit/test_event_spinwait.cpp
     unit/test_jit_integration.cpp
@@ -134,6 +136,10 @@ add_executable(brimir_tests
     unit/vdp1_nx_reference.cpp
     unit/test_vdp1_nx_reference.cpp
     unit/test_vdp1_nx_render.cpp
+    # VDP1 crack fill: the rule and its cover map in that reference, and the front half's CrackFill ops
+    unit/test_vdp1_crack_fill.cpp
+    # VDP1 exact corners: the fractions beside the front half's commands, and the corners placed from them
+    unit/test_vdp1_exact_corners.cpp
     # The front half's N x span generator (vdp1_nx_front.hpp) against the reference generator
     unit/test_vdp1_nx_front.cpp
     # The N x sub-batch path of a draw batch (vdp1_nx_path.hpp, header-only; runs without Vulkan)

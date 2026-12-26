@@ -1073,6 +1073,48 @@ TEST_CASE("GPU VDP core: attach: the requested scale when everything fits", "[gp
     CHECK(rig.log.empty());
 }
 
+TEST_CASE("GPU VDP core: short of memory, the crack fill goes before VDP1 upscaling", "[gpu-common][core-renderer]") {
+    AttachRig rig;
+    auto &fake = *rig.fake;
+    fake.nxModel = true;
+    fake.spriteNxFitsBesideMaps = false;
+    fake.SetInternalScale(4);
+    fake.SetVdp1Upscaling(true);
+    fake.SetVdp1CrackFill(true);
+    fake.SetVdp1Mode(Vdp1Mode::Gpu);
+    const auto logged = [&](const std::string &text) {
+        return std::count_if(rig.log.begin(), rig.log.end(),
+                             [&](const std::string &line) { return line.find(text) != std::string::npos; });
+    };
+    REQUIRE(fake.AttachWithFallback(1, 4));
+    CHECK(fake.Vdp1UpscaleScale() == 4);
+    CHECK_FALSE(fake.Vdp1CrackFillActive());
+    CHECK(fake.Vdp1CrackFillRequested());
+    CHECK(logged("VDP1 crack fill off at this internal resolution") == 1);
+    CHECK(logged("VDP1 upscaling off") == 0);
+
+    // Tried again with the next request for a surface
+    fake.spriteNxFitsBesideMaps = true;
+    fake.SetVdp1Upscaling(false);
+    fake.SetVdp1Upscaling(true);
+    CHECK(fake.Vdp1UpscaleScale() == 4);
+    CHECK(fake.Vdp1CrackFillActive());
+
+    // Upscaling suspended for memory: turning the fill off is a reason to try again, turning it on is not
+    REQUIRE(fake.SuspendVdp1Upscaling());
+    CHECK(fake.Vdp1UpscaleScale() == 0);
+    fake.SetVdp1CrackFill(false);
+    CHECK(fake.Vdp1UpscaleScale() == 4);
+    CHECK_FALSE(fake.Vdp1CrackFillActive());
+    REQUIRE(fake.SuspendVdp1Upscaling());
+    fake.SetVdp1CrackFill(true);
+    CHECK(fake.Vdp1UpscaleScale() == 0);
+    // ... and off stays off when VDP1 upscaling is not wanted
+    fake.SetVdp1Upscaling(false);
+    fake.SetVdp1CrackFill(false);
+    CHECK(fake.Vdp1UpscaleScale() == 0);
+}
+
 TEST_CASE("GPU VDP core: the core begins Gpu VDP1 mode after the VDP1 back half was created",
           "[gpu-common][core-renderer]") {
     AttachRig rig;

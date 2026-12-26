@@ -78,6 +78,7 @@ struct SceneNxStats {
     bool vdp1NxSurface = false;
     uint32_t vdp1Batches = 0, vdp1NxPasses = 0, vdp1NxSubBatches = 0, vdp1NxMaxSubBatchesPerBatch = 0;
     uint32_t vdp1NxOffsetFills = 0;
+    uint32_t vdp1CrackFills = 0; // the last record call's CrackFill ops
     gpu::vdp1::Vdp1NxPathTotals pathTotals;
     uint32_t vdp2NxComposes = 0;
 };
@@ -139,11 +140,16 @@ public:
     /// bytes in its layout (vdp1_hw_params.hpp), `scale` its N x scale; empty without a surface or when the readback
     /// failed.
     virtual std::vector<uint8_t> ReadNxSurface(gpu::GpuVdpRendererCore &renderer, uint32_t scale) = 0;
+    /// @brief ... and framebuffer `fb`'s cover map of the VDP1 crack fill (Vdp1NxCoverBufferSize(scale) bytes); empty
+    /// without one.
+    virtual std::vector<uint8_t> ReadNxCover(gpu::GpuVdpRendererCore &renderer, uint32_t scale, uint32_t fb) = 0;
     /// @brief The attached back halves' VDP1 upscaling figures (SceneNxStats).
     virtual SceneNxStats NxStats(gpu::GpuVdpRendererCore &renderer) = 0;
     /// @brief Test faults of VDP1 upscaling: the VDP1 back half's N x resources fail above `vdp1NxBytes` (0: no limit;
     /// kept across back halves), and the VDP2 back half's N x sprite layers fail to allocate (`failVdp2SpriteNx`).
     virtual void SetNxFaults(gpu::GpuVdpRendererCore &renderer, uint64_t vdp1NxBytes, bool failVdp2SpriteNx) = 0;
+    /// @brief The VDP1 crack fill's next command number in the attached back half (RenderBothOptions::coverId).
+    virtual void SetCoverId(gpu::GpuVdpRendererCore &renderer, uint32_t next) = 0;
     /// @brief A detach mid-game (with a sync, as Detach's Sync) and an attach again with Attach's frame contexts,
     /// inside a RenderBoth run (from its hooks). `detached`, if set, runs between the detach and the attach. False with
     /// `error` set when the attach failed.
@@ -193,8 +199,10 @@ public:
     std::vector<uint32_t> ReadComposite(gpu::GpuVdpRendererCore &renderer, uint32_t words) override;
     std::vector<uint8_t> ReadFbram(gpu::GpuVdpRendererCore &renderer) override;
     std::vector<uint8_t> ReadNxSurface(gpu::GpuVdpRendererCore &renderer, uint32_t scale) override;
+    std::vector<uint8_t> ReadNxCover(gpu::GpuVdpRendererCore &renderer, uint32_t scale, uint32_t fb) override;
     SceneNxStats NxStats(gpu::GpuVdpRendererCore &renderer) override;
     void SetNxFaults(gpu::GpuVdpRendererCore &renderer, uint64_t vdp1NxBytes, bool failVdp2SpriteNx) override;
+    void SetCoverId(gpu::GpuVdpRendererCore &renderer, uint32_t next) override;
     bool Reattach(gpu::GpuVdpRendererCore &renderer, std::string &error,
                   const std::function<void()> &detached = {}) override;
     void Detach(gpu::GpuVdpRendererCore &renderer, SceneDetach how) override;
@@ -213,6 +221,9 @@ public:
     bool RecordAndDrop(gpu::GpuVdpRendererCore &renderer, uint32_t frame, uint32_t context, std::string &error);
 
 private:
+    // buffer's first bytes bytes, after the work submitted before (empty on failure)
+    std::vector<uint8_t> ReadNxBuffer(VkBuffer buffer, VkDeviceSize bytes);
+
     struct Run;      // what Attach prepares for one RenderBoth run
     struct Unwaited; // SubmitUnwaited's command buffer and fence per context (they outlive runs: kept until closed)
 
@@ -267,8 +278,10 @@ public:
     std::vector<uint32_t> ReadComposite(gpu::GpuVdpRendererCore &renderer, uint32_t words) override;
     std::vector<uint8_t> ReadFbram(gpu::GpuVdpRendererCore &renderer) override;
     std::vector<uint8_t> ReadNxSurface(gpu::GpuVdpRendererCore &renderer, uint32_t scale) override;
+    std::vector<uint8_t> ReadNxCover(gpu::GpuVdpRendererCore &renderer, uint32_t scale, uint32_t fb) override;
     SceneNxStats NxStats(gpu::GpuVdpRendererCore &renderer) override;
     void SetNxFaults(gpu::GpuVdpRendererCore &renderer, uint64_t vdp1NxBytes, bool failVdp2SpriteNx) override;
+    void SetCoverId(gpu::GpuVdpRendererCore &renderer, uint32_t next) override;
     bool Reattach(gpu::GpuVdpRendererCore &renderer, std::string &error,
                   const std::function<void()> &detached = {}) override;
     void Detach(gpu::GpuVdpRendererCore &renderer, SceneDetach how) override;

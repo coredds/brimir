@@ -39,6 +39,17 @@
 //     Degenerate quads (all four vertices collinear) follow ThinRule (T2: N copies offset 0..N-1 on the minor axis). A
 //     quad command is generated whole in the first native batch that holds one of its spans (a command the front half
 //     split at a batch capacity is skipped in the next batch: CommandCounts::Continuation).
+//     Exact corners (BatchInput::fractions; distorted sprites and polygons only): when at least one coordinate of a
+//     command has a known fraction f that is not 0, each coordinate with a known one is at
+//       N * v + ((N * (f << doubleV)) >> 12) + c   (doubleV: 0 for x; the shift rounds down),
+//     the others at N * v + c as above, and the command is a quad. Three exceptions, all without the + c:
+//       a Rect that is still a rectangle covers the N x blocks of its corners whole, as a Rect does (2D games draw
+//       strips that end one pixel before the next one starts), in two fields both lines of its lower corners;
+//       corners on one line that are still on one are N copies, offset 0..N-1 on the minor axis;
+//       a single pixel that is no rectangle any more stays where it is.
+//     Without such a coordinate nothing changes. The + c was chosen by the sub-pixels between polygons that stay open
+//     on ten captured frames of five games: slightly fewer than without it, and corners at whole coordinates stay where
+//     they are.
 //   - Replicate: each native fragment of a native span becomes its N x N block, key = base + N^2 * nativeKey + j * N + i.
 //     For the commands whose native geometry wraps the 13-bit counters, decided from the command alone (so a command
 //     split over batches keeps one kind): an edge delta outside [-4096, 4095], a quad major delta of 2048 or more, or
@@ -140,6 +151,29 @@ std::string CompareSamplePoints(const ref::Fbram &native, const NxFbram &nx, uin
 // First difference of two N x surfaces, or ""
 std::string CompareNx(const NxFbram &a, const NxFbram &b);
 
+// The cover map of the crack fill (vdp1_hw_params.hpp "N x cover map"), by framebuffer; index Vdp1NxCoverIndex
+struct NxCover {
+    uint32 scale = 1;
+    std::array<std::vector<uint32>, 2> fb;
+
+    explicit NxCover(uint32 n); // every entry reserved, as a new map
+    void SetSlice(uint32 slice); // slices 0-3 (main, alternate): reserved, as uploaded or rebuilt content
+};
+std::string CompareCover(const NxCover &a, const NxCover &b);
+// A back half's map of one framebuffer against the reference's: equal, or equal but for the numbers of the commands,
+// which then must be in the same order (command buffers dropped and recorded again use up numbers). `filled`: the
+// entries the crack fill coloured.
+std::string CompareCoverOrder(const std::vector<uint32> &want, std::span<const uint32> got, uint64 *filled = nullptr);
+// The crack fill of one framebuffer: the across pass, then the down pass
+void CrackFill(const brimir::gpu::vdp1::Vdp1CrackFill &fill, NxFbram &nx, NxCover &cover);
+// Where RasterSpan's command `id` marks what it covers: the pixels it draws to the main plane, the transparent and
+// end-code texels it steps on and its mesh's holes
+struct CoverMark {
+    NxCover *cover = nullptr;
+    uint32 fb = 0;
+    uint32 id = 0;
+};
+
 // -----------------------------------------------------------------------------
 // Generator
 
@@ -162,7 +196,7 @@ struct NxSpan {
 struct CommandCounts {
     enum Class : uint32 {
         Rect, Quad, Thin, ThinParallel, LineParallel, ReplicateWrap, ReplicateLine, ReplicateNoQuadPath, Continuation,
-        Count
+        ExactQuad, ExactThin, Count
     };
     std::array<uint64, Count> counts{};
     static const char *Name(uint32 c);
@@ -173,8 +207,13 @@ struct BatchInput {
     std::span<const ref::RasterState> states;
     std::span<const ref::Span> spans;    // the native spans (fragBase as recorded)
     std::span<const uint32> spanSlots;   // their native slot counts
+    std::span<const std::array<sint16, 8>> fractions; // Vdp1OpList::fractions of the commands; may be shorter
     bool firstCommandContinues = false;  // command 0 continues the previous batch's last command (capacity split)
 };
+
+// BatchInput::fractions of a batch
+std::span<const std::array<sint16, 8>> BatchFractions(const brimir::gpu::vdp1::Vdp1OpList &ops,
+                                                      const brimir::gpu::vdp1::Vdp1DrawBatch &batch);
 
 // The batch's N x spans, in order (slotBase unset)
 std::vector<NxSpan> GenerateBatch(const Options &options, const BatchInput &input, CommandCounts *counts = nullptr);
@@ -194,7 +233,7 @@ struct NxFragment {
 
 // Appends the span's fragments (keys in [slotBase, slotBase + slots))
 void RasterSpan(uint32 n, const ref::RasterState &state, const ref::CommandParams &cmd, const NxSpan &span,
-                const uint8 *vram, std::vector<NxFragment> &out);
+                const uint8 *vram, std::vector<NxFragment> &out, const CoverMark &mark = {});
 
 struct NxResolveStats {
     uint64 fragments = 0;
@@ -212,6 +251,9 @@ NxResolveStats Resolve(uint32 drawFB, std::vector<NxFragment> fragments, NxFbram
 
 uint64 Erase(const brimir::gpu::vdp1::Vdp1ErasePushConstants &params, NxFbram &nx);
 void ApplyFbWrites(std::span<const brimir::gpu::vdp1::Vdp1FbWrite> writes, NxFbram &nx);
+// ... and what they do to the cover map
+void Erase(const brimir::gpu::vdp1::Vdp1ErasePushConstants &params, NxCover &cover);
+void ApplyFbWrites(std::span<const brimir::gpu::vdp1::Vdp1FbWrite> writes, NxCover &cover);
 
 // -----------------------------------------------------------------------------
 // Driver
@@ -287,6 +329,14 @@ public:
         m_probe = probe;
     }
 
+    // Follows the cover map and applies the CrackFill ops (null: they do nothing)
+    void SetCover(NxCover *cover) {
+        m_cover = cover;
+    }
+    void SetCoverIdForTesting(uint32 next) {
+        m_coverIds.SetForTesting(next);
+    }
+
     // `native` and `nx` hold the start state (nx usually ReplicateFrom(native)); VDP1 VRAM starts as `vram` (zero when
     // empty) and follows the batches' uploads
     ReferenceNx(ref::Fbram &native, NxFbram &nx, Options options, std::span<const uint8> vram = {});
@@ -318,6 +368,8 @@ private:
     std::function<void(const BatchObservation &)> m_observer;
     std::vector<ref::Fragment> m_observedFragments;
     RasterProbe *m_probe = nullptr;
+    NxCover *m_cover = nullptr;
+    brimir::gpu::vdp1::Vdp1CoverIds m_coverIds;
     // The previous batch's end, its last command and last span's quad step (capacity-split continuations)
     bool m_prevCapacity = false;
     brimir::gpu::vdp1::Vdp1CommandParams m_prevCommand{};

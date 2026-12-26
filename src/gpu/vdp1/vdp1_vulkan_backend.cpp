@@ -13,12 +13,18 @@
 // N x (GPU stage 3)
 #include "gpu/shaders/generated/vdp1_bucket_sums_nx.spv.h"
 #include "gpu/shaders/generated/vdp1_bucket_sums_nx_add.spv.h"
+#include "gpu/shaders/generated/vdp1_cover_erase.spv.h"
+#include "gpu/shaders/generated/vdp1_cover_fb_write.spv.h"
+#include "gpu/shaders/generated/vdp1_crack_fill.spv.h"
 #include "gpu/shaders/generated/vdp1_erase_nx.spv.h"
 #include "gpu/shaders/generated/vdp1_fb_write_nx.spv.h"
 #include "gpu/shaders/generated/vdp1_filter_nx.spv.h"
 #include "gpu/shaders/generated/vdp1_raster_nx.spv.h"
 #include "gpu/shaders/generated/vdp1_raster_nx_hybrid.spv.h"
 #include "gpu/shaders/generated/vdp1_raster_nx_overwrite.spv.h"
+#include "gpu/shaders/generated/vdp1_raster_nx_cover.spv.h"
+#include "gpu/shaders/generated/vdp1_raster_nx_hybrid_cover.spv.h"
+#include "gpu/shaders/generated/vdp1_raster_nx_overwrite_cover.spv.h"
 #include "gpu/shaders/generated/vdp1_rebuild_nx.spv.h"
 #include "gpu/shaders/generated/vdp1_resolve_fast_nx.spv.h"
 #include "gpu/shaders/generated/vdp1_resolve_nx.spv.h"
@@ -149,13 +155,16 @@ VkResult Vdp1VulkanBackend::Init(uint32_t frameContexts) {
     return VK_SUCCESS;
 }
 
-void Vdp1VulkanBackend::WriteSet(VkDescriptorSet set, std::span<const Binding> bindings, bool nx) const {
+void Vdp1VulkanBackend::WriteSet(VkDescriptorSet set, std::span<const Binding> bindings, bool nx,
+                                 uint32_t coverFb) const {
     for (const Binding &b : bindings) {
         VkDescriptorBufferInfo info{VK_NULL_HANDLE, 0, VK_WHOLE_SIZE};
         if (b.binding == kBindingFbram) {
             info.buffer = m_fbram;
         } else if (b.binding == kBindingFbramNx) {
             info.buffer = m_nxBuffers[kNxSurface].buffer;
+        } else if (b.binding == kBindingCoverMap) {
+            info.buffer = m_coverBuffers[coverFb].buffer;
         } else if (nx && b.binding == kBindingUnitCounts) {
             info.buffer = m_nxBuffers[kNxUnitCounts].buffer;
         } else if (nx && b.binding == kBindingUnitOffsets) {
@@ -180,32 +189,18 @@ void Vdp1VulkanBackend::WriteSet(VkDescriptorSet set, std::span<const Binding> b
     }
 }
 
-VkResult Vdp1VulkanBackend::CreateNxPipelines() {
-    if (m_nxPipes[0].pipeline != VK_NULL_HANDLE) {
-        return VK_SUCCESS;
-    }
-    struct PassDesc {
-        std::span<const uint32_t> spirv;
-        uint32_t pushSize;
-    };
-    static_assert(kNxPassCount == kNxPipelineBindings.size(), "kNxPipelineBindings must list every N x pass, in order");
-    const std::array<PassDesc, kNxPassCount> passes{{
-        {shaders::kVdp1RasterNxSpv, sizeof(Vdp1BatchPushConstants)},
-        {shaders::kVdp1BucketSumsNxSpv, sizeof(Vdp1BatchPushConstants)},
-        {shaders::kVdp1BucketSumsNxAddSpv, sizeof(Vdp1BatchPushConstants)},
-        {shaders::kVdp1ResolveNxSpv, sizeof(Vdp1BatchPushConstants)},
-        {shaders::kVdp1EraseNxSpv, sizeof(Vdp1EraseNxPushConstants)},
-        {shaders::kVdp1FbWriteNxSpv, sizeof(Vdp1FbWriteNxPushConstants)},
-        {shaders::kVdp1RebuildNxSpv, sizeof(Vdp1RebuildNxPushConstants)},
-        {shaders::kVdp1ResolveFastNxSpv, sizeof(Vdp1BatchPushConstants)},
-        {shaders::kVdp1FilterNxSpv, sizeof(Vdp1BatchPushConstants)},
-        {shaders::kVdp1RasterNxOverwriteSpv, sizeof(Vdp1BatchPushConstants)},
-        {shaders::kVdp1RasterNxHybridSpv, sizeof(Vdp1BatchPushConstants)},
-    }};
-    for (uint32_t i = 0; i < kNxPassCount; ++i) {
-        Pipe &pipe = m_nxPipes[i];
+struct Vdp1VulkanBackend::PassDesc {
+    std::span<const uint32_t> spirv;
+    std::span<const Binding> bindings;
+    uint32_t pushSize; // above 0
+};
+
+VkResult Vdp1VulkanBackend::CreatePipes(std::span<Pipe> pipes, std::span<const PassDesc> passes) {
+    assert(pipes.size() == passes.size());
+    for (size_t i = 0; i < pipes.size(); ++i) {
+        Pipe &pipe = pipes[i];
         std::vector<VkDescriptorSetLayoutBinding> bindings;
-        for (const Binding &b : kNxPipelineBindings[i]) {
+        for (const Binding &b : passes[i].bindings) {
             bindings.push_back({b.binding, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
         }
         const VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT, 0, passes[i].pushSize};
@@ -218,17 +213,43 @@ VkResult Vdp1VulkanBackend::CreateNxPipelines() {
             result = vk_util::CreateComputePipeline(m_device, passes[i].spirv, pipe.layout, pipe.pipeline);
         }
         if (result != VK_SUCCESS) {
-            const auto &vk = m_device.Table();
-            for (Pipe &p : m_nxPipes) {
-                vk.vkDestroyPipeline(m_device.Device(), p.pipeline, nullptr);
-                vk.vkDestroyPipelineLayout(m_device.Device(), p.layout, nullptr);
-                vk.vkDestroyDescriptorSetLayout(m_device.Device(), p.setLayout, nullptr);
-                p = Pipe{};
-            }
+            DestroyPipes(pipes);
             return result;
         }
     }
     return VK_SUCCESS;
+}
+
+void Vdp1VulkanBackend::DestroyPipes(std::span<Pipe> pipes) {
+    const auto &vk = m_device.Table();
+    for (Pipe &p : pipes) {
+        vk.vkDestroyPipeline(m_device.Device(), p.pipeline, nullptr);
+        vk.vkDestroyPipelineLayout(m_device.Device(), p.layout, nullptr);
+        vk.vkDestroyDescriptorSetLayout(m_device.Device(), p.setLayout, nullptr);
+        p = Pipe{};
+    }
+}
+
+VkResult Vdp1VulkanBackend::CreateNxPipelines() {
+    if (m_nxPipes[0].pipeline != VK_NULL_HANDLE) {
+        return VK_SUCCESS;
+    }
+    static_assert(kNxPassCount == kNxPipelineBindings.size(), "kNxPipelineBindings must list every N x pass, in order");
+    const auto &b = kNxPipelineBindings;
+    const std::array<PassDesc, kNxPassCount> passes{{
+        {shaders::kVdp1RasterNxSpv, b[kNxRaster], sizeof(Vdp1BatchPushConstants)},
+        {shaders::kVdp1BucketSumsNxSpv, b[kNxBucketSums], sizeof(Vdp1BatchPushConstants)},
+        {shaders::kVdp1BucketSumsNxAddSpv, b[kNxBucketSumsAdd], sizeof(Vdp1BatchPushConstants)},
+        {shaders::kVdp1ResolveNxSpv, b[kNxResolve], sizeof(Vdp1BatchPushConstants)},
+        {shaders::kVdp1EraseNxSpv, b[kNxErase], sizeof(Vdp1EraseNxPushConstants)},
+        {shaders::kVdp1FbWriteNxSpv, b[kNxFbWrite], sizeof(Vdp1FbWriteNxPushConstants)},
+        {shaders::kVdp1RebuildNxSpv, b[kNxRebuild], sizeof(Vdp1RebuildNxPushConstants)},
+        {shaders::kVdp1ResolveFastNxSpv, b[kNxResolveFast], sizeof(Vdp1BatchPushConstants)},
+        {shaders::kVdp1FilterNxSpv, b[kNxFilter], sizeof(Vdp1BatchPushConstants)},
+        {shaders::kVdp1RasterNxOverwriteSpv, b[kNxRasterOverwrite], sizeof(Vdp1BatchPushConstants)},
+        {shaders::kVdp1RasterNxHybridSpv, b[kNxRasterHybrid], sizeof(Vdp1BatchPushConstants)},
+    }};
+    return CreatePipes(m_nxPipes, passes);
 }
 
 VkResult Vdp1VulkanBackend::AllocateNx(uint32_t scale) {
@@ -283,7 +304,115 @@ VkResult Vdp1VulkanBackend::AllocateNx(uint32_t scale) {
     return VK_SUCCESS;
 }
 
+VkResult Vdp1VulkanBackend::AllocateCover() {
+    const VkDeviceSize size = Vdp1NxCoverBufferSize(m_nxScale);
+    const auto &limits = m_device.Properties().limits;
+    if (limits.maxPerStageDescriptorStorageBuffers < kCoverStageStorageBuffers) {
+        return VK_ERROR_FEATURE_NOT_PRESENT;
+    }
+    if (m_nxAllocationLimit != 0 && NxMemoryBytes() + 2 * size > m_nxAllocationLimit) {
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
+    const auto build = [&]() -> VkResult {
+        if (m_coverPipes[0].pipeline == VK_NULL_HANDLE) {
+            static_assert(kCoverPassCount == kCoverPipelineBindings.size(), "kCoverPipelineBindings lists every pass");
+            const auto &b = kCoverPipelineBindings;
+            const std::array<PassDesc, kCoverPassCount> passes{{
+                {shaders::kVdp1RasterNxCoverSpv, b[kCoverRaster], sizeof(Vdp1CoverRasterPushConstants)},
+                {shaders::kVdp1RasterNxOverwriteCoverSpv, b[kCoverRasterOverwrite],
+                 sizeof(Vdp1CoverRasterPushConstants)},
+                {shaders::kVdp1RasterNxHybridCoverSpv, b[kCoverRasterHybrid], sizeof(Vdp1CoverRasterPushConstants)},
+                {shaders::kVdp1CoverEraseSpv, b[kCoverErase], sizeof(Vdp1EraseNxPushConstants)},
+                {shaders::kVdp1CoverFbWriteSpv, b[kCoverFbWrite], sizeof(Vdp1CoverFbWritePushConstants)},
+                {shaders::kVdp1CrackFillSpv, b[kCoverCrackFill], sizeof(Vdp1CrackFillPushConstants)},
+            }};
+            if (const VkResult result = CreatePipes(m_coverPipes, passes); result != VK_SUCCESS) {
+                return result;
+            }
+        }
+        for (vk_util::Buffer &buffer : m_coverBuffers) {
+            // TRANSFER_SRC: tests read it
+            const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                                             VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+            if (const VkResult result =
+                    vk_util::CreateBuffer(m_device, size, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, buffer);
+                result != VK_SUCCESS) {
+                return result;
+            }
+        }
+        uint32_t descriptors = 0;
+        for (const std::span<const Binding> bindings : kCoverPipelineBindings) {
+            descriptors += 2 * static_cast<uint32_t>(bindings.size());
+        }
+        const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, descriptors};
+        if (const VkResult result =
+                vk_util::CreateDescriptorPool(m_device, {&poolSize, 1}, 2 * kCoverPassCount, m_coverPool);
+            result != VK_SUCCESS) {
+            return result;
+        }
+        for (uint32_t fb = 0; fb < 2; ++fb) {
+            for (uint32_t i = 0; i < kCoverPassCount; ++i) {
+                if (const VkResult result = vk_util::AllocateDescriptorSet(
+                        m_device, m_coverPool, m_coverPipes[i].setLayout, m_coverSets[fb][i]);
+                    result != VK_SUCCESS) {
+                    return result;
+                }
+                WriteSet(m_coverSets[fb][i], kCoverPipelineBindings[i], true, fb);
+            }
+        }
+        return VK_SUCCESS;
+    };
+    const VkResult result = build();
+    if (result != VK_SUCCESS) {
+        DestroyCover();
+        return result;
+    }
+    m_coverPendingReserve = kCoverSlices; // what the surface holds now was drawn by no command the map knows
+    m_coverIds = {};
+    return VK_SUCCESS;
+}
+
+void Vdp1VulkanBackend::DestroyCover() {
+    m_device.Table().vkDestroyDescriptorPool(m_device.Device(), m_coverPool, nullptr); // frees the sets
+    m_coverPool = VK_NULL_HANDLE;
+    m_coverSets = {};
+    for (vk_util::Buffer &b : m_coverBuffers) {
+        vk_util::DestroyBuffer(m_device, b);
+    }
+    m_coverPendingReserve = m_coverRecordedReserve = 0;
+}
+
+bool Vdp1VulkanBackend::SetCrackFill(bool enabled) {
+    if (!Ok()) {
+        return false;
+    }
+    m_crackFillWanted = enabled;
+    if (!enabled) {
+        DestroyCover();
+        return true;
+    }
+    if (m_nxScale == 0 || CrackFill()) {
+        return true;
+    }
+    m_crackFillFailure = AllocateCover();
+    return m_crackFillFailure == VK_SUCCESS;
+}
+
+void Vdp1VulkanBackend::ReserveCover(VkCommandBuffer cmd, uint32_t sliceMask) const {
+    const VkDeviceSize half = Vdp1NxCoverBufferSize(m_nxScale) / 2;
+    Barrier(cmd, kCompute | kTransfer, kWrites, kTransfer, VK_ACCESS_TRANSFER_WRITE_BIT);
+    for (uint32_t slice = 0; slice < 4; ++slice) {
+        if ((sliceMask >> slice) & 1u) {
+            m_device.Table().vkCmdFillBuffer(cmd, m_coverBuffers[slice & 1].buffer, slice >= 2 ? half : 0, half,
+                                             kCoverReservedId << 2);
+        }
+    }
+    Barrier(cmd, kTransfer, VK_ACCESS_TRANSFER_WRITE_BIT, kCompute,
+            VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+}
+
 void Vdp1VulkanBackend::DestroyNxResources() {
+    DestroyCover();
     m_device.Table().vkDestroyDescriptorPool(m_device.Device(), m_nxPool, nullptr); // frees the sets
     m_nxPool = VK_NULL_HANDLE;
     for (Pipe &p : m_nxPipes) {
@@ -323,6 +452,9 @@ bool Vdp1VulkanBackend::SetNxScale(uint32_t scale) {
     m_nxScale = scale;
     m_nxPendingZero = true;
     m_nxPendingRebuild = (1u << kFbramSliceCount) - 1;
+    if (m_crackFillWanted) {
+        m_crackFillFailure = AllocateCover(); // without the maps the N x path works as with the option off
+    }
     return true;
 }
 
@@ -348,6 +480,9 @@ VkDeviceSize Vdp1VulkanBackend::NxMemoryBytes() const {
     for (const vk_util::Buffer &b : m_nxBuffers) {
         total += b.buffer != VK_NULL_HANDLE ? b.size : 0;
     }
+    for (const vk_util::Buffer &b : m_coverBuffers) {
+        total += b.buffer != VK_NULL_HANDLE ? b.size : 0;
+    }
     return total;
 }
 
@@ -361,18 +496,9 @@ void Vdp1VulkanBackend::Destroy() {
     }
     m_contexts.clear();
     DestroyNxResources();
-    for (Pipe &p : m_nxPipes) {
-        vk.vkDestroyPipeline(dev, p.pipeline, nullptr);
-        vk.vkDestroyPipelineLayout(dev, p.layout, nullptr);
-        vk.vkDestroyDescriptorSetLayout(dev, p.setLayout, nullptr);
-        p = Pipe{};
-    }
-    for (Pipe &p : m_pipes) {
-        vk.vkDestroyPipeline(dev, p.pipeline, nullptr);
-        vk.vkDestroyPipelineLayout(dev, p.layout, nullptr);
-        vk.vkDestroyDescriptorSetLayout(dev, p.setLayout, nullptr);
-        p = Pipe{};
-    }
+    DestroyPipes(m_coverPipes);
+    DestroyPipes(m_nxPipes);
+    DestroyPipes(m_pipes);
     vk.vkDestroyDescriptorPool(dev, m_pool, nullptr); // frees the sets
     m_pool = VK_NULL_HANDLE;
     for (vk_util::Buffer &b : m_buffers) {
@@ -502,6 +628,7 @@ bool Vdp1VulkanBackend::BeginContext(uint32_t contextIndex) {
     m_recordedZero = false;
     m_nxRecordedZero = false;
     m_nxRecordedRebuild = 0;
+    m_coverRecordedReserve = 0;
     m_stats = {};
     m_stats.uploadBlocks = static_cast<uint32_t>(context.blocks.size());
     return true;
@@ -582,6 +709,11 @@ void Vdp1VulkanBackend::Prologue(VkCommandBuffer cmd) {
         // The rebuild reads the GPU FBRAM and writes the surface: both before what this Record does next (an FBRAM
         // upload's copy overwrites what it read, its rebuild_nx and the N x passes write the surface again)
         Barrier(cmd, kCompute, VK_ACCESS_SHADER_WRITE_BIT, kCompute | kTransfer, kAll);
+    }
+    if (m_coverPendingReserve != 0) {
+        ReserveCover(cmd, m_coverPendingReserve);
+        m_coverRecordedReserve |= m_coverPendingReserve;
+        m_coverPendingReserve = 0;
     }
 }
 
@@ -680,6 +812,16 @@ GpuPassProfile::Label Vdp1VulkanBackend::ProfileLabel(const Pipe &p) const {
             case kNxResolveFast: return P::kVdp1NxResolveFast;
             case kNxFilter: return P::kVdp1NxFilter;
             default: return P::kVdp1NxRebuild;
+            }
+        }
+    }
+    for (uint32_t i = 0; i < kCoverPassCount; ++i) {
+        if (&p == &m_coverPipes[i]) {
+            switch (i) {
+            case kCoverErase: return P::kVdp1NxErase;
+            case kCoverFbWrite: return P::kVdp1NxFbWrite;
+            case kCoverCrackFill: return P::kVdp1NxCrackFill;
+            default: return P::kVdp1NxRaster;
             }
         }
     }
@@ -853,6 +995,14 @@ bool Vdp1VulkanBackend::Record(const Vdp1OpList &ops, const Vdp1Segment &segment
                 // The same batch at N x: its sub-batches in order (each resolves on its own; a continuation has none)
                 const NxDraw &draw = m_nxDraws[i - segment.firstOp];
                 m_profileNx = true;
+                Vdp1CoverIds::Batch cover{};
+                if (CrackFill()) {
+                    cover = m_coverIds.Next(b.cmdCount, Vdp1FirstCommandContinues(ops, op.index));
+                    if (cover.restart) {
+                        ReserveCover(cmd, kCoverSlices);
+                        m_coverRecordedReserve = kCoverSlices;
+                    }
+                }
                 for (uint32_t s = 0; s < draw.subBatches; ++s) {
                     const Vdp1NxSubBatch &sb = m_nxArena.subBatches[draw.firstSubBatch + s];
                     // The overwrite-class fast path (research section 1.6): a unit's last fragment is its result
@@ -889,9 +1039,19 @@ bool Vdp1VulkanBackend::Record(const Vdp1OpList &ops, const Vdp1Segment &segment
                                             (oddBytes ? kBatchOverwriteOddBytes : 0u) | (hybrid ? kBatchHybrid : 0u);
                     const Vdp1BatchPushConstants npc{0, sb.spanCount, 0, sb.slotCount, drawFB, nx};
                     if (const uint32_t groups = Groups(sb.spanCount, kWorkgroupSize); groups != 0) {
-                        const NxPass variant = overwrite ? kNxRasterOverwrite : hybrid ? kNxRasterHybrid : kNxRaster;
-                        const Pipe &raster = m_nxPipes[variant];
-                        DispatchWith(cmd, raster, raster.set, &npc, groups, 1);
+                        if (CrackFill()) {
+                            const CoverPass variant = overwrite ? kCoverRasterOverwrite
+                                                      : hybrid  ? kCoverRasterHybrid
+                                                                : kCoverRaster;
+                            const Vdp1CoverRasterPushConstants cpc{npc, cover.base};
+                            DispatchCover(cmd, variant, b.drawFB, &cpc, groups);
+                        } else {
+                            const NxPass variant = overwrite ? kNxRasterOverwrite
+                                                   : hybrid  ? kNxRasterHybrid
+                                                             : kNxRaster;
+                            const Pipe &raster = m_nxPipes[variant];
+                            DispatchWith(cmd, raster, raster.set, &npc, groups, 1);
+                        }
                     }
                     Dispatch(cmd, kBatchRange, nullptr, 1);
                     ++m_stats.nxSubBatches;
@@ -947,6 +1107,9 @@ bool Vdp1VulkanBackend::Record(const Vdp1OpList &ops, const Vdp1Segment &segment
                     // The same region, value and write limit on the N x blocks
                     const Vdp1EraseNxPushConstants npc{e, nx};
                     DispatchWith(cmd, m_nxPipes[kNxErase], m_nxPipes[kNxErase].set, &npc, gx, gy);
+                    if (CrackFill()) {
+                        DispatchCover(cmd, kCoverErase, Vdp1EraseFb(e.flags), &npc, gx, gy);
+                    }
                     ++m_stats.nxErases;
                 }
             }
@@ -976,9 +1139,34 @@ bool Vdp1VulkanBackend::Record(const Vdp1OpList &ops, const Vdp1Segment &segment
                 // After the native run: each record's N x blocks take its mask's bits of the final native word
                 const Vdp1FbWriteNxPushConstants npc{pc, nx};
                 DispatchWith(cmd, m_nxPipes[kNxFbWrite], m_nxPipes[kNxFbWrite].set, &npc, groups, 1);
+                for (uint32_t fb = 0; CrackFill() && fb < 2; ++fb) {
+                    if (Vdp1FbWritesReach(std::span(ops.fbWrites).subspan(run.offset, run.count), fb)) {
+                        const Vdp1CoverFbWritePushConstants cpc{pc, nx, fb};
+                        DispatchCover(cmd, kCoverFbWrite, fb, &cpc, groups);
+                    }
+                }
                 ++m_stats.nxFbWriteRuns;
             }
             ++m_stats.fbWriteRuns;
+            break;
+        }
+        case Vdp1OpKind::CrackFill: {
+            if (op.index >= ops.crackFills.size()) {
+                Malformed("crack fill", op.index);
+                break;
+            }
+            if (!CrackFill()) {
+                break;
+            }
+            const Vdp1CrackFill &fill = ops.crackFills[op.index];
+            const uint32_t gx = Groups(fill.width * nx, kCrackFillGroupSize);
+            const uint32_t gy = Groups(fill.lines * nx, kCrackFillGroupSize);
+            for (const uint32_t down : {0u, 1u}) {
+                const Vdp1CrackFillPushConstants fpc{fill.fb & 1u, fill.rasterFlags, nx,
+                                                     down, fill.width, fill.lines};
+                DispatchCover(cmd, kCoverCrackFill, fill.fb, &fpc, gx, gy);
+            }
+            ++m_stats.crackFills;
             break;
         }
         }
@@ -1020,6 +1208,9 @@ bool Vdp1VulkanBackend::RecordFbramUpload(std::span<const uint8_t> slices, uint3
         // The uploaded slices' N x blocks become their native words
         Barrier(cmd, kTransfer, VK_ACCESS_TRANSFER_WRITE_BIT, kCompute, VK_ACCESS_SHADER_READ_BIT);
         RecordNxRebuild(cmd, mask);
+        if (CrackFill() && (mask & kCoverSlices) != 0) {
+            ReserveCover(cmd, mask & kCoverSlices);
+        }
     }
     Epilogue(cmd);
     StampEnd(contextIndex, cmd);
@@ -1139,6 +1330,8 @@ void Vdp1VulkanBackend::FrameDropped() {
     }
     m_nxPendingRebuild |= m_nxRecordedRebuild;
     m_nxRecordedRebuild = 0;
+    m_coverPendingReserve |= m_coverRecordedReserve;
+    m_coverRecordedReserve = 0;
     m_nxOffsetsDirty = m_nxOddWinnersDirty = true; // a zero fill it carried never ran
 }
 

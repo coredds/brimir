@@ -368,6 +368,10 @@ struct OptionCache {
     // Live (the Vulkan or OpenGL renderer with VDP1 on the GPU, internal resolution above 1): applied at the next shown
     // frame.
     std::string vdp1_upscaling = "enabled";
+    // Live, as vdp1_upscaling.
+    std::string vdp1_crack_fill = "disabled";
+    // Live: applied before the next frame (sync_vertex_tracking).
+    std::string vdp1_exact_corners = "disabled";
     // Live: the next shown frame.
     std::string gun_crosshair = "cross";
     // Live: the next frame's input (CoreWrapper::SetInputSettings).
@@ -439,6 +443,47 @@ static void note_internal_resolution(void);
 // stage 4b)
 static bool vdp1_upscaling_requested(void) {
     return g_options.vdp1_upscaling != "disabled";
+}
+
+// brimir_vdp1_crack_fill (the thin gaps between upscaled polygons closed)
+static bool vdp1_crack_fill_requested(void) {
+    return g_options.vdp1_crack_fill == "enabled";
+}
+
+// brimir_vdp1_exact_corners: the core follows the SH-2s' calculations only while the GPU renderer can draw what that
+// finds (VDP1 at 2x or more) and the interpreter runs. Each change of the state is logged.
+enum class ExactCorners { Off, On, Jit, NoMemory };
+static ExactCorners g_exactCorners = ExactCorners::Off;
+static uint32_t g_exactCornersScale = 0; // the last frame's
+
+// Call right before RunFrame, after the option and renderer changes.
+static void sync_vertex_tracking(void) {
+    const brimir::gpu::GpuVdpRendererCore* renderer = g_core->GetGpuRenderer();
+    const uint32_t scale = renderer != nullptr ? renderer->Vdp1UpscaleScale() : 0;
+    ExactCorners next = ExactCorners::Off;
+    if (g_options.vdp1_exact_corners == "enabled" && scale >= 2) {
+        next = g_core->IsSH2JitEnabled() && !g_core->IsSH2CacheEmulationActive() ? ExactCorners::Jit : ExactCorners::On;
+        if (next == ExactCorners::On && g_exactCorners == ExactCorners::NoMemory && scale == g_exactCornersScale) {
+            next = ExactCorners::NoMemory; // tried again when the option or the scale changes
+        }
+    }
+    g_exactCornersScale = scale;
+    const bool on = next == ExactCorners::On;
+    if (on != g_core->IsVertexTrackingActive() && !g_core->SetVertexTracking(on)) {
+        next = ExactCorners::NoMemory;
+    }
+    if (next == g_exactCorners) {
+        return;
+    }
+    g_exactCorners = next;
+    switch (next) {
+    case ExactCorners::Off: brimir_log(RETRO_LOG_INFO, "VDP1 exact corners off"); break;
+    case ExactCorners::On: brimir_log(RETRO_LOG_INFO, "VDP1 exact corners on"); break;
+    case ExactCorners::Jit:
+        brimir_log(RETRO_LOG_WARN, "VDP1 exact corners have no effect with the SH-2 JIT");
+        break;
+    case ExactCorners::NoMemory: brimir_log(RETRO_LOG_WARN, "VDP1 exact corners off: not enough memory"); break;
+    }
 }
 #endif
 
@@ -575,6 +620,19 @@ static void apply_core_options(bool force) {
         }
 #endif
     });
+    apply("brimir_vdp1_crack_fill", g_options.vdp1_crack_fill, [](const char*) {
+#ifdef BRIMIR_VULKAN
+        if (g_vulkanOutput) {
+            g_vulkanOutput->SetVdp1CrackFill(vdp1_crack_fill_requested());
+        }
+#endif
+#ifdef BRIMIR_OPENGL
+        if (g_glOutput) {
+            g_glOutput->SetVdp1CrackFill(vdp1_crack_fill_requested());
+        }
+#endif
+    });
+    apply("brimir_vdp1_exact_corners", g_options.vdp1_exact_corners, [](const char*) {}); // sync_vertex_tracking
 #endif
 }
 
@@ -891,6 +949,7 @@ static void RETRO_CALLCONV vulkan_context_reset(void) {
     }
     g_vulkanOutput->SetInternalScale(requested_internal_resolution());
     g_vulkanOutput->SetVdp1Upscaling(vdp1_upscaling_requested());
+    g_vulkanOutput->SetVdp1CrackFill(vdp1_crack_fill_requested());
     std::string reason;
     const bool live = g_vulkanOutput->ContextReset(environ_cb, reason);
     g_vulkanPresentErrorLogged = false;
@@ -1060,6 +1119,7 @@ static void RETRO_CALLCONV gl_context_reset(void) {
     }
     g_glOutput->SetInternalScale(requested_internal_resolution());
     g_glOutput->SetVdp1Upscaling(vdp1_upscaling_requested());
+    g_glOutput->SetVdp1CrackFill(vdp1_crack_fill_requested());
     // A reset without a destroy (context loss) forgets the old context's objects, the renderer's back half included.
     std::string reason;
     const bool live = g_glOutput->ContextReset(reason);
@@ -1923,6 +1983,9 @@ RETRO_API void retro_run(void) {
         brimir::ScopedTimer timer(g_core->GetProfiler(), "Cheats_Apply");
         apply_cheats();
     }
+#ifdef BRIMIR_GPU_RENDERER
+    sync_vertex_tracking();
+#endif
     g_core->RunFrame();
     if (inputAtGameRead && g_core->DisarmInputPull()) {
         take_saturn_input(); // the game read no controller in this frame
@@ -2551,6 +2614,8 @@ RETRO_API void retro_unload_game(void) {
             // The next content chooses its renderer (and API) again. The frontend has normally destroyed the context
             // already (the renderer is detached then). The state is discarded: no VDP1 readback.
             revert_gpu_renderer();
+            g_core->SetVertexTracking(false);
+            g_exactCorners = ExactCorners::Off;
 #endif
         }
     } catch (const std::exception& e) {

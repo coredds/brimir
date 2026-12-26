@@ -1,5 +1,7 @@
 #include <ymir/hw/scu/scu.hpp>
 
+#include <ymir/hw/sh2/vertex_tracker.hpp> // Brimir
+
 #include <ymir/hw/cart/cart_impl_dram.hpp>
 #include <ymir/hw/cart/cart_impl_rom.hpp>
 
@@ -685,7 +687,8 @@ void SCU::DMAReadIndirectTransfer(uint8 level) {
              true, baseIndirectSrc);
 }
 
-void SCU::RunDMA(uint64 cycles) {
+template <bool track>
+void SCU::RunDMAImpl(uint64 cycles) { // Brimir: was RunDMA
     for (uint32 level = 0; level < m_dmaChannels.size(); ++level) {
         auto &ch = m_dmaChannels[level];
         if (ch.intrDelay == 0) {
@@ -754,6 +757,13 @@ void SCU::RunDMA(uint64 cycles) {
             return value;
         };
 
+        // Brimir: tells the vertex tracker about the unit just written to dst
+        auto follow = [&](uint32 dst, uint32 size) {
+            if constexpr (track) {
+                m_vertexTracker->SCUDMAUnit(ch.currSrcAddr, ch.currSrcAddrInc, xfer.bufPos, dst, size);
+            }
+        };
+
         auto read8 = [&]() -> uint8 { return doRead(1); };
         auto read16 = [&]() -> uint16 { return doRead(2); };
         auto read32 = [&]() -> uint32 { return doRead(4); };
@@ -814,6 +824,7 @@ void SCU::RunDMA(uint64 cycles) {
                 }
                 const uint8 value = read8();
                 m_bus.Write<uint8>(addr, value);
+                follow(addr, 1);
 
                 currDstOffset += 1;
                 ch.currXferCount -= 1;
@@ -831,6 +842,7 @@ void SCU::RunDMA(uint64 cycles) {
                 }
                 const uint16 value = read16();
                 m_bus.Write<uint16>(addr, value);
+                follow(addr, 2);
 
                 currDstOffset += 2;
                 ch.currXferCount -= 2;
@@ -848,6 +860,7 @@ void SCU::RunDMA(uint64 cycles) {
                 }
                 const uint32 value = read32();
                 m_bus.Write<uint32>(addr, value);
+                follow(addr, 4);
 
                 currDstOffset += 4;
                 ch.currXferCount -= 4;
@@ -865,6 +878,7 @@ void SCU::RunDMA(uint64 cycles) {
                 }
                 const uint16 value = read16();
                 m_bus.Write<uint16>(addr, value);
+                follow(addr, 2);
 
                 currDstOffset += 2;
                 ch.currXferCount -= 2;
@@ -882,6 +896,7 @@ void SCU::RunDMA(uint64 cycles) {
                 }
                 const uint8 value = read8();
                 m_bus.Write<uint8>(addr, value);
+                follow(addr, 1);
 
                 currDstOffset += 1;
                 ch.currXferCount -= 1;
@@ -913,6 +928,7 @@ void SCU::RunDMA(uint64 cycles) {
                 const uint8 value = read8();
                 if (!util::AddressInRange<0x5D00000, 0x5D7FFFF>(addr)) {
                     m_bus.Write<uint8>(addr, value);
+                    follow(addr, 1);
                 }
 
                 currDstOffset += 1;
@@ -947,6 +963,7 @@ void SCU::RunDMA(uint64 cycles) {
                 const uint16 value = read16();
                 if (!util::AddressInRange<0x5D00000, 0x5D7FFFF>(addr)) {
                     m_bus.Write<uint16>(addr, value);
+                    follow(addr, 2);
                 }
 
                 currDstOffset += 2;
@@ -979,12 +996,14 @@ void SCU::RunDMA(uint64 cycles) {
                 const uint32 value1 = read16();
                 if (!util::AddressInRange<0x5D00000, 0x5D7FFFF>(addr1)) {
                     m_bus.Write<uint16>(addr1, value1);
+                    follow(addr1, 2);
                 }
                 devlog::trace<grp::dma>("SCU DMA{}: 16-bit write to {:08X} -> {:04X}", level, addr1, value1);
 
                 const uint32 value2 = read16();
                 if (!util::AddressInRange<0x5D00000, 0x5D7FFFF>(addr2)) {
                     m_bus.Write<uint16>(addr2, value2);
+                    follow(addr2, 2);
                 }
                 devlog::trace<grp::dma>("SCU DMA{}: 16-bit write to {:08X} -> {:04X}", level, addr2, value2);
 
@@ -1014,6 +1033,7 @@ void SCU::RunDMA(uint64 cycles) {
                 const uint16 value = read16();
                 if (!util::AddressInRange<0x5D00000, 0x5D7FFFF>(addr)) {
                     m_bus.Write<uint16>(addr, value);
+                    follow(addr, 2);
                 }
 
                 currDstOffset += 2;
@@ -1043,6 +1063,7 @@ void SCU::RunDMA(uint64 cycles) {
                 const uint8 value = read8();
                 if (!util::AddressInRange<0x5D00000, 0x5D7FFFF>(addr)) {
                     m_bus.Write<uint8>(addr, value);
+                    follow(addr, 1);
                 }
 
                 currDstOffset += 1;
@@ -1095,6 +1116,15 @@ void SCU::RunDMA(uint64 cycles) {
             }
             RecalcDMAChannel();
         }
+    }
+}
+
+// Brimir: not inlined, which would move the code of its callers (tools/perf/README.md, "Code layout")
+NO_INLINE void SCU::RunDMA(uint64 cycles) {
+    if (m_vertexTracker != nullptr) [[unlikely]] { // Brimir
+        RunDMAImpl<true>(cycles);
+    } else {
+        RunDMAImpl<false>(cycles);
     }
 }
 

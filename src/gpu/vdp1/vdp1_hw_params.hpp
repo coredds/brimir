@@ -435,6 +435,56 @@ static_assert(Vdp1NxFragNativeTarget(Vdp1MakeNxFragmentTarget(kNxFragUnitMask, 0
               Vdp1NxFragUnit(Vdp1MakeNxFragmentTarget(kNxFragUnitMask, 0xFFFFFFFFu)) == kNxFragUnitMask);
 
 // ---------------------------------------------------------------------------------------------------------------------
+// N x cover map (VDP1 crack fill)
+//
+// One uint per sub-pixel of a framebuffer and field, 8 bpp pixels each their own, a 16 bpp pixel at its even byte: the
+// number of the last command that covered it (drawn, or a transparent texel or mesh hole it left out) << 2, and in bits
+// 1-0 whether the crack fill coloured it. The numbers go up from command to command, so the raster keeps the highest.
+// The fill (cs_vdp1_crack_fill.hlsl; specified by tests/unit/vdp1_nx_reference.cpp CrackFill) runs when a framebuffer
+// is swapped to the display: a run of uncovered sub-pixels under one game pixel long, across the picture and then down
+// it, between two different commands takes the nearer one's colour.
+
+inline constexpr uint32_t kCoverAcross = 1u;     // filled by the across pass, from the command in the upper bits
+inline constexpr uint32_t kCoverDown = 2u;       // ... by the down pass
+inline constexpr uint32_t kCoverReservedId = 1u; // no command: CPU writes, uploaded or rebuilt content, a new map
+inline constexpr uint32_t kCoverFirstId = 2u;
+inline constexpr uint32_t kCoverMaxId = (1u << 30) - 1;
+
+/// @brief Entry of the FBRAM byte `byte` (0 to 0x3FFFF) of field `alt`, sub-texel `sub` (j * N + i).
+constexpr uint32_t Vdp1NxCoverIndex(bool alt, uint32_t byte, uint32_t sub, uint32_t scale) {
+    return ((alt ? kFbramSliceSize : 0u) + byte) * scale * scale + sub;
+}
+/// @brief One framebuffer's map: both fields. 2 MiB * N^2: 8, 18, 32 MiB.
+constexpr uint32_t Vdp1NxCoverBufferSize(uint32_t scale) {
+    return 2u * kFbramSliceSize * scale * scale * static_cast<uint32_t>(sizeof(uint32_t));
+}
+
+/// @brief Hands out the draw batches' command numbers: command i of a batch is base + i.
+class Vdp1CoverIds {
+public:
+    struct Batch {
+        uint32_t base;
+        bool restart; // the numbers start again: every entry of both maps becomes kCoverReservedId << 2 first
+    };
+    /// @brief `continues`: the batch's first command is the previous batch's last one (Vdp1FirstCommandContinues).
+    Batch Next(uint32_t commands, bool continues) {
+        uint32_t base = continues && m_next > kCoverFirstId ? m_next - 1 : m_next;
+        const bool restart = commands > kCoverMaxId + 1 - base;
+        if (restart) {
+            base = kCoverFirstId;
+        }
+        m_next = base + commands;
+        return {base, restart};
+    }
+    void SetForTesting(uint32_t next) {
+        m_next = next;
+    }
+
+private:
+    uint32_t m_next = kCoverFirstId;
+};
+
+// ---------------------------------------------------------------------------------------------------------------------
 // CPU framebuffer write (StructuredBuffer<FbWrite>, 16 bytes), captured when the CPU wrote (the shadow can change
 // before the GPU replays it): the word is replaced where `mask` is set. Software's write mirrors to the alternate field
 // under deinterlacing in interlace modes and leaves the mesh framebuffer alone.
@@ -548,6 +598,43 @@ struct Vdp1FbWriteNxPushConstants {
     HLSLuint scale;
 };
 static_assert(sizeof(Vdp1FbWriteNxPushConstants) == 12 && offsetof(Vdp1FbWriteNxPushConstants, scale) == 8);
+
+/// @brief The raster_nx variants that mark the cover map: the batch and its command 0's number.
+struct Vdp1CoverRasterPushConstants {
+    Vdp1BatchPushConstants batch;
+    HLSLuint coverBase;
+};
+static_assert(sizeof(Vdp1CoverRasterPushConstants) == 28 && offsetof(Vdp1CoverRasterPushConstants, coverBase) == 24);
+
+/// @brief CPU framebuffer writes on the cover map of framebuffer `fb` (the run's records of the other one are skipped).
+struct Vdp1CoverFbWritePushConstants {
+    Vdp1FbWritePushConstants run;
+    HLSLuint scale;
+    HLSLuint fb;
+};
+static_assert(sizeof(Vdp1CoverFbWritePushConstants) == 16 && offsetof(Vdp1CoverFbWritePushConstants, fb) == 12);
+
+/// @brief One pass (across, then down) of the crack fill of framebuffer `fb`.
+struct Vdp1CrackFillPushConstants {
+    HLSLuint fb;
+    HLSLuint rasterFlags; // of the last command drawn to it (Ras*): pixel depth, width, field layout
+    HLSLuint scale;
+    HLSLuint down; // 0: across, 1: down
+    HLSLuint width; // the part filled, in game pixels (Vdp1CrackFill)
+    HLSLuint lines;
+};
+static_assert(sizeof(Vdp1CrackFillPushConstants) == 24);
+
+/// @brief The crack fill's picture in game pixels: all of the framebuffer, a deinterlaced double-density one with its
+/// two fields' lines in turn (line y: line y >> 1 of field y & 1).
+constexpr bool Vdp1CrackFillFields(uint32_t rasterFlags) {
+    return Vdp1RasDeinterlace(rasterFlags) && Vdp1RasDoubleDensity(rasterFlags);
+}
+constexpr uint32_t Vdp1CrackFillLines(uint32_t rasterFlags) {
+    return kFbramSliceSize / (Vdp1RasFbSizeH(rasterFlags) * (Vdp1RasPixel8(rasterFlags) ? 1u : 2u))
+           << (Vdp1CrackFillFields(rasterFlags) ? 1 : 0);
+}
+inline constexpr uint32_t kCrackFillGroupSize = 8; // per axis, sub-pixels
 
 /// @brief N x rebuild pass (rebuild_nx): every N x word of the slices in sliceMask (bit s: slice s) becomes its native
 /// word.

@@ -1,5 +1,6 @@
 #include "gpu/vdp1/vdp1_front.hpp"
 
+#include <tuple>
 #include <ymir/hw/vdp/renderer/common/vdp1_clip.hpp>
 #include <ymir/hw/vdp/renderer/common/vdp1_steppers.hpp>
 #include <ymir/hw/vdp/renderer/vdp1_probe.hpp>
@@ -35,6 +36,8 @@ void Vdp1OpList::Clear() {
     erases.clear();
     fbWrites.clear();
     fbWriteRuns.clear();
+    crackFills.clear();
+    fractions.clear();
 }
 
 Vdp1FrontEnd::Vdp1FrontEnd(VDPState &state)
@@ -124,6 +127,34 @@ void Vdp1FrontEnd::WriteFB(uint32_t address, uint16_t value, uint16_t byteMask) 
                               static_cast<uint32_t>(value & byteMask), byteMask, 0});
     ++m_ops.fbWriteRuns.back().count;
     ++m_stats.fbWrites;
+}
+
+// Line y of the picture is y with a deinterlaced double density (the two fields' lines in turn), else y or y >> 1: at
+// most the clip's last line. A clip wider than the framebuffer lets pixels run on into the next lines, and commands of
+// another layout (depth, width, fields) are elsewhere in this one's picture: all of it then.
+void Vdp1FrontEnd::FillState::Add(uint32_t flags, sint32 clipH, sint32 clipV) {
+    const uint32_t pitch = Vdp1RasFbSizeH(flags), all = Vdp1CrackFillLines(flags);
+    const auto layout = [](uint32_t f) {
+        return std::tuple(Vdp1RasFbSizeH(f), Vdp1RasPixel8(f), Vdp1CrackFillFields(f));
+    };
+    const bool whole = clipH < 0 || clipV < 0 || static_cast<uint32_t>(clipH) >= pitch ||
+                       (drawn && layout(flags) != layout(rasterFlags));
+    drawn = true;
+    rasterFlags = flags;
+    width = whole ? pitch : std::max(width, static_cast<uint32_t>(clipH) + 1);
+    lines = whole ? all : std::max(lines, std::min(static_cast<uint32_t>(clipV) + 1, all));
+}
+
+void Vdp1FrontEnd::SwapFramebuffer() {
+    const uint32_t fb = m_state.fbIndex.draw & 1u;
+    FillState &fill = m_fillState[fb];
+    if (!m_crackFill || !fill.drawn) {
+        return;
+    }
+    CloseAll(Vdp1BatchEnd::OpKind);
+    m_ops.ops.push_back({Vdp1OpKind::CrackFill, static_cast<uint32_t>(m_ops.crackFills.size())});
+    m_ops.crackFills.push_back({fb, fill.rasterFlags, fill.width, fill.lines});
+    fill = {};
 }
 
 void Vdp1FrontEnd::WriteVRAM(uint32_t address) {
@@ -308,6 +339,17 @@ void Vdp1FrontEnd::BeginDrawCommand(uint32_t cmdAddress, VDP1Command::Control co
     m_cmdReadCount = 0;
     AddRead(cmdAddress, 0x20);
 
+    m_cmdHasFractions = false;
+    if (const uint32_t type = control.u16 & 0xF; m_vertexTracker != nullptr && type >= 2 && type <= 4) {
+        std::array<uint16_t, 8> words;
+        for (uint32_t i = 0; i < words.size(); ++i) {
+            words[i] = ReadVRAM16(cmdAddress + 0x0C + i * 2);
+        }
+        m_vertexTracker->Fractions((cmdAddress >> 1) + 6, words, m_cmdFractions);
+        m_cmdHasFractions = std::any_of(m_cmdFractions.begin(), m_cmdFractions.end(),
+                                        [](int16_t f) { return f != sh2::VertexTracker::kFractionUnknown; });
+    }
+
     const sint32 doubleV = static_cast<sint32>(m_doubleV);
     m_clipH = ctx.sysClipH;
     m_clipV = (static_cast<sint32>(ctx.sysClipV) << doubleV) | doubleV;
@@ -344,7 +386,14 @@ void Vdp1FrontEnd::AddSpan(CoordS32 a, CoordS32 b, uint32_t quadStep, uint32_t t
         OpenBatch();
     }
     if (!m_cmdInBatch) {
+        if (m_cmdHasFractions) {
+            constexpr int16_t kUnknown = sh2::VertexTracker::kFractionUnknown;
+            m_ops.fractions.resize(m_ops.commands.size(), {kUnknown, kUnknown, kUnknown, kUnknown, kUnknown, kUnknown,
+                                                           kUnknown, kUnknown}); // the commands before without any
+            m_ops.fractions.push_back(m_cmdFractions);
+        }
         m_ops.commands.push_back(m_cmd);
+        m_fillState[m_batch.drawFB].Add(m_cmd.rasterFlags, m_clipH, m_clipV);
         ++m_batch.cmdCount;
         m_cmdInBatch = true;
         for (uint32_t i = 0; i < m_cmdReadCount; ++i) {

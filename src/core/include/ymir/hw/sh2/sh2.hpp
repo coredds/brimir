@@ -44,6 +44,8 @@
 
 namespace ymir::sh2 {
 
+class VertexTracker; // Brimir: vertex_tracker.hpp
+
 // -----------------------------------------------------------------------------
 
 class SH2 {
@@ -153,6 +155,15 @@ public:
     /// @brief Live-state view and callbacks used by the JIT (also used directly by tests).
     SH2JitContext &GetJitContext() {
         return m_jitContext;
+    }
+
+    // -------------------------------------------------------------------------
+    // Brimir: vertex tracker (see src/core/BRIMIR_FORK.md)
+
+    /// @brief Makes the tracker follow the instructions Advance<false, *>() interprets and the DMAC's transfers. It has
+    /// no effect on the emulation, and none on instructions the JIT runs. Pass nullptr to stop.
+    void SetVertexTracker(VertexTracker *tracker) {
+        m_vertexTracker = tracker;
     }
 
     bool IsMaster() const {
@@ -968,10 +979,11 @@ private:
     // A transfer is active if DE = 1, DME = 1, TE = 0, NMIF = 0 and AE = 0.
     bool IsDMATransferActive(const DMAChannel &ch) const;
 
-    template <bool debug, bool emulateCache>
+    // Brimir: `track` tells the vertex tracker what's transferred.
+    template <bool debug, bool emulateCache, bool track = false>
     bool StepDMAC(uint32 channel);
 
-    template <bool debug, bool emulateCache>
+    template <bool debug, bool emulateCache, bool track = false>
     void AdvanceDMA(uint64 cycles);
 
     // --- WDT module ---
@@ -1205,8 +1217,13 @@ private:
 
     // Interprets the next instruction.
     // Returns the number of cycles executed.
-    template <bool debug, bool emulateCache>
+    // Brimir: `track` calls the vertex tracker first.
+    template <bool debug, bool emulateCache, bool track = false>
     uint64 InterpretNext();
+
+    // Brimir: the rest of Advance<false, emulateCache>() with a vertex tracker, from the instruction loop on.
+    template <bool emulateCache>
+    uint64 AdvanceTracked(uint64 cycles, uint64 spilloverCycles);
 
 #define TPL_DBG_CACHE_DS template <bool debug, bool emulateCache, bool delaySlot>
 #define TPL_DBG_CACHE template <bool debug, bool emulateCache>
@@ -1375,6 +1392,11 @@ public:
     // Callbacks
 
     const scu::CBExternalInterrupt CbExtIntr = util::MakeClassMemberRequiredCallback<&SH2::SetExternalInterrupt>(this);
+
+private:
+    // Brimir: last, so that the other members stay where they were (BRIMIR_FORK.md)
+    friend class VertexTracker;
+    VertexTracker *m_vertexTracker = nullptr;
 };
 
 } // namespace ymir::sh2

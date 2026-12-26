@@ -27,9 +27,16 @@
 // the unit offsets, Vdp1NxWinnerIndex), which resolve_fast_nx applies; 2 (cs_vdp1_raster_nx_hybrid.hlsl) keeps each
 // byte's last overwrite-class slot + 1 in the unit offsets, for filter_nx. Variants 1 and 2 also bind the unit offsets
 // (21; kRasterNxWinnersBindings). Variant 0 is the code from before the fast path.
+// VDP1_NX_COVER 1 (cs_vdp1_raster_nx_cover.hlsl, .._overwrite_cover and .._hybrid_cover: VDP1 crack fill) also marks
+// the draw framebuffer's cover map (25) with the command's number (CoverRasterParams::coverBase + its index): every
+// fragment for the main framebuffer, and the transparent and end-code texels and mesh holes the command steps on.
 
 #ifndef VDP1_NX_RASTER_MODE
 #define VDP1_NX_RASTER_MODE 0
+#endif
+
+#ifndef VDP1_NX_COVER
+#define VDP1_NX_COVER 0
 #endif
 
 #define VDP1_RASTER_NX 1
@@ -40,7 +47,13 @@
 #endif
 #include "vdp1_params.hlsli"
 
+#if VDP1_NX_COVER
+#include "vdp1_cover_nx.hlsli"
+[[vk::push_constant]] CoverRasterParams g_coverBatch;
+#define g_batch g_coverBatch.batch
+#else
 [[vk::push_constant]] BatchParams g_batch;
+#endif
 
 StructuredBuffer<CommandParams> g_commands : register(t0);
 StructuredBuffer<NxSpan> g_spans : register(t1);
@@ -51,6 +64,22 @@ RWStructuredBuffer<uint> g_unitCounts : register(u1);
 RWStructuredBuffer<uint> g_unitOffsets : register(u5);
 #endif
 RWStructuredBuffer<uint> g_batchState : register(u6);
+#if VDP1_NX_COVER
+RWStructuredBuffer<uint> g_coverMap : register(u9);
+
+static uint s_coverId = 0; // the span's command
+
+// N x unit `unit` of the N x target `target` is covered by the command
+void NxCover(uint unit, uint target) {
+    const uint native = Vdp1NxFragNativeTarget(target);
+    if (!Vdp1FragMesh(native)) {
+        const uint sub = g_batch.scale * g_batch.scale;
+        const uint block = unit / sub;
+        InterlockedMax(g_coverMap[(block * 2 + (Vdp1FragOddByte(native) ? 1 : 0)) * sub + (unit - block * sub)],
+                       s_coverId << 2);
+    }
+}
+#endif
 
 #if VDP1_NX_RASTER_MODE != 0
 uint UnitOffsetsSize() {
@@ -137,6 +166,38 @@ uint PlotColor(NxPlotter p, uint color, uint blended) {
     return p.gouraudEnable ? blended : color & 0xFFFF;
 }
 
+#if VDP1_NX_COVER
+// The command steps on the N x pixel (X, Y) and leaves it out (a transparent or end-code texel, a mesh hole)
+void NxLeaveOut(NxPlotter p, int X, int Y) {
+    const int x = FloorDiv(X, p.n);
+    int y = FloorDiv(Y, p.n);
+    const uint sub = uint(Y - y * p.n) * uint(p.n) + uint(X - x * p.n);
+    const bool otherLine =
+        p.doubleDensity && !p.deinterlace && p.dblInterlaceEnable && (y & 1) != p.dblInterlaceDrawLine;
+    if (p.meshToMeshFB || otherLine || PixelClipped(p.clip, x, y, p.userClippingEnable, p.clippingMode)) {
+        return;
+    }
+    const bool altFB = p.deinterlace && p.doubleDensity && (y & 1) != 0;
+    if ((p.deinterlace && p.doubleDensity) || p.dblInterlaceEnable) {
+        y >>= 1;
+    }
+    uint fbOffset = uint(y) * p.fbSizeH + uint(x);
+    if (!p.pixel8) {
+        fbOffset *= 2;
+    }
+    InterlockedMax(g_coverMap[Vdp1NxCoverIndex(altFB, fbOffset & 0x3FFFF, sub, uint(p.n))], s_coverId << 2);
+}
+
+void NxLeaveOutNative(CommandParams cmd, int x, int y) {
+    const NxPlotter p = MakePlotter(cmd, s_scale);
+    for (int j = 0; j < p.n; ++j) {
+        for (int i = 0; i < p.n; ++i) {
+            NxLeaveOut(p, x * p.n + i, y * p.n + j);
+        }
+    }
+}
+#endif
+
 // The N x pixel (X, Y) at `slot`: false only when clipped
 bool NxPlot(NxPlotter p, inout SlotWriter w, int X, int Y, uint slot, uint color) {
     const int x = FloorDiv(X, p.n);
@@ -147,6 +208,9 @@ bool NxPlot(NxPlotter p, inout SlotWriter w, int X, int Y, uint slot, uint color
         return false;
     }
     if (!p.transparentMeshes && p.meshEnable && ((x ^ y) & 1) != 0) {
+#if VDP1_NX_COVER
+        NxLeaveOut(p, X, Y);
+#endif
         return true;
     }
     const bool altFB = p.deinterlace && p.doubleDensity && (y & 1) != 0;
@@ -308,6 +372,11 @@ void EmitRectBlock(NxPlotter p, inout SlotWriter w, uint n, bool forward, uint p
             drawn = prev.drawn[s];
             color = prev.color[s];
         }
+#if VDP1_NX_COVER
+        if (has && !drawn) {
+            NxLeaveOut(p, int(n) * x + int(forward || s == 0 ? s : n - s), Y);
+        }
+#endif
         if (!has || !drawn) {
             continue;
         }
@@ -504,6 +573,14 @@ void RasterQuad(NxSpan span, CommandParams cmd, inout SlotWriter w, uint n) {
                 NxPlot(p, w, ln.x + ln.aaXInc, ln.y + ln.aaYInc, 2 * (ln.step - 1) + 1, c);
             }
         }
+#if VDP1_NX_COVER
+        else {
+            NxLeaveOut(p, ln.x, ln.y);
+            if (aa) {
+                NxLeaveOut(p, ln.x + ln.aaXInc, ln.y + ln.aaYInc);
+            }
+        }
+#endif
         if (p.gouraudEnable) {
             GouraudStep(gouraud);
         }
@@ -532,6 +609,9 @@ void RasterSpan(uint3 id) {
         return;
     }
     const CommandParams cmd = g_commands[cmdIndex];
+#if VDP1_NX_COVER
+    s_coverId = g_coverBatch.coverBase + span.cmdIndex;
+#endif
 
     // The span's slots: up to the next span's first slot (the last span's: the sub-batch's slot count)
     const uint slotEnd = id.x + 1 < g_batch.spanCount && spanIndex + 1 < spanCount ? g_spans[spanIndex + 1].slotBase

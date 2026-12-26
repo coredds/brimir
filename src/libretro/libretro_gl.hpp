@@ -231,6 +231,9 @@ public:
     // VDP1 upscaling (brimir_vdp1_upscaling), applied as an internal resolution change (with VDP1 on the GPU, the N x
     // sprite surface at the internal resolution above 1x; GlVDPRenderer).
     void SetVdp1Upscaling(bool enabled);
+    // VDP1 crack fill (brimir_vdp1_crack_fill; GpuVdpRendererCore::SetVdp1CrackFill): kept and applied as VDP1
+    // upscaling is; it has resources only while upscaling is active.
+    void SetVdp1CrackFill(bool enabled);
     // The attached renderer's internal resolution, else 1.
     uint32_t InternalScale() const;
     // The internal resolution of the last frame drawn: PresentRenderer's renderer scale; 1 after Present and

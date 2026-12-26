@@ -1,5 +1,7 @@
 #include <ymir/hw/sh2/sh2.hpp>
 
+#include <ymir/hw/sh2/vertex_tracker.hpp> // Brimir
+
 #include <ymir/util/bit_ops.hpp>
 #include <ymir/util/data_ops.hpp>
 #include <ymir/util/dev_assert.hpp>
@@ -509,6 +511,13 @@ FLATTEN uint64 SH2::Advance(uint64 cycles, uint64 spilloverCycles) {
         }
     }
 
+    // Brimir: vertex tracker. Its loop is separate, so that this one stays as it is without a tracker.
+    if constexpr (!debug) {
+        if (m_vertexTracker != nullptr) [[unlikely]] {
+            return AdvanceTracked<emulateCache>(cycles, spilloverCycles);
+        }
+    }
+
     // Brimir: the count is kept in a local and stored after every instruction (nothing in InterpretNext writes
     // m_cyclesExecuted; GetCurrentCycleCount reads the stored value), so the loop does not reload it from memory
     // (BRIMIR_FORK.md, performance).
@@ -555,6 +564,17 @@ FLATTEN uint64 SH2::Advance(uint64 cycles, uint64 spilloverCycles) {
         }
     }
     AdvanceDMA<debug, emulateCache>(m_cyclesExecuted - spilloverCycles);
+    return m_cyclesExecuted;
+}
+
+template <bool emulateCache>
+BRIMIR_NOT_HOT FLATTEN NO_INLINE uint64 SH2::AdvanceTracked(uint64 cycles, uint64 spilloverCycles) {
+    uint64 cyclesExecuted = m_cyclesExecuted;
+    while (cyclesExecuted < cycles) {
+        cyclesExecuted += InterpretNext<false, emulateCache, true>();
+        m_cyclesExecuted = cyclesExecuted;
+    }
+    AdvanceDMA<false, emulateCache, true>(m_cyclesExecuted - spilloverCycles);
     return m_cyclesExecuted;
 }
 
@@ -1895,7 +1915,7 @@ FLATTEN FORCE_INLINE bool SH2::IsDMATransferActive(const DMAChannel &ch) const {
     return ch.IsEnabled() && DMAOR.DME /*&& !DMAOR.NMIF && !DMAOR.AE*/;
 }
 
-template <bool debug, bool emulateCache>
+template <bool debug, bool emulateCache, bool track>
 FORCE_INLINE bool SH2::StepDMAC(uint32 channel) {
     auto &ch = m_dmaChannels[channel];
 
@@ -1995,6 +2015,10 @@ FORCE_INLINE bool SH2::StepDMAC(uint32 channel) {
     }
     }
 
+    if constexpr (track) { // Brimir
+        m_vertexTracker->DMACopy(ch.srcAddress, ch.dstAddress, xferSize);
+    }
+
     // Update address and remaining count
     ch.srcAddress += srcInc;
     ch.dstAddress += dstInc;
@@ -2030,7 +2054,7 @@ FORCE_INLINE bool SH2::StepDMAC(uint32 channel) {
     return true;
 }
 
-template <bool debug, bool emulateCache>
+template <bool debug, bool emulateCache, bool track>
 FORCE_INLINE void SH2::AdvanceDMA(uint64 cycles) {
     for (uint32 i = 0; i < 2; ++i) {
         // Brimir: inline idle check (StepDMAC returns false right away for an inactive channel), so an Advance with
@@ -2039,7 +2063,7 @@ FORCE_INLINE void SH2::AdvanceDMA(uint64 cycles) {
             continue;
         }
         // HACK: run full transfers to fix sprite glitches in Golden Axe - The Duel
-        while (StepDMAC<debug, emulateCache>(i)) {
+        while (StepDMAC<debug, emulateCache, track>(i)) {
         }
         /*for (uint64 c = 0; c < cycles; ++c) {
             if (!StepDMAC<debug, emulateCache>(i)) {
@@ -2310,7 +2334,7 @@ BRIMIR_SH2_COLD_INLINE uint64 SH2::EnterException(uint8 vectorNumber) {
 // -----------------------------------------------------------------------------
 // Instruction interpreters
 
-template <bool debug, bool emulateCache>
+template <bool debug, bool emulateCache, bool track>
 FORCE_INLINE uint64 SH2::InterpretNext() { // Brimir: forced into the Advance loop (BRIMIR_FORK.md, performance)
     if (std::bit_cast<uint16>(m_intrFlags) == kIntrFlagsPendingAllowed) [[unlikely]] {
         // Service interrupt
@@ -2351,6 +2375,10 @@ FORCE_INLINE uint64 SH2::InterpretNext() { // Brimir: forced into the Advance lo
     const uint32 pc = PC;
     const uint16 instr = FetchInstruction<emulateCache>(pc);
     TraceExecuteInstruction<debug>(m_tracer, pc, instr, m_delaySlot);
+
+    if constexpr (track) {
+        m_vertexTracker->FollowInstruction(*this, IsMaster(), instr);
+    }
 
     const OpcodeType opcode = DecodeTable::s_instance.opcodes[m_delaySlot][instr];
 

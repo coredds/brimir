@@ -2933,6 +2933,7 @@ gpu::GpuVdpRendererCore* CoreWrapper::InstallGpuRenderer(GpuRendererFactory fact
     m_rawHeight = 0;
     m_gpuRenderer->LoadState(*carried);
     m_gpuRenderer->PostLoadStateSync();
+    m_gpuRenderer->SetVertexTracker(m_saturn->GetVertexTracker());
     m_deviceFrame = {};
     m_gpuRenderer->FrameReady = [this](uint32_t width, uint32_t height) {
         m_deviceFrame.width = width;
@@ -3047,6 +3048,28 @@ void CoreWrapper::SetSH2JitEnabled(bool enable) {
         m_saturn->masterSH2.SetJitExecutor(nullptr);
         m_saturn->slaveSH2.SetJitExecutor(nullptr);
     }
+}
+
+bool CoreWrapper::SetVertexTracking(bool enable) {
+    if (!m_saturn) {
+        return !enable;
+    }
+#ifdef BRIMIR_GPU_RENDERER
+    if (m_gpuRenderer && !enable) {
+        m_gpuRenderer->SetVertexTracker(nullptr); // before it goes
+    }
+#endif
+    const bool done = m_saturn->SetVertexTracking(enable);
+#ifdef BRIMIR_GPU_RENDERER
+    if (m_gpuRenderer) {
+        m_gpuRenderer->SetVertexTracker(m_saturn->GetVertexTracker());
+    }
+#endif
+    return done;
+}
+
+bool CoreWrapper::IsVertexTrackingActive() const {
+    return m_saturn && m_saturn->GetVertexTracker() != nullptr;
 }
 
 bool CoreWrapper::IsSH2CacheEmulationActive() const {

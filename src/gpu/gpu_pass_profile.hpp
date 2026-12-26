@@ -27,6 +27,7 @@ public:
         // VDP1 N x
         kVdp1NxCopy, kVdp1NxRaster, kVdp1NxBatchRange, kVdp1NxBucket, kVdp1NxBucketSums, kVdp1NxScatter, kVdp1NxResolve,
         kVdp1NxErase, kVdp1NxFbWrite, kVdp1NxRebuild, kVdp1NxResolveFast, kVdp1NxFilter,
+        kVdp1NxCrackFill,
         // VDP2
         kVdp2Sprite, kVdp2SpriteNx, kVdp2Other,
         kLabelCount

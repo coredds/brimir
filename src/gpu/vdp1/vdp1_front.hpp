@@ -20,6 +20,7 @@
 // - before an op of another kind (erase, CPU framebuffer write);
 // - before a VRAM write into a range a command of the batch uses: its texture, colour look-up table (CMDCOLR * 8,
 //   32 bytes), Gouraud table and command table (32-byte granules);
+// - with crack fill, at the swap of a drawn framebuffer (SwapFramebuffer), before its CrackFill op;
 // - when the draw framebuffer changed (a swap between commands): Vdp1BatchPushConstants::drawFB is per batch;
 // - between spans at the fragment, span or command capacity (kMaxFragmentsPerBatch, kMaxSpansPerBatch,
 //   kMaxCommandsPerBatch; a command split there is repeated in the next batch);
@@ -43,10 +44,13 @@
 
 #include <ymir/hw/vdp/vdp1_defs.hpp>
 #include <ymir/hw/vdp/vdp_configs.hpp>
+#include <ymir/hw/sh2/vertex_tracker.hpp>
 #include <ymir/hw/vdp/vdp_state.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 namespace brimir::gpu::vdp1 {
@@ -80,13 +84,30 @@ struct Vdp1DrawBatch {
     Vdp1BatchEnd end;
 };
 
-enum class Vdp1OpKind : uint8_t { Draw, Erase, FbWrites };
+enum class Vdp1OpKind : uint8_t { Draw, Erase, FbWrites, CrackFill };
 
-/// @brief One op: index is into batches (Draw), erases (Erase) or fbWriteRuns (FbWrites).
+/// @brief One op: index is into batches (Draw), erases (Erase), fbWriteRuns (FbWrites) or crackFills (CrackFill).
 struct Vdp1Op {
     Vdp1OpKind kind;
     uint32_t index;
 };
+
+/// @brief VDP1 crack fill of framebuffer `fb`, about to be shown (vdp1_hw_params.hpp "N x cover map"). The native
+/// passes have nothing to do for it.
+struct Vdp1CrackFill {
+    uint32_t fb;
+    uint32_t rasterFlags; // of the last command drawn to it
+    // The part filled, in game pixels from the top left (lines as Vdp1CrackFillLines): what the system clips of the
+    // commands drawn since the last fill let them reach
+    uint32_t width;
+    uint32_t lines;
+};
+
+/// @brief Whether one of the CPU framebuffer writes goes to framebuffer `fb`.
+inline bool Vdp1FbWritesReach(std::span<const Vdp1FbWrite> writes, uint32_t fb) {
+    return std::any_of(writes.begin(), writes.end(),
+                       [fb](const Vdp1FbWrite &w) { return Vdp1FbWriteFb(w.address) == fb; });
+}
 
 /// @brief ops[firstOp, + opCount).
 struct Vdp1Segment {
@@ -108,6 +129,12 @@ struct Vdp1OpList {
     std::vector<Vdp1ErasePushConstants> erases;
     std::vector<Vdp1FbWrite> fbWrites;
     std::vector<Vdp1FbWritePushConstants> fbWriteRuns; // [offset, + count) of fbWrites, applied in order
+    std::vector<Vdp1CrackFill> crackFills;             // only with SetCrackFill
+
+    // Only with SetVertexTracker: by index into commands, what the game rounded away from XA YA XB YB XC YC XD YD, in
+    // 1/VertexTracker::kFractionOne of a VDP1 pixel (before the vertical doubling of doubleV), kFractionUnknown where
+    // it isn't known. Shorter than commands (or empty): not known for the rest. The native passes don't use it.
+    std::vector<std::array<int16_t, 8>> fractions;
 
     void Clear();
     bool Empty() const {
@@ -188,6 +215,18 @@ public:
     }
     /// @brief VDP1WriteVRAM, after VDPState wrote the new value: closes the open batch if it reads the written word.
     void WriteVRAM(uint32_t address);
+    /// @brief VDP1 crack fill (off by default): SwapFramebuffer then emits CrackFill ops.
+    void SetCrackFill(bool enabled) {
+        m_crackFill = enabled;
+    }
+    /// @brief VDP1 exact corners: with a tracker the op lists have the fractions of the corners of distorted sprites
+    /// and polygons. The tracker must outlive this object, or be taken away (nullptr, the default) before it goes.
+    void SetVertexTracker(const ymir::sh2::VertexTracker *tracker) {
+        m_vertexTracker = tracker;
+    }
+    /// @brief VDP1SwapFramebuffer, before fbIndex flips: with crack fill, the draw framebuffer is filled if a command
+    /// drew to it since its last fill.
+    void SwapFramebuffer();
     /// @brief At VDP2EndFrame: the ops so far are replayed before that VDP2 frame.
     void MarkFrameBoundary();
 
@@ -224,6 +263,15 @@ private:
     uint32_t m_segmentStart = 0;
     Vdp1BatchLimits m_limits;
     bool m_hazardTracking = true;
+    bool m_crackFill = false;
+    const ymir::sh2::VertexTracker *m_vertexTracker = nullptr;
+    struct FillState {
+        bool drawn = false; // since the last CrackFill op
+        uint32_t rasterFlags = 0;
+        uint32_t width = 0, lines = 0;
+        void Add(uint32_t flags, sint32 clipH, sint32 clipV);
+    };
+    std::array<FillState, 2> m_fillState{}; // by framebuffer
     Vdp1FrontStats m_stats;
 
     // Open batch (commands and spans are appended to m_ops directly)
@@ -238,6 +286,8 @@ private:
     Vdp1CommandParams m_cmd{};
     bool m_cmdInBatch = false;
     bool m_cmdHasSpans = false;
+    bool m_cmdHasFractions = false; // any of m_cmdFractions is known
+    std::array<int16_t, 8> m_cmdFractions{};
     struct Range {
         uint32_t address, size;
     };

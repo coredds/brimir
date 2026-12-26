@@ -244,6 +244,14 @@ std::vector<uint8_t> GlSceneGpu::ReadNxSurface(gpu::GpuVdpRendererCore &renderer
     return ReadGlBytes(m_context->Gl(), vdp1->NxSurfaceBuffer(), gpu::vdp1::Vdp1NxFbramBufferSize(scale));
 }
 
+std::vector<uint8_t> GlSceneGpu::ReadNxCover(gpu::GpuVdpRendererCore &renderer, uint32_t scale, uint32_t fb) {
+    const gpu::gl::Vdp1GlBackend *vdp1 = Renderer(renderer).Vdp1Backend();
+    if (vdp1 == nullptr || !vdp1->CrackFill() || vdp1->NxScale() != scale) {
+        return {};
+    }
+    return ReadGlBytes(m_context->Gl(), vdp1->CoverBuffer(fb), gpu::vdp1::Vdp1NxCoverBufferSize(scale));
+}
+
 SceneNxStats GlSceneGpu::NxStats(gpu::GpuVdpRendererCore &renderer) {
     gpu::gl::GlVDPRenderer &gl = Renderer(renderer);
     SceneNxStats stats;
@@ -260,9 +268,14 @@ SceneNxStats GlSceneGpu::NxStats(gpu::GpuVdpRendererCore &renderer) {
         stats.vdp1NxSubBatches = s.nxSubBatches;
         stats.vdp1NxMaxSubBatchesPerBatch = s.nxMaxSubBatchesPerBatch;
         stats.vdp1NxOffsetFills = m_nxOffsetFills;
+        stats.vdp1CrackFills = s.crackFills;
         stats.pathTotals = vdp1->NxPathTotalsForTest();
     }
     return stats;
+}
+
+void GlSceneGpu::SetCoverId(gpu::GpuVdpRendererCore &renderer, uint32_t next) {
+    Renderer(renderer).SetVdp1CoverIdForTest(next);
 }
 
 void GlSceneGpu::SetNxFaults(gpu::GpuVdpRendererCore &renderer, uint64_t vdp1NxBytes, bool failVdp2SpriteNx) {

@@ -60,6 +60,9 @@ struct Args {
     bool jitSyncCompile = false; // --jit-sync-compile: the JIT core compiles without a worker thread
     bool cdPreload = true;     // the core's default (brimir_cd_preload enabled)
     bool threadedVdp = true;   // the core's default; --no-threaded-vdp renders VDP1/VDP2 on the emulation thread
+    bool sh2Cache = false;     // --sh2-cache: SH-2 cache emulation (brimir_sh2_cache)
+    bool vertexTracking = false; // --vertex-tracking: recover the VDP1 vertices' fractions (ymir::sh2::VertexTracker)
+    std::string cornerLog;     // --corner-log <file>
     bool hash = false;         // --hash: print a frame hash per measured frame
     bool audioHash = false;    // --audio-hash: print a hash of each measured frame's PCM output
     int saveStateEvery = 0;    // --save-state-every N <dir>: write the core state after every Nth measured frame
@@ -127,6 +130,15 @@ void PrintUsage(std::FILE* out) {
         "                brimir core's default is threaded). With threaded VDP the emulation thread\n"
         "                waits for the VDP2 thread at the end of the frame, which hides SH-2 gains\n"
         "                from the frame time. --lockstep always runs unthreaded.\n"
+        "  --sh2-cache   emulate the SH-2 caches (the brimir_sh2_cache core option; the JIT is not used then)\n"
+        "  --vertex-tracking\n"
+        "                recover the fractions of the VDP1 vertices that games round away, as the\n"
+        "                brimir_vdp1_exact_corners core option does (it needs a GPU renderer to draw with them; here\n"
+        "                they cost their time and nothing else changes). Not with --sh2-jit or --lockstep.\n"
+        "  --corner-log <file>\n"
+        "                with --vertex-tracking: write a 56-byte record per polygon, distorted sprite and line\n"
+        "                drawn (frame, address, 16 command words, 8 fractions; tools/perf/corner_log.py reads it)\n"
+        "                and print how many corners were recovered\n"
         "  --jit-backend code backend of the JIT: ir (IR interpreter) or x64 (native, x86-64 builds).\n"
         "                Default: x64 when built, else ir. Needs --sh2-jit or --lockstep (applies\n"
         "                to the JIT core).\n"
@@ -232,6 +244,14 @@ ParseResult ParseArgs(int argc, char** argv, Args& args) {
             args.threadedVdp = false;
             continue;
         }
+        if (opt == "--sh2-cache") {
+            args.sh2Cache = true;
+            continue;
+        }
+        if (opt == "--vertex-tracking") {
+            args.vertexTracking = true;
+            continue;
+        }
         if (opt == "--hash") {
             args.hash = true;
             continue;
@@ -296,6 +316,8 @@ ParseResult ParseArgs(int argc, char** argv, Args& args) {
             args.sweepSummary = value;
         } else if (opt == "--state") {
             args.state = value;
+        } else if (opt == "--corner-log") {
+            args.cornerLog = value;
         } else if (opt == "--dump-state") {
             args.dumpState = value;
         } else if (opt == "--dump-at") {
@@ -387,6 +409,14 @@ ParseResult ParseArgs(int argc, char** argv, Args& args) {
     // options would otherwise be silently ignored.
     if (args.lockstep >= 0 && (args.sh2Jit || args.framesGiven || args.warmupGiven)) {
         std::fprintf(stderr, "--lockstep cannot be combined with --sh2-jit, --frames or --warmup\n");
+        return ParseResult::Error;
+    }
+    if (args.vertexTracking && (args.sh2Jit || args.lockstep >= 0)) {
+        std::fprintf(stderr, "--vertex-tracking cannot be combined with --sh2-jit or --lockstep\n");
+        return ParseResult::Error;
+    }
+    if (!args.cornerLog.empty() && !args.vertexTracking) {
+        std::fprintf(stderr, "--corner-log needs --vertex-tracking\n");
         return ParseResult::Error;
     }
     if (args.hash && (args.lockstep >= 0 || args.dumpAt >= 0)) {
@@ -650,6 +680,7 @@ int LoadContent(brimir::CoreWrapper& core, const Args& args, const std::filesyst
         const std::string saveStr = saveDir.string();
         const std::string systemStr = systemDir.string();
         core.SetDiscPreloadEnabled(args.cdPreload);
+        core.SetSH2CacheEmulation(args.sh2Cache);
         if (!core.LoadGame(args.game.c_str(), saveStr.c_str(), systemStr.c_str())) {
             return LoadFailure("Failed to load game: " + core.GetLastError());
         }
@@ -968,6 +999,21 @@ int Run(const Args& args, const std::filesystem::path& saveDir, const std::files
             std::printf("widescreen: no hack for this disc\n");
         }
     }
+    ymir::sh2::VertexTracker* tracker = nullptr;
+    const std::unique_ptr<std::FILE, int (*)(std::FILE*)> cornerLog{
+        args.cornerLog.empty() ? nullptr : std::fopen(args.cornerLog.c_str(), "wb"), &std::fclose};
+    if (args.vertexTracking) {
+        if (!core.SetVertexTracking(true)) {
+            std::fprintf(stderr, "Not enough memory for --vertex-tracking\n");
+            return 2;
+        }
+        tracker = core.GetSaturn()->GetVertexTracker();
+        if (!args.cornerLog.empty() && !cornerLog) {
+            std::fprintf(stderr, "Failed to write %s\n", args.cornerLog.c_str());
+            return 2;
+        }
+        tracker->SetCornerLog(cornerLog.get());
+    }
     TraceSession trace; // destroyed before core
     if (!trace.Open(core, args)) {
         return 2;
@@ -980,6 +1026,9 @@ int Run(const Args& args, const std::filesystem::path& saveDir, const std::files
             core.SetControllerState(0, brimir_tools::JoypadAt(args.inputScript, frame));
         }
         const bool started = core.CheatsMayApply();
+        if (tracker != nullptr) {
+            tracker->SetLogFrame(static_cast<uint32_t>(frame));
+        }
         core.RunFrame();
         if (!started && core.CheatsMayApply()) {
             std::printf("game started after frame %d\n", frame);
@@ -1190,6 +1239,18 @@ int Run(const Args& args, const std::filesystem::path& saveDir, const std::files
         std::printf("cd preload   : %s\n", args.cdPreload ? "on" : "off");
     }
     std::printf("threaded VDP : %s\n", args.threadedVdp ? "on" : "off");
+    if (core.IsSH2CacheEmulationActive()) {
+        std::printf("sh2 cache    : on\n");
+    }
+    if (tracker != nullptr) {
+        std::printf("vertex track : on\n");
+    }
+    if (cornerLog) {
+        const auto known = static_cast<unsigned long long>(tracker->GetLoggedKnownCorners());
+        const auto total = static_cast<unsigned long long>(tracker->GetLoggedCorners());
+        std::printf("corners      : %llu of %llu recovered (%.2f%%)\n", known, total,
+                    total != 0 ? 100.0 * static_cast<double>(known) / static_cast<double>(total) : 0.0);
+    }
     // Frames over one 60 Hz frame time (16.7 ms): the stutter count.
     const long long over167 = static_cast<long long>(
         std::count_if(frameMs.begin(), frameMs.end(), [](double ms) { return ms > 16.7; }));

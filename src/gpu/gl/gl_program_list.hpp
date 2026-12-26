@@ -13,6 +13,9 @@
 #include "gpu/shaders/generated_gl/vdp1_bucket_sums.glsl.h"
 #include "gpu/shaders/generated_gl/vdp1_bucket_sums_nx.glsl.h"
 #include "gpu/shaders/generated_gl/vdp1_bucket_sums_nx_add.glsl.h"
+#include "gpu/shaders/generated_gl/vdp1_cover_erase.glsl.h"
+#include "gpu/shaders/generated_gl/vdp1_cover_fb_write.glsl.h"
+#include "gpu/shaders/generated_gl/vdp1_crack_fill.glsl.h"
 #include "gpu/shaders/generated_gl/vdp1_erase.glsl.h"
 #include "gpu/shaders/generated_gl/vdp1_erase_nx.glsl.h"
 #include "gpu/shaders/generated_gl/vdp1_fb_write.glsl.h"
@@ -24,6 +27,9 @@
 #include "gpu/shaders/generated_gl/vdp1_raster_nx.glsl.h"
 #include "gpu/shaders/generated_gl/vdp1_raster_nx_hybrid.glsl.h"
 #include "gpu/shaders/generated_gl/vdp1_raster_nx_overwrite.glsl.h"
+#include "gpu/shaders/generated_gl/vdp1_raster_nx_cover.glsl.h"
+#include "gpu/shaders/generated_gl/vdp1_raster_nx_hybrid_cover.glsl.h"
+#include "gpu/shaders/generated_gl/vdp1_raster_nx_overwrite_cover.glsl.h"
 #include "gpu/shaders/generated_gl/vdp1_rebuild_nx.glsl.h"
 #include "gpu/shaders/generated_gl/vdp1_resolve.glsl.h"
 #include "gpu/shaders/generated_gl/vdp1_resolve_fast_nx.glsl.h"
@@ -72,5 +78,19 @@ inline constexpr std::array<const shaders::GlProgramSource *, 27> kRendererGlPro
 
 // The renderer programs' largest needs.
 inline constexpr GlProgramUsage kRendererGlUsage = MaxUsage(kRendererGlPrograms);
+
+// The VDP1 crack fill's programs, compiled only with that option on (in generated-name order). Not in the list above:
+// two of them use 8 storage buffers, the least any GL 4.3 context has; the derived limits stay as without the option.
+inline constexpr std::array<const shaders::GlProgramSource *, 6> kCrackFillGlPrograms{
+    &shaders::kVdp1CoverEraseGl,
+    &shaders::kVdp1CoverFbWriteGl,
+    &shaders::kVdp1CrackFillGl,
+    &shaders::kVdp1RasterNxCoverGl,
+    &shaders::kVdp1RasterNxHybridCoverGl,
+    &shaders::kVdp1RasterNxOverwriteCoverGl,
+};
+inline constexpr GlProgramUsage kCrackFillGlUsage = MaxUsage(kCrackFillGlPrograms);
+static_assert(kCrackFillGlUsage.storageBuffers == 8 && kCrackFillGlUsage.outputResources == 8 &&
+              kCrackFillGlUsage.images == 0 && kCrackFillGlUsage.textures == 0);
 
 } // namespace brimir::gpu::gl

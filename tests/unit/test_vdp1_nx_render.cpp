@@ -327,6 +327,118 @@ TEST_CASE("VDP1 N x renders of a half-transparent mesh scene (BRIMIR_NX_RENDER_O
     }
 }
 
+namespace {
+
+// The see-through crack sub-pixels of the shown part of framebuffer fb: uncovered runs under one game pixel long,
+// across or down, with something drawn on both sides
+uint64 CountCracks(const nx::NxCover &cover, uint32 fb, uint32 rasterFlags, uint32 width, uint32 height) {
+    const uint32 n = cover.scale, pitch = gpu::Vdp1RasFbSizeH(rasterFlags);
+    const bool fields = gpu::Vdp1CrackFillFields(rasterFlags), pixel8 = gpu::Vdp1RasPixel8(rasterFlags);
+    const uint32 w = std::min(width, pitch) * n, h = std::min(height, gpu::Vdp1CrackFillLines(rasterFlags)) * n;
+    const auto covered = [&](uint32 X, uint32 Y) {
+        const uint32 y = Y / n, pixel = (fields ? y >> 1 : y) * pitch + X / n;
+        return cover.fb[fb][gpu::Vdp1NxCoverIndex(fields && (y & 1) != 0, pixel8 ? pixel : pixel * 2,
+                                                  (Y % n) * n + X % n, n)] != 0;
+    };
+    std::vector<uint8> hit(size_t{w} * h, 0);
+    for (const bool down : {false, true}) {
+        const uint32 rows = down ? w : h, length = down ? h : w;
+        for (uint32 row = 0; row < rows; ++row) {
+            uint32 run = length; // the length of the uncovered run before k (`length`: none, or it began at the edge)
+            for (uint32 k = 0; k < length; ++k) {
+                if (!(down ? covered(row, k) : covered(k, row))) {
+                    run += run < length;
+                    continue;
+                }
+                for (uint32 b = 1; run < n && b <= run; ++b) {
+                    hit[down ? size_t{k - b} * w + row : size_t{row} * w + k - b] = 1;
+                }
+                run = 0;
+            }
+        }
+    }
+    return std::count(hit.begin(), hit.end(), uint8{1});
+}
+
+} // namespace
+
+TEST_CASE("VDP1 crack fill on captured frames (BRIMIR_VDP1_CAPTURES; BRIMIR_NX_RENDER_OUT: pictures)",
+          "[.][nx-cracks]") {
+    const char *capDir = std::getenv("BRIMIR_VDP1_CAPTURES");
+    const char *outDir = std::getenv("BRIMIR_NX_RENDER_OUT");
+    if (capDir == nullptr) {
+        SKIP("BRIMIR_VDP1_CAPTURES is not set");
+    }
+    uint32 frames = 0;
+    for (const auto &e : fs::recursive_directory_iterator(capDir)) {
+        if (e.path().extension() != ".bin" || e.path().filename().string().rfind("vdp1ops_", 0) != 0) {
+            continue;
+        }
+        const std::string name = e.path().parent_path().filename().string() + e.path().stem().string().substr(7);
+        gpu::Vdp1OpDump d;
+        REQUIRE(gpu::ReadVdp1OpDump(e.path().string(), d));
+        gpu::Vdp1CrackFill fill{};
+        uint32 batches = 0;
+        for (const gpu::Vdp1OpList &l : d.lists) {
+            if (!l.batches.empty()) {
+                const gpu::Vdp1DrawBatch &b = l.batches.back();
+                const uint32 flags = l.commands[b.cmdOffset + b.cmdCount - 1].rasterFlags;
+                fill = {b.drawFB & 1u, flags, gpu::Vdp1RasFbSizeH(flags), gpu::Vdp1CrackFillLines(flags)};
+                ++batches;
+            }
+        }
+        if (batches == 0) {
+            continue;
+        }
+        ++frames;
+        const bool fractions =
+            std::any_of(d.lists.begin(), d.lists.end(), [](const gpu::Vdp1OpList &l) { return !l.fractions.empty(); });
+        for (const auto &[n, exact] : std::vector<std::pair<uint32, bool>>{
+                 {2, false}, {2, true}, {3, false}, {3, true}, {4, false}, {4, true}}) {
+            if (exact && !fractions) {
+                continue;
+            }
+            auto native = std::make_unique<ref::Fbram>();
+            ToFbram(d.fbramStart, *native);
+            nx::NxFbram surface(n);
+            surface.ReplicateFrom(*native);
+            nx::NxCover cover(n);
+            for (auto &map : cover.fb) {
+                map.assign(map.size(), 0); // the framebuffer was erased before the frame
+            }
+            nx::ReferenceNx r{*native, surface, nx::Options{.scale = n}, d.vramStart};
+            r.SetCover(&cover);
+            for (gpu::Vdp1OpList l : d.lists) {
+                if (!exact) {
+                    l.fractions.clear();
+                }
+                std::erase_if(l.ops, [](const gpu::Vdp1Op &op) { return op.kind == gpu::Vdp1OpKind::CrackFill; });
+                r.Replay(l);
+            }
+            const SpriteDecoder dec{d, ref::DecodeRasterState(fill.rasterFlags, fill.fb)};
+            const auto picture = [&](const char *tag) {
+                if (outDir != nullptr) {
+                    const auto word = [&](uint32 s, uint32 w, uint32 i, uint32 j) { return surface.Word(s, w, i, j); };
+                    const std::string file =
+                        name + "_" + std::to_string(n) + (exact ? "x_exact_" : "x_") + tag + ".ppm";
+                    WritePpm(fs::path(outDir) / file, DecodeSprites(dec, fill.fb, n, word));
+                }
+            };
+            const uint64 before = CountCracks(cover, fill.fb, fill.rasterFlags, d.hres, d.vres);
+            picture("off");
+            nx::CrackFill(fill, surface, cover);
+            const uint64 after = CountCracks(cover, fill.fb, fill.rasterFlags, d.hres, d.vres);
+            picture("fill");
+            std::printf("%-14s %ux %s fields %d: %5llu -> %4llu\n", name.c_str(), n, exact ? "exact" : "whole",
+                        gpu::Vdp1CrackFillFields(fill.rasterFlags), static_cast<unsigned long long>(before),
+                        static_cast<unsigned long long>(after));
+            CAPTURE(name, n, exact, before, after);
+            CHECK(after * 100 <= before * 15);
+        }
+    }
+    CHECK(frames > 0);
+}
+
 TEST_CASE("VDP1 N x renders of captured frames (BRIMIR_VDP1_CAPTURES, BRIMIR_NX_RENDER_OUT)", "[.][nx-render]") {
     const char *capDir = std::getenv("BRIMIR_VDP1_CAPTURES");
     const char *outDir = std::getenv("BRIMIR_NX_RENDER_OUT");

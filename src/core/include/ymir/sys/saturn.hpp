@@ -28,6 +28,7 @@ See @ref index for instructions on how to use the emulator.
 #include <ymir/hw/scu/scu.hpp>
 #include <ymir/hw/sh1/sh1.hpp>
 #include <ymir/hw/sh2/sh2.hpp>
+#include <ymir/hw/sh2/vertex_tracker.hpp> // Brimir
 #include <ymir/hw/smpc/smpc.hpp>
 #include <ymir/hw/vdp/vdp.hpp>
 
@@ -502,6 +503,23 @@ private:
     // Debugger
 
     debug::DebugBreakManager m_debugBreakMgr;
+
+    // -------------------------------------------------------------------------
+    // Brimir: vertex tracker (see src/core/BRIMIR_FORK.md)
+
+    std::unique_ptr<sh2::VertexTracker> m_vertexTracker;
+
+public:
+    /// @brief Starts or stops recovering the fractions of the VDP1 vertices that games round away. It takes memory and
+    /// time only while it's on, and never changes the emulation.
+    /// @param[in] enable whether to have a vertex tracker
+    /// @return `false` when there's not enough memory for it
+    bool SetVertexTracking(bool enable);
+
+    /// @brief The vertex tracker, or `nullptr` while vertex tracking is off.
+    sh2::VertexTracker *GetVertexTracker() const {
+        return m_vertexTracker.get();
+    }
 };
 
 } // namespace ymir
