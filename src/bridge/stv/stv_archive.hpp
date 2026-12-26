@@ -38,10 +38,7 @@ public:
     virtual bool ReadEntry(const std::string &name, std::vector<uint8> &out, std::string &error) = 0;
 };
 
-// Whether the file name has the extension of an archive the core reads: .zip or .7z, in any case.
-bool IsRomArchiveName(const std::filesystem::path &path);
-
-// The reader for the file's extension; nullptr for another extension. Check IsOpen.
+// The reader for the file's extension, .zip or .7z in any case; nullptr for another extension. Check IsOpen.
 std::unique_ptr<RomArchive> OpenRomArchive(const std::filesystem::path &path);
 
 // An entry's name without its directory, and the key it is found by (that in lower case)

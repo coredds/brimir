@@ -228,6 +228,8 @@ add_library(brimir_libretro SHARED
 
 # Link with Brimir core
 target_link_libraries(brimir_libretro PRIVATE brimir-jit brimir::brimir-core)
+# The bridge's objects read .7z files (ST-V ROM sets)
+target_link_libraries(brimir_libretro PRIVATE lzma-7z)
 if(BRIMIR_VULKAN)
     target_link_libraries(brimir_libretro PRIVATE brimir-gpu)
 endif()

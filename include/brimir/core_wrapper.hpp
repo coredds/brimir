@@ -157,7 +157,7 @@ public:
     /// @brief Shutdown the emulator
     void Shutdown();
 
-    /// @brief Load a game from the given path. A zip file is read as an ST-V arcade ROM set (the contents decide, see
+    /// @brief Load a game from the given path. A zip or 7z is read as an ST-V arcade ROM set (the contents decide, see
     /// DetectContent): the ST-V BIOS is chosen from system_directory (SetBiosPreference) and the system becomes an ST-V
     /// board; the system is a Saturn again after UnloadGame (and at the start of every LoadGame).
     /// @param path Path to the game file
@@ -166,8 +166,9 @@ public:
     /// @return true if successful
     bool LoadGame(const char* path, const char* save_directory = nullptr, const char* system_directory = nullptr);
 
-    /// @brief What LoadGame would make of `path`: not a zip (a Saturn disc image, handled as always), a zip that is not
-    /// an ST-V set, an incomplete set (game and missing files named) or a complete one. Reads the zip's directory only.
+    /// @brief What LoadGame would make of `path`: not a zip or 7z (a Saturn disc image, handled as always), one that is
+    /// not an ST-V set, an incomplete set (game and missing files named) or a complete one. Reads the archive's
+    /// directory only.
     static stv::DetectResult DetectContent(const char* path);
 
     /// @brief The brimir_bios option value ("auto", "jp_101", "us_101", ...) the ST-V BIOS choice takes its preferred
@@ -899,7 +900,7 @@ private:
     std::string m_cdblockDescription = "high-level";
     uint32_t m_scspStepGranularity = 0;
 
-    /// @brief LoadGame for a zip: the error for a zip that is not a complete ST-V set, else loads the set
+    /// @brief LoadGame for a zip or 7z: the error for one that is not a complete ST-V set, else loads the set
     bool LoadSTVContent(const stv::DetectResult& detected, const std::filesystem::path& gamePath,
                         const char* save_directory, const char* system_directory);
 

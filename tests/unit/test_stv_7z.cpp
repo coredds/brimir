@@ -250,11 +250,6 @@ TEST_CASE("ST-V archive: the reader follows the extension", "[stv][7z]") {
     test::WriteTestZip(dir.path / "a.ZIP", {Entry("a.bin", kA)});
     test::WriteTestBytes(dir.path / "a.7Z", test::sevenzip::kSolid);
 
-    CHECK(stv::IsRomArchiveName("x/a.zip"));
-    CHECK(stv::IsRomArchiveName("x/a.7Z"));
-    CHECK_FALSE(stv::IsRomArchiveName("x/a.cue"));
-    CHECK_FALSE(stv::IsRomArchiveName("x/7z"));
-    CHECK_FALSE(stv::IsRomArchiveName(""));
 
     for (const char *name : {"a.ZIP", "a.7Z"}) {
         INFO(name);
@@ -266,7 +261,8 @@ TEST_CASE("ST-V archive: the reader follows the extension", "[stv][7z]") {
         REQUIRE(archive->ReadEntry("A.bin", data, error));
         CHECK(data == kA);
     }
-    CHECK(stv::OpenRomArchive(dir.path / "a.cue") == nullptr);
+    for (const char *name : {"a.cue", "7z", "a7z"}) CHECK(stv::OpenRomArchive(dir.path / name) == nullptr);
+    CHECK(stv::OpenRomArchive({}) == nullptr);
 
     // Unreadable or absent: an archive that is not open
     const std::unique_ptr<stv::RomArchive> absent = stv::OpenRomArchive(dir.path / "absent.7z");

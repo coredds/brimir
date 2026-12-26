@@ -199,9 +199,9 @@ bool BuildCartImage(RomSource &source, std::span<const RomEntry> roms, std::vect
     return true;
 }
 
-bool BuildCartImage(ZipReader &zip, std::span<const RomEntry> roms, std::vector<uint8_t> &image, std::string &error,
-                    uint8_t gapFill) {
-    RomSource source(zip);
+bool BuildCartImage(RomArchive &archive, std::span<const RomEntry> roms, std::vector<uint8_t> &image,
+                    std::string &error, uint8_t gapFill) {
+    RomSource source(archive);
     return BuildCartImage(source, roms, image, error, gapFill);
 }
 
@@ -214,8 +214,8 @@ bool BuildCartImage(RomSource &source, const GameInfo &game, std::vector<uint8_t
     return false;
 }
 
-bool BuildCartImage(ZipReader &zip, const GameInfo &game, std::vector<uint8_t> &image, std::string &error) {
-    RomSource source(zip);
+bool BuildCartImage(RomArchive &archive, const GameInfo &game, std::vector<uint8_t> &image, std::string &error) {
+    RomSource source(archive);
     return BuildCartImage(source, game, image, error);
 }
 
@@ -230,8 +230,8 @@ bool ReadDefaultEEPROM(RomSource &source, const GameInfo &game, std::array<uint8
     }
     std::vector<uint8_t> data;
     std::string reason = "not in the archive";
-    ZipReader *zip = source.Find(game.eeprom.file, game.eeprom.crc32);
-    if (zip == nullptr || !zip->ReadEntry(game.eeprom.file, data, reason)) {
+    RomArchive *archive = source.Find(game.eeprom.file, game.eeprom.crc32);
+    if (archive == nullptr || !archive->ReadEntry(game.eeprom.file, data, reason)) {
         error = std::string(game.shortName) + ": cannot read " + game.eeprom.file + ": " + reason;
         return false;
     }
@@ -250,8 +250,8 @@ bool ReadDefaultEEPROM(RomSource &source, const GameInfo &game, std::array<uint8
     return true;
 }
 
-bool ReadDefaultEEPROM(ZipReader &zip, const GameInfo &game, std::array<uint8_t, 128> &cells, std::string &error) {
-    RomSource source(zip);
+bool ReadDefaultEEPROM(RomArchive &archive, const GameInfo &game, std::array<uint8_t, 128> &cells, std::string &error) {
+    RomSource source(archive);
     return ReadDefaultEEPROM(source, game, cells, error);
 }
 

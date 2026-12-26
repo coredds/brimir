@@ -26,6 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   about 30 % more of the thin gaps than whole ones, and the fill closes nearly all of them. It has no effect with SH-2
   JIT, and corners calculated on the SCU DSP stay as they are. The vertex tracker is a port of rmccune83's work for
   Mednafen.
+- **ST-V ROM sets in `.7z` files** - a MAME set packed as `.7z` loads as a `.zip` does (issue #13): recognised by its
+  contents, every file checked by its CRC-32, and a clone's parent may be a `.zip` or a `.7z`. Archives made with LZMA
+  or LZMA2 (7-Zip's default) or stored work, solid ones too; encrypted ones and other methods are refused with a
+  message. Saturn discs in archives stay unsupported. Update `brimir_libretro.info` with the core: RetroArch's file
+  browser shows `.7z` files for it only then.
 
 ## [0.16.0] - 2026-12-24
 

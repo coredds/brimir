@@ -28,12 +28,12 @@
 
 #include <ymir/sys/backup_ram.hpp>
 
+#include <stv/stv_archive.hpp>
 #include <stv/stv_bios.hpp>
 #include <stv/stv_cartridge.hpp>
 #include <stv/stv_loader.hpp>
 #include <stv/stv_state.hpp>
 #include <stv/stv_system.hpp>
-#include <stv/stv_zip.hpp>
 
 #ifdef BRIMIR_GPU_RENDERER
 #include <gpu/common/gpu_vdp_renderer_core.hpp>
@@ -519,10 +519,10 @@ bool CoreWrapper::LoadGame(const char* path, const char* save_directory, const c
             return false;
         }
 
-        // A zip is read as an ST-V ROM set: the contents decide, never the name or the extension
+        // A zip or 7z is read as an ST-V ROM set: the contents decide, never the name
         {
             const stv::DetectResult detected = stv::DetectSTVContent(gamePath);
-            if (detected.kind != stv::DetectKind::NotZip) {
+            if (detected.kind != stv::DetectKind::NotArchive) {
                 return LoadSTVContent(detected, gamePath, save_directory, system_directory);
             }
         }
@@ -788,16 +788,13 @@ stv::DetectResult CoreWrapper::DetectContent(const char* path) {
     try {
         return stv::DetectSTVContent(PathFromUtf8(path));
     } catch (...) {
-        // A .zip the core cannot even look at is still zip content (LoadGame reports it), never a Saturn disc
-        std::string_view text(path);
+        // An archive the core cannot even look at is still one (LoadGame reports it), never a Saturn disc
+        std::string text(path);
+        std::transform(text.begin(), text.end(), text.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         stv::DetectResult result;
-        if (text.size() >= 4) {
-            std::string ext(text.substr(text.size() - 4));
-            std::transform(ext.begin(), ext.end(), ext.begin(),
-                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            if (ext == ".zip") {
-                result.kind = stv::DetectKind::Unreadable;
-            }
+        if (text.ends_with(".zip") || text.ends_with(".7z")) {
+            result.kind = stv::DetectKind::Unreadable;
         }
         return result;
     }
@@ -817,16 +814,21 @@ stv::STVIOBoard* CoreWrapper::STVIOBoardOrNull() {
 
 bool CoreWrapper::LoadSTVContent(const stv::DetectResult& detected, const std::filesystem::path& gamePath,
                                  const char* save_directory, const char* system_directory) {
+    const std::u8string extension = gamePath.extension().u8string();
+    const bool is7z = extension == u8".7z" || extension == u8".7Z";
     if (detected.kind == stv::DetectKind::Unreadable) {
-        m_lastError = PathToUtf8(gamePath.filename()) + " is not a readable zip archive (damaged, truncated or zip64)";
+        m_lastError = PathToUtf8(gamePath.filename()) +
+                      (is7z ? " is not a readable 7z archive (damaged, truncated, encrypted or not supported)"
+                            : " is not a readable zip archive (damaged, truncated or zip64)");
         return false;
     }
     if (detected.kind == stv::DetectKind::NotSTV) {
         m_lastError = PathToUtf8(gamePath.filename()) + " is not a known ST-V game (MAME set)";
         return false;
     }
-    if (detected.kind == stv::DetectKind::SaturnDiscZip) {
-        m_lastError = "Zip files are only supported for ST-V games; unzip Saturn discs or convert them to CHD";
+    if (detected.kind == stv::DetectKind::SaturnDiscArchive) {
+        m_lastError = is7z ? "7z files are only supported for ST-V games; extract Saturn discs or convert them to CHD"
+                           : "Zip files are only supported for ST-V games; unzip Saturn discs or convert them to CHD";
         return false;
     }
     if (detected.kind == stv::DetectKind::Refused) {
@@ -864,21 +866,21 @@ bool CoreWrapper::LoadSTVContent(const stv::DetectResult& detected, const std::f
     std::vector<uint8_t> cart;
     std::array<uint8_t, stv::kSTVEEPROMSize> eeprom;
     {
-        stv::ZipReader zip(gamePath);
-        if (!zip.IsOpen()) {
+        const std::unique_ptr<stv::RomArchive> archive = stv::OpenRomArchive(gamePath);
+        if (archive == nullptr || !archive->IsOpen()) {
             m_lastError = "Cannot read " + PathToUtf8(gamePath);
             return false;
         }
-        // A split clone: the files it shares with its parent come from the parent's zip
-        std::unique_ptr<stv::ZipReader> parentZip;
-        if (!detected.parentZip.empty()) {
-            parentZip = std::make_unique<stv::ZipReader>(detected.parentZip);
-            if (!parentZip->IsOpen()) {
-                m_lastError = "Cannot read " + PathToUtf8(detected.parentZip);
+        // A split clone: the files it shares with its parent come from the parent's archive
+        std::unique_ptr<stv::RomArchive> parentArchive;
+        if (!detected.parentArchive.empty()) {
+            parentArchive = stv::OpenRomArchive(detected.parentArchive);
+            if (parentArchive == nullptr || !parentArchive->IsOpen()) {
+                m_lastError = "Cannot read " + PathToUtf8(detected.parentArchive);
                 return false;
             }
         }
-        stv::RomSource source(zip, parentZip.get());
+        stv::RomSource source(*archive, parentArchive.get());
         if (!stv::BuildCartImage(source, game, cart, error) || !stv::ReadDefaultEEPROM(source, game, eeprom, error)) {
             m_lastError = error;
             return false;

@@ -32,11 +32,6 @@ std::string EntryKey(const std::string &name) {
     return Lower(EntryBaseName(name));
 }
 
-bool IsRomArchiveName(const std::filesystem::path &path) {
-    const std::string extension = Lower(PathToUtf8(path.extension()));
-    return extension == ".zip" || extension == ".7z";
-}
-
 std::unique_ptr<RomArchive> OpenRomArchive(const std::filesystem::path &path) {
     const std::string extension = Lower(PathToUtf8(path.extension()));
     if (extension == ".zip") return std::make_unique<ZipReader>(path);
