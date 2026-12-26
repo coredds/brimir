@@ -2645,6 +2645,50 @@ process open. No used run started above the 5 % load limit; none was rejected.
 
 The gate does not test the OpenGL renderer, nor the option on.
 
+### 2026-12-25, `feature/subpixel-corners` VDP1 exact corners (`43784c6`) against `master` (`ddd3200`)
+
+The option `brimir_vdp1_exact_corners` with its vertex tracker, and crack fill (the entry above); both off in every
+run here.
+
+Result: **no complete `GATE: PASS` in one run on the final commit; every check passed on it, over three runs of the same
+binaries.** `d8192b9`, the commit before the code move below, has a whole pass.
+
+- `d8192b9`, whole and at the defaults, 119 min: `GATE: PASS`. But Vulkan `cpu` was higher in all 12 cases, by 0.5 to
+  1.9 %: below the limit, and consistent.
+- *The cause:* code placement. The tracker's code was in `.text$a0` and moved the hot code behind it. `c58b4e0` puts it
+  into `.text$c0` (README, "Code layout") and takes the tracker's calls out of the DMA loops that run without it.
+- *What is left:* Vulkan `cpu` -0.27 to +0.85 % (`sfz3` apart, below), higher in 8 of the other 10 cases, by 0.05 ms per
+  frame at most. The maintainer accepted a remainder of this size on 2026-12-25.
+- `43784c6`, run 1 (52 min) and run 2 (50 min), whole and at the defaults: `GATE: FAIL` both times, because `vk-speed`
+  was not measured: its self-check (base against base) had a `cpu` spread of 5.81 and 3.60 %, from one slow run of 8 at
+  4x each time. The other four checks passed in both runs.
+- Run 3, `vk-speed` alone: the self-check failed again (8.12 %).
+- Run 4, `vk-speed` alone (`-Skip 'sw-output,vk-output,sw-speed,sw-dll-speed'`), the display kept on, 56 min: pass, so
+  `GATE: INCOMPLETE`. Self-check spread 1.01 % or less in `cpu`.
+- *The failed self-checks:* in runs 2 and 3 the slow run is the one in which the display went off (30 min without
+  input) or on again (System log, Kernel-Power event 566). Run 1's slow run has no such event and is unexplained.
+
+SHA-256 (first 16 digits): base bench `3613EA837824A315`, core `A82CBC686C517BEC`, vkhost `68E4C642219013D7`;
+`d8192b9` bench `FDFCE74A69A6A423`, core `F4F963085BFBC239`, vkhost `EB466109BF8B8DDD`;
+`43784c6` bench `61CCD29D2B66D869`, core `71041EBC14F1A1C4`, vkhost `2E52D9B545C3AA48`.
+
+Machine: as the entry before. InventorySvc `Stopped` before and after each run on `43784c6`; no driver or hardware error
+events.
+
+| check (`43784c6`) | result | changes |
+|---|---|---|
+| sw-output, vk-output (runs 1 and 2) | pass | 18 pairs and 51 cases identical |
+| sw-speed (runs 1 and 2) | pass, 6 cases | -0.26 to +0.65 % (`vf2` thr, 6/6) and -0.03 to +0.48 % (`gh` unthr, 6/6) |
+| sw-dll-speed (runs 1 and 2) | pass, 3 cases | -0.72 to +0.58 %; -0.11 to +0.25 % and `sfz3` -4.75 % |
+| vk-speed (run 4) | pass, 12 cases | cpu: `rally` 1x +0.85 % (5/6); total: `gh` 1x +0.72 % (6/6) |
+
+`sfz3` was faster by 3.0 to 3.2 % in Vulkan `cpu` (6/6), and by 4.75 % in one of the two `sw-dll-speed` runs. Nothing in
+the branch explains a gain; this case has moved by about +-3.7 % between identical builds before.
+
+After the gated commit only documentation changed. The gate does not test the OpenGL renderer, nor the options on: those
+were compared separately on `43784c6` (eight games, 2x to 4x and with `--rollback`: OpenGL equal to Vulkan, the save
+states equal to those with the options off).
+
 ## Stage 2 OpenGL speed
 
 The speed measurement that ends stage 2 (design question 1 of the OpenGL renderer: full speed, 60/50 fps, on the

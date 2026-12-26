@@ -122,6 +122,9 @@ tools\perf\measure.ps1 -A <bin dir> -B <bin dir> -Windows 'vf2,megamix' -Modes u
   so only the change under test differs.
 - **Keep/drop decisions:** measure the windows and mode the task targets with `-Windows ... -Modes ... -Rounds 8` or
   more on a quiet machine (nothing else running: no ctest, WSL or builds), after a `-SelfCheck`.
+- **The display must not go on or off during a session** (its idle timeout, or input that wakes it): the Vulkan run it
+  falls into was 4 to 10 % slower in `cpu`, which failed the gate's self-check twice (`regression_gate.md`, 2026-12-25).
+  Keep it on, for example with a process that calls `SetThreadExecutionState(ES_DISPLAY_REQUIRED)` now and then.
 - **Exit codes.** 0: every window x mode has a result. 2 (after the outputs are written): a used run failed, or a cell
   has no p50 result (verdict `n/a`: fewer than two paired rounds). 3: the self-check failed; nothing was measured. 1:
   the script stopped on an error (a wrong parameter, a missing input) when run with `pwsh -File`. There is no exit
