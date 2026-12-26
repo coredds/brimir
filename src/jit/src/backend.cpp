@@ -33,6 +33,10 @@ BackendKind DefaultBackend() {
     return IsBackendAvailable(BackendKind::X64) ? BackendKind::X64 : BackendKind::Ir;
 }
 
+BackendKind CoreBackend() {
+    return IsBackendAvailable(BackendKind::A64) ? BackendKind::A64 : DefaultBackend();
+}
+
 const char *BackendName(BackendKind kind) {
     switch (kind) {
     case BackendKind::Ir:

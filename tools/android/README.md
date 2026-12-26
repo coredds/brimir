@@ -14,8 +14,8 @@ Two text files in this folder are for people, not for the scripts:
 - `TEST-GUIDE.md`: the step-by-step test of a build on the developer's Galaxy A56, ending in the report template.
 
 Build settings: Release, thin LTO (`-DBRIMIR_LTO=ON`), API 26 (`-DANDROID_PLATFORM=android-26`), static C++ runtime
-(`-DANDROID_STL=c++_static`), ELF segments aligned for 16 KB pages, Vulkan renderer compiled in. The arm64 build has no
-JIT (the SH-2 interpreter runs); the x86_64 emulator build has the x64 JIT.
+(`-DANDROID_STL=c++_static`), ELF segments aligned for 16 KB pages, Vulkan renderer compiled in. The arm64 build has the
+ARM64 SH-2 JIT and the x86_64 emulator build the x64 one, both off by default (core option `brimir_sh2_jit`).
 
 ## Install the NDK (once)
 

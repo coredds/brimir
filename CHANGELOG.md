@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **SH-2 JIT on ARM64** (core option "SH-2 JIT (Experimental)", off by default; Android and Linux) - runs the Saturn's
+  two main CPUs as native ARM code, with exactly the same results as the interpreter. On a Retroid Pocket 6 those CPUs
+  took 34% less time on its slow cores and 41% less on its fast ones (median of eight games). It can be switched while
+  playing. Games that need SH-2 cache emulation, such as Astal, keep using the interpreter. The x86-64 JIT is unchanged.
+
 ## [0.17.0] - 2026-12-26
 
 ### Added
@@ -961,6 +967,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ---
 
 ## [Unreleased]
+
+### Added
+- **SH-2 JIT on ARM64** (core option "SH-2 JIT (Experimental)", off by default; Android and Linux) - runs the Saturn's
+  two main CPUs as native ARM code, with exactly the same results as the interpreter. On a Retroid Pocket 6 those CPUs
+  took 34% less time on its slow cores and 41% less on its fast ones (median of eight games). It can be switched while
+  playing. Games that need SH-2 cache emulation, such as Astal, keep using the interpreter. The x86-64 JIT is unchanged.
 
 The roadmap has been revised based on a gap analysis against mature RetroArch cores. The guiding constraint is that Ymir's hardware layer stays verbatim upstream — all features are implemented in Brimir's bridge/libretro layers or proposed to Ymir upstream. See [ROADMAP.md](ROADMAP.md) for the full plan.
 

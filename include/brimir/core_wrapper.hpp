@@ -585,7 +585,7 @@ public:
     bool SetVertexTracking(bool enable);
     bool IsVertexTrackingActive() const;
 
-    /// @brief Select the JIT code backend (default: jit::DefaultBackend()). An unavailable kind
+    /// @brief Select the JIT code backend (default: jit::CoreBackend()). An unavailable kind
     /// selects the IR backend. Changing it drops both executors (and their compiled blocks); if the
     /// JIT is enabled they are recreated with the new backend. Remembered across Initialize().
     void SetSH2JitBackend(jit::BackendKind kind);
@@ -867,7 +867,7 @@ private:
 
     // SH-2 JIT executors (one per CPU), created on first enable
     bool m_sh2JitEnabled = false;
-    jit::BackendKind m_sh2JitBackend; // set to jit::DefaultBackend() in the constructor
+    jit::BackendKind m_sh2JitBackend; // set to jit::CoreBackend() in the constructor
     bool m_sh2JitCompileThread = true;
     // Declared before the executors so it is destroyed after them: their block caches cancel
     // their jobs on it when they are destroyed.

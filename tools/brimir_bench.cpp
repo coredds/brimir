@@ -77,7 +77,7 @@ struct Args {
     bool fixedRtc = false;     // --fixed-rtc: process on UTC; without --state, RTC on the virtual clock at the lockstep date
     bool widescreen = false;   // --widescreen: the Widescreen Hack option on (brimir_widescreen_hack)
     bool backendGiven = false; // --jit-backend given explicitly
-    brimir::jit::BackendKind backend = brimir::jit::DefaultBackend();
+    brimir::jit::BackendKind backend = brimir::jit::CoreBackend();
     bool framesGiven = false; // --frames/--warmup given explicitly (rejected with --lockstep)
     bool warmupGiven = false;
 #ifdef BRIMIR_BENCH_TRACE

@@ -28,13 +28,15 @@ else()
     target_compile_definitions(brimir-jit PUBLIC BRIMIR_JIT_HAS_X64=0)
 endif()
 
-# Lean ARM64 JIT (trial); BRIMIR_JIT_A64_EFFECTIVE is set by the root CMakeLists.
+# Lean ARM64 JIT; BRIMIR_JIT_A64_EFFECTIVE is set by the root CMakeLists.
 if(BRIMIR_JIT_A64_EFFECTIVE)
     target_sources(brimir-jit PRIVATE
         src/a64/a64_compiler.cpp
         src/a64/a64_executor.cpp
     )
     target_link_libraries(brimir-jit PRIVATE asmjit::asmjit)
+    target_compile_definitions(brimir-jit PUBLIC BRIMIR_JIT_HAS_A64=1)
 else()
     target_sources(brimir-jit PRIVATE src/a64/a64_unavailable.cpp)
+    target_compile_definitions(brimir-jit PUBLIC BRIMIR_JIT_HAS_A64=0)
 endif()

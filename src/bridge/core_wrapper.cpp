@@ -378,7 +378,7 @@ std::string CDBlockROMName(const ymir::XXH128Hash& hash) {
 namespace brimir {
 
 CoreWrapper::CoreWrapper()
-    : m_sh2JitBackend(jit::DefaultBackend()) {
+    : m_sh2JitBackend(jit::CoreBackend()) {
     // Reserve framebuffer space (max Saturn resolution)
     m_framebuffer.resize(704 * 512);
 }

@@ -549,12 +549,18 @@ static struct retro_core_option_v2_definition option_defs[] = {
         "brimir_sh2_jit",
         "SH-2 JIT (Experimental)",
         nullptr,
+#if BRIMIR_JIT_HAS_A64
+        "Experimental. Runs the Saturn's two main CPUs (SH-2) as native ARM code, which needs less CPU time and gives "
+        "exactly the same results as the interpreter. Games that need SH-2 cache emulation (Astal and others) do not "
+        "use it. Applies immediately.",
+#else
         "Experimental. Run the SH-2 CPUs through the JIT. It compiles all SH-2 instructions except "
         "exception entry/return and SLEEP to native code on x86-64 (through an IR interpreter on "
         "other CPUs) and is validated to produce exactly the interpreter's results. It is currently "
         "slower than the interpreter in most games (on x86-64 too) and can stutter (frame spikes) "
         "while a game loads a lot of new code. For testing only; leave it off for play. Not "
         "used while SH-2 cache emulation is active.",
+#endif
         nullptr,
         "system",
         {

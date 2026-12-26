@@ -6,6 +6,8 @@
 #include "options.hpp"
 #include "brimir/cheat_engine.hpp"
 #include "brimir/core_wrapper.hpp"
+#include "brimir/jit/a64_executor.hpp"
+#include "brimir/jit/backend.hpp"
 #include "brimir/lockstep.hpp"
 #include "brimir/ram_view.hpp"
 #include "hw_context_owner.hpp"
@@ -500,6 +502,22 @@ static void note_jit_with_sh2_cache(void) {
     g_jitCacheNoted = conflict;
 }
 
+// At the end of a game: whether the ARM64 JIT really ran native code (the system can refuse the memory for it).
+static void log_a64_jit(void) {
+    const brimir::jit::A64Executor* master = g_core->GetA64JitExecutor(true);
+    const brimir::jit::A64Executor* slave = g_core->GetA64JitExecutor(false);
+    if (master == nullptr || slave == nullptr) {
+        return;
+    }
+    if (master->HasFailed() || slave->HasFailed()) {
+        brimir_log(RETRO_LOG_WARN, "SH-2 JIT: no memory for native code, the SH-2s ran in the interpreter");
+        return;
+    }
+    brimir_log(RETRO_LOG_INFO, "SH-2 JIT: %llu blocks compiled in %.0f ms",
+               static_cast<unsigned long long>(master->GetStats().compiled + slave->GetStats().compiled),
+               static_cast<double>(master->GetStats().compileNs + slave->GetStats().compileNs) / 1e6);
+}
+
 static void apply_core_options(bool force) {
     if (!g_core) return;
 
@@ -543,7 +561,14 @@ static void apply_core_options(bool force) {
     apply("brimir_threaded_vdp1",           g_options.threaded_vdp1,    [](const char* v){ g_core->SetThreadedVDP1(strcmp(v, "enabled") == 0); });
     apply("brimir_threaded_vdp2",           g_options.threaded_vdp2,    [](const char* v){ g_core->SetThreadedVDP2(strcmp(v, "enabled") == 0); });
     apply("brimir_sh2_jit_compile_thread",  g_options.sh2_jit_compile_thread, [](const char* v){ g_core->SetSH2JitCompileThread(strcmp(v, "disabled") != 0); });
-    apply("brimir_sh2_jit",                 g_options.sh2_jit,          [](const char* v){ g_core->SetSH2JitEnabled(strcmp(v, "enabled") == 0); });
+    apply("brimir_sh2_jit",                 g_options.sh2_jit,          [](const char* v){
+        const bool enable = strcmp(v, "enabled") == 0;
+        if (enable || g_core->IsSH2JitEnabled()) {
+            brimir_log(RETRO_LOG_INFO, "SH-2 JIT %s (%s)", enable ? "on" : "off",
+                       brimir::jit::BackendName(g_core->GetSH2JitBackend()));
+        }
+        g_core->SetSH2JitEnabled(enable);
+    });
     apply("brimir_gun_crosshair",           g_options.gun_crosshair,    [](const char*){}); // read per shown frame
     apply("brimir_input_read_timing",       g_options.input_read_timing, [](const char*){}); // read per frame
     // The three controller options form one setting, applied from all three cached values.
@@ -2604,6 +2629,7 @@ RETRO_API void retro_unload_game(void) {
             // Read by brimir_vkhost (its state proofs check that run-ahead loads took the reuse path)
             brimir_log(RETRO_LOG_INFO, "Save states: %llu loads reused the state just saved",
                        static_cast<unsigned long long>(g_core->GetReusedStateLoads()));
+            log_a64_jit();
             g_core->UnloadGame();
             log_cartridge_save_error();
             log_backup_ram_notice();

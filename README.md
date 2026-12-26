@@ -82,7 +82,7 @@ The history of every release is in [CHANGELOG.md](CHANGELOG.md).
 
 The software renderer with threaded VDP (the default) runs the tested Saturn games well inside the 16.7 ms NTSC frame budget on a desktop CPU: on a Ryzen 7 5700G (Release + LTO, MSVC) Virtua Fighter 2 and Fighters Megamix take about 7 ms per frame. Single-instance run-ahead costs one extra emulated frame plus a state save and load per run-ahead frame, so one frame is the practical setting in demanding games. The harness used to measure performance is in `tools/perf/`.
 
-On Android the Vulkan renderer ran at full speed at 1x on the one phone tried, a Samsung Galaxy A56 (Exynos 1580), while the software renderer had poor performance there (the developer's observation; no frame times were taken; see [Android](#android)). Use the Vulkan renderer on phones with a Vulkan 1.2 GPU. The SH-2 interpreter (aarch64 has no native JIT) and the deinterlacer in interlaced games are the limits for the software renderer on ARM.
+On Android the Vulkan renderer ran at full speed at 1x on the one phone tried, a Samsung Galaxy A56 (Exynos 1580), while the software renderer had poor performance there (the developer's observation; no frame times were taken; see [Android](#android)). Use the Vulkan renderer on phones with a Vulkan 1.2 GPU. The SH-2 interpreter (the ARM64 JIT is experimental and off by default) and the deinterlacer in interlaced games are the limits for the software renderer on ARM.
 
 ## Known Limitations
 
@@ -93,7 +93,7 @@ On Android the Vulkan renderer ran at full speed at 1x on the one phone tried, a
 - **Archived Saturn discs** - Not supported: a `.zip` or `.7z` is read as an ST-V ROM set only, and RetroArch does not unpack archives for the core. Extract the disc image or convert it to CHD.
 - **Controllers** - Ports 1 and 2 only (Ymir emulates no multitap). The six-axis Mission Stick, dual Mission Sticks, Twin-Stick and Stunner are not offered.
 - **CD Block LLE** — Low-level CD Block emulation is a work in progress in Ymir. With the real ROMs (`cdb106.bin` v1.06, `cdb105.bin` v1.05) the BIOS menu, Sega Rally Championship, Virtua Fighter 2, Burning Rangers, Guardian Heroes and Panzer Dragoon II Zwei boot to their intros and attract modes and run exactly with run-ahead and from a state on another instance; boots take about 0.2-2.5 s longer (11-152 frames) than with the high-level CD Block. Other games are untested.
-- **SH-2 JIT** — Experimental and off by default (core option "SH-2 JIT (Experimental)", key `brimir_sh2_jit`). It is validated against the interpreter in lockstep, runs natively on x86-64 only (other builds use a slower IR interpreter) and is not used while SH-2 cache emulation is active. It is currently slower than the interpreter in most games (the interpreter got about 25% faster in 0.8.0) and can stutter while a game loads a lot of new code, so leave it off; see [design/sh2-jit.md](design/sh2-jit.md) for the details and the next steps.
+- **SH-2 JIT** — Experimental and off by default (core option "SH-2 JIT (Experimental)", key `brimir_sh2_jit`). It is validated against the interpreter in lockstep and is not used while SH-2 cache emulation is active. On ARM64 Android and Linux it is a small JIT of its own that makes the SH-2 stage faster: a third less time on the slow cores of a Retroid Pocket 6 and two fifths less on its fast ones (median of eight games). On x86-64 it is another JIT, currently slower than the interpreter in most games (the interpreter got about 25% faster in 0.8.0), and it can stutter while a game loads a lot of new code, so leave it off there; see [design/sh2-jit.md](design/sh2-jit.md) for the details and the next steps.
 
 ## Save states, run-ahead, rewind and netplay
 
@@ -637,7 +637,7 @@ A56's Vulkan `Device report:` log line was not read. Reports are welcome, with t
 
 **Limits.** No internal resolution above 1x on Android yet (see [Vulkan renderer](#vulkan-renderer)). Close Content or
 Quit before leaving RetroArch: swiping it away saves only what RetroArch's periodic autosave already wrote (an in-game
-save is on disk within about 10-15 s of play). The SH-2 JIT is not available on Android. ST-V games were tried on the
+save is on disk within about 10-15 s of play). ST-V games were tried on the
 x86_64 emulator only (Baku Baku Animal), not on a phone.
 
 ## Build Requirements
@@ -745,7 +745,7 @@ The deployment helper uses its own `build` directory, not `build-release`. For t
 | System | Cartridge | Auto (default), None, 1 MB RAM, 4 MB RAM, Backup Memory, The King of Fighters '95 ROM, Ultraman ROM; applies on content load (see [Cartridges](#cartridges)) |
 | System | SH-2 Cache Emulation | On/Off (default Off; applies on content load) |
 | System | SH-2 CPU Clock | 50%, 60%, 70%, 80%, 90%, 100% (Stock), 125%, 150%, 175%, 200%, 250%, 300% |
-| System | SH-2 JIT (Experimental) | On/Off (default Off; for testing) |
+| System | SH-2 JIT (Experimental) | On/Off (default Off; faster on ARM64 Android and Linux, for testing elsewhere) |
 | System | SH-2 JIT Compile Thread (Experimental) | Auto/Off (default Auto; only used while the JIT is on, on x86-64 with at least 4 CPU threads) |
 | System | Performance Profiling | On/Off |
 | Video | Renderer (restart required) | Software, Vulkan (64-bit desktop and Android builds; see [Vulkan renderer](#vulkan-renderer)), OpenGL (Windows x64 and Linux builds; see [OpenGL renderer](#opengl-renderer)) |
@@ -804,7 +804,7 @@ All dependencies are vendored in the `vendor/` directory:
 - **LZMA SDK** -- reading ST-V ROM sets in `.7z` files (public domain)
 - **dr_libs** -- MP3 decoding (dr_mp3) for CUE audio tracks
 - **stb** -- Ogg Vorbis decoding (stb_vorbis) for CUE audio tracks
-- **asmjit** -- x86-64 code generation for the SH-2 JIT (zlib license; x86-64 builds only)
+- **asmjit** -- x86-64 and ARM64 code generation for the SH-2 JIT (zlib license; x86-64 and ARM64 builds only)
 - **volk** -- Vulkan function loader for the GPU renderer (MIT; `BRIMIR_VULKAN` builds only)
 - **Vulkan-Headers** -- Khronos Vulkan C headers (Apache-2.0 or MIT; `BRIMIR_VULKAN` builds only)
 - **libretro_vulkan.h** -- libretro Vulkan interface header from libretro-common, in `include/` (MIT)

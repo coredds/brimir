@@ -34,6 +34,8 @@ public:
 
     const Stats &GetStats() const override { return m_stats; }
 
+    bool HasFailed() const override { return m_failed; }
+
     uint64 Run(ymir::sh2::SH2JitContext &ctx, uint64 executed, uint64 target) override {
         m_frame.target = target;
         while (executed < target) {

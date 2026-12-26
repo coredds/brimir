@@ -35,7 +35,7 @@ option(Brimir_EXTRA_INLINING "Enable more aggressive inlining (slower build)" OF
 option(Brimir_DISABLE_FORCE_INLINE "Disable force-inline macros" OFF)
 option(Brimir_ENABLE_IPO "Enable IPO/LTO for brimir-core" ${BRIMIR_LTO})
 option(BRIMIR_JIT_X64 "Build the SH-2 JIT x64 native backend (asmjit; x86-64 targets only)" ON)
-option(BRIMIR_JIT_A64 "Build the lean ARM64 SH-2 JIT (asmjit; trial; ARM64 Android and Linux only)" OFF)
+option(BRIMIR_JIT_A64 "Build the lean ARM64 SH-2 JIT (asmjit; ARM64 Android and Linux only)" ON)
 option(BRIMIR_VDP1_PROBE "Count VDP1 work per frame for brimir_vkhost --probe (diagnostic builds only)" OFF)
 
 # Vulkan GPU renderer (src/gpu). Default ON on the release targets (Windows x64, Linux x64/arm64, Android arm64-v8a), on
@@ -190,7 +190,7 @@ if(BRIMIR_JIT_X64_EFFECTIVE)
     target_compile_options(asmjit PRIVATE ${EXTERNAL_WARNINGS})
 endif()
 
-# Lean ARM64 SH-2 JIT (trial, off by default)
+# Lean ARM64 SH-2 JIT (core option brimir_sh2_jit, off by default)
 set(BRIMIR_JIT_A64_EFFECTIVE OFF)
 if(BRIMIR_JIT_A64
    AND CMAKE_SYSTEM_NAME MATCHES "^(Android|Linux)$"

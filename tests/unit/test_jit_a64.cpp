@@ -3,7 +3,9 @@
 
 #include "catch_amalgamated.hpp"
 
+#include <brimir/core_wrapper.hpp>
 #include <brimir/jit/a64_executor.hpp>
+#include <brimir/jit/backend.hpp>
 #include <ymir/hw/sh2/sh2_decode.hpp>
 
 #include "jit_fuzz_programs.hpp"
@@ -452,4 +454,30 @@ TEST_CASE("A64 JIT: polling the timer status sees every change at the same instr
     }
     CHECK(changes > 300);
     CHECK(interrupts > 100);
+}
+
+TEST_CASE("A64 JIT: the core runs it when SH-2 JIT is on", "[jit][a64][core]") {
+    using brimir::jit::BackendKind;
+    if (!brimir::jit::IsA64JitAvailable()) {
+        CHECK(brimir::jit::CoreBackend() == brimir::jit::DefaultBackend());
+        SKIP("no A64 JIT in this build");
+    }
+    CHECK(brimir::jit::CoreBackend() == BackendKind::A64);
+    brimir::CoreWrapper core;
+    CHECK(core.GetSH2JitBackend() == BackendKind::A64);
+    REQUIRE(core.Initialize());
+    auto *saturn = core.GetSaturn();
+    CHECK(saturn->masterSH2.GetJitExecutor() == nullptr); // off until asked for
+    for (int round = 0; round < 2; ++round) {
+        core.SetSH2JitEnabled(true);
+        REQUIRE(core.GetA64JitExecutor(true) != nullptr);
+        REQUIRE(core.GetA64JitExecutor(false) != nullptr);
+        CHECK(core.GetSH2JitExecutor(true) == nullptr);
+        CHECK(saturn->masterSH2.GetJitExecutor() == core.GetA64JitExecutor(true));
+        CHECK(saturn->slaveSH2.GetJitExecutor() == core.GetA64JitExecutor(false));
+        CHECK_FALSE(core.GetA64JitExecutor(true)->HasFailed());
+        core.SetSH2JitEnabled(false);
+        CHECK(saturn->masterSH2.GetJitExecutor() == nullptr);
+        CHECK(saturn->slaveSH2.GetJitExecutor() == nullptr);
+    }
 }

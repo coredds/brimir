@@ -1,5 +1,5 @@
 #pragma once
-// Lean ARM64 SH-2 JIT (trial): runs the common SH-2 instructions as native code and leaves everything else to the
+// Lean ARM64 SH-2 JIT: runs the common SH-2 instructions as native code and leaves everything else to the
 // interpreter. It stops at the same instruction as the interpreter for every cycle target.
 #include <ymir/hw/sh2/sh2_jit_iface.hpp>
 
@@ -23,6 +23,9 @@ public:
         uint64_t compileNs = 0;   // host time spent compiling
     };
     virtual const Stats &GetStats() const = 0;
+
+    // The system gave no memory for native code: everything runs on the interpreter.
+    virtual bool HasFailed() const = 0;
 };
 
 // Whether this build has the JIT (ARM64 builds with BRIMIR_JIT_A64).

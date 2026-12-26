@@ -16,7 +16,8 @@ namespace brimir::jit {
 enum class BackendKind : uint8_t { Ir, X64, A64 };
 
 bool IsBackendAvailable(BackendKind kind); // Ir: always; X64: only in x86-64 builds; A64: with BRIMIR_JIT_A64
-BackendKind DefaultBackend();              // X64 when available, else Ir
+BackendKind DefaultBackend();              // of jit::Executor: X64 when available, else Ir
+BackendKind CoreBackend();                 // what the core runs: A64 when available, else DefaultBackend()
 const char *BackendName(BackendKind kind); // "ir", "x64", "a64"
 bool ParseBackend(std::string_view name, BackendKind &out);
 
