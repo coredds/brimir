@@ -290,18 +290,15 @@ jobs:
 
             ### ${{ github.ref_name }}
 
-            This release is about cleaner 3D at higher resolutions, and ST-V sets in `.7z` files.
+            A small release for handhelds and phones: it brings back missing sprites and makes the GPU's work a lot lighter.
 
-            **VDP1 Crack Fill (experimental, off by default)** - Saturn games round every polygon corner to a whole pixel. At 2x-4x that leaves thin see-through gaps between polygons, like the slits in *Sega Rally*'s distant road. This option fills them in and keeps the transparency the game draws on purpose. It takes some GPU time and up to 64 MB of video memory at 4x.
+            **Sprites are back on Adreno GPUs** - with the Vulkan renderer on a Retroid Pocket 6 (Snapdragon 8 Gen 2, Adreno 740), games such as *Sega Rally* and *Fighters Megamix* lost sprites. That's fixed: eight games and the BIOS menu now draw exactly the same frames there as the software renderer. If you play on a device with a Snapdragon chip, please update.
 
-            **VDP1 Exact Corners (experimental, off by default)** - goes a step further and draws with the corners the game calculated before rounding them, so 3D shakes less and distant objects are clearer. It needs a fast CPU: 7 % more time per frame in *Sega Rally*, 18 % in *Virtua Fighter 2* and 22 % in *Fighters Megamix* on a Ryzen 7 5700G. Use it together with Crack Fill, because on its own it shows more of the gaps. It has no effect with the SH-2 JIT. It builds on rmccune83's work for Mednafen.
+            **Faster backgrounds, Vulkan and OpenGL** - the GPU now only does the work for the background layers a game actually shows. On the Retroid Pocket 6, *Virtua Fighter 2* with deinterlacing went from 19.8 to 7.3 ms of GPU time per frame, and *Fighters Megamix* from 16.6 to 6.7 ms. PCs gain too, mostly at 4x. The picture stays the same.
 
-            To try them, use the Vulkan or OpenGL renderer at Internal Resolution 2x or more with VDP1 Upscaling on, then turn them on in Quick Menu > Core Options > Video Settings. They apply at once, so you can compare while playing. They were measured in only a few games so far: if something looks wrong in yours, please open an issue with the game's name and a screenshot.
+            If your phone or handheld draws something wrong or runs slowly, please open an issue with the device's name, the game and a screenshot.
 
-            **ST-V games in `.7z` files** - a MAME set packed as `.7z` now loads like a `.zip`, and a clone and its parent can be one of each. 7-Zip's default settings work; archives with a password don't. A `.7z` takes a little longer to load (about a second for the slowest set timed), and the game itself runs the same. Thanks to Pacioso for asking (issue #13).
-
-            **Updating by hand** - copy the new `brimir_libretro.info` into RetroArch's `info` folder along with the core, or the file browser won't show `.7z` files for Brimir. Then create an empty `core_info.refresh` there (or delete `core_info.cache`) with RetroArch closed, or RetroArch keeps using the old file's contents.
-
+            **Coming from 0.16.0 or older?** 0.17.0 added VDP1 Crack Fill and VDP1 Exact Corners (experimental) and ST-V sets in `.7z` files. If you update by hand, copy the new `brimir_libretro.info` into RetroArch's `info` folder too, then create an empty `core_info.refresh` there (or delete `core_info.cache`) with RetroArch closed. Otherwise the file browser won't show `.7z` files for Brimir.
             **No macOS core in this release** - macOS builds are paused.
 
             **Saves and save states** - unchanged (format 14, as since 0.14.0), so your states keep working. Netplay peers should use the same Brimir version.
@@ -312,7 +309,7 @@ jobs:
 
             **Known Limitations**
             - ST-V: 23 games are tested (listed in the README); the other MAME sets are untested and many stop at a black screen. Known differences from MAME in the tested games (attract-mode timing off by some frames, games booting slightly earlier because the Saturn's CD block stays mapped, two graphics details in Steep Slope Sliders and Final Fight Revenge, where Brimir's picture is the correct one, two credits without a coin at the start of three games) are in `src/bridge/stv/STATUS.md`; rewind and netplay were not tested with ST-V games.
-            - Android (arm64): install the core with Load Core > Install or Restore a Core. RetroArch only offers Brimir for games when it has the core's `.info` file: point Settings > Directory > Core Info at a folder holding `brimir_libretro.info` (that folder then replaces RetroArch's own info files) and turn off the file browser's extension filter. No internal resolution above 1x yet. Use the Vulkan renderer on phones (the software renderer was slow on the Galaxy A56); Close Content or Quit before leaving RetroArch.
+            - Android (arm64): install the core with Load Core > Install or Restore a Core. RetroArch only offers Brimir for games when it has the core's `.info` file: point Settings > Directory > Core Info at a folder holding `brimir_libretro.info` (that folder then replaces RetroArch's own info files) and turn off the file browser's extension filter. No internal resolution above 1x yet. Use the Vulkan renderer on phones (the software renderer was slow on the Galaxy A56); Close Content or Quit before leaving RetroArch. RetroArch froze once on the Retroid Pocket 6 (*Virtua Fighter 2* with a CRT shader); the cause is unknown and it has not come back.
             - Vulkan and OpenGL at 4x: rotated or distorted sprites (e.g. Astal) may differ from 1x at their edges; magnified textures stay blocky. Vulkan at 4x: Daytona USA CE's SEGA logo and attract-mode restart stutter (not measured on OpenGL). CD Block low-level emulation is tested on six contents only.
             - Vulkan and OpenGL at 2x-4x: with VDP1 Upscaling on, small gaps can show between polygons (for example thin slits in *Sega Rally*'s distant road); VDP1 Crack Fill (experimental) closes nearly all of them, and VDP1 Upscaling = Disabled avoids them.
             - OpenGL: tested on AMD and Mesa only; shader presets can be much slower on `glcore`.
