@@ -2956,6 +2956,8 @@ Vdp2Scene ShadowScene(ShadowBGs bgs, uint16_t sdctl, bool msb) {
         } else {
             SetupSprites(w, {.type = 0, .shadowPercent = 40}, rng);
         }
+        // Sprites above and below the backgrounds with every standard library (Rand's sequence depends on it)
+        w.Reg(PRISA, 0x0206);
     });
 }
 
