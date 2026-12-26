@@ -2686,8 +2686,9 @@ events.
 the branch explains a gain; this case has moved by about +-3.7 % between identical builds before.
 
 After the gated commit only documentation and the two options' names and descriptions ("Experimental") changed, with
-their unit tests. The gate does not test the OpenGL renderer, nor the options on: those were compared separately on `43784c6` (eight games, 2x to 4x and with `--rollback`: OpenGL equal to Vulkan, the save
-states equal to those with the options off).
+their unit tests. The gate does not test the OpenGL renderer, nor the options on: those were compared separately on
+`43784c6` (eight games, 2x to 4x and with `--rollback`: OpenGL equal to Vulkan, the save states equal to those with the
+options off).
 
 ## Stage 2 OpenGL speed
 
