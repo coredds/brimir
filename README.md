@@ -8,14 +8,13 @@ Brimir is a libretro core that wraps Ymir's cycle-accurate hardware layer. It pr
 
 Compatibility: all 46 Saturn titles in the developer's collection (48 discs) work at the level the list states (2026-11-27 sweep; a small collection, not a percentage of the library). See [COMPATIBILITY.md](COMPATIBILITY.md).
 
-## What's New in 0.16.0
+## What's New in 0.17.0
 
-- **OpenGL renderer** for RetroArch's `glcore` video driver (Windows x64 and Linux): the GPU draws VDP1 and VDP2, with Internal Resolution 2x-4x and VDP1 Upscaling, as with the Vulkan renderer. In the games tested, the picture is identical to the software renderer's at 1x and to the Vulkan renderer's at 2x-4x. It needs OpenGL 4.3 and was tested on an AMD GPU and on Mesa only; reports from NVIDIA and Intel GPUs are welcome. See [OpenGL renderer](#opengl-renderer).
-- **Ten more tested ST-V games** (23 in all): Dynamite Deka, Final Fight Revenge (990714 V1.000), Cotton Boomerang, Groove on Fight, Terra Diver, Winter Heat, Virtua Fighter Kids, Suiko Enbu, Elan Doree and Zen Nippon Pro-Wres Featuring Virtua. See [ST-V arcade games](#st-v-arcade-games).
-- **PAL games fixed**: a European (PAL) game no longer closes RetroArch right after loading on its Vulkan video driver, and PAL games run at 50 fps on every video driver.
+- **Two experimental options for cleaner 3D at 2x-4x** (Vulkan and OpenGL renderers with VDP1 Upscaling; both off by default). **VDP1 Crack Fill** closes the thin see-through gaps between polygons, like the slits in Sega Rally's distant road. **VDP1 Exact Corners** uses the polygon corners the game calculated instead of the rounded ones, so 3D shakes less and distant objects are clearer; it needs a fast CPU and works best together with Crack Fill. See [Core Options](#core-options).
+- **ST-V games in `.7z` files**: a MAME set packed as `.7z` loads like a `.zip`. Saturn discs still have to be extracted or converted to CHD. See [ST-V arcade games](#st-v-arcade-games).
+- **Updating by hand**: copy the new `brimir_libretro.info` along with the core, or RetroArch's file browser won't show `.7z` files for Brimir. Then create an empty `core_info.refresh` in RetroArch's `info/` folder (or delete `core_info.cache`) with RetroArch closed (see [Manual Install](#manual-install)).
 - **No macOS core in this release**: macOS builds are paused; the last macOS core is 0.15.0's.
-- **Updating by hand**: after copying a new `brimir_libretro.info`, create an empty `core_info.refresh` in RetroArch's `info/` folder (or delete `core_info.cache`) with RetroArch closed, or RetroArch keeps the old file's contents (see [Manual Install](#manual-install)).
-- Save states and saves are unchanged from 0.15.0 (format 14). Netplay peers should use the same Brimir version.
+- Save states and saves are unchanged from 0.16.0 (format 14). Netplay peers should use the same Brimir version.
 
 The history of every release is in [CHANGELOG.md](CHANGELOG.md).
 

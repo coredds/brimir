@@ -354,7 +354,7 @@ The longer average frame is mostly the emulation thread waiting for the VDP2 ren
 2. **Move the front end and `Prepare` off the emulation thread, and interpret cold code in the meantime.** Estimated at about a third of the slow frames' excess. It needs a design change: today the worker runs only `Finalize`, and the front end reads guest memory and the page table.
 3. **Interpret cold code until its threshold**, and build a block only then.
 4. **Fast-forward the slave's polling loop** (7-17% of the executor). This needs its own design with an exactness argument.
-5. **`RTE`.** It was compiled, measured with no gain, and dropped. The code is on the local branch `archive/sh2-jit-rte`, which is not pushed. Revisit only together with compiling interrupt entry.
+5. **`RTE`.** It was compiled, measured with no gain, and dropped. The code is on the branch `archive/sh2-jit-rte`. Revisit only together with compiling interrupt entry.
 6. **Milestone 3, the ARM64 backend.** The compile thread's core gate for ARM64 is to be decided there, and may require more cores.
 
 **Before any measurement:**
