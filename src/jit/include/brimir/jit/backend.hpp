@@ -12,11 +12,12 @@
 
 namespace brimir::jit {
 
-enum class BackendKind : uint8_t { Ir, X64 };
+// A64 is the lean ARM64 JIT (a64_executor.hpp): an executor of its own, not an INativeBackend.
+enum class BackendKind : uint8_t { Ir, X64, A64 };
 
-bool IsBackendAvailable(BackendKind kind); // Ir: always; X64: only in x86-64 builds
+bool IsBackendAvailable(BackendKind kind); // Ir: always; X64: only in x86-64 builds; A64: with BRIMIR_JIT_A64
 BackendKind DefaultBackend();              // X64 when available, else Ir
-const char *BackendName(BackendKind kind); // "ir", "x64"
+const char *BackendName(BackendKind kind); // "ir", "x64", "a64"
 bool ParseBackend(std::string_view name, BackendKind &out);
 
 // Generated code for one block. It is only valid with the SH2JitContext of the CPU it was compiled

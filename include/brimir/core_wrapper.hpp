@@ -78,6 +78,7 @@ struct STVStateBlock;
 
 namespace brimir::jit {
 class CompileWorker;
+class A64Executor;
 class Executor;
 enum class BackendKind : uint8_t;
 } // namespace brimir::jit
@@ -610,6 +611,10 @@ public:
     const jit::Executor* GetSH2JitExecutor(bool master) const {
         return master ? m_jitMaster.get() : m_jitSlave.get();
     }
+    /// @brief The same for the lean ARM64 JIT: nullptr unless it was enabled with BackendKind::A64.
+    const jit::A64Executor* GetA64JitExecutor(bool master) const {
+        return master ? m_a64Master.get() : m_a64Slave.get();
+    }
 
     /// @brief Set deinterlacing enable
     void SetDeinterlacing(bool enable);
@@ -873,6 +878,8 @@ private:
     std::string m_jitWorkerWarning;
     std::unique_ptr<jit::Executor> m_jitMaster;
     std::unique_ptr<jit::Executor> m_jitSlave;
+    std::unique_ptr<jit::A64Executor> m_a64Master; // instead of the two above with BackendKind::A64
+    std::unique_ptr<jit::A64Executor> m_a64Slave;
 
     // Detaches both CPUs, then destroys the executors and the worker, in that order.
     void DropSH2JitExecutors();

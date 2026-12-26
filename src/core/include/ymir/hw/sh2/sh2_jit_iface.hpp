@@ -62,6 +62,9 @@ struct SH2JitContext {
     // 0b111 (on-chip registers, open bus, unhandled I/O area), without the partition dispatch.
     // size is 1, 2 or 4; reads are zero-extended. Undefined for other partitions.
     uint32 (*onChipRead)(void *sh2, uint32 address, uint32 size) = nullptr;
+    // Brimir: the FRT's FTCSR, read without side effects, if no read of it before `cycles` (as cyclesExecuted counts)
+    // can return anything else; -1 if one could.
+    sint32 (*steadyFTCSR)(void *sh2, uint64 cycles) = nullptr;
     // Side-effect-free instruction read, for decoding and block validation.
     uint16 (*peekInstruction)(void *sh2, uint32 address) = nullptr;
     // SH2::AccessCycles with cache emulation off.

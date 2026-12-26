@@ -6,6 +6,7 @@
 // share of time spent in each SH-2. See tools/README.md for usage.
 
 #include <brimir/core_wrapper.hpp>
+#include <brimir/jit/a64_executor.hpp>
 #include <brimir/jit/compile_worker.hpp>
 #include <brimir/jit/executor.hpp>
 #include <brimir/lockstep.hpp>
@@ -72,6 +73,7 @@ struct Args {
     std::string inputScriptSpec; // --input-script <spec>: port 1 Control Pad presses (tools/bench_sweep.hpp)
     brimir_tools::InputScript inputScript;
     std::string sweepSummary;  // --sweep-summary <file>: JSON summary of the run
+    bool profiling = true;     // --no-profiling: only the frame times, without the cost of timing each CPU slice
     bool fixedRtc = false;     // --fixed-rtc: process on UTC; without --state, RTC on the virtual clock at the lockstep date
     bool widescreen = false;   // --widescreen: the Widescreen Hack option on (brimir_widescreen_hack)
     bool backendGiven = false; // --jit-backend given explicitly
@@ -92,11 +94,11 @@ void PrintUsage(std::FILE* out) {
     std::fputs(
         "Usage: brimir_bench --bios <file> [--game <cue|chd|ccd|mds|iso|m3u>] [--system-dir <dir>]\n"
         "       brimir_bench --game <cue|chd|ccd|mds|iso|m3u> --system-dir <dir>   (BIOS chosen as brimir_bios=auto)\n"
-        "                    [--state <file>] [--frames N] [--warmup N] [--sh2-jit [--jit-backend ir|x64] [--jit-sync-compile]]\n"
+        "                    [--state <file>] [--frames N] [--warmup N] [--sh2-jit [--jit-backend ir|x64|a64] [--jit-sync-compile]]\n"
         "       brimir_bench --bios <file> [--game <file>] [--system-dir <dir>] [--state <file>]\n"
-        "                    [--sh2-jit [--jit-backend ir|x64] [--jit-sync-compile]] --dump-at N --dump-state <file>\n"
+        "                    [--sh2-jit [--jit-backend ir|x64|a64] [--jit-sync-compile]] --dump-at N --dump-state <file>\n"
         "       brimir_bench --bios <file> [--game <file>] [--system-dir <dir>] [--state <file>]\n"
-        "                    --lockstep N [--lockstep-reload K] [--jit-backend ir|x64] [--jit-sync-compile]\n"
+        "                    --lockstep N [--lockstep-reload K] [--jit-backend ir|x64|a64] [--jit-sync-compile]\n"
         "       (all forms also accept --no-cd-preload and --no-threaded-vdp; the first form also --hash,\n"
         "       --audio-hash, --save-state-every N <dir>, --fixed-rtc, --screenshot-every N <dir>,\n"
         "       --input-script <spec> and --sweep-summary <file>)\n"
@@ -125,6 +127,9 @@ void PrintUsage(std::FILE* out) {
         "                (the brimir_cd_preload core option, enabled by default). Preloading\n"
         "                holds the whole image in memory per core: use this for --lockstep\n"
         "                on hosts with little RAM.\n"
+        "  --no-profiling\n"
+        "                leave the profiler off: the SH-2 times read 0, but the frame times do not pay for\n"
+        "                the two clock reads of every SH-2 slice.\n"
         "  --no-threaded-vdp\n"
         "                render VDP1 and VDP2 on the emulation thread instead of their own threads (the\n"
         "                brimir core's default is threaded). With threaded VDP the emulation thread\n"
@@ -260,6 +265,10 @@ ParseResult ParseArgs(int argc, char** argv, Args& args) {
             args.audioHash = true;
             continue;
         }
+        if (opt == "--no-profiling") {
+            args.profiling = false;
+            continue;
+        }
         if (opt == "--fixed-rtc") {
             args.fixedRtc = true;
             continue;
@@ -344,7 +353,7 @@ ParseResult ParseArgs(int argc, char** argv, Args& args) {
         } else if (opt == "--jit-backend") {
             args.backendGiven = true;
             if (!brimir::jit::ParseBackend(value, args.backend)) {
-                std::fprintf(stderr, "Invalid --jit-backend value: %s (expected ir or x64)\n", value);
+                std::fprintf(stderr, "Invalid --jit-backend value: %s (expected ir, x64 or a64)\n", value);
                 return ParseResult::Error;
             }
             if (!brimir::jit::IsBackendAvailable(args.backend)) {
@@ -714,6 +723,15 @@ void PrintJitStats(const brimir::CoreWrapper& core) {
     std::printf("SH2 JIT backend: %s\n", brimir::jit::BackendName(core.GetSH2JitBackend()));
     std::printf("SH2 JIT compile : %s\n", core.GetSH2JitCompileWorker() != nullptr ? "worker thread" : "emulation thread");
     for (const bool master : {true, false}) {
+        if (const brimir::jit::A64Executor* lean = core.GetA64JitExecutor(master); lean != nullptr) {
+            const auto& s = lean->GetStats();
+            const auto n = [](uint64_t value) { return static_cast<unsigned long long>(value); };
+            std::printf("a64 %-9s: entries %llu  interpreted %llu  sideExits %llu  misses %llu  stale %llu  "
+                        "compiled %llu  reused %llu  codeMB %.1f  flushes %llu  compileMs %.1f\n",
+                        master ? "master" : "slave", n(s.entries), n(s.interpreted), n(s.sideExits), n(s.misses),
+                        n(s.stale), n(s.compiled), n(s.reused), static_cast<double>(s.codeBytes) / (1024.0 * 1024.0),
+                        n(s.flushes), static_cast<double>(s.compileNs) / 1e6);
+        }
         const brimir::jit::Executor* exec = core.GetSH2JitExecutor(master);
         if (exec != nullptr) {
             const auto& stats = exec->GetStats();
@@ -1103,7 +1121,7 @@ int Run(const Args& args, const std::filesystem::path& saveDir, const std::files
         }
     }
 
-    core.SetProfilingEnabled(true);
+    core.SetProfilingEnabled(args.profiling);
     core.ResetProfiling();
 
     std::vector<double> frameMs;

@@ -81,6 +81,16 @@ struct FreeRunningTimer {
         return event;
     }
 
+    // Brimir: whether AdvanceTo(cycles), in one go or in steps, sets no flag, raises no event and does not clear FRC.
+    bool IsQuietUntil(uint64 cycles) const {
+        if (m_clockDividerShift >= 64) {
+            return true;
+        }
+        const uint64 steps = (cycles >> m_clockDividerShift) - (m_cycleCount >> m_clockDividerShift);
+        return FRC + steps < 0x10000 && static_cast<uint16>(OCRA - FRC) >= steps &&
+               static_cast<uint16>(OCRB - FRC) >= steps;
+    }
+
     // -------------------------------------------------------------------------
     // Registers
 

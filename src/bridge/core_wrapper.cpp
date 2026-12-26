@@ -4,6 +4,7 @@
 
 #include "brimir/core_wrapper.hpp"
 #include <brimir/savestate_codec.hpp>
+#include <brimir/jit/a64_executor.hpp>
 #include <brimir/jit/compile_worker.hpp>
 #include <brimir/jit/executor.hpp>
 
@@ -3024,7 +3025,15 @@ void CoreWrapper::SetSH2JitEnabled(bool enable) {
     if (!m_saturn) {
         return; // applied in Initialize()
     }
-    if (enable) {
+    if (enable && m_sh2JitBackend == jit::BackendKind::A64) {
+        for (auto* exec : {&m_a64Master, &m_a64Slave}) {
+            if (!*exec) {
+                *exec = jit::MakeA64Executor();
+            }
+        }
+        m_saturn->masterSH2.SetJitExecutor(m_a64Master.get());
+        m_saturn->slaveSH2.SetJitExecutor(m_a64Slave.get());
+    } else if (enable) {
         if (!m_jitWorker && !m_jitWorkerFailed && m_sh2JitCompileThread && jit::CompileThreadSupported() &&
             m_sh2JitBackend == jit::BackendKind::X64) {
             try {
@@ -3190,6 +3199,8 @@ void CoreWrapper::DropSH2JitExecutors() {
         m_saturn->masterSH2.SetJitExecutor(nullptr);
         m_saturn->slaveSH2.SetJitExecutor(nullptr);
     }
+    m_a64Master.reset();
+    m_a64Slave.reset();
     m_jitMaster.reset();
     m_jitSlave.reset();
     // Last: each executor's block cache cancels its queued compiles on the worker when destroyed.
