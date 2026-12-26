@@ -746,7 +746,7 @@ TEST_CASE("Core options include the VDP1 crack fill option, off by default (GPU 
         }
     }
     REQUIRE(found != nullptr);
-    CHECK(std::strcmp(found->desc, "VDP1 Crack Fill") == 0);
+    CHECK(std::strcmp(found->desc, "VDP1 Crack Fill (Experimental)") == 0);
     REQUIRE(found->info != nullptr);
     CHECK(std::strstr(found->info, "Only used with VDP1 Upscaling at Internal Resolution 2x or more.") != nullptr);
     CHECK(std::strstr(found->info, "Applies immediately.") != nullptr);
@@ -759,6 +759,21 @@ TEST_CASE("Core options include the VDP1 crack fill option, off by default (GPU 
     REQUIRE(found->values[1].value != nullptr);
     CHECK(std::strcmp(found->values[1].value, "enabled") == 0);
     CHECK(found->values[2].value == nullptr);
+}
+
+TEST_CASE("The VDP1 crack fill and exact corners options are experimental and off by default (GPU renderer builds)",
+          "[options][libretro]") {
+    for (const char* key : {"brimir_vdp1_crack_fill", "brimir_vdp1_exact_corners"}) {
+        INFO(key);
+        const retro_core_option_v2_definition* option = FindOption(key);
+        REQUIRE(option != nullptr);
+        REQUIRE(option->desc != nullptr);
+        CHECK(std::strstr(option->desc, "(Experimental") != nullptr);
+        REQUIRE(option->info != nullptr);
+        CHECK(std::strncmp(option->info, "Experimental. ", 14) == 0);
+        REQUIRE(option->default_value != nullptr);
+        CHECK(std::strcmp(option->default_value, "disabled") == 0);
+    }
 }
 
 // The GPU option texts name only the renderers this build has (plan 4c decision 1)
