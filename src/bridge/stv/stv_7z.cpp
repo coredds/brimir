@@ -7,6 +7,7 @@
 #include <7z.h>
 #include <7zCrc.h>
 
+#include <atomic>
 #include <cstdlib>
 #include <fstream>
 #include <mutex>
@@ -16,18 +17,62 @@ namespace brimir::stv {
 
 namespace {
 
-// The largest ST-V set is 48 MiB. No allocation is larger either, whatever sizes a damaged header states.
+// The largest ST-V set is 48 MiB
 constexpr uint64_t kMaxBlockSize = 256u * 1024u * 1024u;
 
-void *Allocate(ISzAllocPtr, size_t size) {
-    return size == 0 || size > kMaxBlockSize ? nullptr : std::malloc(size);
-}
+// For one reader, whatever sizes a header states: a block, and the streams a BCJ2 block is put together from
+constexpr size_t kMaxMemory = 2 * kMaxBlockSize;
 
-void Release(ISzAllocPtr, void *address) {
-    std::free(address);
-}
+// As many as a zip without zip64 can hold
+constexpr UInt32 kMaxFiles = 65535;
 
-const ISzAlloc kAllocator = {Allocate, Release};
+std::atomic<size_t> g_memoryInUse{0};
+
+// The SDK's memory of one reader. The destructor frees what is left: the SDK's header reader forgets allocations when a
+// header gives a property twice.
+struct Memory {
+    ISzAlloc vt{Allocate, Release}; // first: the SDK passes a pointer to it
+    std::unordered_map<void *, size_t> blocks;
+    size_t used = 0;
+
+    Memory() = default;
+    Memory(const Memory &) = delete;
+    Memory &operator=(const Memory &) = delete;
+    ~Memory() {
+        for (const auto &[address, size] : blocks) std::free(address);
+        g_memoryInUse -= used;
+    }
+
+    static Memory &Of(ISzAllocPtr p) {
+        return *reinterpret_cast<Memory *>(const_cast<ISzAlloc *>(p));
+    }
+
+    static void *Allocate(ISzAllocPtr p, size_t size) {
+        Memory &memory = Of(p);
+        if (size == 0 || size > kMaxMemory - memory.used) return nullptr;
+        void *address = std::malloc(size);
+        if (address == nullptr) return nullptr;
+        try {
+            memory.blocks.emplace(address, size);
+        } catch (...) { // no exception may pass through the SDK's C code
+            std::free(address);
+            return nullptr;
+        }
+        memory.used += size;
+        g_memoryInUse += size;
+        return address;
+    }
+
+    static void Release(ISzAllocPtr p, void *address) {
+        Memory &memory = Of(p);
+        const auto it = memory.blocks.find(address);
+        if (it == memory.blocks.end()) return; // nullptr
+        memory.used -= it->second;
+        g_memoryInUse -= it->second;
+        memory.blocks.erase(it);
+        std::free(address);
+    }
+};
 
 struct FileStream {
     ISeekInStream vt; // first: the SDK passes a pointer to it
@@ -85,6 +130,7 @@ struct SevenZipReader::State {
         std::optional<uint32_t> crc32;
     };
 
+    Memory memory;
     FileStream stream{};
     CLookToRead2 look{};
     std::vector<Byte> lookBuffer = std::vector<Byte>(size_t{1} << 18);
@@ -103,11 +149,11 @@ struct SevenZipReader::State {
     }
     ~State() {
         DropBlock();
-        SzArEx_Free(&archive, &kAllocator);
+        SzArEx_Free(&archive, &memory.vt);
     }
 
     void DropBlock() {
-        std::free(blockData);
+        Memory::Release(&memory.vt, blockData);
         blockData = nullptr;
         blockSize = 0;
         block = 0xFFFFFFFF;
@@ -131,7 +177,8 @@ void SevenZipReader::State::Open(const std::filesystem::path &path) {
     look.realStream = &stream.vt;
     LookToRead2_INIT(&look)
 
-    if (SzArEx_Open(&archive, &look.vt, &kAllocator, &kAllocator) != SZ_OK) return;
+    if (SzArEx_Open(&archive, &look.vt, &memory.vt, &memory.vt) != SZ_OK) return;
+    if (archive.NumFiles > kMaxFiles) return;
     if (archive.NumFiles != 0 && archive.FileNameOffsets == nullptr) return; // no names: nothing to find
     ListEntries();
     open = true;
@@ -170,6 +217,10 @@ SevenZipReader::SevenZipReader(const std::filesystem::path &path) : m_state(std:
 }
 
 SevenZipReader::~SevenZipReader() = default;
+
+size_t SevenZipReader::MemoryInUse() {
+    return g_memoryInUse;
+}
 
 bool SevenZipReader::IsOpen() const {
     return m_state->open;
@@ -212,7 +263,7 @@ bool SevenZipReader::ReadEntry(const std::string &name, std::vector<uint8> &out,
     size_t offset = 0;
     size_t size = 0;
     const SRes result = SzArEx_Extract(&s.archive, &s.look.vt, entry.index, &s.block, &s.blockData, &s.blockSize,
-                                       &offset, &size, &kAllocator, &kAllocator);
+                                       &offset, &size, &s.memory.vt, &s.memory.vt);
     if (result != SZ_OK) {
         s.DropBlock(); // after a failure the SDK's buffer holds a part of the block, or nothing
         switch (result) {

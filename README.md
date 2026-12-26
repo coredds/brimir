@@ -332,12 +332,12 @@ own screens with it); the core shows a one-time hint on screen when it loads a v
 **ROM sets.** Load the MAME `.zip` or `.7z` of the game (for example `bakubaku.zip`) through RetroArch's Load Content;
 the set is recognised by its name and its file list (the extension alone is never enough), and `.bin`/`.rom` files are
 never taken as ST-V. Use MAME's non-merged sets, or MAME's split sets **with the parent's archive in the same folder**:
-a clone's archive that lacks files takes them from its parent's, which the core looks for as `<parent>.zip`, then
-`<parent>.7z` (the MAME set name, in lowercase, e.g. `diehard.zip` for `dnmtdeka.zip`) beside it; on case-sensitive file
-systems (Linux, Android) the file name must match exactly. The two may be of different kinds. Only files with the CRC-32
-the set expects are taken from the parent's archive. File names inside the archive may be in any case or inside a
-folder. A `.7z` may be solid; it has to be compressed with LZMA or LZMA2 (7-Zip's default) or stored, without a
-password. Refusals, with a message RetroArch shows on screen:
+a clone's archive that lacks files takes them from its parent's, which the core looks for beside it as `<parent>.zip`,
+or as `<parent>.7z` when there is no such zip or it cannot be read (the MAME set name, in lowercase, e.g. `diehard.zip`
+for `dnmtdeka.zip`); on case-sensitive file systems (Linux, Android) the file name must match exactly. The two may be of
+different kinds. Only files with the CRC-32 the set expects are taken from the parent's archive. File names inside the
+archive may be in any case or inside a folder. A `.7z` may be solid; it has to be compressed with LZMA or LZMA2 (7-Zip's
+default) or stored, without a password. Refusals, with a message RetroArch shows on screen:
 
 - a set with files missing from its archive and its parent's: `ST-V set <set> is incomplete: missing <files>`;
 - an archive that is no known set: `<file name> is not a known ST-V game (MAME set)`;

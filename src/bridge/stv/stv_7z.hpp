@@ -10,6 +10,7 @@
 
 #include "stv_archive.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -31,6 +32,9 @@ public:
     std::optional<uint32_t> EntryCRC(const std::string &name) const override;
     std::vector<std::string> EntryNames() const override;
     bool ReadEntry(const std::string &name, std::vector<uint8> &out, std::string &error) override;
+
+    // What the SDK holds for all readers, in bytes (for the tests)
+    static size_t MemoryInUse();
 
 private:
     struct State;

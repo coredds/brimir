@@ -2,7 +2,6 @@
 
 #include "catch_amalgamated.hpp"
 
-#include "stv_test_7z.hpp"
 #include "stv_test_zip.hpp"
 
 #include <stv/stv_cartridge.hpp>
