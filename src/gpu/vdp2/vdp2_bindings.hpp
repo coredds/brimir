@@ -166,6 +166,13 @@ inline bool NBGUsesCharTable(const NBGParams &params, uint32_t index) {
     return index <= 1 && params.vcellScrollEnable && !params.base.mosaicEnable && params.base.cellSizeShift != 0;
 }
 
+/// @brief Whether NBG `index` needs the effects shader (cs_vdp2_render_nbgs_fx.hlsl): an enabled NBG with mosaic,
+/// vertical cell scroll (NBG0/1) or characters from the NBG character table. The plain shader has none of the three.
+inline bool NBGNeedsEffects(const NBGParams &params, uint32_t index) {
+    return params.base.enabled &&
+           (params.base.mosaicEnable || (index <= 1 && params.vcellScrollEnable) || NBGUsesCharTable(params, index));
+}
+
 /// @brief cs_frame_output.hlsl's [numthreads(8, 8, 1)] (gpu/frame_presenter.cpp), and the largest workgroup any
 /// shader the renderer runs declares, which the device limit maxComputeWorkGroupInvocations must cover.
 inline constexpr uint32_t kFrameOutputGroupSize = 8;
