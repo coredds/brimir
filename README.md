@@ -8,14 +8,14 @@ Brimir is a libretro core that wraps Ymir's cycle-accurate hardware layer. It pr
 
 Compatibility: all 46 Saturn titles in the developer's collection (48 discs) work at the level the list states (2026-11-27 sweep; a small collection, not a percentage of the library). See [COMPATIBILITY.md](COMPATIBILITY.md).
 
-## What's New in 0.17.0
+## What's New in 0.17.1
 
-- **Two experimental options for cleaner 3D at 2x-4x** (Vulkan and OpenGL renderers with VDP1 Upscaling; both off by default). **VDP1 Crack Fill** closes the thin see-through gaps between polygons, like the slits in Sega Rally's distant road. **VDP1 Exact Corners** uses the polygon corners the game calculated instead of the rounded ones, so 3D shakes less and distant objects are clearer; it needs a fast CPU and works best together with Crack Fill. See [Core Options](#core-options).
-- **ST-V games in `.7z` files**: a MAME set packed as `.7z` loads like a `.zip`. Saturn discs still have to be extracted or converted to CHD. See [ST-V arcade games](#st-v-arcade-games).
-- **Updating by hand**: copy the new `brimir_libretro.info` along with the core, or RetroArch's file browser won't show `.7z` files for Brimir. Then create an empty `core_info.refresh` in RetroArch's `info/` folder (or delete `core_info.cache`) with RetroArch closed (see [Manual Install](#manual-install)).
+- **Sprites are back on Adreno GPUs** (Vulkan renderer): on a Retroid Pocket 6 (Adreno 740), games such as Sega Rally and Fighters Megamix lost sprites. If you play on a device with a Snapdragon chip, update to this version.
+- **Faster backgrounds** (Vulkan and OpenGL renderers): much less work for the GPU, most of all on handhelds and phones. On the Retroid Pocket 6, Virtua Fighter 2 with deinterlacing went from 19.8 to 7.3 ms of GPU time per frame. The picture is the same.
 - **No macOS core in this release**: macOS builds are paused; the last macOS core is 0.15.0's.
-- Save states and saves are unchanged from 0.16.0 (format 14). Netplay peers should use the same Brimir version.
+- Save states and saves are unchanged from 0.17.0 (format 14). Netplay peers should use the same Brimir version.
 
+New in 0.17.0: two experimental options for cleaner 3D at 2x-4x, VDP1 Crack Fill and VDP1 Exact Corners (see [Core Options](#core-options)), and ST-V games in `.7z` files (see [ST-V arcade games](#st-v-arcade-games)). If you update by hand from an older version, copy the new `brimir_libretro.info` too (see [Manual Install](#manual-install)).
 The history of every release is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Features
@@ -82,7 +82,7 @@ The history of every release is in [CHANGELOG.md](CHANGELOG.md).
 
 The software renderer with threaded VDP (the default) runs the tested Saturn games well inside the 16.7 ms NTSC frame budget on a desktop CPU: on a Ryzen 7 5700G (Release + LTO, MSVC) Virtua Fighter 2 and Fighters Megamix take about 7 ms per frame. Single-instance run-ahead costs one extra emulated frame plus a state save and load per run-ahead frame, so one frame is the practical setting in demanding games. The harness used to measure performance is in `tools/perf/`.
 
-On Android the Vulkan renderer ran at full speed at 1x on the one phone tried, a Samsung Galaxy A56 (Exynos 1580), while the software renderer had poor performance there (the developer's observation; no frame times were taken; see [Android](#android)). Use the Vulkan renderer on phones with a Vulkan 1.2 GPU. The SH-2 interpreter (aarch64 has no native JIT) and the deinterlacer in interlaced games are the limits for the software renderer on ARM.
+On Android the Vulkan renderer ran at full speed at 1x on a Samsung Galaxy A56 (Exynos 1580), while the software renderer had poor performance there (the developer's observation; no frame times were taken; see [Android](#android)). On a Retroid Pocket 6 (Snapdragon 8 Gen 2), the eight games measured with Vulkan at 1x need less than the 16.7 ms of a 60 fps frame on its fast cores. Use the Vulkan renderer on phones with a Vulkan 1.2 GPU. The SH-2 interpreter (aarch64 has no native JIT) and the deinterlacer in interlaced games are the limits for the software renderer on ARM.
 
 ## Known Limitations
 
@@ -464,8 +464,8 @@ A live change of the internal resolution needs about 20-40 MiB more for a moment
 
 ### Android (Vulkan)
 
-The Vulkan renderer is part of the Android core and ran at full speed at 1x on the one phone tried (the developer's observation; see
-[Android](#android)). Internal resolution above 1x is not available there yet.
+The Vulkan renderer is part of the Android core and was tried at 1x on two devices, a Galaxy A56 and a Retroid Pocket 6
+(see [Android](#android)). Internal resolution above 1x is not available there yet.
 
 ### Known exceptions and issues
 
@@ -630,9 +630,13 @@ need RetroArch, a Saturn BIOS and your own games.
 
 **Tested on** a Samsung Galaxy A56 (Exynos 1580, Xclipse 540 GPU, Android 17): the BIOS menu and games run. The
 Vulkan renderer ran at full speed at 1x in the games tried (the developer's observation; no frame times recorded); the
-**software renderer had poor performance on this phone**, so use Vulkan on phones with a Vulkan 1.2 GPU. Also tested
-on the x86_64 Android emulator (Android 14 and 15). **Not tested: Android 8-13, Mali and Adreno phones, phones with 16 KB memory
-pages, and app kill or swipe-away** (the saves advice below comes from RetroArch's source and Brimir's tests); the
+**software renderer had poor performance on this phone**, so use Vulkan on phones with a Vulkan 1.2 GPU. Also tested on
+a Retroid Pocket 6 (Snapdragon 8 Gen 2, Adreno 740 GPU, Android 13): with Vulkan at 1x, eight games and the BIOS menu
+draw the same frames as the software renderer (600 frames each). RetroArch froze there once, in Virtua Fighter 2 with a
+CRT shader, while waiting for the screen; the cause is unknown and it has not come back. Also tested
+on the x86_64 Android emulator (Android 14 and 15). **Not tested: Android 8-12, Mali GPUs, other Adreno GPUs, phones
+with 16 KB memory pages, and app kill or swipe-away** (the saves advice below comes from RetroArch's source and Brimir's
+tests); the
 A56's Vulkan `Device report:` log line was not read. Reports are welcome, with that line from the log.
 
 **Limits.** No internal resolution above 1x on Android yet (see [Vulkan renderer](#vulkan-renderer)). Close Content or

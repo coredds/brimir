@@ -82,9 +82,12 @@ TESTED ON
     speed at 1x (developer's observation) in
     the games tried. Software renderer: poor
     performance.
+  - Retroid Pocket 6 (Snapdragon 8 Gen 2,
+    Adreno 740 GPU, Android 13): BIOS menu
+    and games run with Vulkan at 1x.
   - x86_64 Android emulator (Android 14, 15)
-NOT tested: Android 8-13; Mali and Adreno
-phones; phones with 16 KB memory pages; app
+NOT tested: Android 8-12; Mali and other
+Adreno GPUs; phones with 16 KB pages; app
 kill or swipe-away (the saves advice comes
 from RetroArch's source and Brimir's
 tests). The A56's Vulkan "Device report"

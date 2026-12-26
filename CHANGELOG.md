@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-26
+
+### Fixed
+- **Vulkan on Adreno GPUs: missing sprites and wrong blends** - on a Retroid Pocket 6 (Snapdragon 8 Gen 2, Adreno 740)
+  games such as Sega Rally and Fighters Megamix lost sprites, because the GPU's driver compiled the step that puts the
+  layers in order wrongly. The step is now written the way the software renderer does it, and 600 frames in each of
+  nine scenes are identical to the software renderer's on that device. Other Adreno GPUs may have been affected; only
+  this one was tried.
+- **Vulkan on Adreno GPUs: VDP1 pipelines** - some of the pipelines that draw polygons and sprites did not build with
+  that driver.
+
+### Changed
+- **Faster VDP2 backgrounds** (Vulkan and OpenGL renderers) - each kind of background layer has its own shader, and
+  only the layers on screen are drawn. On the Retroid Pocket 6 at 1x the GPU time of a whole frame fell from 19.8 to
+  7.3 ms in Virtua Fighter 2 (with deinterlacing), 16.6 to 6.7 ms in Fighters Megamix, 6.2 to 4.0 ms in Sega Rally and
+  6.0 to 3.1 ms in Panzer Dragoon Zwei. On a Radeon RX 9060 XT at 4x the backgrounds take 19-44 % less GPU time in the
+  three games measured (Vulkan). The picture is the same.
+- Save states and saves are unchanged from 0.17.0 (format 14): states load in either version. Netplay peers should use
+  the same Brimir version.
+- There is no macOS core in this release: macOS builds are paused.
+
 ## [0.17.0] - 2026-12-26
 
 ### Added
