@@ -48,7 +48,9 @@ inline constexpr uint32_t kVdp2NbgFetch_CommonRenderParams_enhancements = 40;
 inline constexpr uint32_t kVdp2NbgFetch_CommonRenderParams_outputSize = 44;
 inline constexpr uint32_t kVdp2NbgFetch_CommonRenderParams_renderScale = 48;
 inline constexpr uint32_t kVdp2NbgFetch_CommonRenderParams_spriteScale = 52;
-inline constexpr uint32_t kVdp2NbgFetch_CommonRenderParams_size = 56;
+inline constexpr uint32_t kVdp2NbgFetch_CommonRenderParams_bgLayers = 56;
+inline constexpr uint32_t kVdp2NbgFetch_CommonRenderParams_pad = 60;
+inline constexpr uint32_t kVdp2NbgFetch_CommonRenderParams_size = 64;
 
 // GlobalWindowParams
 inline constexpr uint32_t kVdp2NbgFetch_GlobalWindowParams_start = 0;
@@ -91,8 +93,8 @@ inline constexpr uint32_t kVdp2NbgFetch_LineBackScreenParams_size = 8;
 
 // NBGFetchPushConstants
 inline constexpr uint32_t kVdp2NbgFetch_NBGFetchPushConstants_common = 0;
-inline constexpr uint32_t kVdp2NbgFetch_NBGFetchPushConstants_rows = 56;
-inline constexpr uint32_t kVdp2NbgFetch_NBGFetchPushConstants_size = 64;
+inline constexpr uint32_t kVdp2NbgFetch_NBGFetchPushConstants_rows = 64;
+inline constexpr uint32_t kVdp2NbgFetch_NBGFetchPushConstants_size = 72;
 
 // NBGLine
 inline constexpr uint32_t kVdp2NbgFetch_NBGLine_fracScrollX = 0;

@@ -78,6 +78,7 @@ struct Vdp2Batch {
     uint32_t hres, vres;                  // the resolution its lines were rendered at (composite pitch and size)
     bool needsFetchPass;                  // an NBG of its layer parameters uses the NBG character table
                                           // (NBGUsesCharTable): the NBG fetch pass runs before bgs
+    uint32_t nbgEffects;                  // bit n: NBGn needs the effects shader (NBGNeedsEffects)
 };
 
 /// @brief A composite clear inside a frame (a resolution change or reset between two lines), applied between batches.

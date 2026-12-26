@@ -2,9 +2,12 @@
 
 #include "gpu/shaders/generated/vdp2_compose.spv.h"
 #include "gpu/shaders/generated/vdp2_nbg_fetch.spv.h"
-#include "gpu/shaders/generated/vdp2_render_bgs.spv.h"
+#include "gpu/shaders/generated/vdp2_render_nbgs.spv.h"
+#include "gpu/shaders/generated/vdp2_render_nbgs_fx.spv.h"
+#include "gpu/shaders/generated/vdp2_render_rbgs.spv.h"
 #include "gpu/shaders/generated/vdp2_render_sprite.spv.h"
 #include "gpu/shaders/generated/vdp2_rescale.spv.h"
+#include "gpu/vdp2/vdp2_bgs_passes.hpp"
 #include "gpu/vdp2/vdp2_bindings.hpp"
 
 #include <algorithm>
@@ -47,8 +50,10 @@ VkDescriptorType ToVk(DescriptorKind kind) {
 std::span<const Binding> BindingTable(uint32_t pipeline) {
     switch (pipeline) {
     case 0: return kRenderSpriteBindings;
-    case 1: return kRenderBgsBindings;
-    case 2: return kComposeBindings;
+    case 1: return kRenderNbgsBindings;
+    case 2: return kRenderNbgsFxBindings;
+    case 3: return kRenderRbgsBindings;
+    case 4: return kComposeBindings;
     default: return kNBGFetchBindings;
     }
 }
@@ -207,8 +212,8 @@ VkResult Vdp2VulkanBackend::Init(uint32_t frameContexts, uint32_t scale, uint32_
 
     // Pipelines: one set (vdp2_bindings.hpp) and the push-constant block each
     const std::array<std::span<const uint32_t>, kPipelineCount> spirv{
-        shaders::kVdp2RenderSpriteSpv, shaders::kVdp2RenderBgsSpv, shaders::kVdp2ComposeSpv,
-        shaders::kVdp2NbgFetchSpv};
+        shaders::kVdp2RenderSpriteSpv, shaders::kVdp2RenderNbgsSpv, shaders::kVdp2RenderNbgsFxSpv,
+        shaders::kVdp2RenderRbgsSpv,   shaders::kVdp2ComposeSpv,    shaders::kVdp2NbgFetchSpv};
     for (uint32_t p = 0; p < kPipelineCount; ++p) {
         const VkPushConstantRange pushRange{VK_SHADER_STAGE_COMPUTE_BIT, 0,
                                             p == kNBGFetch ? kNBGFetchPushConstantSize : kPushConstantSize};
@@ -970,8 +975,20 @@ bool Vdp2VulkanBackend::Record(const Vdp2FrameRecord &frame, uint32_t contextInd
                 stats.fetchOutputSize = outputSize;
             }
             // The dispatch rows: the y of every row is below 65536 (512 lines x 4).
-            Dispatch(cmd, kBgs, arenaBlock, layerOffset, batch.common, batch.layerStartY, batch.layerLines * scale,
-                     scaledGroupsX, kBgsDispatchZ, outputSize, scale);
+            // The passes write different layers: no barrier between them.
+            const BgsPasses bgs = SelectBgsPasses(batch);
+            const auto drawLayers = [&](Pipeline pipeline, const BgsPass &pass, uint32_t &passes) {
+                if (pass.count > 0) {
+                    VDP2CommonRenderParams common = batch.common;
+                    common.bgLayers = pass.layers;
+                    Dispatch(cmd, pipeline, arenaBlock, layerOffset, common, batch.layerStartY,
+                             batch.layerLines * scale, scaledGroupsX, pass.count, outputSize, scale);
+                    ++passes;
+                }
+            };
+            drawLayers(kNbgs, bgs.nbgs, stats.nbgPasses);
+            drawLayers(kNbgsFx, bgs.nbgsFx, stats.nbgFxPasses);
+            drawLayers(kRbgs, bgs.rbgs, stats.rbgPasses);
             Barrier(cmd, kCompute, VK_ACCESS_SHADER_WRITE_BIT, kCompute, kShaderRW);
         }
         if (batch.composeLines > 0) {

@@ -43,7 +43,9 @@
 #include <gpu/shaders/generated/vdp1_scatter.layout.h>
 #include <gpu/shaders/generated/vdp2_compose.layout.h>
 #include <gpu/shaders/generated/vdp2_nbg_fetch.layout.h>
-#include <gpu/shaders/generated/vdp2_render_bgs.layout.h>
+#include <gpu/shaders/generated/vdp2_render_nbgs.layout.h>
+#include <gpu/shaders/generated/vdp2_render_nbgs_fx.layout.h>
+#include <gpu/shaders/generated/vdp2_render_rbgs.layout.h>
 #include <gpu/shaders/generated/vdp2_render_sprite.layout.h>
 #include <gpu/shaders/generated/vdp2_rescale.layout.h>
 
@@ -75,7 +77,9 @@
 #include <gpu/shaders/generated_gl/vdp1_scatter.glsl.h>
 #include <gpu/shaders/generated_gl/vdp2_compose.glsl.h>
 #include <gpu/shaders/generated_gl/vdp2_nbg_fetch.glsl.h>
-#include <gpu/shaders/generated_gl/vdp2_render_bgs.glsl.h>
+#include <gpu/shaders/generated_gl/vdp2_render_nbgs.glsl.h>
+#include <gpu/shaders/generated_gl/vdp2_render_nbgs_fx.glsl.h>
+#include <gpu/shaders/generated_gl/vdp2_render_rbgs.glsl.h>
 #include <gpu/shaders/generated_gl/vdp2_render_sprite.glsl.h>
 #include <gpu/shaders/generated_gl/vdp2_rescale.glsl.h>
 
@@ -153,7 +157,9 @@ const Program kPrograms[] = {
     {&shaders::kVdp1ScatterGl, "BatchParams", shaders::kVdp1Scatter_BatchParams_size},
     {&shaders::kVdp2ComposeGl, "CommonRenderParams", shaders::kVdp2Compose_CommonRenderParams_size},
     {&shaders::kVdp2NbgFetchGl, "NBGFetchPushConstants", shaders::kVdp2NbgFetch_NBGFetchPushConstants_size},
-    {&shaders::kVdp2RenderBgsGl, "CommonRenderParams", shaders::kVdp2RenderBgs_CommonRenderParams_size},
+    {&shaders::kVdp2RenderNbgsGl, "CommonRenderParams", shaders::kVdp2RenderNbgs_CommonRenderParams_size},
+    {&shaders::kVdp2RenderNbgsFxGl, "CommonRenderParams", shaders::kVdp2RenderNbgsFx_CommonRenderParams_size},
+    {&shaders::kVdp2RenderRbgsGl, "CommonRenderParams", shaders::kVdp2RenderRbgs_CommonRenderParams_size},
     {&shaders::kVdp2RenderSpriteGl, "CommonRenderParams", shaders::kVdp2RenderSprite_CommonRenderParams_size},
     {&shaders::kVdp2RescaleGl, "RescaleParams", shaders::kVdp2Rescale_RescaleParams_size},
 };
@@ -515,7 +521,9 @@ TEST_CASE("GL programs: the binding tables cover the Vulkan bindings", "[gl-load
         std::span<const vdp2::Binding> vulkan;
     } cases[] = {
         {&shaders::kVdp2RenderSpriteGl, vdp2::kRenderSpriteBindings},
-        {&shaders::kVdp2RenderBgsGl, vdp2::kRenderBgsBindings},
+        {&shaders::kVdp2RenderNbgsGl, vdp2::kRenderNbgsBindings},
+        {&shaders::kVdp2RenderNbgsFxGl, vdp2::kRenderNbgsFxBindings},
+        {&shaders::kVdp2RenderRbgsGl, vdp2::kRenderRbgsBindings},
         {&shaders::kVdp2ComposeGl, vdp2::kComposeBindings},
         {&shaders::kVdp2NbgFetchGl, vdp2::kNBGFetchBindings},
         {&shaders::kVdp2RescaleGl, vdp2::kRescaleBindings},
@@ -555,6 +563,23 @@ TEST_CASE("GL programs: the binding tables cover the Vulkan bindings", "[gl-load
             }
         }
     }
+}
+
+TEST_CASE("GL programs: only the NBG effects shader reads the layer image back", "[gl-loader]") {
+    // OpenGL ES has no read-write rgba8ui images: the other two stay within it.
+    const auto declaration = [](const GlProgramSource &source) {
+        std::string glsl;
+        for (uint32_t i = 0; i < source.chunkCount; ++i) {
+            glsl += source.chunks[i];
+        }
+        const size_t name = glsl.find("uimage2DArray g_layerOut;");
+        REQUIRE(name != std::string::npos);
+        const size_t line = glsl.rfind('\n', name) + 1;
+        return glsl.substr(line, name - line);
+    };
+    CHECK(declaration(shaders::kVdp2RenderNbgsGl).find("writeonly") != std::string::npos);
+    CHECK(declaration(shaders::kVdp2RenderRbgsGl).find("writeonly") != std::string::npos);
+    CHECK(declaration(shaders::kVdp2RenderNbgsFxGl).find("writeonly") == std::string::npos);
 }
 
 TEST_CASE("GL programs: the push array holds the Vulkan push block", "[gl-loader]") {
@@ -604,9 +629,9 @@ TEST_CASE("GL programs: the limit minimums are the renderer programs' largest ne
     }
     // The research's values (2026-12-13-opengl-stage2-research.md §2.4).
     CHECK(most.storageBuffers == 7);
-    CHECK(most.images == 3);
+    CHECK(most.images == 2);
     CHECK(most.textures == 5);
-    CHECK(most.outputResources == 10);
+    CHECK(most.outputResources == 8); // what every GL 4.3 context has
     CHECK(most.invocations == 64);
     CHECK(shared == 14208);
     CHECK(SharedBytes(shaders::kVdp2NbgFetchGl) == vdp2::kNBGFetchSharedMemorySize);

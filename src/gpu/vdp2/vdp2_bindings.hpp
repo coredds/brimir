@@ -14,22 +14,22 @@
 //        1  t1        g_composeParams          STORAGE_BUFFER_DYNAMIC   VDP2ComposeParams, 80 B                compose
 //        2  t2        g_vram                   STORAGE_BUFFER           512 KiB                                sprite, bgs
 //        3  t3        g_cramColor              STORAGE_BUFFER           uint[2048] packed RGBA8                sprite, bgs
-//        4  t4        g_cramRotCoeff           STORAGE_BUFFER           2 KiB (upper CRAM)                     bgs
-//        5  t5        g_rotParamBases          STORAGE_BUFFER           VDP2RotParamBase[2 * 512]              sprite, bgs
+//        4  t4        g_cramRotCoeff           STORAGE_BUFFER           2 KiB (upper CRAM)                     rbgs
+//        5  t5        g_rotParamBases          STORAGE_BUFFER           VDP2RotParamBase[2 * 512]              sprite, rbgs
 //        6  t6        g_spriteFB               STORAGE_BUFFER           2 MiB, Ymir's slice layout             sprite
-//        7  t7        g_nbgLines               STORAGE_BUFFER           VDP2NBGLine[4 * 512]                   bgs
+//        7  t7        g_nbgLines               STORAGE_BUFFER           VDP2NBGLine[4 * 512]                   nbgs, nbgs_fx
 //        8  t8        g_lnclBackIn             STORAGE_BUFFER           uint[2 * 512] packed RGBA8             compose
 //        9  t9        g_spriteAttrsIn          SAMPLED_IMAGE            R32_UINT 704x512, 2 layers             bgs, compose
 //       10  t10       g_layerIn                SAMPLED_IMAGE            R8G8B8A8_UINT 704Nx512N, 6 layers      compose
 //       11  t11       g_rbgLineColorIn         SAMPLED_IMAGE            R8G8B8A8_UINT 352x512, 2 layers        compose
 //       12  t12       g_colorCalcWindowIn      SAMPLED_IMAGE            R32_UINT 704x512 (2D)                  compose
-//       13  t13       g_nbgChars               STORAGE_BUFFER           uint[4 * 512 * 704]                    bgs
+//       13  t13       g_nbgChars               STORAGE_BUFFER           uint[4 * 512 * 704]                    nbgs_fx
 //       14  t14       g_spriteLayerIn          SAMPLED_IMAGE            R8G8B8A8_UINT 704x512, 2 layers        compose
 //       15  t15       g_rescaleSource          STORAGE_BUFFER           the previous composite (old N)         rescale
 //       16  u0        g_layerOut               STORAGE_IMAGE            R8G8B8A8_UINT 704Nx512N, 6 layers      bgs
 //       17  u1        g_spriteAttrsOut         STORAGE_IMAGE            R32_UINT 704x512, 2 layers             sprite
-//       18  u2        g_rbgLineColorOut        STORAGE_IMAGE            R8G8B8A8_UINT 352x512, 2 layers        bgs
-//       19  u3        g_colorCalcWindowOut     STORAGE_IMAGE            R32_UINT 704x512 (2D)                  bgs
+//       18  u2        g_rbgLineColorOut        STORAGE_IMAGE            R8G8B8A8_UINT 352x512, 2 layers        rbgs
+//       19  u3        g_colorCalcWindowOut     STORAGE_IMAGE            R32_UINT 704x512 (2D)                  nbgs
 //       20  u4        g_compositeOut           STORAGE_BUFFER           uint[704N * 512N] packed XBGR          compose
 //       21  u5        g_nbgCharsOut            STORAGE_BUFFER           uint[4 * 512 * 704]                    nbg_fetch
 //       22  u6        g_spriteLayerOut         STORAGE_IMAGE            R8G8B8A8_UINT 704x512, 2 layers        sprite
@@ -88,7 +88,7 @@ inline constexpr uint32_t kBindingSpriteFBNx = 23;
 
 /// @brief Size of the push-constant block (VDP2CommonRenderParams) the sprite, bgs and compose pipelines declare.
 inline constexpr uint32_t kPushConstantSize = sizeof(VDP2CommonRenderParams);
-static_assert(kPushConstantSize == 56);
+static_assert(kPushConstantSize == 64);
 
 /// @brief The NBG fetch pass's push constants (cs_vdp2_nbg_fetch.hlsl NBGFetchPushConstants): the common parameters,
 /// then the number of dispatch rows from common.startY.
@@ -98,7 +98,7 @@ struct VDP2NBGFetchPushConstants {
     HLSLuint pad; // std430 tail (the block aligns to 8)
 };
 inline constexpr uint32_t kNBGFetchPushConstantSize = sizeof(VDP2NBGFetchPushConstants);
-static_assert(kNBGFetchPushConstantSize == 64);
+static_assert(kNBGFetchPushConstantSize == 72);
 
 /// @brief The rescale pass's push constants (cs_vdp2_rescale.hlsl RescaleParams).
 struct VDP2RescalePushConstants {
@@ -147,10 +147,9 @@ inline constexpr uint32_t kNBGCharCount = 4 * kMaxResV * kMaxResH;
 inline constexpr uint32_t kNBGCharBufferSize = kNBGCharCount * sizeof(uint32_t);
 
 /// @brief Workgroup sizes: sprite dispatches (HRes / 32, lines, 1 or 2 layers), compose (N * HRes / 32, N * lines,
-/// 1), bgs (N * HRes / 32, N * lines, kBgsDispatchZ), the NBG fetch pass (lines, 1, kNBGFetchDispatchZ): one workgroup
-/// per native row and NBG.
+/// 1), the backgrounds passes (N * HRes / 32, N * lines, BgsPass::count), the NBG fetch pass (lines, 1,
+/// kNBGFetchDispatchZ): one workgroup per native row and NBG.
 inline constexpr uint32_t kWorkgroupWidth = 32;
-inline constexpr uint32_t kBgsDispatchZ = 7; // NBG0-3, RBG0-1, colour calculation window
 inline constexpr uint32_t kNBGFetchDispatchZ = 4; // NBG0-3
 
 /// @brief Brimir: whether NBG `index` takes its characters from the NBG character table (vdp2_nbg_chars.hlsli
@@ -164,6 +163,13 @@ inline bool NBGUsesCharTable(const NBGParams &params, uint32_t index) {
         return true;
     }
     return index <= 1 && params.vcellScrollEnable && !params.base.mosaicEnable && params.base.cellSizeShift != 0;
+}
+
+/// @brief Whether NBG `index` needs the effects shader (cs_vdp2_render_nbgs_fx.hlsl): an enabled NBG with mosaic,
+/// vertical cell scroll (NBG0/1) or characters from the NBG character table. The plain shader has none of the three.
+inline bool NBGNeedsEffects(const NBGParams &params, uint32_t index) {
+    return params.base.enabled &&
+           (params.base.mosaicEnable || (index <= 1 && params.vcellScrollEnable) || NBGUsesCharTable(params, index));
 }
 
 /// @brief cs_frame_output.hlsl's [numthreads(8, 8, 1)] (gpu/frame_presenter.cpp), and the largest workgroup any
@@ -204,18 +210,37 @@ inline constexpr std::array<Binding, 8> kRenderSpriteBindings{{
     {kBindingSpriteFBNx, DescriptorKind::StorageBuffer},
 }};
 
-inline constexpr std::array<Binding, 11> kRenderBgsBindings{{
+// The backgrounds shaders (vdp2_bgs.hlsli): NBGs without effects and the colour calculation window, NBGs with effects,
+// RBGs.
+inline constexpr std::array<Binding, 7> kRenderNbgsBindings{{
+    {kBindingLayerParams, DescriptorKind::StorageBufferDynamic},
+    {kBindingVRAM, DescriptorKind::StorageBuffer},
+    {kBindingCRAMColor, DescriptorKind::StorageBuffer},
+    {kBindingNBGLines, DescriptorKind::StorageBuffer},
+    {kBindingSpriteAttrsIn, DescriptorKind::SampledImage, ImageFormat::R32ui},
+    {kBindingLayerOut, DescriptorKind::StorageImage, ImageFormat::Rgba8ui},
+    {kBindingColorCalcWindowOut, DescriptorKind::StorageImage, ImageFormat::R32ui},
+}};
+
+inline constexpr std::array<Binding, 7> kRenderNbgsFxBindings{{
+    {kBindingLayerParams, DescriptorKind::StorageBufferDynamic},
+    {kBindingVRAM, DescriptorKind::StorageBuffer},
+    {kBindingCRAMColor, DescriptorKind::StorageBuffer},
+    {kBindingNBGLines, DescriptorKind::StorageBuffer},
+    {kBindingSpriteAttrsIn, DescriptorKind::SampledImage, ImageFormat::R32ui},
+    {kBindingNBGChars, DescriptorKind::StorageBuffer},
+    {kBindingLayerOut, DescriptorKind::StorageImage, ImageFormat::Rgba8ui},
+}};
+
+inline constexpr std::array<Binding, 8> kRenderRbgsBindings{{
     {kBindingLayerParams, DescriptorKind::StorageBufferDynamic},
     {kBindingVRAM, DescriptorKind::StorageBuffer},
     {kBindingCRAMColor, DescriptorKind::StorageBuffer},
     {kBindingCRAMRotCoeff, DescriptorKind::StorageBuffer},
     {kBindingRotParamBases, DescriptorKind::StorageBuffer},
-    {kBindingNBGLines, DescriptorKind::StorageBuffer},
     {kBindingSpriteAttrsIn, DescriptorKind::SampledImage, ImageFormat::R32ui},
-    {kBindingNBGChars, DescriptorKind::StorageBuffer},
     {kBindingLayerOut, DescriptorKind::StorageImage, ImageFormat::Rgba8ui},
     {kBindingRBGLineColorOut, DescriptorKind::StorageImage, ImageFormat::Rgba8ui},
-    {kBindingColorCalcWindowOut, DescriptorKind::StorageImage, ImageFormat::R32ui},
 }};
 
 inline constexpr std::array<Binding, 8> kComposeBindings{{
@@ -264,7 +289,9 @@ struct StageUsage {
 constexpr StageUsage MaxStageUsage() {
     StageUsage usage;
     for (std::span<const Binding> bindings : {std::span<const Binding>(kRenderSpriteBindings),
-                                              std::span<const Binding>(kRenderBgsBindings),
+                                              std::span<const Binding>(kRenderNbgsBindings),
+                                              std::span<const Binding>(kRenderNbgsFxBindings),
+                                              std::span<const Binding>(kRenderRbgsBindings),
                                               std::span<const Binding>(kComposeBindings),
                                               std::span<const Binding>(kNBGFetchBindings),
                                               std::span<const Binding>(kRescaleBindings)}) {

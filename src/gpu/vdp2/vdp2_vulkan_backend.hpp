@@ -174,6 +174,9 @@ public:
         uint32_t scale = 0;              // internal resolution of the Record
         uint32_t fetchPasses = 0;        // NBG fetch dispatches
         uint32_t fetchOutputSize = 0;    // outputSize the last NBG fetch dispatch pushed (always native)
+        uint32_t nbgPasses = 0;          // backgrounds dispatches: NBGs without effects,
+        uint32_t nbgFxPasses = 0;        // ... NBGs with effects,
+        uint32_t rbgPasses = 0;          // ... RBGs
         uint32_t composeOutputSize = 0;  // outputSize the last compose dispatch pushed (always native)
         uint32_t nxSpritePasses = 0;     // N x sprite pass dispatches (VDP1 upscaling)
         uint32_t nxComposes = 0;         // compose dispatches that read the N x sprite layers
@@ -182,7 +185,16 @@ public:
 
 private:
     // The rescale pipeline (kRescale) has its own descriptor set (m_rescaleSet), not one per upload block.
-    enum Pipeline : uint32_t { kSprite, kBgs, kCompose, kNBGFetch, kPipelineCount, kRescale = kPipelineCount };
+    enum Pipeline : uint32_t {
+        kSprite,
+        kNbgs,
+        kNbgsFx,
+        kRbgs,
+        kCompose,
+        kNBGFetch,
+        kPipelineCount,
+        kRescale = kPipelineCount
+    };
 
     struct UploadBlock {
         vk_util::Buffer buffer; // host-visible, coherent, persistently mapped

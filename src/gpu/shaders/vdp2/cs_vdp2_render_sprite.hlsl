@@ -22,7 +22,7 @@
 //  17  u1  g_spriteAttrsOut     RWTexture2DArray<uint> r32ui         STORAGE_IMAGE
 //  22  u6  g_spriteLayerOut     RWTexture2DArray<uint4> rgba8ui      STORAGE_IMAGE
 //  23  u7  g_spriteFBNx         RWByteAddressBuffer (read only)      STORAGE_BUFFER
-// Push constants: CommonRenderParams (56 bytes). Dispatch: (HRes / 32, lines, 1 + transparent meshes), native at every
+// Push constants: CommonRenderParams (64 bytes). Dispatch: (HRes / 32, lines, 1 + transparent meshes), native at every
 // internal resolution (renderScale and spriteScale 0 or 1).
 //
 // Brimir: VDP1 upscaling (GPU stage 3; stage3-research.md section 3.2): with spriteScale N > 1 the same pass decodes

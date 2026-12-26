@@ -1543,6 +1543,7 @@ void Vdp2FrontEnd::EmitBatch(uint32_t layerStartY, uint32_t layerLines, const Pe
         std::memcpy(&params, m_record.arena.data() + layerOffset, sizeof(params));
         for (uint32_t i = 0; i < 4; ++i) {
             batch.needsFetchPass |= NBGUsesCharTable(params.nbg[i], i);
+            batch.nbgEffects |= (NBGNeedsEffects(params.nbg[i], i) ? 1u : 0u) << i;
         }
     }
     m_pendingCopiesStart = static_cast<uint32_t>(m_record.copies.size());

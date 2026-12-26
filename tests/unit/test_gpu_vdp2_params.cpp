@@ -10,7 +10,9 @@
 
 #include <gpu/shaders/generated/vdp2_compose.layout.h>
 #include <gpu/shaders/generated/vdp2_nbg_fetch.layout.h>
-#include <gpu/shaders/generated/vdp2_render_bgs.layout.h>
+#include <gpu/shaders/generated/vdp2_render_nbgs.layout.h>
+#include <gpu/shaders/generated/vdp2_render_nbgs_fx.layout.h>
+#include <gpu/shaders/generated/vdp2_render_rbgs.layout.h>
 #include <gpu/shaders/generated/vdp2_render_sprite.layout.h>
 #include <gpu/shaders/generated/test_int64_emu.layout.h>
 #include <gpu/vdp2/int64_emu.hpp>
@@ -229,13 +231,16 @@ TEST_CASE("RotDotShr10 and RotCoordShr equal the int64_t expressions on 1,000,00
         CHECK_OFFSET(VDP2CommonRenderParams, outputSize, k##shader##_CommonRenderParams_outputSize);                   \
         CHECK_OFFSET(VDP2CommonRenderParams, renderScale, k##shader##_CommonRenderParams_renderScale);                 \
         CHECK_OFFSET(VDP2CommonRenderParams, spriteScale, k##shader##_CommonRenderParams_spriteScale);                 \
+        CHECK_OFFSET(VDP2CommonRenderParams, bgLayers, k##shader##_CommonRenderParams_bgLayers);                       \
         CHECK_SIZE(VDP2CommonRenderParams, k##shader##_CommonRenderParams_size);                                       \
     } while (false)
 
 TEST_CASE("VDP2 host parameter structs match the reflected std430 layouts", "[vdp2][params]") {
     SECTION("VDP2CommonRenderParams (push constants)") {
         CHECK_COMMON_PARAMS(Vdp2RenderSprite);
-        CHECK_COMMON_PARAMS(Vdp2RenderBgs);
+        CHECK_COMMON_PARAMS(Vdp2RenderNbgs);
+        CHECK_COMMON_PARAMS(Vdp2RenderNbgsFx);
+        CHECK_COMMON_PARAMS(Vdp2RenderRbgs);
         CHECK_COMMON_PARAMS(Vdp2Compose);
         CHECK_COMMON_PARAMS(Vdp2NbgFetch);
         STATIC_CHECK(offsetof(VDP2CommonRenderParams, borderColorModeLatch) == 20);
@@ -243,44 +248,51 @@ TEST_CASE("VDP2 host parameter structs match the reflected std430 layouts", "[vd
         STATIC_CHECK(offsetof(VDP2CommonRenderParams, outputSize) == 44);
         STATIC_CHECK(offsetof(VDP2CommonRenderParams, renderScale) == 48);
         STATIC_CHECK(offsetof(VDP2CommonRenderParams, spriteScale) == 52);
-        STATIC_CHECK(sizeof(VDP2CommonRenderParams) == 56);
+        STATIC_CHECK(offsetof(VDP2CommonRenderParams, bgLayers) == 56);
+        STATIC_CHECK(sizeof(VDP2CommonRenderParams) == 64);
         CHECK(sizeof(VDP2CommonRenderParams) <= 128); // the push-constant minimum
     }
-    SECTION("The sprite shader declares the layer parameters and rotation bases as the background shader does") {
-        CHECK(sh::kVdp2RenderSprite_LayerRenderParams_size == sh::kVdp2RenderBgs_LayerRenderParams_size);
-        CHECK(sh::kVdp2RenderSprite_LayerRenderParams_nbg == sh::kVdp2RenderBgs_LayerRenderParams_nbg);
-        CHECK(sh::kVdp2RenderSprite_LayerRenderParams_rbg == sh::kVdp2RenderBgs_LayerRenderParams_rbg);
-        CHECK(sh::kVdp2RenderSprite_LayerRenderParams_windows == sh::kVdp2RenderBgs_LayerRenderParams_windows);
+    SECTION("The three background shaders declare the same layer parameters") {
+        CHECK(sh::kVdp2RenderNbgsFx_LayerRenderParams_size == sh::kVdp2RenderNbgs_LayerRenderParams_size);
+        CHECK(sh::kVdp2RenderNbgsFx_NBGLine_size == sh::kVdp2RenderNbgs_NBGLine_size);
+        CHECK(sh::kVdp2RenderRbgs_LayerRenderParams_size == sh::kVdp2RenderNbgs_LayerRenderParams_size);
+        CHECK(sh::kVdp2RenderRbgs_LayerRenderParams_rbg == sh::kVdp2RenderNbgs_LayerRenderParams_rbg);
+    }
+    SECTION("The sprite shader declares the layer parameters and rotation bases as the background shaders do") {
+        CHECK(sh::kVdp2RenderSprite_LayerRenderParams_size == sh::kVdp2RenderNbgs_LayerRenderParams_size);
+        CHECK(sh::kVdp2RenderSprite_LayerRenderParams_nbg == sh::kVdp2RenderNbgs_LayerRenderParams_nbg);
+        CHECK(sh::kVdp2RenderSprite_LayerRenderParams_rbg == sh::kVdp2RenderNbgs_LayerRenderParams_rbg);
+        CHECK(sh::kVdp2RenderSprite_LayerRenderParams_windows == sh::kVdp2RenderNbgs_LayerRenderParams_windows);
         CHECK(sh::kVdp2RenderSprite_LayerRenderParams_windows_stride ==
-              sh::kVdp2RenderBgs_LayerRenderParams_windows_stride);
-        CHECK(sh::kVdp2RenderSprite_LayerRenderParams_rotWindows == sh::kVdp2RenderBgs_LayerRenderParams_rotWindows);
+              sh::kVdp2RenderNbgs_LayerRenderParams_windows_stride);
+        CHECK(sh::kVdp2RenderSprite_LayerRenderParams_rotWindows == sh::kVdp2RenderNbgs_LayerRenderParams_rotWindows);
         CHECK(sh::kVdp2RenderSprite_LayerRenderParams_lineScreenParams ==
-              sh::kVdp2RenderBgs_LayerRenderParams_lineScreenParams);
+              sh::kVdp2RenderNbgs_LayerRenderParams_lineScreenParams);
         CHECK(sh::kVdp2RenderSprite_LayerRenderParams_backScreenParams ==
-              sh::kVdp2RenderBgs_LayerRenderParams_backScreenParams);
+              sh::kVdp2RenderNbgs_LayerRenderParams_backScreenParams);
         CHECK(sh::kVdp2RenderSprite_LayerRenderParams_specialFunctionCodes ==
-              sh::kVdp2RenderBgs_LayerRenderParams_specialFunctionCodes);
-        CHECK(sh::kVdp2RenderSprite_GlobalWindowParams_size == sh::kVdp2RenderBgs_GlobalWindowParams_size);
-        CHECK(sh::kVdp2RenderSprite_NBGParams_size == sh::kVdp2RenderBgs_NBGParams_size);
-        CHECK(sh::kVdp2RenderSprite_RBGParams_size == sh::kVdp2RenderBgs_RBGParams_size);
-        CHECK(sh::kVdp2RenderSprite_BaseBGParams_size == sh::kVdp2RenderBgs_BaseBGParams_size);
-        CHECK(sh::kVdp2RenderSprite_RotParamBase_size == sh::kVdp2RenderBgs_RotParamBase_size);
-        CHECK(sh::kVdp2RenderSprite_RotParamBase_KA == sh::kVdp2RenderBgs_RotParamBase_KA);
+              sh::kVdp2RenderNbgs_LayerRenderParams_specialFunctionCodes);
+        CHECK(sh::kVdp2RenderSprite_GlobalWindowParams_size == sh::kVdp2RenderNbgs_GlobalWindowParams_size);
+        CHECK(sh::kVdp2RenderSprite_NBGParams_size == sh::kVdp2RenderNbgs_NBGParams_size);
+        CHECK(sh::kVdp2RenderSprite_RBGParams_size == sh::kVdp2RenderRbgs_RBGParams_size);
+        CHECK(sh::kVdp2RenderSprite_BaseBGParams_size == sh::kVdp2RenderNbgs_BaseBGParams_size);
+        CHECK(sh::kVdp2RenderSprite_RotParamBase_size == sh::kVdp2RenderRbgs_RotParamBase_size);
+        CHECK(sh::kVdp2RenderSprite_RotParamBase_KA == sh::kVdp2RenderRbgs_RotParamBase_KA);
     }
     SECTION("The NBG fetch pass: its push constants, and the layer parameters and NBG lines as bgs declares them") {
         CHECK_OFFSET(VDP2NBGFetchPushConstants, common, kVdp2NbgFetch_NBGFetchPushConstants_common);
         CHECK_OFFSET(VDP2NBGFetchPushConstants, rows, kVdp2NbgFetch_NBGFetchPushConstants_rows);
         CHECK_SIZE(VDP2NBGFetchPushConstants, kVdp2NbgFetch_NBGFetchPushConstants_size);
-        CHECK(sh::kVdp2NbgFetch_LayerRenderParams_size == sh::kVdp2RenderBgs_LayerRenderParams_size);
-        CHECK(sh::kVdp2NbgFetch_LayerRenderParams_nbg == sh::kVdp2RenderBgs_LayerRenderParams_nbg);
-        CHECK(sh::kVdp2NbgFetch_LayerRenderParams_windows == sh::kVdp2RenderBgs_LayerRenderParams_windows);
-        CHECK(sh::kVdp2NbgFetch_NBGParams_size == sh::kVdp2RenderBgs_NBGParams_size);
-        CHECK(sh::kVdp2NbgFetch_NBGParams_vcellScrollRepeat == sh::kVdp2RenderBgs_NBGParams_vcellScrollRepeat);
-        CHECK(sh::kVdp2NbgFetch_BaseBGParams_size == sh::kVdp2RenderBgs_BaseBGParams_size);
-        CHECK(sh::kVdp2NbgFetch_BaseBGParams_windowParams == sh::kVdp2RenderBgs_BaseBGParams_windowParams);
-        CHECK(sh::kVdp2NbgFetch_GlobalWindowParams_size == sh::kVdp2RenderBgs_GlobalWindowParams_size);
-        CHECK(sh::kVdp2NbgFetch_NBGLine_size == sh::kVdp2RenderBgs_NBGLine_size);
-        CHECK(sh::kVdp2NbgFetch_NBGLine_nextChar == sh::kVdp2RenderBgs_NBGLine_nextChar);
+        CHECK(sh::kVdp2NbgFetch_LayerRenderParams_size == sh::kVdp2RenderNbgs_LayerRenderParams_size);
+        CHECK(sh::kVdp2NbgFetch_LayerRenderParams_nbg == sh::kVdp2RenderNbgs_LayerRenderParams_nbg);
+        CHECK(sh::kVdp2NbgFetch_LayerRenderParams_windows == sh::kVdp2RenderNbgs_LayerRenderParams_windows);
+        CHECK(sh::kVdp2NbgFetch_NBGParams_size == sh::kVdp2RenderNbgs_NBGParams_size);
+        CHECK(sh::kVdp2NbgFetch_NBGParams_vcellScrollRepeat == sh::kVdp2RenderNbgs_NBGParams_vcellScrollRepeat);
+        CHECK(sh::kVdp2NbgFetch_BaseBGParams_size == sh::kVdp2RenderNbgs_BaseBGParams_size);
+        CHECK(sh::kVdp2NbgFetch_BaseBGParams_windowParams == sh::kVdp2RenderNbgs_BaseBGParams_windowParams);
+        CHECK(sh::kVdp2NbgFetch_GlobalWindowParams_size == sh::kVdp2RenderNbgs_GlobalWindowParams_size);
+        CHECK(sh::kVdp2NbgFetch_NBGLine_size == sh::kVdp2RenderNbgs_NBGLine_size);
+        CHECK(sh::kVdp2NbgFetch_NBGLine_nextChar == sh::kVdp2RenderNbgs_NBGLine_nextChar);
     }
     SECTION("VDP2ComposeParams") {
         CHECK_OFFSET(VDP2ComposeParams, colorCalcEnable, kVdp2Compose_ComposeParams_colorCalcEnable);
@@ -306,123 +318,123 @@ TEST_CASE("VDP2 host parameter structs match the reflected std430 layouts", "[vd
         STATIC_CHECK(sizeof(VDP2ComposeParams) == 80);
     }
     SECTION("VDP2RotParamBase") {
-        CHECK_OFFSET(VDP2RotParamBase, tableAddress, kVdp2RenderBgs_RotParamBase_tableAddress);
-        CHECK_OFFSET(VDP2RotParamBase, Xst, kVdp2RenderBgs_RotParamBase_Xst);
-        CHECK_OFFSET(VDP2RotParamBase, Yst, kVdp2RenderBgs_RotParamBase_Yst);
-        CHECK_OFFSET(VDP2RotParamBase, KA, kVdp2RenderBgs_RotParamBase_KA);
-        CHECK_SIZE(VDP2RotParamBase, kVdp2RenderBgs_RotParamBase_size);
+        CHECK_OFFSET(VDP2RotParamBase, tableAddress, kVdp2RenderRbgs_RotParamBase_tableAddress);
+        CHECK_OFFSET(VDP2RotParamBase, Xst, kVdp2RenderRbgs_RotParamBase_Xst);
+        CHECK_OFFSET(VDP2RotParamBase, Yst, kVdp2RenderRbgs_RotParamBase_Yst);
+        CHECK_OFFSET(VDP2RotParamBase, KA, kVdp2RenderRbgs_RotParamBase_KA);
+        CHECK_SIZE(VDP2RotParamBase, kVdp2RenderRbgs_RotParamBase_size);
     }
     SECTION("VDP2NBGLine") {
-        CHECK_OFFSET(VDP2NBGLine, fracScrollX, kVdp2RenderBgs_NBGLine_fracScrollX);
-        CHECK_OFFSET(VDP2NBGLine, fracScrollY, kVdp2RenderBgs_NBGLine_fracScrollY);
-        CHECK_OFFSET(VDP2NBGLine, scrollIncH, kVdp2RenderBgs_NBGLine_scrollIncH);
-        CHECK_OFFSET(VDP2NBGLine, mosaicSrcLine, kVdp2RenderBgs_NBGLine_mosaicSrcLine);
-        CHECK_OFFSET(VDP2NBGLine, prevLastVCellScroll, kVdp2RenderBgs_NBGLine_prevLastVCellScroll);
-        CHECK_OFFSET(VDP2NBGLine, nextChar, kVdp2RenderBgs_NBGLine_nextChar);
-        CHECK_OFFSET(VDP2NBGLine, pad0, kVdp2RenderBgs_NBGLine_pad0);
-        CHECK_OFFSET(VDP2NBGLine, pad1, kVdp2RenderBgs_NBGLine_pad1);
-        CHECK_SIZE(VDP2NBGLine, kVdp2RenderBgs_NBGLine_size);
+        CHECK_OFFSET(VDP2NBGLine, fracScrollX, kVdp2RenderNbgs_NBGLine_fracScrollX);
+        CHECK_OFFSET(VDP2NBGLine, fracScrollY, kVdp2RenderNbgs_NBGLine_fracScrollY);
+        CHECK_OFFSET(VDP2NBGLine, scrollIncH, kVdp2RenderNbgs_NBGLine_scrollIncH);
+        CHECK_OFFSET(VDP2NBGLine, mosaicSrcLine, kVdp2RenderNbgs_NBGLine_mosaicSrcLine);
+        CHECK_OFFSET(VDP2NBGLine, prevLastVCellScroll, kVdp2RenderNbgs_NBGLine_prevLastVCellScroll);
+        CHECK_OFFSET(VDP2NBGLine, nextChar, kVdp2RenderNbgs_NBGLine_nextChar);
+        CHECK_OFFSET(VDP2NBGLine, pad0, kVdp2RenderNbgs_NBGLine_pad0);
+        CHECK_OFFSET(VDP2NBGLine, pad1, kVdp2RenderNbgs_NBGLine_pad1);
+        CHECK_SIZE(VDP2NBGLine, kVdp2RenderNbgs_NBGLine_size);
         STATIC_CHECK(sizeof(VDP2NBGLine) == 32);
     }
     SECTION("VDP2LayerRenderParams") {
-        CHECK_OFFSET(VDP2LayerRenderParams, nbg, kVdp2RenderBgs_LayerRenderParams_nbg);
-        CHECK(sizeof(NBGParams) == sh::kVdp2RenderBgs_LayerRenderParams_nbg_stride);
-        CHECK_OFFSET(VDP2LayerRenderParams, rbg, kVdp2RenderBgs_LayerRenderParams_rbg);
-        CHECK(sizeof(RBGParams) == sh::kVdp2RenderBgs_LayerRenderParams_rbg_stride);
-        CHECK_OFFSET(VDP2LayerRenderParams, windows, kVdp2RenderBgs_LayerRenderParams_windows);
-        CHECK(sizeof(VDP2GlobalWindowParams) == sh::kVdp2RenderBgs_LayerRenderParams_windows_stride);
-        CHECK_OFFSET(VDP2LayerRenderParams, rotWindows, kVdp2RenderBgs_LayerRenderParams_rotWindows);
-        CHECK_OFFSET(VDP2LayerRenderParams, lineScreenParams, kVdp2RenderBgs_LayerRenderParams_lineScreenParams);
-        CHECK_OFFSET(VDP2LayerRenderParams, backScreenParams, kVdp2RenderBgs_LayerRenderParams_backScreenParams);
+        CHECK_OFFSET(VDP2LayerRenderParams, nbg, kVdp2RenderNbgs_LayerRenderParams_nbg);
+        CHECK(sizeof(NBGParams) == sh::kVdp2RenderNbgs_LayerRenderParams_nbg_stride);
+        CHECK_OFFSET(VDP2LayerRenderParams, rbg, kVdp2RenderNbgs_LayerRenderParams_rbg);
+        CHECK(sizeof(RBGParams) == sh::kVdp2RenderNbgs_LayerRenderParams_rbg_stride);
+        CHECK_OFFSET(VDP2LayerRenderParams, windows, kVdp2RenderNbgs_LayerRenderParams_windows);
+        CHECK(sizeof(VDP2GlobalWindowParams) == sh::kVdp2RenderNbgs_LayerRenderParams_windows_stride);
+        CHECK_OFFSET(VDP2LayerRenderParams, rotWindows, kVdp2RenderNbgs_LayerRenderParams_rotWindows);
+        CHECK_OFFSET(VDP2LayerRenderParams, lineScreenParams, kVdp2RenderNbgs_LayerRenderParams_lineScreenParams);
+        CHECK_OFFSET(VDP2LayerRenderParams, backScreenParams, kVdp2RenderNbgs_LayerRenderParams_backScreenParams);
         CHECK_OFFSET(VDP2LayerRenderParams, specialFunctionCodes,
-                     kVdp2RenderBgs_LayerRenderParams_specialFunctionCodes);
-        CHECK_SIZE(VDP2LayerRenderParams, kVdp2RenderBgs_LayerRenderParams_size);
+                     kVdp2RenderNbgs_LayerRenderParams_specialFunctionCodes);
+        CHECK_SIZE(VDP2LayerRenderParams, kVdp2RenderNbgs_LayerRenderParams_size);
         STATIC_CHECK(sizeof(VDP2LayerRenderParams) == 1464);
     }
     SECTION("NBGParams") {
-        CHECK_OFFSET(NBGParams, base, kVdp2RenderBgs_NBGParams_base);
-        CHECK_OFFSET(NBGParams, scrollAmount, kVdp2RenderBgs_NBGParams_scrollAmount);
-        CHECK_OFFSET(NBGParams, scrollInc, kVdp2RenderBgs_NBGParams_scrollInc);
-        CHECK_OFFSET(NBGParams, pageBaseAddresses, kVdp2RenderBgs_NBGParams_pageBaseAddresses);
+        CHECK_OFFSET(NBGParams, base, kVdp2RenderNbgs_NBGParams_base);
+        CHECK_OFFSET(NBGParams, scrollAmount, kVdp2RenderNbgs_NBGParams_scrollAmount);
+        CHECK_OFFSET(NBGParams, scrollInc, kVdp2RenderNbgs_NBGParams_scrollInc);
+        CHECK_OFFSET(NBGParams, pageBaseAddresses, kVdp2RenderNbgs_NBGParams_pageBaseAddresses);
         CHECK(sizeof(decltype(NBGParams::pageBaseAddresses)::value_type) ==
-              sh::kVdp2RenderBgs_NBGParams_pageBaseAddresses_stride);
-        CHECK_OFFSET(NBGParams, vcellScrollEnable, kVdp2RenderBgs_NBGParams_vcellScrollEnable);
-        CHECK_OFFSET(NBGParams, lineScrollXEnable, kVdp2RenderBgs_NBGParams_lineScrollXEnable);
-        CHECK_OFFSET(NBGParams, lineScrollYEnable, kVdp2RenderBgs_NBGParams_lineScrollYEnable);
-        CHECK_OFFSET(NBGParams, lineZoomEnable, kVdp2RenderBgs_NBGParams_lineZoomEnable);
-        CHECK_OFFSET(NBGParams, lineScrollInterval, kVdp2RenderBgs_NBGParams_lineScrollInterval);
-        CHECK_OFFSET(NBGParams, lineScrollTableAddress, kVdp2RenderBgs_NBGParams_lineScrollTableAddress);
-        CHECK_OFFSET(NBGParams, vcellScrollOffset, kVdp2RenderBgs_NBGParams_vcellScrollOffset);
-        CHECK_OFFSET(NBGParams, vcellScrollDelay, kVdp2RenderBgs_NBGParams_vcellScrollDelay);
-        CHECK_OFFSET(NBGParams, vcellScrollRepeat, kVdp2RenderBgs_NBGParams_vcellScrollRepeat);
-        CHECK_OFFSET(NBGParams, scrollYIncBase, kVdp2RenderBgs_NBGParams_scrollYIncBase);
-        CHECK_SIZE(NBGParams, kVdp2RenderBgs_NBGParams_size);
+              sh::kVdp2RenderNbgs_NBGParams_pageBaseAddresses_stride);
+        CHECK_OFFSET(NBGParams, vcellScrollEnable, kVdp2RenderNbgs_NBGParams_vcellScrollEnable);
+        CHECK_OFFSET(NBGParams, lineScrollXEnable, kVdp2RenderNbgs_NBGParams_lineScrollXEnable);
+        CHECK_OFFSET(NBGParams, lineScrollYEnable, kVdp2RenderNbgs_NBGParams_lineScrollYEnable);
+        CHECK_OFFSET(NBGParams, lineZoomEnable, kVdp2RenderNbgs_NBGParams_lineZoomEnable);
+        CHECK_OFFSET(NBGParams, lineScrollInterval, kVdp2RenderNbgs_NBGParams_lineScrollInterval);
+        CHECK_OFFSET(NBGParams, lineScrollTableAddress, kVdp2RenderNbgs_NBGParams_lineScrollTableAddress);
+        CHECK_OFFSET(NBGParams, vcellScrollOffset, kVdp2RenderNbgs_NBGParams_vcellScrollOffset);
+        CHECK_OFFSET(NBGParams, vcellScrollDelay, kVdp2RenderNbgs_NBGParams_vcellScrollDelay);
+        CHECK_OFFSET(NBGParams, vcellScrollRepeat, kVdp2RenderNbgs_NBGParams_vcellScrollRepeat);
+        CHECK_OFFSET(NBGParams, scrollYIncBase, kVdp2RenderNbgs_NBGParams_scrollYIncBase);
+        CHECK_SIZE(NBGParams, kVdp2RenderNbgs_NBGParams_size);
     }
     SECTION("RBGParams") {
-        CHECK_OFFSET(RBGParams, base, kVdp2RenderBgs_RBGParams_base);
-        CHECK_OFFSET(RBGParams, screenOverProcess, kVdp2RenderBgs_RBGParams_screenOverProcess);
-        CHECK_OFFSET(RBGParams, screenOverPatternName, kVdp2RenderBgs_RBGParams_screenOverPatternName);
-        CHECK_OFFSET(RBGParams, pageBaseAddresses, kVdp2RenderBgs_RBGParams_pageBaseAddresses);
+        CHECK_OFFSET(RBGParams, base, kVdp2RenderRbgs_RBGParams_base);
+        CHECK_OFFSET(RBGParams, screenOverProcess, kVdp2RenderRbgs_RBGParams_screenOverProcess);
+        CHECK_OFFSET(RBGParams, screenOverPatternName, kVdp2RenderRbgs_RBGParams_screenOverPatternName);
+        CHECK_OFFSET(RBGParams, pageBaseAddresses, kVdp2RenderRbgs_RBGParams_pageBaseAddresses);
         CHECK(sizeof(decltype(RBGParams::pageBaseAddresses)::value_type) ==
-              sh::kVdp2RenderBgs_RBGParams_pageBaseAddresses_stride);
-        CHECK_SIZE(RBGParams, kVdp2RenderBgs_RBGParams_size);
+              sh::kVdp2RenderRbgs_RBGParams_pageBaseAddresses_stride);
+        CHECK_SIZE(RBGParams, kVdp2RenderRbgs_RBGParams_size);
     }
     SECTION("VDP2BaseBGParams") {
-        CHECK_OFFSET(VDP2BaseBGParams, enabled, kVdp2RenderBgs_BaseBGParams_enabled);
-        CHECK_OFFSET(VDP2BaseBGParams, enableTransparency, kVdp2RenderBgs_BaseBGParams_enableTransparency);
-        CHECK_OFFSET(VDP2BaseBGParams, bitmap, kVdp2RenderBgs_BaseBGParams_bitmap);
-        CHECK_OFFSET(VDP2BaseBGParams, priorityNumber, kVdp2RenderBgs_BaseBGParams_priorityNumber);
-        CHECK_OFFSET(VDP2BaseBGParams, priorityMode, kVdp2RenderBgs_BaseBGParams_priorityMode);
-        CHECK_OFFSET(VDP2BaseBGParams, specialFunctionSelect, kVdp2RenderBgs_BaseBGParams_specialFunctionSelect);
-        CHECK_OFFSET(VDP2BaseBGParams, cellSizeShift, kVdp2RenderBgs_BaseBGParams_cellSizeShift);
-        CHECK_OFFSET(VDP2BaseBGParams, colorFormat, kVdp2RenderBgs_BaseBGParams_colorFormat);
-        CHECK_OFFSET(VDP2BaseBGParams, cramOffset, kVdp2RenderBgs_BaseBGParams_cramOffset);
-        CHECK_OFFSET(VDP2BaseBGParams, supplScrollCharNum, kVdp2RenderBgs_BaseBGParams_supplScrollCharNum);
-        CHECK_OFFSET(VDP2BaseBGParams, supplPalNum, kVdp2RenderBgs_BaseBGParams_supplPalNum);
-        CHECK_OFFSET(VDP2BaseBGParams, supplSpecialColorCalc, kVdp2RenderBgs_BaseBGParams_supplSpecialColorCalc);
-        CHECK_OFFSET(VDP2BaseBGParams, supplSpecialPriority, kVdp2RenderBgs_BaseBGParams_supplSpecialPriority);
-        CHECK_OFFSET(VDP2BaseBGParams, mosaicEnable, kVdp2RenderBgs_BaseBGParams_mosaicEnable);
-        CHECK_OFFSET(VDP2BaseBGParams, colorCalcEnable, kVdp2RenderBgs_BaseBGParams_colorCalcEnable);
-        CHECK_OFFSET(VDP2BaseBGParams, extChar, kVdp2RenderBgs_BaseBGParams_extChar);
-        CHECK_OFFSET(VDP2BaseBGParams, twoWordChar, kVdp2RenderBgs_BaseBGParams_twoWordChar);
-        CHECK_OFFSET(VDP2BaseBGParams, patNameAccess, kVdp2RenderBgs_BaseBGParams_patNameAccess);
-        CHECK_OFFSET(VDP2BaseBGParams, charPatAccess, kVdp2RenderBgs_BaseBGParams_charPatAccess);
-        CHECK_OFFSET(VDP2BaseBGParams, charPatDelay, kVdp2RenderBgs_BaseBGParams_charPatDelay);
-        CHECK_OFFSET(VDP2BaseBGParams, vramDataOffset, kVdp2RenderBgs_BaseBGParams_vramDataOffset);
-        CHECK_OFFSET(VDP2BaseBGParams, specialColorCalcMode, kVdp2RenderBgs_BaseBGParams_specialColorCalcMode);
-        CHECK_OFFSET(VDP2BaseBGParams, pageShift, kVdp2RenderBgs_BaseBGParams_pageShift);
-        CHECK_OFFSET(VDP2BaseBGParams, bitmapSize, kVdp2RenderBgs_BaseBGParams_bitmapSize);
-        CHECK_OFFSET(VDP2BaseBGParams, bitmapBaseAddress, kVdp2RenderBgs_BaseBGParams_bitmapBaseAddress);
-        CHECK_OFFSET(VDP2BaseBGParams, windowParams, kVdp2RenderBgs_BaseBGParams_windowParams);
-        CHECK_SIZE(VDP2BaseBGParams, kVdp2RenderBgs_BaseBGParams_size);
+        CHECK_OFFSET(VDP2BaseBGParams, enabled, kVdp2RenderNbgs_BaseBGParams_enabled);
+        CHECK_OFFSET(VDP2BaseBGParams, enableTransparency, kVdp2RenderNbgs_BaseBGParams_enableTransparency);
+        CHECK_OFFSET(VDP2BaseBGParams, bitmap, kVdp2RenderNbgs_BaseBGParams_bitmap);
+        CHECK_OFFSET(VDP2BaseBGParams, priorityNumber, kVdp2RenderNbgs_BaseBGParams_priorityNumber);
+        CHECK_OFFSET(VDP2BaseBGParams, priorityMode, kVdp2RenderNbgs_BaseBGParams_priorityMode);
+        CHECK_OFFSET(VDP2BaseBGParams, specialFunctionSelect, kVdp2RenderNbgs_BaseBGParams_specialFunctionSelect);
+        CHECK_OFFSET(VDP2BaseBGParams, cellSizeShift, kVdp2RenderNbgs_BaseBGParams_cellSizeShift);
+        CHECK_OFFSET(VDP2BaseBGParams, colorFormat, kVdp2RenderNbgs_BaseBGParams_colorFormat);
+        CHECK_OFFSET(VDP2BaseBGParams, cramOffset, kVdp2RenderNbgs_BaseBGParams_cramOffset);
+        CHECK_OFFSET(VDP2BaseBGParams, supplScrollCharNum, kVdp2RenderNbgs_BaseBGParams_supplScrollCharNum);
+        CHECK_OFFSET(VDP2BaseBGParams, supplPalNum, kVdp2RenderNbgs_BaseBGParams_supplPalNum);
+        CHECK_OFFSET(VDP2BaseBGParams, supplSpecialColorCalc, kVdp2RenderNbgs_BaseBGParams_supplSpecialColorCalc);
+        CHECK_OFFSET(VDP2BaseBGParams, supplSpecialPriority, kVdp2RenderNbgs_BaseBGParams_supplSpecialPriority);
+        CHECK_OFFSET(VDP2BaseBGParams, mosaicEnable, kVdp2RenderNbgs_BaseBGParams_mosaicEnable);
+        CHECK_OFFSET(VDP2BaseBGParams, colorCalcEnable, kVdp2RenderNbgs_BaseBGParams_colorCalcEnable);
+        CHECK_OFFSET(VDP2BaseBGParams, extChar, kVdp2RenderNbgs_BaseBGParams_extChar);
+        CHECK_OFFSET(VDP2BaseBGParams, twoWordChar, kVdp2RenderNbgs_BaseBGParams_twoWordChar);
+        CHECK_OFFSET(VDP2BaseBGParams, patNameAccess, kVdp2RenderNbgs_BaseBGParams_patNameAccess);
+        CHECK_OFFSET(VDP2BaseBGParams, charPatAccess, kVdp2RenderNbgs_BaseBGParams_charPatAccess);
+        CHECK_OFFSET(VDP2BaseBGParams, charPatDelay, kVdp2RenderNbgs_BaseBGParams_charPatDelay);
+        CHECK_OFFSET(VDP2BaseBGParams, vramDataOffset, kVdp2RenderNbgs_BaseBGParams_vramDataOffset);
+        CHECK_OFFSET(VDP2BaseBGParams, specialColorCalcMode, kVdp2RenderNbgs_BaseBGParams_specialColorCalcMode);
+        CHECK_OFFSET(VDP2BaseBGParams, pageShift, kVdp2RenderNbgs_BaseBGParams_pageShift);
+        CHECK_OFFSET(VDP2BaseBGParams, bitmapSize, kVdp2RenderNbgs_BaseBGParams_bitmapSize);
+        CHECK_OFFSET(VDP2BaseBGParams, bitmapBaseAddress, kVdp2RenderNbgs_BaseBGParams_bitmapBaseAddress);
+        CHECK_OFFSET(VDP2BaseBGParams, windowParams, kVdp2RenderNbgs_BaseBGParams_windowParams);
+        CHECK_SIZE(VDP2BaseBGParams, kVdp2RenderNbgs_BaseBGParams_size);
         STATIC_CHECK(offsetof(VDP2BaseBGParams, pageShift) == 88);
     }
     SECTION("Window and line/back screen params") {
-        CHECK_OFFSET(VDP2GlobalWindowParams, start, kVdp2RenderBgs_GlobalWindowParams_start);
-        CHECK_OFFSET(VDP2GlobalWindowParams, end, kVdp2RenderBgs_GlobalWindowParams_end);
+        CHECK_OFFSET(VDP2GlobalWindowParams, start, kVdp2RenderNbgs_GlobalWindowParams_start);
+        CHECK_OFFSET(VDP2GlobalWindowParams, end, kVdp2RenderNbgs_GlobalWindowParams_end);
         CHECK_OFFSET(VDP2GlobalWindowParams, lineWindowTableAddress,
-                     kVdp2RenderBgs_GlobalWindowParams_lineWindowTableAddress);
+                     kVdp2RenderNbgs_GlobalWindowParams_lineWindowTableAddress);
         CHECK_OFFSET(VDP2GlobalWindowParams, lineWindowTableEnable,
-                     kVdp2RenderBgs_GlobalWindowParams_lineWindowTableEnable);
-        CHECK_SIZE(VDP2GlobalWindowParams, kVdp2RenderBgs_GlobalWindowParams_size);
+                     kVdp2RenderNbgs_GlobalWindowParams_lineWindowTableEnable);
+        CHECK_SIZE(VDP2GlobalWindowParams, kVdp2RenderNbgs_GlobalWindowParams_size);
 
-        CHECK_OFFSET(VDP2LayerWindowParams, windowLogicAnd, kVdp2RenderBgs_LayerWindowParams_windowLogicAnd);
-        CHECK_OFFSET(VDP2LayerWindowParams, window0Enable, kVdp2RenderBgs_LayerWindowParams_window0Enable);
-        CHECK_OFFSET(VDP2LayerWindowParams, window0Invert, kVdp2RenderBgs_LayerWindowParams_window0Invert);
-        CHECK_OFFSET(VDP2LayerWindowParams, window1Enable, kVdp2RenderBgs_LayerWindowParams_window1Enable);
-        CHECK_OFFSET(VDP2LayerWindowParams, window1Invert, kVdp2RenderBgs_LayerWindowParams_window1Invert);
-        CHECK_SIZE(VDP2LayerWindowParams, kVdp2RenderBgs_LayerWindowParams_size);
+        CHECK_OFFSET(VDP2LayerWindowParams, windowLogicAnd, kVdp2RenderNbgs_LayerWindowParams_windowLogicAnd);
+        CHECK_OFFSET(VDP2LayerWindowParams, window0Enable, kVdp2RenderNbgs_LayerWindowParams_window0Enable);
+        CHECK_OFFSET(VDP2LayerWindowParams, window0Invert, kVdp2RenderNbgs_LayerWindowParams_window0Invert);
+        CHECK_OFFSET(VDP2LayerWindowParams, window1Enable, kVdp2RenderNbgs_LayerWindowParams_window1Enable);
+        CHECK_OFFSET(VDP2LayerWindowParams, window1Invert, kVdp2RenderNbgs_LayerWindowParams_window1Invert);
+        CHECK_SIZE(VDP2LayerWindowParams, kVdp2RenderNbgs_LayerWindowParams_size);
 
-        CHECK_OFFSET(VDP2LayerWindowParamsS, base, kVdp2RenderBgs_LayerWindowParamsS_base);
+        CHECK_OFFSET(VDP2LayerWindowParamsS, base, kVdp2RenderNbgs_LayerWindowParamsS_base);
         CHECK_OFFSET(VDP2LayerWindowParamsS, spriteWindowEnable,
-                     kVdp2RenderBgs_LayerWindowParamsS_spriteWindowEnable);
+                     kVdp2RenderNbgs_LayerWindowParamsS_spriteWindowEnable);
         CHECK_OFFSET(VDP2LayerWindowParamsS, spriteWindowInvert,
-                     kVdp2RenderBgs_LayerWindowParamsS_spriteWindowInvert);
-        CHECK_SIZE(VDP2LayerWindowParamsS, kVdp2RenderBgs_LayerWindowParamsS_size);
+                     kVdp2RenderNbgs_LayerWindowParamsS_spriteWindowInvert);
+        CHECK_SIZE(VDP2LayerWindowParamsS, kVdp2RenderNbgs_LayerWindowParamsS_size);
 
-        CHECK_OFFSET(VDP2LineBackScreenParams, baseAddress, kVdp2RenderBgs_LineBackScreenParams_baseAddress);
-        CHECK_OFFSET(VDP2LineBackScreenParams, perLine, kVdp2RenderBgs_LineBackScreenParams_perLine);
-        CHECK_SIZE(VDP2LineBackScreenParams, kVdp2RenderBgs_LineBackScreenParams_size);
+        CHECK_OFFSET(VDP2LineBackScreenParams, baseAddress, kVdp2RenderNbgs_LineBackScreenParams_baseAddress);
+        CHECK_OFFSET(VDP2LineBackScreenParams, perLine, kVdp2RenderNbgs_LineBackScreenParams_perLine);
+        CHECK_SIZE(VDP2LineBackScreenParams, kVdp2RenderNbgs_LineBackScreenParams_size);
     }
     SECTION("test_int64_emu buffers") {
         CHECK_OFFSET(Int64EmuCase, a0, kTestInt64Emu_Int64EmuCase_a0);

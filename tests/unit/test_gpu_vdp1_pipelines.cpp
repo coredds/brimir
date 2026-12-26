@@ -454,9 +454,9 @@ TEST_CASE("VDP1 dispatch shapes and groupshared sizes stay within the baseline",
     STATIC_CHECK(kRasterSharedMemorySize == 8);
     STATIC_CHECK(kMaxComputeSharedMemorySize == kResolveSharedMemorySize);
     STATIC_CHECK(kMaxComputeSharedMemorySize <= brimir::gpu::vdp2::kMaxComputeSharedMemorySize);
-    // Per-stage descriptors: the resolve pass's seven storage buffers, VDP2's seven
+    // Per-stage descriptors: the resolve pass's seven storage buffers, more than VDP2's
     STATIC_CHECK(kMaxStageUsage.storageBuffers == 7);
-    STATIC_CHECK(kMaxStageUsage.storageBuffers <= brimir::gpu::vdp2::kMaxStageUsage.storageBuffers);
+    STATIC_CHECK(kMaxStageUsage.storageBuffers >= brimir::gpu::vdp2::kMaxStageUsage.storageBuffers);
     STATIC_CHECK(kResolveBindings.size() == 7);
     // The resolve's small path and window
     STATIC_CHECK(kResolveSmallMax == 32);

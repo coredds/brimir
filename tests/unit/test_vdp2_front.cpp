@@ -12,6 +12,7 @@
 
 #include "vdp2_scene.hpp"
 
+#include <gpu/vdp2/vdp2_bgs_passes.hpp>
 #include <gpu/vdp2/vdp2_bindings.hpp>
 #include <gpu/vdp2/vdp2_front.hpp>
 
@@ -1716,4 +1717,120 @@ TEST_CASE("Vdp2FrontEnd flags the batches that need the NBG fetch pass", "[vdp2]
     CHECK_FALSE(needs[100]);
     CHECK_FALSE(needs[160]);
     CHECK(needs[200]);
+}
+
+TEST_CASE("NBGNeedsEffects selects mosaic, vertical cell scroll and the character table", "[vdp2][front]") {
+    NBGParams p{};
+    CHECK_FALSE(NBGNeedsEffects(p, 0));
+    p.base.enabled = true;
+    CHECK_FALSE(NBGNeedsEffects(p, 0));
+    p.base.bitmap = true;
+    CHECK_FALSE(NBGNeedsEffects(p, 0));
+
+    SECTION("mosaic, on scroll and bitmap NBGs") {
+        p.base.mosaicEnable = true;
+        CHECK(NBGNeedsEffects(p, 3));
+        p.base.bitmap = false;
+        CHECK(NBGNeedsEffects(p, 3));
+        p.base.enabled = false;
+        CHECK_FALSE(NBGNeedsEffects(p, 3));
+    }
+    SECTION("vertical cell scroll, on NBG0 and NBG1 only") {
+        p.vcellScrollEnable = true;
+        CHECK(NBGNeedsEffects(p, 0));
+        CHECK(NBGNeedsEffects(p, 1));
+        CHECK_FALSE(NBGNeedsEffects(p, 2));
+        CHECK_FALSE(NBGNeedsEffects(p, 3));
+    }
+    SECTION("delayed characters, on scroll NBGs") {
+        p.base.charPatDelay = 0x1;
+        CHECK_FALSE(NBGNeedsEffects(p, 2)); // a bitmap has no characters
+        p.base.bitmap = false;
+        CHECK(NBGNeedsEffects(p, 2));
+    }
+}
+
+namespace {
+
+// A batch with VDP2CommonRenderParams::LayerParams layerEnabled and bgEnabled, and the NBGs of `effects` flagged.
+Vdp2Batch BgsBatch(uint32_t layerEnabled, uint32_t bgEnabled, uint32_t effects = 0) {
+    Vdp2Batch batch{};
+    batch.common.layerParams.layerEnabled = layerEnabled;
+    batch.common.layerParams.bgEnabled = bgEnabled;
+    batch.nbgEffects = effects;
+    return batch;
+}
+
+std::vector<uint32_t> Layers(const BgsPass &pass) {
+    std::vector<uint32_t> layers;
+    for (uint32_t z = 0; z < pass.count; ++z) {
+        layers.push_back((pass.layers >> (z * kBgLayerBits)) & ((1u << kBgLayerBits) - 1));
+    }
+    CHECK((pass.layers >> (pass.count * kBgLayerBits)) == 0);
+    return layers;
+}
+
+} // namespace
+
+TEST_CASE("SelectBgsPasses draws the layers compose reads, each with one shader", "[vdp2][front]") {
+    using L = std::vector<uint32_t>;
+    SECTION("no layer: the colour calculation window alone") {
+        const BgsPasses p = SelectBgsPasses(BgsBatch(0b000001, 0));
+        CHECK(Layers(p.nbgs) == L{6});
+        CHECK(Layers(p.nbgsFx) == L{});
+        CHECK(Layers(p.rbgs) == L{});
+    }
+    SECTION("RBG0 with NBG1 and NBG2") {
+        const BgsPasses p = SelectBgsPasses(BgsBatch(0b011011, 0b010110));
+        CHECK(Layers(p.nbgs) == L{1, 2, 6});
+        CHECK(Layers(p.nbgsFx) == L{});
+        CHECK(Layers(p.rbgs) == L{4});
+    }
+    SECTION("RBG1 takes NBG0's place") {
+        const BgsPasses p = SelectBgsPasses(BgsBatch(0b000101, 0b100001));
+        CHECK(Layers(p.nbgs) == L{6});
+        CHECK(Layers(p.rbgs) == L{5});
+    }
+    SECTION("both RBGs hide the NBGs") {
+        const BgsPasses p = SelectBgsPasses(BgsBatch(0b000111, 0b111111));
+        CHECK(Layers(p.nbgs) == L{6});
+        CHECK(Layers(p.rbgs) == L{4, 5});
+    }
+    SECTION("NBG2 and NBG3 hidden by NBG0's colour format") {
+        const BgsPasses p = SelectBgsPasses(BgsBatch(0b000101, 0b001101));
+        CHECK(Layers(p.nbgs) == L{0, 6});
+    }
+    SECTION("NBGs with effects go to their own shader") {
+        const BgsPasses p = SelectBgsPasses(BgsBatch(0b111101, 0b001111, 0b0101));
+        CHECK(Layers(p.nbgs) == L{1, 3, 6});
+        CHECK(Layers(p.nbgsFx) == L{0, 2});
+        CHECK(Layers(p.rbgs) == L{});
+    }
+}
+TEST_CASE("Vdp2FrontEnd flags the NBGs that need the effects shader", "[vdp2][front]") {
+    // NBG0 and NBG1 on; NBG1 with mosaic from line 60 to 119, NBG0 with vertical cell scroll from line 120.
+    FrontRig rig;
+    auto &w = rig.writer;
+    DisplayOn(w);
+    w.Reg(BGON, 0x0003);
+    const auto &rec = rig.Run([](Vdp2SceneWriter &w, uint32_t y) {
+        if (y == 60) {
+            w.Reg(MZCTL, 0x1102);
+        } else if (y == 120) {
+            w.Reg(MZCTL, 0x0000);
+            w.Reg(SCRCTL, 0x0001);
+        }
+    });
+    std::array<uint32_t, 224> effects{};
+    for (const Vdp2Batch &b : rec.batches) {
+        for (uint32_t y = b.layerStartY; y < b.layerStartY + b.layerLines && y < effects.size(); ++y) {
+            effects[y] = b.nbgEffects;
+        }
+    }
+    CHECK(effects[0] == 0);
+    CHECK(effects[59] == 0);
+    CHECK(effects[60] == 0b10);
+    CHECK(effects[119] == 0b10);
+    CHECK(effects[120] == 0b01);
+    CHECK(effects[223] == 0b01);
 }

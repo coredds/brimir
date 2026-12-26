@@ -73,11 +73,10 @@ struct SlotWriter {
 
 void ZeroSlotsUpTo(inout SlotWriter w, uint slot) {
     const uint stop = min(slot, w.end);
-    Fragment none;
-    none.target = 0;
-    none.color = 0;
+    // By member: Adreno 740's driver (0676.53) rejects the pipeline when a constant struct is stored whole.
     for (; w.next < stop; ++w.next) {
-        g_fragments[w.fragBase + w.next] = none;
+        g_fragments[w.fragBase + w.next].target = 0;
+        g_fragments[w.fragBase + w.next].color = 0;
     }
 }
 

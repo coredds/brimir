@@ -40,14 +40,13 @@ struct RequiredLimit {
     uint32_t minimum;
 };
 
-// Per-stage descriptor counts of the VDP2 pipelines (src/gpu/vdp2/vdp2_bindings.hpp). The background shader's seven
-// storage buffers exceed the guaranteed maxPerStageDescriptorStorageBuffers (4). The VDP1 pipelines
-// (src/gpu/vdp1/vdp1_bindings.hpp, kMaxStageUsage) use at most seven storage buffers and nothing else, so VDP2 sets
-// every maximum.
+// The largest per-stage descriptor counts of the VDP2 and VDP1 pipelines (kMaxStageUsage in
+// src/gpu/vdp2/vdp2_bindings.hpp and src/gpu/vdp1/vdp1_bindings.hpp). The VDP1 resolve passes' seven storage buffers
+// exceed the guaranteed maxPerStageDescriptorStorageBuffers (4); VDP2 sets the other maxima.
 inline constexpr uint32_t kRequiredStageStorageBuffers = 7;
-inline constexpr uint32_t kRequiredStageStorageImages = 3;
+inline constexpr uint32_t kRequiredStageStorageImages = 2;
 inline constexpr uint32_t kRequiredStageSampledImages = 5;
-inline constexpr uint32_t kRequiredStageResources = 11;
+inline constexpr uint32_t kRequiredStageResources = 8;
 static_assert(kRequiredStageStorageBuffers ==
                       std::max(vdp2::kMaxStageUsage.storageBuffers, vdp1::kMaxStageUsage.storageBuffers) &&
                   kRequiredStageStorageImages ==

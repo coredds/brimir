@@ -2956,6 +2956,8 @@ Vdp2Scene ShadowScene(ShadowBGs bgs, uint16_t sdctl, bool msb) {
         } else {
             SetupSprites(w, {.type = 0, .shadowPercent = 40}, rng);
         }
+        // Sprites above and below the backgrounds with every standard library (Rand's sequence depends on it)
+        w.Reg(PRISA, 0x0206);
     });
 }
 
@@ -5241,6 +5243,40 @@ TEST_CASE("Vdp2VulkanBackend: scale resources per N, and the renderer's requeste
         CHECK(vulkan->Backend()->Scale() == 4);
         CHECK(vulkan->InternalScale() == 4);
         vulkan->DetachDevice();
+    }
+    CloseAndCheckValidation(device);
+}
+
+TEST_CASE("Scene: each background layer runs only the shader it needs", "[gpu][vdp2][scene][lavapipe]") {
+    // NBG0 and NBG1, with mosaic on NBG0 from line 80 to 159 of every frame. No RBG shader, no effects shader outside
+    // those lines, and no pixel from a layer the frame did not draw (poisoned images).
+    const bool mosaic = GENERATE(false, true);
+    CAPTURE(mosaic);
+    auto device = OpenVulkanDevice();
+    std::vector<gpu::vdp2::Vdp2VulkanBackend::RecordStats> stats;
+    RenderBothOptions options;
+    options.poisonImages = true;
+    options.compareFrame = [](uint32_t) { return true; };
+    options.afterFrame = [&](uint32_t, gpu::VulkanVDPRenderer &vulkan, gpu::VulkanDevice &) {
+        stats.push_back(vulkan.Backend()->LastRecordStatsForTest());
+    };
+    Vdp2Scene scene = Make([](Vdp2SceneWriter &w, Shadow &s, std::mt19937 &rng) {
+        Base(w, s, rng);
+        TwoNBGs(w, s, rng);
+    });
+    scene.onLine = [=](Vdp2SceneWriter &w, uint32_t y) {
+        if (mosaic && (y == 80 || y == 160)) {
+            w.Reg(MZCTL, y == 80 ? 0x3301 : 0);
+        }
+    };
+    const SceneResult result = Check(*device, scene, options);
+    INFO(result.Describe());
+    CHECK(result.identical);
+    REQUIRE_FALSE(stats.empty());
+    for (const auto &s : stats) {
+        CHECK(s.nbgPasses == (mosaic ? 3 : 1));
+        CHECK(s.nbgFxPasses == (mosaic ? 1 : 0));
+        CHECK(s.rbgPasses == 0);
     }
     CloseAndCheckValidation(device);
 }

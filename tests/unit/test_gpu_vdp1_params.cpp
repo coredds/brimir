@@ -630,13 +630,13 @@ std::array<uint32_t, kNxProbeWords> NxProbeExpected(const Vdp1NxSpan &s, const V
 // ---------------------------------------------------------------------------------------------------------------------
 // Bindings and limits
 
-TEST_CASE("VDP1 bindings stay within the VDP2 maxima the device limits are set from", "[vdp1][params][limits]") {
+TEST_CASE("VDP1 bindings: seven storage buffers at most, the rest within the VDP2 maxima", "[vdp1][params][limits]") {
     STATIC_CHECK(kMaxStageUsage.storageBuffers == 7);
     STATIC_CHECK(kMaxStageUsage.storageImages == 0);
     STATIC_CHECK(kMaxStageUsage.sampledImages == 0);
     STATIC_CHECK(kMaxStageUsage.resources == 7);
-    // VDP2's maxima (7 storage buffers, 3 storage images, 5 sampled images, 11 resources) cover them
-    STATIC_CHECK(kMaxStageUsage.storageBuffers <= brimir::gpu::vdp2::kMaxStageUsage.storageBuffers);
+    // The storage buffers set the device limit (gpu_version.hpp; VDP2 uses 6); VDP2's maxima cover the others
+    STATIC_CHECK(kMaxStageUsage.storageBuffers >= brimir::gpu::vdp2::kMaxStageUsage.storageBuffers);
     STATIC_CHECK(kMaxStageUsage.resources <= brimir::gpu::vdp2::kMaxStageUsage.resources);
     STATIC_CHECK(kMaxPushConstantSize == 36); // the N x erase pass's
     STATIC_CHECK(kMaxPushConstantSize <= brimir::gpu::vdp2::kMaxPushConstantSize);

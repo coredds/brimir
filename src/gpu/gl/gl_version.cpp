@@ -15,9 +15,9 @@ namespace brimir::gpu::gl {
 // The minimums are the renderer programs' largest needs (their binding tables and workgroup sizes), and those are the
 // values the research lists (docs/superpowers/research/2026-12-13-opengl-stage2-research.md §2.4).
 static_assert(kRequiredGlStorageBuffers == kRendererGlUsage.storageBuffers && kRequiredGlStorageBuffers == 7);
-static_assert(kRequiredGlImages == kRendererGlUsage.images && kRequiredGlImages == 3);
+static_assert(kRequiredGlImages == kRendererGlUsage.images && kRequiredGlImages == 2);
 static_assert(kRequiredGlTextures == kRendererGlUsage.textures && kRequiredGlTextures == 5);
-static_assert(kRequiredGlOutputResources == kRendererGlUsage.outputResources && kRequiredGlOutputResources == 10);
+static_assert(kRequiredGlOutputResources == kRendererGlUsage.outputResources && kRequiredGlOutputResources == 8);
 static_assert(kRequiredGlWorkgroupInvocations == kRendererGlUsage.invocations && kRequiredGlWorkgroupInvocations == 64);
 // Shared memory is not in the generated tables: the shaders' own constants (test_gl_programs.cpp sums the GLSL's).
 static_assert(kRequiredGlSharedMemorySize ==
