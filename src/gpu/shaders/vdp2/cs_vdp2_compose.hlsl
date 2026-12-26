@@ -414,8 +414,13 @@ uint3 Compose(uint2 outPos) {
     }
 
     // Determine layer order
-    uint layerStack[3] = { kLayerBack, kLayerBack, kLayerBack };
-    uint layerPrios[3] = { 0, 0, 0 };
+    // Brimir: as software's compose fast path (vdp2_compose_simd.hpp ComposeSortInsert): the three highest keys
+    // priority * 8 + (kLayerBack - layer), so a higher priority wins and a tie goes to the lower layer index; key 0 is
+    // the back screen. Ymir inserts into the stack arrays in a loop, which Adreno 740's compiler (E031.41.03.47) gets
+    // wrong (sprites behind equal priorities, a lost second layer).
+    uint key0 = 0;
+    uint key1 = 0;
+    uint key2 = 0;
 
     for (uint layer = 0; layer < 6; layer++) {
         // Skip disabled layers
@@ -439,23 +444,17 @@ uint3 Compose(uint2 outPos) {
             }
         }
 
-        // Insert the layer into the appropriate position in the stack
-        // - Higher priority beats lower priority
-        // - If same priority, lower Layer index beats higher Layer index
-        // - layerStack[0] is topmost (first) layer
-        for (int i = 0; i < 3; i++) {
-            if (attrs.priority > layerPrios[i] || (attrs.priority == layerPrios[i] && layer < layerStack[i])) {
-                // Push layers back
-                for (int j = 2; j > i; j--) {
-                    layerStack[j] = layerStack[j - 1];
-                    layerPrios[j] = layerPrios[j - 1];
-                }
-                layerStack[i] = layer;
-                layerPrios[i] = attrs.priority;
-                break;
-            }
-        }
+        const uint key = (attrs.priority << 3) | (kLayerBack - layer);
+        const uint below0 = min(key0, key);
+        const uint below1 = min(key1, below0);
+        key0 = max(key0, key);
+        key1 = max(key1, below0);
+        key2 = max(key2, below1);
     }
+
+    // layerStack[0] is topmost (first) layer
+    uint layerStack[3] = { kLayerBack - (key0 & 7), kLayerBack - (key1 & 7), kLayerBack - (key2 & 7) };
+    const uint layerPrios[3] = { key0 >> 3, key1 >> 3, key2 >> 3 };
 
     // Find sprite mesh layer stack position
     uint meshLayer = 0xFF;
