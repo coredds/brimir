@@ -4,8 +4,8 @@
 
 #include "stv_detect.hpp"
 
+#include "stv_archive.hpp"
 #include "stv_path.hpp"
-#include "stv_zip.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -28,7 +28,7 @@ struct SetFile {
     uint32_t crc32;
 };
 
-// The distinct files of the set: a repeated file (ROM_RELOAD) is the same zip entry; MAME needs the default EEPROM
+// The distinct files of the set: a repeated file (ROM_RELOAD) is the same archive entry; MAME needs the default EEPROM
 // image as much as the ROMs
 std::vector<SetFile> SetFiles(const GameInfo &game) {
     std::vector<SetFile> files;
@@ -48,85 +48,88 @@ bool Lists(const std::vector<SetFile> &files, const SetFile &file) {
     });
 }
 
-bool HasWithCrc(const ZipReader &zip, const SetFile &file) {
-    const auto crc = zip.EntryCRC(file.file);
+bool HasWithCrc(const RomArchive &archive, const SetFile &file) {
+    const auto crc = archive.EntryCRC(file.file);
     return crc && *crc == file.crc32;
 }
 
 struct Match {
-    size_t total = 0;   // distinct files of the set
-    size_t present = 0; // of those, in the zip by name, or in the parent's zip by name and CRC-32
-    size_t inZip = 0;   // of those, in the zip by name and CRC-32
-    std::vector<std::string> missing; // absent, or with a different CRC-32, in both the zip and the parent's zip
-    std::filesystem::path parentZip;  // the parent's zip, when it supplied files
+    size_t total = 0;     // distinct files of the set
+    size_t present = 0;   // of those, in the archive by name, or in the parent's archive by name and CRC-32
+    size_t inArchive = 0; // of those, in the archive by name and CRC-32
+    std::vector<std::string> missing; // absent, or with a different CRC-32, in both the archive and the parent's
+    std::filesystem::path parentArchive; // the parent's archive, when it supplied files
 };
 
-// The parents' zips beside the zip, each opened at most once per detection; nullptr when absent or unreadable
-class ParentZips {
+// The parents' archives beside the archive, each looked for at most once per detection
+class ParentArchives {
 public:
-    explicit ParentZips(std::filesystem::path folder) : m_folder(std::move(folder)) {}
+    struct Parent {
+        std::filesystem::path path;
+        std::unique_ptr<RomArchive> archive; // nullptr when there is none that can be read
+    };
 
-    const ZipReader *Open(const std::filesystem::path &path) {
-        auto it = m_zips.find(path);
-        if (it == m_zips.end()) {
-            std::unique_ptr<ZipReader> zip;
-            std::error_code ec;
-            if (std::filesystem::is_regular_file(path, ec)) {
-                zip = std::make_unique<ZipReader>(path);
-                if (!zip->IsOpen()) zip.reset();
+    explicit ParentArchives(std::filesystem::path folder) : m_folder(std::move(folder)) {}
+
+    // <parent>.zip, else <parent>.7z
+    const Parent &Find(const char *parent) {
+        const auto [it, added] = m_parents.try_emplace(parent);
+        if (added) {
+            for (const char *extension : {".zip", ".7z"}) {
+                const std::filesystem::path path = m_folder / (std::string(parent) + extension); // set names are ASCII
+                std::error_code ec;
+                if (!std::filesystem::is_regular_file(path, ec)) continue;
+                std::unique_ptr<RomArchive> archive = OpenRomArchive(path);
+                if (archive != nullptr && archive->IsOpen()) {
+                    it->second = {path, std::move(archive)};
+                    break;
+                }
             }
-            it = m_zips.emplace(path, std::move(zip)).first;
         }
-        return it->second.get();
-    }
-
-    std::filesystem::path PathOf(const char *parent) const {
-        return m_folder / (std::string(parent) + ".zip"); // set names are ASCII
+        return it->second;
     }
 
 private:
     std::filesystem::path m_folder;
-    std::map<std::filesystem::path, std::unique_ptr<ZipReader>> m_zips;
+    std::map<std::string, Parent> m_parents;
 };
 
-Match MatchGame(const GameInfo &game, const ZipReader &zip, bool named, ParentZips &parents) {
+Match MatchGame(const GameInfo &game, const RomArchive &archive, bool named, ParentArchives &parents) {
     Match match;
     const std::vector<SetFile> files = SetFiles(game);
     match.total = files.size();
 
-    std::vector<SetFile> notInZip; // absent from the zip or there with another CRC-32
+    std::vector<SetFile> notInArchive; // absent from the archive or there with another CRC-32
     for (const SetFile &file : files) {
-        if (zip.HasEntry(file.file)) match.present++;
-        if (HasWithCrc(zip, file)) {
-            match.inZip++;
+        if (archive.HasEntry(file.file)) match.present++;
+        if (HasWithCrc(archive, file)) {
+            match.inArchive++;
         } else {
-            notInZip.push_back(file);
+            notInArchive.push_back(file);
         }
     }
 
-    // A split clone: its shared files may be in the parent's zip. Only for a zip named after the clone or holding a
-    // file of the clone's own, so that a zip of another set never takes files from a parent's zip.
-    const ZipReader *parentZip = nullptr;
-    std::filesystem::path parentPath;
-    if (!notInZip.empty() && game.parent != nullptr) {
+    // A split clone: its shared files may be in the parent's archive. Only for an archive named after the clone or
+    // holding a file of the clone's own, so that an archive of another set never takes files from a parent's archive.
+    const ParentArchives::Parent *parent = nullptr;
+    if (!notInArchive.empty() && game.parent != nullptr) {
         bool consult = named;
         if (!consult) {
-            const GameInfo *parent = FindGame(game.parent);
-            const std::vector<SetFile> parentFiles = parent ? SetFiles(*parent) : std::vector<SetFile>{};
+            const GameInfo *parentGame = FindGame(game.parent);
+            const std::vector<SetFile> parentFiles = parentGame ? SetFiles(*parentGame) : std::vector<SetFile>{};
             consult = std::any_of(files.begin(), files.end(), [&](const SetFile &file) {
-                return HasWithCrc(zip, file) && !Lists(parentFiles, file);
+                return HasWithCrc(archive, file) && !Lists(parentFiles, file);
             });
         }
         if (consult) {
-            parentPath = parents.PathOf(game.parent);
-            parentZip = parents.Open(parentPath);
+            parent = &parents.Find(game.parent);
         }
     }
 
-    for (const SetFile &file : notInZip) {
-        if (parentZip != nullptr && HasWithCrc(*parentZip, file)) {
-            if (!zip.HasEntry(file.file)) match.present++;
-            match.parentZip = parentPath;
+    for (const SetFile &file : notInArchive) {
+        if (parent != nullptr && parent->archive != nullptr && HasWithCrc(*parent->archive, file)) {
+            if (!archive.HasEntry(file.file)) match.present++;
+            match.parentArchive = parent->path;
         } else {
             match.missing.emplace_back(file.file);
         }
@@ -146,33 +149,34 @@ bool IsDiscImageName(std::string_view entryName) {
 DetectResult DetectSTVContent(const std::filesystem::path &path) {
     DetectResult result;
 
-    if (Lower(PathToUtf8(path.extension())) != ".zip") return result;
-    const ZipReader zip(path);
-    if (!zip.IsOpen()) {
+    const std::unique_ptr<RomArchive> opened = OpenRomArchive(path);
+    if (opened == nullptr) return result;
+    const RomArchive &archive = *opened;
+    if (!archive.IsOpen()) {
         result.kind = DetectKind::Unreadable;
         return result;
     }
 
     const std::string stem = Lower(PathToUtf8(path.stem()));
-    ParentZips parents(path.parent_path());
+    ParentArchives parents(path.parent_path());
 
-    const std::vector<std::string> entries = zip.EntryNames();
+    const std::vector<std::string> entries = archive.EntryNames();
     const bool holdsDisc = std::any_of(entries.begin(), entries.end(), IsDiscImageName);
 
     const GameInfo *full = nullptr;    // the complete set chosen so far
-    const GameInfo *named = nullptr;   // the set the zip is named after
+    const GameInfo *named = nullptr;   // the set the archive is named after
     const GameInfo *closest = nullptr; // the set with the most files present
     Match fullMatch, namedMatch, closestMatch;
 
     for (const GameInfo &game : AllGames()) {
         const bool isNamed = stem == game.shortName;
-        Match match = MatchGame(game, zip, isNamed, parents);
-        // A zip holding a disc sheet or image is a part of a set only through files of the set in the zip itself: a
-        // Saturn disc zipped under a set's name (e.g. diehard.zip, or dnmtdeka.zip beside diehard.zip, whose files
-        // would come from the parent's zip alone) is a disc zip
-        if (holdsDisc && match.inZip == 0) continue;
+        Match match = MatchGame(game, archive, isNamed, parents);
+        // An archive holding a disc sheet or image is a part of a set only through files of the set in the archive
+        // itself: a Saturn disc archived under a set's name (e.g. diehard.zip, or dnmtdeka.zip beside diehard.zip,
+        // whose files would come from the parent's archive alone) is a disc archive
+        if (holdsDisc && match.inArchive == 0) continue;
         if (match.missing.empty()) {
-            // The set the zip is named after, else the one with the most files; ties in database order
+            // The set the archive is named after, else the one with the most files; ties in database order
             const bool fullIsNamed = full != nullptr && stem == full->shortName;
             if (full == nullptr || (!fullIsNamed && (isNamed || match.total > fullMatch.total))) {
                 full = &game;
@@ -194,7 +198,7 @@ DetectResult DetectSTVContent(const std::filesystem::path &path) {
         result.kind = game->refusal != nullptr ? DetectKind::Refused : kind;
         result.game = game;
         if (kind == DetectKind::Known) {
-            result.parentZip = std::move(match.parentZip);
+            result.parentArchive = std::move(match.parentArchive);
         } else {
             result.missing = std::move(match.missing);
         }
@@ -203,13 +207,13 @@ DetectResult DetectSTVContent(const std::filesystem::path &path) {
 
     if (full != nullptr) return settle(DetectKind::Known, full, fullMatch);
 
-    // Not complete: the set the zip is named after, else the one it holds at least half of
+    // Not complete: the set the archive is named after, else the one it holds at least half of
     if (named != nullptr) return settle(DetectKind::Incomplete, named, namedMatch);
     if (closest != nullptr && closestMatch.present * 2 >= closestMatch.total) {
         return settle(DetectKind::Incomplete, closest, closestMatch);
     }
 
-    result.kind = holdsDisc ? DetectKind::SaturnDiscZip : DetectKind::NotSTV;
+    result.kind = holdsDisc ? DetectKind::SaturnDiscArchive : DetectKind::NotSTV;
     return result;
 }
 

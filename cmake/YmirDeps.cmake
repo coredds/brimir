@@ -31,6 +31,10 @@ set(BUILD_FUZZER OFF)
 set(WITH_LZMA_ASM OFF CACHE BOOL "" FORCE)  # Disable lzma assembly to avoid MASM issues
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/vendor/libchdr EXCLUDE_FROM_ALL)
 
+# LZMA SDK - the .7z reader, on libchdr's lzma target
+message(STATUS "==> lzma-sdk-7z")
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/vendor/lzma-sdk-7z EXCLUDE_FROM_ALL)
+
 # dr_libs - single-file audio decoding (dr_mp3)
 message(STATUS "==> dr_libs")
 add_library(dr_libs INTERFACE)

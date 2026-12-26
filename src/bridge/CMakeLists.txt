@@ -13,6 +13,8 @@ add_library(brimir_bridge OBJECT
     stv/stv_315_5838.cpp
     stv/stv_315_5881.cpp
     stv/stv_bios.cpp
+    stv/stv_7z.cpp
+    stv/stv_archive.cpp
     stv/stv_cartridge.cpp
     stv/stv_detect.cpp
     stv/stv_game_db.cpp
@@ -38,8 +40,9 @@ target_compile_features(brimir_bridge PUBLIC cxx_std_20)
 # library, such as tests and tools, link the JIT too)
 target_link_libraries(brimir_bridge PUBLIC brimir-jit brimir::brimir-core)
 
-# ST-V ROM sets are read from zip files (stv/stv_zip.cpp); zlibstatic is the zlib that libchdr builds.
-target_link_libraries(brimir_bridge PRIVATE zlibstatic)
+# ST-V ROM sets are read from zip files (stv/stv_zip.cpp; zlibstatic is the zlib that libchdr builds) and 7z files
+# (stv/stv_7z.cpp).
+target_link_libraries(brimir_bridge PRIVATE zlibstatic lzma-7z)
 
 # CoreWrapper installs a GPU VDP renderer through the API-neutral core type (brimir-gpu-common, which defines
 # BRIMIR_GPU_RENDERER when either API is built); its InstallVulkanRenderer and InstallGlRenderer create the API's

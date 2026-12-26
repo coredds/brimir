@@ -7,6 +7,7 @@
 
 #include "unit/stv_rom_test_helpers.hpp"
 #include "unit/stv_test_bios.hpp"
+#include "unit/stv_test_7z.hpp"
 #include "unit/stv_test_zip.hpp"
 
 #include <libretro.h>
@@ -21,10 +22,12 @@
 #include <ymir/savestate/savestate.hpp>
 #include <ymir/sys/saturn.hpp>
 
+#include <stv/stv_archive.hpp>
 #include <stv/stv_cartridge.hpp>
 #include <stv/stv_game_db.hpp>
 #include <stv/stv_input.hpp>
 #include <stv/stv_io.hpp>
+#include <stv/stv_loader.hpp>
 #include <stv/stv_system.hpp>
 
 #include <algorithm>
@@ -147,7 +150,7 @@ TEST_CASE("stv load: a zip that is not an ST-V set fails with the zip message", 
     entry.data = {'h', 'i'};
     test::WriteTestZip(zipPath, {entry});
 
-    CHECK(CoreWrapper::DetectContent(Str(zipPath).c_str()).kind == stv::DetectKind::SaturnDiscZip);
+    CHECK(CoreWrapper::DetectContent(Str(zipPath).c_str()).kind == stv::DetectKind::SaturnDiscArchive);
 
     CoreWrapper core;
     REQUIRE(core.Initialize());
@@ -199,7 +202,7 @@ TEST_CASE("stv load: a split clone loads with its parent's zip beside it", "[stv
     const auto zipPath = dir.path / "dnmtdeka.zip";
     const stv::DetectResult detected = CoreWrapper::DetectContent(Str(zipPath).c_str());
     CHECK(detected.kind == stv::DetectKind::Known);
-    CHECK(detected.parentZip == dir.path / "diehard.zip");
+    CHECK(detected.parentArchive == dir.path / "diehard.zip");
 
     CoreWrapper core;
     REQUIRE(core.Initialize());
@@ -232,6 +235,92 @@ TEST_CASE("stv load: an incomplete set fails naming the set and its missing file
     CHECK_FALSE(core.IsSTVLoaded());
 }
 
+TEST_CASE("stv load: a set in a 7z loads as from a zip", "[stv][7z]") {
+    TempDir dir("brimir_stv_load_7z");
+    test::WriteIdleSTVBios(dir.path / "epr-20091.ic8");
+    const stv::GameInfo &game = Game("bakubaku");
+    test::WriteTestZip(dir.path / "set.zip", SetEntries(game));
+    test::WriteTest7z(dir.path / "set.7z", SetEntries(game));
+
+    std::vector<uint8_t> images[2];
+    std::string error;
+    size_t i = 0;
+    for (const char *name : {"set.zip", "set.7z"}) {
+        INFO(name);
+        const std::unique_ptr<stv::RomArchive> archive = stv::OpenRomArchive(dir.path / name);
+        REQUIRE(archive != nullptr);
+        REQUIRE(stv::BuildCartImage(*archive, game, images[i++], error));
+
+        CoreWrapper core;
+        REQUIRE(core.Initialize());
+        REQUIRE(core.LoadGame(Str(dir.path / name).c_str(), Str(dir.path).c_str(), Str(dir.path).c_str()));
+        REQUIRE(core.IsSTVLoaded());
+        CHECK(std::string(core.GetSTVGame()->shortName) == "bakubaku");
+        core.UnloadGame();
+    }
+    CHECK(images[0] == images[1]);
+}
+
+TEST_CASE("stv load: a clone in a 7z loads with its parent's zip beside it", "[stv][7z]") {
+    TempDir dir("brimir_stv_load_7z_clone");
+    test::WriteIdleSTVBios(dir.path / "epr-20091.ic8");
+    const stv::GameInfo &parent = Game("diehard");
+    std::vector<test::TestZipEntry> own;
+    for (test::TestZipEntry &entry : SetEntries(Game("dnmtdeka"))) {
+        if (entry.name == "fpr19114.13") own.push_back(std::move(entry));
+    }
+    REQUIRE(own.size() == 1);
+    test::WriteTest7z(dir.path / "dnmtdeka.7z", own);
+    test::WriteTestZip(dir.path / "diehard.zip", SetEntries(parent));
+
+    CoreWrapper core;
+    REQUIRE(core.Initialize());
+    REQUIRE(core.LoadGame(Str(dir.path / "dnmtdeka.7z").c_str(), Str(dir.path).c_str(), Str(dir.path).c_str()));
+    REQUIRE(core.IsSTVLoaded());
+    CHECK(std::string(core.GetSTVGame()->shortName) == "dnmtdeka");
+    core.UnloadGame();
+}
+
+TEST_CASE("stv load: a 7z that cannot be used fails saying why", "[stv][7z]") {
+    TempDir dir("brimir_stv_load_7z_refused");
+    test::WriteIdleSTVBios(dir.path / "epr-20091.ic8");
+    CoreWrapper core;
+    REQUIRE(core.Initialize());
+    const auto fails = [&](const char *name) -> std::string {
+        INFO(name);
+        CHECK(CoreWrapper::DetectContent(Str(dir.path / name).c_str()).kind != stv::DetectKind::NotArchive);
+        CHECK_FALSE(core.LoadGame(Str(dir.path / name).c_str(), Str(dir.path).c_str(), Str(dir.path).c_str()));
+        CHECK_FALSE(core.IsSTVLoaded());
+        CHECK_FALSE(core.IsGameLoaded());
+        return core.GetLastError();
+    };
+
+    test::TestZipEntry entry;
+    entry.data = {'h', 'i'};
+    entry.name = "game.cue";
+    test::WriteTest7z(dir.path / "disc.7z", {entry});
+    CHECK(fails("disc.7z") ==
+          "7z files are only supported for ST-V games; extract Saturn discs or convert them to CHD");
+
+    entry.name = "readme.txt";
+    test::WriteTest7z(dir.path / "notes.7z", {entry});
+    CHECK(fails("notes.7z") == "notes.7z is not a known ST-V game (MAME set)");
+
+    test::WriteTestBytes(dir.path / "locked.7z", test::sevenzip::kEncryptedNames);
+    CHECK(fails("locked.7z") ==
+          "locked.7z is not a readable 7z archive (damaged, truncated, encrypted or not supported)");
+
+    // The archive states the database's CRC-32, but the data of the last file is another
+    const stv::GameInfo &game = Game("bakubaku");
+    auto entries = SetEntries(game);
+    entries.back().crcOverride = test::detail::Crc(entries.back().data);
+    entries.back().data.back() ^= 0x01;
+    test::WriteTest7z(dir.path / "bakubaku.7z", entries);
+    const std::string error = fails("bakubaku.7z");
+    CHECK(error.find(entries.back().name) != std::string::npos);
+    CHECK(error.find("does not match its CRC-32") != std::string::npos);
+}
+
 TEST_CASE("stv load: a Saturn disc path never reaches the ST-V code", "[stv]") {
     TempDir dir("brimir_stv_load_cue");
     const auto cuePath = dir.path / "disc.cue";
@@ -239,8 +328,8 @@ TEST_CASE("stv load: a Saturn disc path never reaches the ST-V code", "[stv]") {
         std::ofstream out(cuePath);
         out << "this is not a cue sheet\n";
     }
-    CHECK(CoreWrapper::DetectContent(Str(cuePath).c_str()).kind == stv::DetectKind::NotZip);
-    CHECK(CoreWrapper::DetectContent(nullptr).kind == stv::DetectKind::NotZip);
+    CHECK(CoreWrapper::DetectContent(Str(cuePath).c_str()).kind == stv::DetectKind::NotArchive);
+    CHECK(CoreWrapper::DetectContent(nullptr).kind == stv::DetectKind::NotArchive);
 
     CoreWrapper core;
     REQUIRE(core.Initialize());

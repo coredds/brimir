@@ -714,7 +714,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ==============================================================================
 URL:      https://www.7-zip.org/sdk.html
 Licence:  Public domain
-Used in:  all downloads (CHD decoding)
+Used in:  all downloads (CHD decoding, ST-V ROM sets in .7z files)
 
 ------------------------------------------------------------------------------
 LZMA SDK is placed in the public domain.

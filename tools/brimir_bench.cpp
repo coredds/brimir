@@ -105,7 +105,7 @@ void PrintUsage(std::FILE* out) {
         "  --bios        Saturn BIOS image (required, except for an ST-V game, or a disc with --system-dir: then\n"
         "                the BIOS is chosen as the core's brimir_bios=auto does, by the disc's region, from the\n"
         "                BIOS files in --system-dir)\n"
-        "  --game        disc image to load (omit to benchmark the BIOS menu), or an ST-V ROM set (.zip), which\n"
+        "  --game        disc image to load (omit to benchmark the BIOS menu), or an ST-V ROM set (.zip, .7z), which\n"
         "                takes its BIOS from --system-dir (MAME's ST-V BIOS file names, e.g. epr-20091.ic8)\n"
         "  --system-dir  directory holding brimir_saturn_rtc_<jp|us_eu>.smpc (BIOS language/clock\n"
         "                settings). The suffix follows the BIOS region, so a configured file is\n"
@@ -377,9 +377,10 @@ ParseResult ParseArgs(int argc, char** argv, Args& args) {
             return ParseResult::Error;
         }
     }
-    // An ST-V zip brings its own BIOS (from --system-dir); everything else needs a Saturn BIOS
-    const bool stvGame = !args.game.empty() &&
-                         brimir::CoreWrapper::DetectContent(args.game.c_str()).kind != brimir::stv::DetectKind::NotZip;
+    // An ST-V set brings its own BIOS (from --system-dir); everything else needs a Saturn BIOS
+    const bool stvGame =
+        !args.game.empty() &&
+        brimir::CoreWrapper::DetectContent(args.game.c_str()).kind != brimir::stv::DetectKind::NotArchive;
     // A disc without --bios gets the BIOS of its region from --system-dir (brimir_bios=auto)
     if (args.bios.empty() && !stvGame && (args.game.empty() || args.systemDir.empty())) {
         std::fprintf(stderr, args.game.empty() ? "--bios is required\n"
@@ -664,7 +665,7 @@ int LoadContent(brimir::CoreWrapper& core, const Args& args, const std::filesyst
         }
         g_runInfo.bios = std::filesystem::path(args.bios).filename().string();
     } else if (!args.game.empty() &&
-               brimir::CoreWrapper::DetectContent(args.game.c_str()).kind == brimir::stv::DetectKind::NotZip) {
+               brimir::CoreWrapper::DetectContent(args.game.c_str()).kind == brimir::stv::DetectKind::NotArchive) {
         // As the core's brimir_bios=auto (retro_load_game): the BIOS of the disc's region from the system directory
         const std::string systemStr = systemDir.string();
         const brimir::DiscRegion region =

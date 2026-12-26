@@ -91,7 +91,7 @@ On Android the Vulkan renderer ran at full speed at 1x on the one phone tried, a
 - **ST-V** - Only the 23 games listed under [ST-V arcade games](#st-v-arcade-games) are tested; the other sets
   of MAME's ST-V driver load untested and may stop at a black screen or misbehave, and Sport Fishing 2 is refused.
   For the thirteen checked against MAME: attract-mode timing differs from MAME by some frames: Die Hard Arcade boots 23 frames ahead of MAME (measured; Steep Slope Sliders 28 at its chip's first access, the other games not measured one by one), because Brimir keeps the Saturn's CD block mapped (a decision, kept as a known difference) and the BIOS's check for it passes at once, while MAME's times out; some scene changes drift by a few dozen frames, DaeJeon! SanJeon SuJeon's by up to about 100. Two pictures differ from MAME's because MAME draws them wrong: Steep Slope Sliders' hazy distant scenery and Final Fight Revenge's solid health bars on one stage are correct in Brimir. Decathlete (which MAME does not run) was checked against libretro-stv only. `src/bridge/stv/STATUS.md` has the list.
-- **Archived Saturn discs** - Not supported: a `.zip` is read as an ST-V ROM set only, and RetroArch does not unpack any archive (`.zip`, `.7z`) for the core. Extract the disc image or convert it to CHD.
+- **Archived Saturn discs** - Not supported: a `.zip` or `.7z` is read as an ST-V ROM set only, and RetroArch does not unpack archives for the core. Extract the disc image or convert it to CHD.
 - **Controllers** - Ports 1 and 2 only (Ymir emulates no multitap). The six-axis Mission Stick, dual Mission Sticks, Twin-Stick and Stunner are not offered.
 - **CD Block LLE** — Low-level CD Block emulation is a work in progress in Ymir. With the real ROMs (`cdb106.bin` v1.06, `cdb105.bin` v1.05) the BIOS menu, Sega Rally Championship, Virtua Fighter 2, Burning Rangers, Guardian Heroes and Panzer Dragoon II Zwei boot to their intros and attract modes and run exactly with run-ahead and from a state on another instance; boots take about 0.2-2.5 s longer (11-152 frames) than with the high-level CD Block. Other games are untested.
 - **SH-2 JIT** — Experimental and off by default (core option "SH-2 JIT (Experimental)", key `brimir_sh2_jit`). It is validated against the interpreter in lockstep, runs natively on x86-64 only (other builds use a slower IR interpreter) and is not used while SH-2 cache emulation is active. It is currently slower than the interpreter in most games (the interpreter got about 25% faster in 0.8.0) and can stutter while a game loads a lot of new code, so leave it off; see [design/sh2-jit.md](design/sh2-jit.md) for the details and the next steps.
@@ -329,20 +329,23 @@ other ST-V games are never rotated by Auto. `None`, `90°`, `180°` and `270°` 
 in Quick Menu > Core Options > Video Settings > Screen Rotation (TATE), or Shienryu comes up lying on its side (and the BIOS's
 own screens with it); the core shows a one-time hint on screen when it loads a vertical game under another setting. Shienryu's default EEPROM, part of its ROM set, sets the cabinet up for the vertical monitor.
 
-**ROM sets.** Load the MAME `.zip` of the game (for example `bakubaku.zip`) through RetroArch's Load Content; the set is
-recognised by its name and its file list (the extension alone is never enough), and `.bin`/`.rom` files are never taken
-as ST-V. Use MAME's non-merged sets, or MAME's split sets **with the parent's zip in the same folder**: a clone's zip
-that lacks files takes them from its parent's zip, which the core looks for as `<parent>.zip` (the MAME set name, in
-lowercase, e.g. `diehard.zip` for `dnmtdeka.zip`) beside it; on case-sensitive file systems (Linux, Android) the file
-name must match exactly. Only files with the CRC-32 the set expects are taken from the parent's zip. File names inside
-the zip may be in any case or inside a folder. Refusals, with a message RetroArch shows on screen:
+**ROM sets.** Load the MAME `.zip` or `.7z` of the game (for example `bakubaku.zip`) through RetroArch's Load Content;
+the set is recognised by its name and its file list (the extension alone is never enough), and `.bin`/`.rom` files are
+never taken as ST-V. Use MAME's non-merged sets, or MAME's split sets **with the parent's archive in the same folder**:
+a clone's archive that lacks files takes them from its parent's, which the core looks for beside it as `<parent>.zip`,
+or as `<parent>.7z` when there is no such zip or it cannot be read (the MAME set name, in lowercase, e.g. `diehard.zip`
+for `dnmtdeka.zip`); on case-sensitive file systems (Linux, Android) the file name must match exactly. The two may be of
+different kinds. Only files with the CRC-32 the set expects are taken from the parent's archive. File names inside the
+archive may be in any case or inside a folder. A `.7z` may be solid; it has to be compressed with LZMA or LZMA2 (7-Zip's
+default) or stored, without a password. Refusals, with a message RetroArch shows on screen:
 
-- a set with files missing from its zip and its parent's zip: `ST-V set <set> is incomplete: missing <files>`;
-- a zip that is no known set: `<zip file name> is not a known ST-V game (MAME set)`;
-- a zip holding a Saturn disc image: `Zip files are only supported for ST-V games; unzip Saturn discs or convert them
-  to CHD`;
+- a set with files missing from its archive and its parent's: `ST-V set <set> is incomplete: missing <files>`;
+- an archive that is no known set: `<file name> is not a known ST-V game (MAME set)`;
+- an archive holding a Saturn disc image: `Zip files are only supported for ST-V games; unzip Saturn discs or convert
+  them to CHD`, or `7z files are only supported for ST-V games; extract Saturn discs or convert them to CHD`;
 - a set on the exceptions list (Sport Fishing 2): `ST-V set <set> (<title>) cannot be loaded: it <reason>`;
-- a zip that cannot be read (damaged, truncated, or zip64), and a ROM file whose data does not match its CRC-32.
+- an archive that cannot be read (damaged or truncated, a zip64, a `.7z` with encrypted names), and a ROM file whose
+  data does not match its CRC-32 or is packed in a way the core does not read.
 
 **BIOS.** Put the ST-V BIOS files in RetroArch's `system/` folder (not the Saturn BIOS: an ST-V game needs none). The
 core takes the one for the game's regions: Japan first, then USA, then Europe, or the region of the BIOS Selection option
@@ -388,8 +391,8 @@ Animal; a save and a load of a state was also tried on Decathlete. The other gam
 and netplay were not tested for ST-V at all. Save states from 0.10.0 still load; states of ST-V games are not
 compatible with other sets or other BIOS files.
 
-**Archived Saturn discs.** A `.zip` is read only as an ST-V ROM set (a zip that is not one is refused with a message),
-and the core tells RetroArch not to unpack archives (it has to read the ST-V zip itself), which RetroArch cannot ask for
+**Archived Saturn discs.** A `.zip` or `.7z` is read only as an ST-V ROM set (any other is refused with a message), and
+the core tells RetroArch not to unpack archives (it has to read the ST-V set itself), which RetroArch cannot ask for
 per file type. So a Saturn disc image inside a `.zip` or `.7z` does not load: extract it and load its `.cue`, or convert
 it to CHD.
 
@@ -720,7 +723,8 @@ The deployment helper uses its own `build` directory, not `build-release`. For t
 1. Copy `brimir_libretro.dll` to your RetroArch `cores/` directory and `brimir_libretro.info` to its `info/` directory.
    When updating, also create an empty file named `core_info.refresh` in `info/` (or delete `info/core_info.cache`)
    with RetroArch closed: RetroArch keeps using its cached copy of the old `.info` otherwise, and a version from before
-   ST-V support is then never offered for an ST-V `.zip` (the game still runs from History).
+   ST-V support is then never offered for an ST-V `.zip`, and one from before `.7z` support never for a `.7z` (the game still runs from
+   History).
 2. Place a compatible Saturn BIOS file in the RetroArch `system/` directory. Supported BIOS files (any one will work):
    - `mpr-17933.bin` (US/EU v1.00)
    - `Sega Saturn BIOS (EUR).bin` (US/EU)
@@ -730,7 +734,7 @@ The deployment helper uses its own `build` directory, not `build-release`. For t
    - `sega_100.bin` (JP v1.00, Mednafen's name)
 
    With BIOS Selection on Auto, a disc for Japan/Asia only boots with a Japanese BIOS and any other disc with a US/EU one (files identified by their hash), falling back to any BIOS present; keep one of each region to get both. Region autodetection then runs a multi-region disc in the BIOS's region (Japanese BIOS: Japan, Asia NTSC, North America, Europe; US/EU BIOS: North America, Japan, Europe, Asia NTSC, so a disc runs as PAL only when it lists neither North America nor Japan).
-3. Load a Saturn game (.cue, .chd, .ccd, .mds, .iso or .m3u playlist) through RetroArch. Raw `.bin`/`.img`/`.mdf` track files must be opened through their `.cue`/`.ccd`/`.mds` sheet. An ST-V game is its MAME `.zip` (see [ST-V arcade games](#st-v-arcade-games)); zipped Saturn discs are not supported.
+3. Load a Saturn game (.cue, .chd, .ccd, .mds, .iso or .m3u playlist) through RetroArch. Raw `.bin`/`.img`/`.mdf` track files must be opened through their `.cue`/`.ccd`/`.mds` sheet. An ST-V game is its MAME `.zip` or `.7z` (see [ST-V arcade games](#st-v-arcade-games)); Saturn discs in archives are not supported.
 
 ## Core Options
 
@@ -798,6 +802,7 @@ All dependencies are vendored in the `vendor/` directory:
 - **xxHash** -- Fast hashing
 - **lz4** -- Compression
 - **libchdr** -- CHD disc format support (includes zlib, zstd, lzma)
+- **LZMA SDK** -- reading ST-V ROM sets in `.7z` files (public domain)
 - **dr_libs** -- MP3 decoding (dr_mp3) for CUE audio tracks
 - **stb** -- Ogg Vorbis decoding (stb_vorbis) for CUE audio tracks
 - **asmjit** -- x86-64 code generation for the SH-2 JIT (zlib license; x86-64 builds only)

@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "stv_archive.hpp"
+
 #include <ymir/core/types.hpp>
 
 #include <cstdint>
@@ -29,27 +31,27 @@ struct ZipEntry {
     uint16_t flags;
 };
 
-class ZipReader {
+class ZipReader final : public RomArchive {
 public:
     explicit ZipReader(const std::filesystem::path &path);
-    ~ZipReader();
+    ~ZipReader() override;
 
     // True when the file opened and holds a readable zip central directory (not truncated, not zip64, not another
     // kind of file). An archive with no entries is open.
-    bool IsOpen() const { return m_file.is_open() && m_valid; }
+    bool IsOpen() const override { return m_file.is_open() && m_valid; }
 
-    bool HasEntry(const std::string &name) const;
+    bool HasEntry(const std::string &name) const override;
     // The entry's uncompressed data. Fails (out empty) when it cannot be read or does not match the CRC-32 in the
     // central directory; the second form says why in error (without the entry's name).
     bool ReadEntry(const std::string &name, std::vector<uint8> &out);
-    bool ReadEntry(const std::string &name, std::vector<uint8> &out, std::string &error);
+    bool ReadEntry(const std::string &name, std::vector<uint8> &out, std::string &error) override;
 
     // The CRC-32 of the uncompressed data as the archive states it (ReadEntry checks the data against it); nullopt if
     // there is no such entry.
-    std::optional<uint32_t> EntryCRC(const std::string &name) const;
+    std::optional<uint32_t> EntryCRC(const std::string &name) const override;
 
     // Base names of the file entries as stored (original case, no directory), in archive order.
-    std::vector<std::string> EntryNames() const { return m_names; }
+    std::vector<std::string> EntryNames() const override { return m_names; }
 
 private:
     std::ifstream m_file;

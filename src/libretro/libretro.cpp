@@ -1725,13 +1725,13 @@ RETRO_API void retro_get_system_info(struct retro_system_info* info) {
     info->library_name = "Brimir";
     info->library_version = BRIMIR_VERSION;
     info->need_fullpath = true;
-    // An ST-V set is a .zip the core reads itself: without this the frontend extracts archives before loading them
-    // (RetroArch would look inside for a file with one of the extensions below and fail).
+    // An ST-V set is a .zip or .7z the core reads itself: without this the frontend extracts archives before loading
+    // them (RetroArch would look inside for a file with one of the extensions below and fail).
     info->block_extract = true;
     // Only formats Ymir's loader can open directly. Track data files (.bin, .img,
     // .mdf) must be loaded through their .cue/.ccd/.mds sheet.
     // Keep in sync with supported_extensions in resources/info/brimir_libretro.info.
-    info->valid_extensions = "chd|cue|ccd|mds|iso|m3u|zip";
+    info->valid_extensions = "chd|cue|ccd|mds|iso|m3u|zip|7z";
 }
 
 RETRO_API void retro_get_system_av_info(struct retro_system_av_info* info) {
@@ -2284,14 +2284,14 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game) {
     // Get BIOS preference from core options
     const char* bios_pref = get_option_value("brimir_bios", "auto");
 
-    // A zip is an ST-V ROM set (or an error LoadGame reports): the core picks the ST-V BIOS itself, from the system
-    // directory and the same option, so the Saturn BIOS step below is not for it
-    const bool zip_content =
-        !no_content && brimir::CoreWrapper::DetectContent(game->path).kind != brimir::stv::DetectKind::NotZip;
+    // A zip or 7z is an ST-V ROM set (or an error LoadGame reports): the core picks the ST-V BIOS itself, from the
+    // system directory and the same option, so the Saturn BIOS step below is not for it
+    const bool archive_content =
+        !no_content && brimir::CoreWrapper::DetectContent(game->path).kind != brimir::stv::DetectKind::NotArchive;
     g_core->SetBiosPreference(bios_pref);
 
     // Load the BIOS: Auto chooses for each content (its region), an explicit choice once
-    if (!zip_content && brimir::ShouldSelectBios(bios_pref, g_core->IsIPLLoaded())) {
+    if (!archive_content && brimir::ShouldSelectBios(bios_pref, g_core->IsIPLLoaded())) {
         brimir_log(RETRO_LOG_INFO, "Loading BIOS...");
         
         // Map of BIOS option keys to filenames
@@ -2382,11 +2382,11 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game) {
             const std::string& error = g_core->GetLastError();
             brimir_log(RETRO_LOG_ERROR, "Failed to load game: %s",
                 error.empty() ? "(no error message)" : error.c_str());
-            // A zip (an ST-V set, or a zip the core refuses) fails for a reason the player can fix: a missing BIOS or
-            // ROM file, a damaged archive. Say it on screen, not only in the log.
-            if (zip_content && environ_cb) {
+            // A zip or 7z (an ST-V set, or one the core refuses) fails for a reason the player can fix: a missing BIOS
+            // or ROM file, a damaged archive. Say it on screen, not only in the log.
+            if (archive_content && environ_cb) {
                 static std::string text;
-                text = "Brimir: " + (error.empty() ? std::string("the zip could not be loaded") : error);
+                text = "Brimir: " + (error.empty() ? std::string("the archive could not be loaded") : error);
                 retro_message message{text.c_str(), 600};
                 environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
             }
