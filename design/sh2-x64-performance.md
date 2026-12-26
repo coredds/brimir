@@ -1599,7 +1599,7 @@ For Task 3 the parenthesised base is Task 2's executable (`3594712`), interleave
 **Task 3: compile `RTE` (2E F3), measured and dropped.** `RTE` was lowered as a delayed branch in the front end (the two stack reads, the SR write through a new `WriteSR` IR op, `R15 += 8`; interrupt entry stayed interpreted).
 - **Result.** Exact: lockstep BIOS 1,200 frames and the six titles at 1,800 frames, x64 and IR, all identical, `compileFallbacks 0`; `[jit]` on both backends, the `build-dbg` suite and WSL TSan passed. Sega Rally's slave interpreter fallbacks (bench `interpreted`, cumulative over 4,200 frames) fell from 110,244,782 to 42,281,374 (-62%), with 36.42M more `blocksRun`. SH-2 time did not improve beyond run-to-run spread on any title (rows above; Sega Rally 4.460 against 4.464 ms/frame; the profile's 0.15-0.28 ms/frame was not reached).
 - **Likely reason** (inferred from the counters, not profiled). The added block runs are almost never chained into (`chainedBlocks` +0.1%), so each `RTE` block presumably follows an interpreted interrupt entry (not checked) and pays a lookup and a chain entry (the profile's 20-22 ns, items 1-2), about what the two interpreted instructions cost.
-- **Decision.** Dropped. The code is kept on the local branch `archive/sh2-jit-rte` (`bb0ce10`, not pushed). Worth revisiting only together with compiling interrupt entry (or handing entry straight to the handler block).
+- **Decision.** Dropped. The code is kept on the branch `archive/sh2-jit-rte` (`bb0ce10`). Worth revisiting only together with compiling interrupt entry (or handing entry straight to the handler block).
 
 ### Task 1: resume a slice without `Get` (2E F1)
 

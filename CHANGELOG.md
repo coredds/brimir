@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-26
+
 ### Added
 - **VDP1 Crack Fill** (core option, experimental and off by default; Vulkan and OpenGL renderers at 2x-4x with VDP1
   Upscaling) - closes the thin see-through gaps between polygons that show at higher internal resolutions, such as the
@@ -31,6 +33,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or LZMA2 (7-Zip's default) or stored work, solid ones too; encrypted ones and other methods are refused with a
   message. Saturn discs in archives stay unsupported. Update `brimir_libretro.info` with the core: RetroArch's file
   browser shows `.7z` files for it only then.
+
+### Changed
+- Save states and saves are unchanged from 0.16.0 (format 14): states load in either version. Netplay peers should use
+  the same Brimir version.
+- With VDP1 Crack Fill and VDP1 Exact Corners off, the picture is the same as in 0.16.0. A frame took at most 0.05 ms
+  (0.85 %) more CPU time in the games measured (`tools/perf/regression_gate.md`).
+- There is no macOS core in this release: macOS builds are paused.
 
 ## [0.16.0] - 2026-12-24
 
