@@ -339,8 +339,12 @@ struct VDP2CommonRenderParams {
     // layers and attributes at the N x pixel; 0 everywhere else (the native sprite layers, read at the native pixel).
     // Set per dispatch by the back half; the front half leaves it 0.
     HLSLuint spriteScale;
+    // Brimir: the layer each dispatch z of a backgrounds pass draws, 3 bits each from bit 0 (vdp2_bgs_passes.hpp
+    // BgsPass::layers). Set per dispatch by the back half; 0 for the other passes and in the front half.
+    HLSLuint bgLayers;
+    HLSLuint pad; // std430 tail (the block aligns to 8)
 };
-static_assert(sizeof(VDP2CommonRenderParams) == 56);
+static_assert(sizeof(VDP2CommonRenderParams) == 64);
 static_assert(sizeof(VDP2CommonRenderParams) <= 128, "must fit the minimum maxPushConstantsSize");
 
 /// @brief Brimir: packs VDP2CommonRenderParams::outputSize. The size must fit the output images and the composite

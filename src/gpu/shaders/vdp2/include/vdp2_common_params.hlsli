@@ -27,8 +27,12 @@ struct CommonRenderParams {
     uint renderScale;
     // Brimir: VDP1 upscaling (GPU stage 3): N (2-4, equal to renderScale) in the N x sprite pass, which decodes the
     // N x VDP1 surface into the N x sprite layers, and in compose when it reads them; 0 everywhere else (the native
-    // sprite layers). The block is 56 bytes.
+    // sprite layers).
     uint spriteScale;
+    // Brimir: the layer each dispatch z of a backgrounds pass draws, 3 bits each from bit 0 (vdp2_bgs.hlsli). Set per
+    // dispatch; 0 elsewhere. The block is 64 bytes (it aligns to 8).
+    uint bgLayers;
+    uint pad;
 };
 
 #endif

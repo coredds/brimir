@@ -5247,6 +5247,40 @@ TEST_CASE("Vdp2VulkanBackend: scale resources per N, and the renderer's requeste
     CloseAndCheckValidation(device);
 }
 
+TEST_CASE("Scene: each background layer runs only the shader it needs", "[gpu][vdp2][scene][lavapipe]") {
+    // NBG0 and NBG1, with mosaic on NBG0 from line 80 to 159 of every frame. No RBG shader, no effects shader outside
+    // those lines, and no pixel from a layer the frame did not draw (poisoned images).
+    const bool mosaic = GENERATE(false, true);
+    CAPTURE(mosaic);
+    auto device = OpenVulkanDevice();
+    std::vector<gpu::vdp2::Vdp2VulkanBackend::RecordStats> stats;
+    RenderBothOptions options;
+    options.poisonImages = true;
+    options.compareFrame = [](uint32_t) { return true; };
+    options.afterFrame = [&](uint32_t, gpu::VulkanVDPRenderer &vulkan, gpu::VulkanDevice &) {
+        stats.push_back(vulkan.Backend()->LastRecordStatsForTest());
+    };
+    Vdp2Scene scene = Make([](Vdp2SceneWriter &w, Shadow &s, std::mt19937 &rng) {
+        Base(w, s, rng);
+        TwoNBGs(w, s, rng);
+    });
+    scene.onLine = [=](Vdp2SceneWriter &w, uint32_t y) {
+        if (mosaic && (y == 80 || y == 160)) {
+            w.Reg(MZCTL, y == 80 ? 0x3301 : 0);
+        }
+    };
+    const SceneResult result = Check(*device, scene, options);
+    INFO(result.Describe());
+    CHECK(result.identical);
+    REQUIRE_FALSE(stats.empty());
+    for (const auto &s : stats) {
+        CHECK(s.nbgPasses == (mosaic ? 3 : 1));
+        CHECK(s.nbgFxPasses == (mosaic ? 1 : 0));
+        CHECK(s.rbgPasses == 0);
+    }
+    CloseAndCheckValidation(device);
+}
+
 TEST_CASE("Scene: the NBG fetch pass and compose get the native output size at N", "[gpu][vdp2][scene][scale]") {
     // The fetch pass is native at every N (its groupshared rows hold kMaxResH pixels: a scaled width would be clamped
     // without notice); compose gets the native size too and scales the pitch itself.

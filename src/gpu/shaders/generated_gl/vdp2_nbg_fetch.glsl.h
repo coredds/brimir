@@ -36,6 +36,8 @@ struct CommonRenderParams
     uint outputSize;
     uint renderScale;
     uint spriteScale;
+    uint bgLayers;
+    uint pad;
 };
 
 struct LayerWindowParams
@@ -170,7 +172,7 @@ layout(binding = 3, std430) buffer type_RWStructuredBuffer_uint
     uint _m0[];
 } g_nbgCharsOut;
 
-uniform uvec4 type_PushConstant_NBGFetchPushConstants[4];
+uniform uvec4 type_PushConstant_NBGFetchPushConstants[5];
 layout(binding = 0) uniform usampler2DArray SPIRV_Cross_Combinedg_spriteAttrsInSPIRV_Cross_DummySampler;
 
 shared uint gs_fetch[704];
@@ -187,7 +189,7 @@ void main()
     do
     {
         bool _176;
-        if (gl_WorkGroupID.x < type_PushConstant_NBGFetchPushConstants[3].z)
+        if (gl_WorkGroupID.x < type_PushConstant_NBGFetchPushConstants[4].x)
         {
             _176 = gl_WorkGroupID.z > 3u;
         }
@@ -587,10 +589,10 @@ void main()
             }
             else
             {
-                _605 = _540;
-            }
 )glsl",
-    R"glsl(            uint _873;
+    R"glsl(                _605 = _540;
+            }
+            uint _873;
             uint _874;
             if (_605)
             {
@@ -1008,10 +1010,10 @@ void main()
                             _1130 = 0u;
                         }
                         _1131 = _1130;
-                    }
-                    else
 )glsl",
-    R"glsl(                    {
+    R"glsl(                    }
+                    else
+                    {
                         _1131 = 0u;
                     }
                     _1150 = _1131;
@@ -1123,7 +1125,7 @@ inline constexpr GlProgramSource kVdp2NbgFetchGl{
     .bindings = kVdp2NbgFetchGlBindings,
     .bindingCount = 5,
     .pushName = "type_PushConstant_NBGFetchPushConstants",
-    .pushVec4Count = 4,
+    .pushVec4Count = 5,
     .localSize = {32, 1, 1},
 };
 

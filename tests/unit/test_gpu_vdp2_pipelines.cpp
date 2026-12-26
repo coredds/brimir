@@ -9,15 +9,17 @@
 // - The device limits check (gpu_version.hpp UnmetLimit) against crafted VkPhysicalDeviceLimits ([vdp2][limits],
 //   BRIMIR_VULKAN builds).
 // - The four compute pipelines are created on the headless device (1A baseline, no extra features or extensions)
-//   from the descriptor set layouts vdp2_bindings.hpp describes and their push-constant ranges (56 bytes; the NBG
-//   fetch pass 64), with zero
+//   from the descriptor set layouts vdp2_bindings.hpp describes and their push-constant ranges (64 bytes; the NBG
+//   fetch pass 72), with zero
 //   validation errors ([gpu][vdp2]; SKIP without a device).
 #include "catch_amalgamated.hpp"
 
 #include <gpu/shaders/generated/cs_frame_output.spv.h>
 #include <gpu/shaders/generated/vdp2_compose.spv.h>
 #include <gpu/shaders/generated/vdp2_nbg_fetch.spv.h>
-#include <gpu/shaders/generated/vdp2_render_bgs.spv.h>
+#include <gpu/shaders/generated/vdp2_render_nbgs.spv.h>
+#include <gpu/shaders/generated/vdp2_render_nbgs_fx.spv.h>
+#include <gpu/shaders/generated/vdp2_render_rbgs.spv.h>
 #include <gpu/shaders/generated/vdp2_render_sprite.spv.h>
 #include <gpu/shaders/generated/vdp2_rescale.layout.h>
 #include <gpu/shaders/generated/vdp2_rescale.spv.h>
@@ -56,7 +58,9 @@ struct ShaderCase {
 const std::vector<ShaderCase> &Shaders() {
     static const std::vector<ShaderCase> shaders{
         {"vdp2_render_sprite", sh::kVdp2RenderSpriteSpv, kRenderSpriteBindings, kPushConstantSize},
-        {"vdp2_render_bgs", sh::kVdp2RenderBgsSpv, kRenderBgsBindings, kPushConstantSize},
+        {"vdp2_render_nbgs", sh::kVdp2RenderNbgsSpv, kRenderNbgsBindings, kPushConstantSize},
+        {"vdp2_render_nbgs_fx", sh::kVdp2RenderNbgsFxSpv, kRenderNbgsFxBindings, kPushConstantSize},
+        {"vdp2_render_rbgs", sh::kVdp2RenderRbgsSpv, kRenderRbgsBindings, kPushConstantSize},
         {"vdp2_compose", sh::kVdp2ComposeSpv, kComposeBindings, kPushConstantSize},
         {"vdp2_nbg_fetch", sh::kVdp2NbgFetchSpv, kNBGFetchBindings, kNBGFetchPushConstantSize},
         {"vdp2_rescale", sh::kVdp2RescaleSpv, kRescaleBindings, kRescalePushConstantSize},
@@ -346,10 +350,12 @@ TEST_CASE("VDP2 shader modules use only the Vulkan 1.2 baseline", "[vdp2][pipeli
             FAIL_CHECK(error);
         }
     }
-    // Storage images per module: sprite writes the layer and sprite-attribute images, bgs the layer, RBG line colour
-    // and colour calculation window images, compose none (its output is a buffer).
+    // Storage images per module: sprite writes the layer and sprite-attribute images, the backgrounds shaders the layer
+    // image and (NBGs) the colour calculation window or (RBGs) the line colours, compose none (its output is a buffer).
     CHECK(StorageImageVariables(sh::kVdp2RenderSpriteSpv) == 2);
-    CHECK(StorageImageVariables(sh::kVdp2RenderBgsSpv) == 3);
+    CHECK(StorageImageVariables(sh::kVdp2RenderNbgsSpv) == 2);
+    CHECK(StorageImageVariables(sh::kVdp2RenderNbgsFxSpv) == 1);
+    CHECK(StorageImageVariables(sh::kVdp2RenderRbgsSpv) == 2);
     CHECK(StorageImageVariables(sh::kVdp2ComposeSpv) == 0);
     // The NBG fetch pass writes a buffer (the character table), no image; so does the rescale pass (the composite).
     CHECK(StorageImageVariables(sh::kVdp2NbgFetchSpv) == 0);
@@ -383,18 +389,18 @@ TEST_CASE("The NBG fetch pass: one 32-thread row group, the character table, its
     CHECK(m.localSize[2] == 1);
     STATIC_CHECK(kNBGFetchDispatchZ == 4);
     CHECK(CheckModule(sh::kVdp2NbgFetchSpv, kNBGFetchBindings).empty());
-    // bgs reads the table the fetch pass writes; both are the same buffer, 4 NBGs x 512 rows x 704 pixels.
+    // The NBG effects shader reads the table the fetch pass writes; both are the same buffer, 4 NBGs x 512 rows x 704 pixels.
     STATIC_CHECK(kNBGCharCount == 4 * 512 * 704);
     STATIC_CHECK(kNBGCharBufferSize == kNBGCharCount * 4);
     STATIC_CHECK(kBindingNBGChars < 16);
     STATIC_CHECK(kBindingNBGCharsOut >= 16);
-    CHECK(std::any_of(kRenderBgsBindings.begin(), kRenderBgsBindings.end(),
+    CHECK(std::any_of(kRenderNbgsFxBindings.begin(), kRenderNbgsFxBindings.end(),
                       [](const Binding &b) { return b.binding == kBindingNBGChars; }));
     // Push constants: the common block, then the row count
     STATIC_CHECK(offsetof(VDP2NBGFetchPushConstants, common) == 0);
     STATIC_CHECK(offsetof(VDP2NBGFetchPushConstants, rows) == kPushConstantSize);
-    STATIC_CHECK(kNBGFetchPushConstantSize == 64);
-    STATIC_CHECK(kMaxPushConstantSize == 64);
+    STATIC_CHECK(kNBGFetchPushConstantSize == 72);
+    STATIC_CHECK(kMaxPushConstantSize == 72);
 }
 
 TEST_CASE("NBGUsesCharTable selects delayed scroll NBGs and the vertical cell scroll 2x2 case", "[vdp2][pipelines]") {
@@ -426,7 +432,9 @@ TEST_CASE("Groupshared memory: the NBG fetch pass declares kNBGFetchSharedMemory
           "[vdp2][pipelines]") {
     CHECK(WorkgroupBytes(sh::kVdp2NbgFetchSpv) == kNBGFetchSharedMemorySize);
     CHECK(WorkgroupBytes(sh::kVdp2RenderSpriteSpv) == 0);
-    CHECK(WorkgroupBytes(sh::kVdp2RenderBgsSpv) == 0);
+    CHECK(WorkgroupBytes(sh::kVdp2RenderNbgsSpv) == 0);
+    CHECK(WorkgroupBytes(sh::kVdp2RenderNbgsFxSpv) == 0);
+    CHECK(WorkgroupBytes(sh::kVdp2RenderRbgsSpv) == 0);
     CHECK(WorkgroupBytes(sh::kVdp2ComposeSpv) == 0);
     CHECK(WorkgroupBytes(sh::kCsFrameOutputSpv) == 0);
     STATIC_CHECK(kMaxComputeSharedMemorySize == kNBGFetchSharedMemorySize);
@@ -450,7 +458,7 @@ TEST_CASE("The largest workgroup any renderer shader declares is kMaxWorkgroupIn
 }
 
 TEST_CASE("The VDP2 SPIR-V check rejects a module that departs from its binding table", "[vdp2][pipelines]") {
-    const std::vector<uint32_t> bgs(std::begin(sh::kVdp2RenderBgsSpv), std::end(sh::kVdp2RenderBgsSpv));
+    const std::vector<uint32_t> bgs(std::begin(sh::kVdp2RenderNbgsSpv), std::end(sh::kVdp2RenderNbgsSpv));
 
     SECTION("rgba8ui and r32ui swapped") {
         std::vector<uint32_t> words = bgs;
@@ -465,7 +473,7 @@ TEST_CASE("The VDP2 SPIR-V check rejects a module that departs from its binding 
             }
         }
         REQUIRE(swapped == 2); // the rgba8ui 2D-array type and the r32ui 2D type
-        CHECK_FALSE(CheckModule(words, kRenderBgsBindings).empty());
+        CHECK_FALSE(CheckModule(words, kRenderNbgsBindings).empty());
     }
     SECTION("an Int64 capability") {
         std::vector<uint32_t> words = bgs;
@@ -475,12 +483,12 @@ TEST_CASE("The VDP2 SPIR-V check rejects a module that departs from its binding 
                 break;
             }
         }
-        CHECK_FALSE(CheckModule(words, kRenderBgsBindings).empty());
+        CHECK_FALSE(CheckModule(words, kRenderNbgsBindings).empty());
     }
     SECTION("another pipeline's binding table") {
         CHECK_FALSE(CheckModule(bgs, kRenderSpriteBindings).empty());
     }
-    CHECK(CheckModule(bgs, kRenderBgsBindings).empty());
+    CHECK(CheckModule(bgs, kRenderNbgsBindings).empty());
 }
 
 TEST_CASE("VDP2 binding table: read-only bindings 0-15, storage 16-31, parameters dynamic", "[vdp2][pipelines]") {
@@ -499,16 +507,16 @@ TEST_CASE("VDP2 binding table: read-only bindings 0-15, storage 16-31, parameter
             }
         }
     }
-    STATIC_CHECK(kPushConstantSize == 56);
+    STATIC_CHECK(kPushConstantSize == 64);
     STATIC_CHECK(kRotParamBaseCount == 2 * 512);
     STATIC_CHECK(kLnclBackCount == 2 * 512);
 
-    // The largest per-stage use, which the device limits in gpu_version.hpp must cover (bgs: 7 storage buffers,
-    // 3 storage images, 11 descriptors; compose: 5 sampled images, the native sprite layer image included).
-    STATIC_CHECK(kMaxStageUsage.storageBuffers == 7);
-    STATIC_CHECK(kMaxStageUsage.storageImages == 3);
+    // The largest per-stage use, which the device limits in gpu_version.hpp must cover (sprite: 6 storage
+    // buffers, 2 storage images, 8 descriptors; compose: 5 sampled images, the native sprite layer image included).
+    STATIC_CHECK(kMaxStageUsage.storageBuffers == 6);
+    STATIC_CHECK(kMaxStageUsage.storageImages == 2);
     STATIC_CHECK(kMaxStageUsage.sampledImages == 5);
-    STATIC_CHECK(kMaxStageUsage.resources == 11);
+    STATIC_CHECK(kMaxStageUsage.resources == 8);
 }
 
 TEST_CASE("Internal resolution: the scaled resources fit the baseline limits", "[vdp2][pipelines]") {
@@ -545,11 +553,11 @@ TEST_CASE("Device limits check: the VDP2 pipelines' per-stage descriptors and pu
     // A device exactly at the required minimums passes.
     VkPhysicalDeviceLimits limits{};
     limits.maxPerStageDescriptorStorageBuffers = 7;
-    limits.maxPerStageDescriptorStorageImages = 3;
+    limits.maxPerStageDescriptorStorageImages = 2;
     limits.maxPerStageDescriptorSampledImages = 5;
-    limits.maxPerStageResources = 11;
+    limits.maxPerStageResources = 8;
     limits.maxComputeWorkGroupInvocations = kMaxWorkgroupInvocations;
-    limits.maxPushConstantsSize = 64;
+    limits.maxPushConstantsSize = 72;
     limits.maxComputeSharedMemorySize = kNBGFetchSharedMemorySize;
     limits.maxStorageBufferRange = brimir::gpu::vdp1::kMaxStorageBufferRange; // VDP1's fragment buffer (32 MiB)
     CHECK(gpu::UnmetLimit(limits).empty());
@@ -564,7 +572,7 @@ TEST_CASE("Device limits check: the VDP2 pipelines' per-stage descriptors and pu
                                           std::to_string(limit.minimum));
     }
 
-    // The Vulkan-guaranteed minimum of 4 storage buffers per stage is not enough (bgs has 7).
+    // The Vulkan-guaranteed minimum of 4 storage buffers per stage is not enough (the sprite pass has 6).
     VkPhysicalDeviceLimits spec = limits;
     spec.maxPerStageDescriptorStorageBuffers = 4;
     CHECK(gpu::UnmetLimit(spec) == "maxPerStageDescriptorStorageBuffers 4 < 7");
@@ -580,7 +588,7 @@ TEST_CASE("Device limits check: the VDP2 pipelines' per-stage descriptors and pu
     range.maxStorageBufferRange = 1u << 27;
     CHECK(gpu::UnmetLimit(range).empty());
 
-    STATIC_CHECK(gpu::kRequiredStageStorageBuffers == kMaxStageUsage.storageBuffers);
+    STATIC_CHECK(gpu::kRequiredStageStorageBuffers >= kMaxStageUsage.storageBuffers); // VDP1's 7
     STATIC_CHECK(gpu::kRequiredStageResources == kMaxStageUsage.resources);
 }
 
@@ -625,7 +633,7 @@ TEST_CASE("VDP2 compute pipelines build on the baseline device with clean valida
                 ++storageBuffers;
             }
         }
-        // Beyond the spec minimum of 4 for bgs (6); report the device limit so a failure is explained.
+        // Beyond the spec minimum of 4 for the sprite pass (6); report the device limit so a failure is explained.
         INFO("storage buffers " << storageBuffers << ", device maxPerStageDescriptorStorageBuffers "
                                 << device->Properties().limits.maxPerStageDescriptorStorageBuffers);
         REQUIRE(storageBuffers <= device->Properties().limits.maxPerStageDescriptorStorageBuffers);

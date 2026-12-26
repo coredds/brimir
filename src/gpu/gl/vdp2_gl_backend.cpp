@@ -5,9 +5,12 @@
 
 #include "gpu/shaders/generated_gl/vdp2_compose.glsl.h"
 #include "gpu/shaders/generated_gl/vdp2_nbg_fetch.glsl.h"
-#include "gpu/shaders/generated_gl/vdp2_render_bgs.glsl.h"
+#include "gpu/shaders/generated_gl/vdp2_render_nbgs.glsl.h"
+#include "gpu/shaders/generated_gl/vdp2_render_nbgs_fx.glsl.h"
+#include "gpu/shaders/generated_gl/vdp2_render_rbgs.glsl.h"
 #include "gpu/shaders/generated_gl/vdp2_render_sprite.glsl.h"
 #include "gpu/shaders/generated_gl/vdp2_rescale.glsl.h"
+#include "gpu/vdp2/vdp2_bgs_passes.hpp"
 #include "gpu/vdp2/vdp2_bindings.hpp"
 
 #include <algorithm>
@@ -100,8 +103,9 @@ std::string Vdp2GlBackend::Init(uint32_t scale, uint32_t fallbackScale) {
     m_paramAlignment = std::max<uint32_t>(kParamSnapshotAlignment, static_cast<uint32_t>(std::max(alignment, 1)));
 
     const std::array<const shaders::GlProgramSource *, kProgramCount> sources{
-        &shaders::kVdp2RenderSpriteGl, &shaders::kVdp2RenderBgsGl, &shaders::kVdp2ComposeGl,
-        &shaders::kVdp2NbgFetchGl, &shaders::kVdp2RescaleGl};
+        &shaders::kVdp2RenderSpriteGl, &shaders::kVdp2RenderNbgsGl, &shaders::kVdp2RenderNbgsFxGl,
+        &shaders::kVdp2RenderRbgsGl,   &shaders::kVdp2ComposeGl,    &shaders::kVdp2NbgFetchGl,
+        &shaders::kVdp2RescaleGl};
     for (uint32_t p = 0; p < kProgramCount; ++p) {
         std::string error;
         m_programs[p] = GlProgram::Create(m_gl, *sources[p], error);
@@ -399,11 +403,13 @@ void Vdp2GlBackend::BindPass(Program program, GLintptr paramsOffset, bool nx) co
             break;
         }
         case shaders::GlResourceKind::Image: {
-            // The access the GLSL declares: writeonly, except bgs' g_layerOut (read-write)
+            // The access the GLSL declares: writeonly, except the NBG effects pass's g_layerOut (read-write)
             Texture texture = kBGLayers;
             GLenum access = GL_WRITE_ONLY;
             switch (b.vulkanBinding) {
-            case kBindingLayerOut: texture = kBGLayers, access = GL_READ_WRITE; break;
+            case kBindingLayerOut:
+                texture = kBGLayers, access = program == kNbgsFx ? GL_READ_WRITE : GL_WRITE_ONLY;
+                break;
             case kBindingSpriteAttrsOut: texture = kSpriteAttrs; break;
             case kBindingRBGLineColorOut: texture = kRBGLineColor; break;
             case kBindingColorCalcWindowOut: texture = kColorCalcWindow; break;
@@ -680,8 +686,19 @@ bool Vdp2GlBackend::Record(const Vdp2FrameRecord &frame) {
                 // The character table it stored, then bgs' storage buffer reads of it
                 m_gl.glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
             }
-            Dispatch(kBgs, layerOffset, batch.common, batch.layerStartY, batch.layerLines * scale, scaledGroupsX,
-                     kBgsDispatchZ, outputSize, scale);
+            // The passes write different layers: no barrier between them.
+            const BgsPasses bgs = SelectBgsPasses(batch);
+            const auto drawLayers = [&](Program program, const BgsPass &pass) {
+                if (pass.count > 0) {
+                    VDP2CommonRenderParams common = batch.common;
+                    common.bgLayers = pass.layers;
+                    Dispatch(program, layerOffset, common, batch.layerStartY, batch.layerLines * scale, scaledGroupsX,
+                             pass.count, outputSize, scale);
+                }
+            };
+            drawLayers(kNbgs, bgs.nbgs);
+            drawLayers(kNbgsFx, bgs.nbgsFx);
+            drawLayers(kRbgs, bgs.rbgs);
             // The layer, RBG line colour and colour calculation window images it stored, then compose's texelFetch of
             // them and the next bgs pass's image loads and stores; its reads (the character table, the sprite
             // attributes) before the next fetch pass's storage buffer stores and the next sprite pass's image stores

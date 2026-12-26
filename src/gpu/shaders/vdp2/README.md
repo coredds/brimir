@@ -6,10 +6,16 @@ lines from the front half's frame record (`src/gpu/vdp2/vdp2_front.*`):
 | Shader | Does | Ymir source |
 |---|---|---|
 | `cs_vdp2_render_sprite.hlsl` | VDP1 framebuffer → sprite (and transparent mesh) layer + sprite attributes | `cs_vdp2_render_sprite.hlsl` |
-| `cs_vdp2_render_bgs.hlsl` | NBG0-3, RBG0-1 → layer images, RBG line colours, colour calculation window | `cs_vdp2_render_bgs.hlsl` |
+| `cs_vdp2_render_nbgs.hlsl` | NBGs without effects → layer images; colour calculation window | `cs_vdp2_render_bgs.hlsl` |
+| `cs_vdp2_render_nbgs_fx.hlsl` | NBGs with mosaic, vertical cell scroll or the character table → layer images | `cs_vdp2_render_bgs.hlsl` |
+| `cs_vdp2_render_rbgs.hlsl` | RBG0-1 → layer images, RBG line colours | `cs_vdp2_render_bgs.hlsl` |
 | `cs_vdp2_compose.hlsl` | layers + LNCL/BACK + sprite attributes → the composite (packed XBGR, as software's framebuffer) | `cs_vdp2_compose.hlsl` |
 | `cs_vdp2_nbg_fetch.hlsl` | the NBG character table: per pixel, the character software's fetcher shows (character pattern delay, vertical cell scroll on 2x2 characters), windows included; runs between sprite and bgs for the batches that need it (stage 1C) | Brimir only |
 | `cs_vdp2_rescale.hlsl` | one-shot nearest rescale of the previous composite into the new one after an internal resolution change (the sample points keep their values, so a woven field survives; stage 1C) | Brimir only |
+
+The three backgrounds shaders ("bgs" below) are one source, `include/vdp2_bgs.hlsli`, compiled for each kind of layer:
+one shader for all of them was several times slower on mobile GPUs. `src/gpu/vdp2/vdp2_bgs_passes.hpp` picks each batch's
+layers (only those compose reads) and their shader.
 
 ## Provenance
 
@@ -23,6 +29,7 @@ its header comment. Ymir is GPL-3.0, as Brimir.
 | `include/vdp2_common_params.hlsli`, `include/vdp2_compose_params.hlsli` | same names; layout changes marked |
 | `include/vdp2_render_params_layer.hlsli`, `include/vdp2_render_params_rotation.hlsli`, `include/vdp2_window_params.hlsli` | same names, unchanged |
 | `../include/util/bit_ops.hlsli`, `../include/util/data_ops.hlsli` (shared with VDP1) | `include/util/`, unchanged |
+| `include/vdp2_bgs.hlsli` | `cs_vdp2_render_bgs.hlsl` |
 | `include/vdp2_nbg_line.hlsli` | Brimir only (per-row NBG state from the front half) |
 | `include/vdp2_nbg_chars.hlsli` | Brimir only (the NBG character table's layout and which NBGs use it) |
 | `../include/int64_emu.hlsli` | Brimir only (32-bit emulation of Ymir's 64-bit rotation arithmetic) |
@@ -47,15 +54,15 @@ memory: only the NBG fetch pass uses it, 14208 bytes (`kNBGFetchSharedMemorySize
 a required limit in `src/gpu/gpu_version.hpp`; Vulkan guarantees 16384); `tests/unit/test_gpu_vdp2_pipelines.cpp`
 checks every module's Workgroup variables against it.
 
-- **Push constants** instead of the D3D12 `b0` root constants (`CommonRenderParams`, 56 bytes); **registers renumbered**
+- **Push constants** instead of the D3D12 `b0` root constants (`CommonRenderParams`, 64 bytes); **registers renumbered**
   per `src/gpu/vdp2/vdp2_bindings.hpp` (all three shaders; the NBG fetch pass adds its row count after the block).
 - **No texel buffers:** CRAM colours (all three) and LNCL/BACK (compose) are `StructuredBuffer<uint>` of packed RGBA8
   instead of `Buffer<uint4>`; LNCL/BACK share one buffer, BACK at `kBackScreenOffset` (512) + line (`vdp2_defs.hlsli`).
 - **Explicit storage image formats** (`rgba8ui`, `r32ui`) where DXC would infer `Rgba32ui` (sprite, bgs).
 - **Compose output** is packed XBGR in a `RWStructuredBuffer<uint>` (pitch N * HRes; the software framebuffer's byte order)
   instead of a float4 UNORM image; `min()` keeps the UNORM clamp.
-- **Workgroup size:** bgs is `[numthreads(32, 1, 1)]` dispatched with z = 7 instead of `[numthreads(32, 1, 7)]`
-  (224 > 128 invocations); `id.z` is still the layer.
+- **Workgroup size:** bgs is `[numthreads(32, 1, 1)]` dispatched with one z per layer drawn instead of
+  `[numthreads(32, 1, 7)]` (224 > 128 invocations); `CommonRenderParams::bgLayers` holds each z's layer.
 - **No Int64:** the rotation arithmetic (`(int64 a0 * b0 + …) >> 10` and `((int64 k * scr) >> 16 + p) >> 10`) uses
   the 32-bit helpers of `int64_emu.hlsli` (bgs).
 - **Bounds guards** replace D3D12's robust out-of-range accesses: nothing outside HRes x VRes (or beyond the mesh layer)
@@ -147,7 +154,7 @@ Sprite (`cs_vdp2_render_sprite.hlsl`):
 - doubled hi-res output (16-bit framebuffer; rotated or not) repeats the even pixel, with rotated coordinates at half x
   (v; software fixed on master in 53bfa4c for rotated 8-bit hi-res sprites).
 
-Backgrounds (`cs_vdp2_render_bgs.hlsl`):
+Backgrounds (`include/vdp2_bgs.hlsli`):
 - RBG line colours are the RGB555 colour of CRAM word `address & 0x7FF` (r);
 - NBG scroll, line scroll/zoom, mosaic, vertical cell scroll (with zoom, repeat and delay) and the data access shift use
   the per-row state the front half computes exactly as software (`g_nbgLines`, `vdp2_nbg_line.hlsli`) instead of

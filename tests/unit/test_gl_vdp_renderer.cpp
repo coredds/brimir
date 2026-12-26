@@ -1116,7 +1116,7 @@ TEST_CASE("GL renderer: a creation that runs out of memory leaves nothing behind
         // layers): what was created is gone.
         CHECK(g_faults.buffers.size() == 9);
         CHECK(g_faults.textures.size() == 4);
-        CHECK(g_faults.programs.size() == 5);
+        CHECK(g_faults.programs.size() == 7);
         for (const GLuint buffer : g_faults.buffers) {
             CHECK_FALSE(isBuffer(buffer));
         }
@@ -1166,7 +1166,7 @@ TEST_CASE("GL renderer: a creation whose scaled resources fit at no scale leaves
         // The native 9 buffers and 4 textures, then a composite and a layer texture per candidate: none is left
         CHECK(g_faults.buffers.size() == 9 + 2);
         CHECK(g_faults.textures.size() == 4 + 2);
-        CHECK(g_faults.programs.size() == 5);
+        CHECK(g_faults.programs.size() == 7);
         for (const GLuint buffer : g_faults.buffers) {
             CHECK_FALSE(isBuffer(buffer));
         }

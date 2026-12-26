@@ -2,8 +2,8 @@
 
 // The OpenGL back half of the GPU VDP2 renderer (stage 2b): owns the VDP2 resources on a GL 4.3 context, as
 // Vdp2VulkanBackend (gpu/vdp2/vdp2_vulkan_backend.hpp) does on a device, and replays a Vdp2FrameRecord from the front
-// half (vdp2_front.hpp) with the four VDP2 programs (sprite, NBG fetch, bgs, compose; GlProgram) and the rescale
-// program. The frame lands in the persistent composite buffer (packed XBGR, pitch N * HRes). Internal resolution N
+// half (vdp2_front.hpp) with the VDP2 programs (sprite, NBG fetch, the three backgrounds
+// ones, compose; GlProgram) and the rescale program. The frame lands in the persistent composite buffer (packed XBGR, pitch N * HRes). Internal resolution N
 // (1 to kMaxRenderScale, stage 4a): the background layer texture and the composite are N x (the scaled resources,
 // ScaledResourceBytes), the other resources native. VDP1 upscaling (stage 4b, SetSpriteSurfaceNx): an N x sprite pass
 // also decodes the VDP1 back half's N x surface into N x sprite layer and attribute textures, which compose reads.
@@ -181,7 +181,7 @@ public:
     const RecordStatsForTest &LastRecordStatsForTest() const { return m_lastStats; }
 
 private:
-    enum Program : uint32_t { kSprite, kBgs, kCompose, kNBGFetch, kRescale, kProgramCount };
+    enum Program : uint32_t { kSprite, kNbgs, kNbgsFx, kRbgs, kCompose, kNBGFetch, kRescale, kProgramCount };
     // The native buffers first (AllocateGlStorage makes them in one call), then the scaled one.
     enum Buffer : uint32_t {
         kVRAM,

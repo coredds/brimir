@@ -316,10 +316,12 @@ TEST_CASE("GL limits: an unmet minimum is named", "[gl-loader]") {
         g_overrideValue = 4;
         CHECK(UnmetGlRequirement(gl) == "GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS 4 < 7");
     }
-    SECTION("GL 4.3's guaranteed 8 combined output resources are below the background pass's 10") {
+    SECTION("GL 4.3's guaranteed 8 combined output resources are enough, 7 are not") {
         g_overrideLimit = GL_MAX_COMBINED_SHADER_OUTPUT_RESOURCES;
         g_overrideValue = 8;
-        CHECK(UnmetGlRequirement(gl) == "GL_MAX_COMBINED_SHADER_OUTPUT_RESOURCES 8 < 10");
+        CHECK(UnmetGlRequirement(gl).empty());
+        g_overrideValue = 7;
+        CHECK(UnmetGlRequirement(gl) == "GL_MAX_COMBINED_SHADER_OUTPUT_RESOURCES 7 < 8");
     }
     SECTION("the storage block size is compared in 64 bits") {
         g_overrideLimit = GL_MAX_SHADER_STORAGE_BLOCK_SIZE;

@@ -47,7 +47,7 @@ RWStructuredBuffer<uint> g_nbgCharsOut : register(u5);
 static const uint kGroupSize = 32;
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Parameters (as cs_vdp2_render_bgs.hlsl)
+// Parameters (as vdp2_bgs.hlsli)
 
 static const uint interlaceMode = BitExtract(g_push.common.displayParams, 2, 2);
 static const uint oddField = BitExtract(g_push.common.displayParams, 4, 1);
@@ -64,7 +64,7 @@ uint ReadVRAM32(uint address) {
     return Read32(g_vram, address & 0x7FFFC);
 }
 
-// The window row of an NBG row (cs_vdp2_render_bgs.hlsl NBGWindowY).
+// The window row of an NBG row (vdp2_bgs.hlsli NBGWindowY).
 uint NBGWindowY(uint row) {
     const bool interlaced = interlaceMode == kInterlaceModeDoubleDensity;
     uint y = (!deinterlace && interlaced && !exclusiveMonitor) ? ((row << 1) | oddField) : row;
@@ -75,7 +75,7 @@ uint NBGWindowY(uint row) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Windows: cs_vdp2_render_bgs.hlsl InsideWindows with the per-line parts (line window table reads, the vertical test,
+// Windows: vdp2_bgs.hlsli InsideWindows with the per-line parts (line window table reads, the vertical test,
 // the horizontal range) evaluated once per row.
 
 struct LineWindow {
@@ -158,7 +158,7 @@ NBGCharLocation LocateNBGChar(const NBGParams params, uint2 scrollPos) {
     const uint page = pagePos.x + (pagePos.y << 1);
     const uint pageSize = kPageSizes[cellSizeShift][params.base.twoWordChar ? 1 : 0];
 
-    // As cs_vdp2_render_bgs.hlsl LocateScrollBGChar (FXC shift-merge workaround kept)
+    // As vdp2_bgs.hlsli LocateScrollBGChar (FXC shift-merge workaround kept)
     const uint2 baseCharPatPos = (scrollPos >> 3) & 0x3F;
     const uint2 charPatPos = cellSizeShift != 0 ? (baseCharPatPos >> 1) : baseCharPatPos;
 
@@ -213,7 +213,7 @@ uint FetchNBGCharacter(const BaseBGParams params, NBGCharLocation loc) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Scroll position: cs_vdp2_render_bgs.hlsl NBGVCellScrollY and NBGScrollPos (the closed form of software's per-pixel
+// Scroll position: vdp2_bgs.hlsli NBGVCellScrollY and NBGScrollPos (the closed form of software's per-pixel
 // scroll increments and vertical cell scroll reads, sw:4530-4581), so that the positions the table is computed at are
 // the positions bgs draws.
 

@@ -27,10 +27,10 @@ struct RequiredGlLimit {
 // gl_version.cpp checks these against their binding tables and workgroup sizes, and test_gl_programs.cpp the shared
 // memory against their GLSL). Binding points and units are numbered per program and per kind (decision 2), so a
 // program's count of a kind is both its per-stage count and its binding points.
-inline constexpr GLint64 kRequiredGlStorageBuffers = 7;   // vdp2_render_bgs, vdp1_resolve*
-inline constexpr GLint64 kRequiredGlImages = 3;           // vdp2_render_bgs
+inline constexpr GLint64 kRequiredGlStorageBuffers = 7;   // vdp1_resolve*
+inline constexpr GLint64 kRequiredGlImages = 2;           // vdp2_render_sprite, _nbgs, _rbgs
 inline constexpr GLint64 kRequiredGlTextures = 5;         // vdp2_compose
-inline constexpr GLint64 kRequiredGlOutputResources = 10; // vdp2_render_bgs' 7 storage buffers and 3 images
+inline constexpr GLint64 kRequiredGlOutputResources = 8;  // vdp2_render_sprite's 6 storage buffers and 2 images
 inline constexpr GLint64 kRequiredGlWorkgroupInvocations = 64;
 // Not in the tables: the NBG fetch pass's shared arrays (vdp2::kNBGFetchSharedMemorySize; the VDP1 resolve passes need
 // 11,536 bytes).
@@ -41,8 +41,7 @@ inline constexpr GLint64 kRequiredGlSharedMemorySize = 14208;
 inline constexpr GLint64 kRequiredGlStorageBlockSize = 5767168;
 
 // The design's four (storage blocks, combined output resources, shared memory, image units) first, then the binding
-// points and per-stage counts, the workgroup size and the block size. All but the combined output resources are within
-// GL 4.3's guarantees; a context with only the guaranteed 8 output resources cannot run vdp2_render_bgs.
+// points and per-stage counts, the workgroup size and the block size. All are within GL 4.3's guarantees.
 inline constexpr std::array<RequiredGlLimit, 9> kRequiredGlLimits{{
     {"GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS", GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS, kRequiredGlStorageBuffers},
     {"GL_MAX_COMBINED_SHADER_OUTPUT_RESOURCES", GL_MAX_COMBINED_SHADER_OUTPUT_RESOURCES, kRequiredGlOutputResources},

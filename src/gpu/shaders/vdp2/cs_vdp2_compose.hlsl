@@ -31,7 +31,7 @@
 //  12  t12  g_colorCalcWindowIn  Texture2D<uint>                  SAMPLED_IMAGE
 //  14  t14  g_spriteLayerIn      Texture2DArray<uint4>            SAMPLED_IMAGE
 //  20  u4   g_compositeOut       RWStructuredBuffer<uint>         STORAGE_BUFFER
-// Push constants: CommonRenderParams (56 bytes). Dispatch: (N * HRes / 32, N * lines, 1).
+// Push constants: CommonRenderParams (64 bytes). Dispatch: (N * HRes / 32, N * lines, 1).
 
 #include "vdp2_common_params.hlsli"
 #include "vdp2_compose_params.hlsli"

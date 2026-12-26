@@ -1,5 +1,11 @@
 // VDP2 backgrounds: renders NBG0-3 and RBG0-1 into the layer image, the RBG line colours, and the colour calculation
-// window.
+// window. The body of three shaders, each compiled with only the code and resources of its layers (Brimir: one shader
+// for all of them was several times slower on mobile GPUs, whatever the layers in use). VDP2_BGS_PASS selects:
+//   VDP2_BGS_NBGS    cs_vdp2_render_nbgs.hlsl     NBGs without effects, and the colour calculation window
+//   VDP2_BGS_NBGS_FX cs_vdp2_render_nbgs_fx.hlsl  NBGs with effects: mosaic, vertical cell scroll or the character
+//                                                 table (NBGNeedsEffects in src/gpu/vdp2/vdp2_bindings.hpp)
+//   VDP2_BGS_RBGS    cs_vdp2_render_rbgs.hlsl     RBGs and their line colours
+// SelectBgsPasses (src/gpu/vdp2/vdp2_bgs_passes.hpp) picks each batch's layers and their shader.
 //
 // Derived from Ymir libs/ymir-core/res/shaders/src/vdp/cs_vdp2_render_bgs.hlsl at 8cdf0a53. Only what Vulkan 1.2
 // (Brimir's baseline) needs is changed, each change marked "// Brimir:":
@@ -8,8 +14,8 @@
 // - the layer and RBG line colour images are declared rgba8ui and the colour calculation window r32ui (no extended
 //   storage formats);
 // - the 64-bit rotation arithmetic uses the 32-bit helpers of int64_emu.hlsli (no Int64 capability);
-// - [numthreads(32, 1, 1)] dispatched with z = 7 instead of [numthreads(32, 1, 7)] (at most 128 invocations); id.z is
-//   still the layer;
+// - [numthreads(32, 1, 1)] dispatched with one z per layer drawn instead of [numthreads(32, 1, 7)] (at most 128
+//   invocations); CommonRenderParams::bgLayers holds the layer of each z;
 // - NBG and RBG page base addresses are read straight from the parameters instead of a pbaResized[16] copy;
 // - rotation bases use a 512-line stride per parameter (Vdp2FrameRecord::rotBases), so the RBG line colour image and
 //   the rotation bases cover 512 lines;
@@ -30,19 +36,26 @@
 // "// Brimir: matches software (sw:<lines>)": RBG line colours read the RGB555 table of CRAM word (address & 0x7FF);
 // NBG scroll, mosaic, vertical cell scroll and character pattern delay; RBG mosaic.
 //
-// Bindings (set 0; tools/shaders/build_shaders.cmake shifts t by 0 and u by 16):
+// Bindings (set 0; tools/shaders/build_shaders.cmake shifts t by 0 and u by 16), with the shaders that have them:
 //   0  t0  g_layerRenderParams   StructuredBuffer<LayerRenderParams>  STORAGE_BUFFER_DYNAMIC
 //   2  t2  g_vram                ByteAddressBuffer                    STORAGE_BUFFER
 //   3  t3  g_cramColor           StructuredBuffer<uint>               STORAGE_BUFFER
-//   4  t4  g_cramRotCoeff        ByteAddressBuffer                    STORAGE_BUFFER
-//   5  t5  g_rotParamBases       StructuredBuffer<RotParamBase>       STORAGE_BUFFER
-//   7  t7  g_nbgLines            StructuredBuffer<NBGLine>            STORAGE_BUFFER
+//   4  t4  g_cramRotCoeff        ByteAddressBuffer                    STORAGE_BUFFER  RBGS
+//   5  t5  g_rotParamBases       StructuredBuffer<RotParamBase>       STORAGE_BUFFER  RBGS
+//   7  t7  g_nbgLines            StructuredBuffer<NBGLine>            STORAGE_BUFFER  NBGS, NBGS_FX
 //   9  t9  g_spriteAttrsIn       Texture2DArray<uint>                 SAMPLED_IMAGE
-//  13  t13 g_nbgChars            StructuredBuffer<uint>               STORAGE_BUFFER
-//  16  u0  g_layerOut            RWTexture2DArray<uint4> rgba8ui      STORAGE_IMAGE
-//  18  u2  g_rbgLineColorOut     RWTexture2DArray<uint4> rgba8ui      STORAGE_IMAGE
-//  19  u3  g_colorCalcWindowOut  RWTexture2D<uint> r32ui              STORAGE_IMAGE
-// Push constants: CommonRenderParams (56 bytes). Dispatch: (N * HRes / 32, N * lines, 7).
+//  13  t13 g_nbgChars            StructuredBuffer<uint>               STORAGE_BUFFER  NBGS_FX
+//  16  u0  g_layerOut            RWTexture2DArray<uint4> rgba8ui      STORAGE_IMAGE   (read back by NBGS_FX only)
+//  18  u2  g_rbgLineColorOut     RWTexture2DArray<uint4> rgba8ui      STORAGE_IMAGE   RBGS
+//  19  u3  g_colorCalcWindowOut  RWTexture2D<uint> r32ui              STORAGE_IMAGE   NBGS
+// Push constants: CommonRenderParams (64 bytes). Dispatch: (N * HRes / 32, N * lines, layers).
+
+#ifndef VDP2_BGS_PASS
+#error VDP2_BGS_PASS is not defined
+#endif
+#define VDP2_BGS_NBGS 1
+#define VDP2_BGS_NBGS_FX 2
+#define VDP2_BGS_RBGS 3
 
 #include "vdp2_common_params.hlsli"
 #include "vdp2_nbg_line.hlsli"
@@ -64,18 +77,26 @@ StructuredBuffer<LayerRenderParams> g_layerRenderParams : register(t0);
 ByteAddressBuffer g_vram : register(t2);
 // Brimir: StructuredBuffer<uint> of packed RGBA8 instead of Buffer<uint4>.
 StructuredBuffer<uint> g_cramColor : register(t3);
+#if VDP2_BGS_PASS == VDP2_BGS_RBGS
 ByteAddressBuffer g_cramRotCoeff : register(t4);
 StructuredBuffer<RotParamBase> g_rotParamBases : register(t5);
+#else
 // Brimir: per-line NBG state, [nbg * kMaxResV + dispatch row] (Vdp2FrameRecord::nbgLines).
 StructuredBuffer<NBGLine> g_nbgLines : register(t7);
+#endif
 Texture2DArray<uint> g_spriteAttrsIn : register(t9);
+#if VDP2_BGS_PASS == VDP2_BGS_NBGS_FX
 // Brimir: the NBG character table the fetch pass writes (vdp2_nbg_chars.hlsli).
 StructuredBuffer<uint> g_nbgChars : register(t13);
+#endif
 
 // Brimir: explicit storage formats (DXC would infer Rgba32ui for uint4).
 [[vk::image_format("rgba8ui")]] RWTexture2DArray<uint4> g_layerOut : register(u0);
+#if VDP2_BGS_PASS == VDP2_BGS_RBGS
 [[vk::image_format("rgba8ui")]] RWTexture2DArray<uint4> g_rbgLineColorOut : register(u2);
+#elif VDP2_BGS_PASS == VDP2_BGS_NBGS
 [[vk::image_format("r32ui")]] RWTexture2D<uint> g_colorCalcWindowOut : register(u3);
+#endif
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Parameters
@@ -136,6 +157,7 @@ uint ReadVRAM32(uint address) {
     return Read32(g_vram, address & 0x7FFFC);
 }
 
+#if VDP2_BGS_PASS == VDP2_BGS_RBGS
 uint ReadCRAMRotCoeff16(uint address) {
     return Read16(g_cramRotCoeff, address & 0x7FE);
 }
@@ -143,6 +165,7 @@ uint ReadCRAMRotCoeff16(uint address) {
 uint ReadCRAMRotCoeff32(uint address) {
     return Read32(g_cramRotCoeff, address & 0x7FC);
 }
+#endif
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Windows
@@ -331,6 +354,7 @@ bool GetSpecialColorCalcFlag(const BaseBGParams params, uint specColorCode, bool
     return false;
 }
 
+#if VDP2_BGS_PASS == VDP2_BGS_RBGS
 // ---------------------------------------------------------------------------------------------------------------------
 // Rotation parameter table fetching
 
@@ -613,6 +637,8 @@ RotCoefficient CalcRotationCoefficient(uint2 pos, uint index) {
 
     return coeff;
 }
+
+#endif // VDP2_BGS_RBGS
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Character fetching
@@ -910,6 +936,7 @@ uint4 FetchScrollRBGPixel(const BaseBGParams params, uint2 scrollPos, uint2 page
     return FetchScrollBGPixel(params, scrollPos, pageShift, true, index, rotSel);
 }
 
+#if VDP2_BGS_PASS != VDP2_BGS_RBGS
 // ---------------------------------------------------------------------------------------------------------------------
 // NBG drawing
 //
@@ -941,6 +968,7 @@ uint NBGSubOffsetX(NBGLine nbgLine, uint2 sub, uint2 span) {
     return (sub.x * uint(nbgLine.scrollIncH)) / span.x;
 }
 
+#if VDP2_BGS_PASS == VDP2_BGS_NBGS_FX
 uint NBGVCellScrollY(const NBGParams params, NBGLine nbgLine, uint index, uint x, uint2 sub, uint2 span) {
     if (index > 1 || !params.vcellScrollEnable) {
         return 0;
@@ -971,13 +999,15 @@ uint NBGVCellScrollY(const NBGParams params, NBGLine nbgLine, uint index, uint x
     const uint vcellAddress = vcellScrollTableAddress + params.vcellScrollOffset + uint(offset) * vcellScrollInc;
     return BitExtract(ReadVRAM32(vcellAddress), 8, 19);
 }
+#endif
 
 uint2 NBGScrollPos(const NBGParams params, NBGLine nbgLine, uint index, uint x, uint2 sub, uint2 span) {
     const uint fracScrollX = uint(nbgLine.fracScrollX) + params.scrollAmount.x + x * uint(nbgLine.scrollIncH) +
                              NBGSubOffsetX(nbgLine, sub, span);
-    const uint fracScrollY = uint(nbgLine.fracScrollY) + params.scrollAmount.y +
-                             NBGVCellScrollY(params, nbgLine, index, x, sub, span) +
-                             (sub.y * params.scrollInc.y) / span.y;
+    uint fracScrollY = uint(nbgLine.fracScrollY) + params.scrollAmount.y + (sub.y * params.scrollInc.y) / span.y;
+#if VDP2_BGS_PASS == VDP2_BGS_NBGS_FX
+    fracScrollY += NBGVCellScrollY(params, nbgLine, index, x, sub, span);
+#endif
     return uint2(fracScrollX >> 8, fracScrollY >> 8);
 }
 
@@ -1004,6 +1034,7 @@ Character UnpackCharacter(uint value) {
 
 uint4 DrawNBGScrollPixel(const NBGParams params, NBGLine nbgLine, uint index, uint row, uint x, uint2 sub,
                          uint2 span) {
+#if VDP2_BGS_PASS == VDP2_BGS_NBGS_FX
     if (NBGUsesCharTable(params, index)) {
         // The character the fetcher shows at x, from the fetch pass (cs_vdp2_nbg_fetch.hlsl). The dot and cell are the
         // pixel's own (sw:5193-5229). Brimir: native (DrawNBG passes no sub-pixel offset).
@@ -1011,6 +1042,7 @@ uint4 DrawNBGScrollPixel(const NBGParams params, NBGLine nbgLine, uint index, ui
         const Character ch = UnpackCharacter(g_nbgChars[NBGCharIndex(index, row, x)]);
         return FetchCharacterPixel(params.base, ch, loc.dotPos, loc.cellIndex);
     }
+#endif
     const CharLocation loc = LocateNBGCharAt(params, nbgLine, index, x, sub, span);
     // A character is fetched when the index changes, and within a run of one index the scroll position moves by less
     // than a page: the character at x, except when a window hides 512 dots or more (exception W5).
@@ -1027,6 +1059,7 @@ uint4 DrawNBGScrollPixel(const NBGParams params, NBGLine nbgLine, uint index, ui
 // for NBGs whose characters come from the fetch pass (a native fetch sequence).
 uint2 NBGSubPosition(const NBGParams params, uint index, uint row, uint2 sub, out uint2 span) {
     span = uint2(renderScale, renderScale);
+#if VDP2_BGS_PASS == VDP2_BGS_NBGS_FX
     if (NBGUsesCharTable(params, index)) {
         return uint2(0, 0);
     }
@@ -1038,6 +1071,7 @@ uint2 NBGSubPosition(const NBGParams params, uint index, uint row, uint2 sub, ou
             return uint2(sub.x, 0);
         }
     }
+#endif
     if (renderScale > 1 && interlaceMode == kInterlaceModeSingleDensity && !exclusiveMonitor) {
         span.y = renderScale * 2;
         return uint2(sub.x, (GetY(row, false) & 1) * renderScale + sub.y);
@@ -1056,6 +1090,7 @@ uint4 DrawNBG(uint2 pos, // dispatch coordinates (native)
 
     uint row = pos.y;
     NBGLine nbgLine = g_nbgLines[index * kMaxResV + row];
+#if VDP2_BGS_PASS == VDP2_BGS_NBGS_FX
     if (nbgLine.mosaicSrcLine != row) {
         // Vertical mosaic: the row repeats an earlier row's layer output
         row = nbgLine.mosaicSrcLine;
@@ -1065,10 +1100,15 @@ uint4 DrawNBG(uint2 pos, // dispatch coordinates (native)
         }
         nbgLine = g_nbgLines[index * kMaxResV + row];
     }
+#endif
     const uint windowY = NBGWindowY(row);
 
+#if VDP2_BGS_PASS == VDP2_BGS_NBGS_FX
     const uint mosaicH = params.base.mosaicEnable ? BitExtract(g_commonParams.layerParams, 14, 4) + 1 : 1;
     const uint x = pos.x - pos.x % mosaicH;
+#else
+    const uint x = pos.x;
+#endif
     if (InsideWindows(params.base.windowParams, uint2(x, windowY))) {
         return kTransparentPixel;
     }
@@ -1084,6 +1124,7 @@ uint4 DrawNBG(uint2 pos, // dispatch coordinates (native)
     return DrawNBGScrollPixel(params, nbgLine, index, row, x, nbgSub, span);
 }
 
+#else // VDP2_BGS_RBGS
 // ---------------------------------------------------------------------------------------------------------------------
 // RBG drawing
 
@@ -1321,6 +1362,9 @@ uint4 DrawRBG(uint2 pos, // pixel coordinates (native)
         : DrawScrollRBG(index, rotSel, screenCoords);
 }
 
+#endif
+
+#if VDP2_BGS_PASS == VDP2_BGS_NBGS
 // ---------------------------------------------------------------------------------------------------------------------
 // Color calculation window
 
@@ -1336,11 +1380,13 @@ bool InsideColorCalcWindow(uint2 pos) {
     pos.y = GetY(pos.y, false);
     return InsideWindows(ccWindows, pos);
 }
+#endif
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Entrypoint
 
-// Brimir: 32x1x1 (at most 128 invocations per workgroup), dispatched with z = 7; id.z is the layer as before.
+// Brimir: 32x1x1 (at most 128 invocations per workgroup), dispatched with one z per layer (NBG0-3 0-3, RBG0-1 4-5, the
+// colour calculation window 6, as id.z was before).
 // At internal resolution N, id.xy is the N x pixel: the native pixel (x, row) = (id.x / N, startY + id.y / N) and the
 // sub-pixel (i, j) = id.xy % N, written at (id.x, N * GetY(row) + j).
 [numthreads(32, 1, 1)]
@@ -1352,13 +1398,19 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
     if (any(nativeOut >= outputSize)) {
         return;
     }
-    const uint3 outCoord = uint3(id.x, nativeOut.y * renderScale + sub.y, id.z);
-    if (id.z <= 3) {
-        g_layerOut[outCoord] = DrawNBG(drawCoord, sub, id.z);
-    } else if (id.z <= 5) {
-        g_layerOut[outCoord] = DrawRBG(drawCoord, sub, id.z - 4);
-    } else if (id.z == 6 && all(sub == 0)) {
+    const uint layer = BitExtract(g_commonParams.bgLayers, id.z * 3, 3);
+    const uint3 outCoord = uint3(id.x, nativeOut.y * renderScale + sub.y, layer);
+#if VDP2_BGS_PASS == VDP2_BGS_RBGS
+    g_layerOut[outCoord] = DrawRBG(drawCoord, sub, layer - 4);
+#else
+    if (layer <= 3) {
+        g_layerOut[outCoord] = DrawNBG(drawCoord, sub, layer);
+    }
+#if VDP2_BGS_PASS == VDP2_BGS_NBGS
+    else if (all(sub == 0)) {
         // Brimir: native, written by the first sub-pixel only.
         g_colorCalcWindowOut[nativeOut] = InsideColorCalcWindow(drawCoord) ? 1u : 0u;
     }
+#endif
+#endif
 }
