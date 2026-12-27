@@ -243,6 +243,42 @@ TEST_CASE("HLE Play with FAD start and zero end plays to the end of the disc", "
     CHECK(cd->state.playStartPos == 225);
 }
 
+// Records the order of prefetches (negative) and reads (positive), as offset / 2352 + 1.
+class SeekRecorder final : public media::IBinaryReader {
+public:
+    explicit SeekRecorder(std::vector<int> &log)
+        : m_log(log) {}
+    uintmax_t Size() const final {
+        return (1200 - 600) * 2352;
+    }
+    uintmax_t Read(uintmax_t offset, uintmax_t size, std::span<uint8> output) const final {
+        m_log.push_back(static_cast<int>(offset / 2352) + 1);
+        size = std::min<uintmax_t>(size, output.size());
+        std::fill_n(output.begin(), size, uint8{0});
+        return size;
+    }
+    void Prefetch(uintmax_t offset) const final {
+        m_log.push_back(-(static_cast<int>(offset / 2352) + 1));
+    }
+
+private:
+    std::vector<int> &m_log;
+};
+
+TEST_CASE("HLE seek asks for the target sector before the first read", "[cdblock-hle][brimir]") {
+    auto cd = std::make_unique<CDBlockFixture>(0, true);
+    std::vector<int> log;
+    cd->disc.sessions.back().tracks[1].binaryReader = std::make_unique<SeekRecorder>(log);
+    cd->Play(700, 100, 0);
+    cd->scheduler.Advance(kDriveCyclesNotPlaying + kDriveCyclesPlaying1x * 6);
+    REQUIRE(!log.empty());
+    CHECK(log.front() == -101);
+    const auto read = std::find(log.begin(), log.end(), 101);
+    REQUIRE(read != log.end());
+    CHECK(read - log.begin() >= 1);
+    CHECK(std::count_if(log.begin(), read, [](int entry) { return entry > 0; }) == 0);
+}
+
 TEST_CASE("HLE disc playback does not use the shared scratch buffer", "[cdblock-hle][backport]") {
     // Ymir 9da025da: disc playback reads into a dedicated buffer instead of scratch buffer 0.
     auto cd = std::make_unique<CDBlockFixture>(0, true);

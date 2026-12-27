@@ -20,18 +20,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   such as Astal, keep using the interpreter, and VDP1 Exact Corners has no effect with the JIT. RetroArch's log says
   when it goes on or off. Tried in RetroArch on the Retroid Pocket 6; the Linux ARM64 build was not run on a device.
   The x86-64 JIT is unchanged.
+- **The disc is read ahead of the game** - a thread keeps the next 1.7 to 3.4 s of the disc read and decompressed, in
+  about 1.2 MB of memory, and fetches the start of a music track or file while the emulated drive is still seeking. The
+  emulated CPUs no longer wait for the storage then, which could make the sound stutter (for example when a race and its
+  music start in Sega Rally) if the disc was not in memory. The emulation is the same. Every disc format; always on.
 
 ### Fixed
 - **Android says "RetroArch isn't responding" while a game loads** - with Preload Disc to RAM on (the default), the core
   copied the whole disc into memory before the game started: about 5 s for a 455 MB disc on the Retroid Pocket 6's SD
   card, the time after which Android shows that message if a button was pressed. The copy now runs in the background
   while the game starts, on every system and for every disc format: discs of 407 to 487 MB on that card start in 0.7 s
-  instead of 5.4 to 6.0 s. Until the copy is done, the game reads the disc as it does with the option off.
+  instead of 5.4 to 6.0 s. The copy steps aside whenever the game reads the disc.
+- **Preload Disc to RAM = OFF was ignored** when a game started: the disc was copied all the same, and the setting was
+  used only for discs changed while playing. It is used for every disc now, and the log says what is done.
 
 ### Changed
+- **Preload Disc to RAM** copies a disc only if it is no bigger than an eighth of the device's memory (roughly 450 MB
+  on a 4 GB device, 230 MB on a 2 GB one), so that devices with little memory do not run out of it. Bigger discs are read from the file,
+  with the read-ahead.
 - Save states and saves are unchanged from 0.17.1 (format 14): states load in either version. Netplay peers should use
   the same Brimir version.
 - There is no macOS core in this release: macOS builds are paused.
+
 ## [0.17.1] - 2026-12-26
 
 ### Fixed

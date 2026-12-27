@@ -64,6 +64,7 @@ add_executable(brimir_tests
     # Media loader tests (CUE/CCD compressed audio, sparse tracks, sector alignment)
     unit/test_media_loader.cpp
     unit/test_media_preload.cpp
+    unit/test_media_readahead.cpp
     # SRAM persistence tests
     unit/test_sram_persistence.cpp
     # Saturn hardware state via GetSaturn() (memory, CD tray, config/savestate round trips)

@@ -54,6 +54,13 @@ public:
         return total;
     }
 
+    // Brimir
+    void Prefetch(uintmax_t offset) const final {
+        if (const auto it = m_readers.lower_bound(offset); it != m_readers.end()) {
+            it->second.reader->Prefetch(offset - it->second.base);
+        }
+    }
+
 private:
     struct Reader {
         uintmax_t base;

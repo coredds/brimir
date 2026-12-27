@@ -311,6 +311,10 @@ bool Load(std::filesystem::path mdsPath, Disc &disc, bool preloadToRAM, CbLoader
                         errorMsg(fmt::format("MDF/MDS: Failed to load MDF file {} - {}", mdfPath, err.message()));
                         return false;
                     }
+                    // Brimir: read ahead of the game (BRIMIR_FORK.md)
+                    auto &mdfFile = files.at(mdfPath);
+                    mdfFile = std::make_shared<ReadAheadBinaryReader>(std::move(mdfFile),
+                                                                      ReadAheadBinaryReader::kRawBlockBytes);
 
                     // Try to read the header
                     if (!hasHeader) {

@@ -101,6 +101,9 @@ bool Load(std::filesystem::path isoPath, Disc &disc, bool preloadToRAM, CbLoader
         errorMsg(fmt::format("ISO: Could not create file reader: {}", err.message()));
         return false;
     }
+    // Brimir: read ahead of the game (BRIMIR_FORK.md)
+    track.binaryReader = std::make_unique<ReadAheadBinaryReader>(std::move(track.binaryReader),
+                                                                 ReadAheadBinaryReader::kRawBlockBytes);
 
     // Read the header
     {

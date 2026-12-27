@@ -70,6 +70,14 @@ public:
         return count;
     }
 
+    // Brimir: the pregap is not in the file, what follows it is
+    void Prefetch(uintmax_t offset) const final {
+        const uintmax_t fileOffset = offset > m_pregap ? offset - m_pregap : 0;
+        if (fileOffset < m_fileSize) {
+            m_fileContent->Prefetch(m_offset + fileOffset);
+        }
+    }
+
 private:
     std::shared_ptr<IBinaryReader> m_fileContent;
     uintmax_t m_offset;

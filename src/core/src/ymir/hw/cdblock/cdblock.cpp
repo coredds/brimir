@@ -1001,6 +1001,14 @@ void CDBlock::ProcessDriveState() {
 
     switch (GetStatusCode(true)) {
     case kStatusCodeSeek:
+        // Brimir: the seek takes kSeekTicks; meanwhile the disc reader gets the first sectors
+        if (!m_disc.sessions.empty()) {
+            const uint32 fad = m_status.frameAddress;
+            const uint32 target = fad < m_playStartPos || fad > m_playEndPos ? m_playStartPos : fad;
+            if (const media::Track *track = m_disc.sessions.back().FindTrack(target)) {
+                track->Prefetch(target);
+            }
+        }
         // HACK: Extremely hacky way to make the status transition from Seek to Play
         if (m_seekTicks > 0) {
             --m_seekTicks;

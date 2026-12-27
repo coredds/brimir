@@ -52,7 +52,8 @@ An ST-V ROM set (MAME's zip, for example `--game "D:\ROMs\bakubaku.zip"`) needs 
 (MAME's file names, for example `epr-20091.ic8`). Copy the BIOS file into a scratch
 directory and pass that; the ST-V path writes no RTC file.
 
-By default the disc image is preloaded into RAM, as with the `brimir_cd_preload`
+By default the disc image is copied into RAM in the background, if it is no bigger than an eighth of the host's memory,
+as with the `brimir_cd_preload`
 core option's default. For a CHD that holds the whole compressed file in memory
 (peak RSS 366–489 MB for Panzer Dragoon II Zwei and Street Fighter Zero 3 on a
 Raspberry Pi 3, against 45–53 MB without it). `--no-cd-preload` reads the image from the file

@@ -123,7 +123,7 @@ jobs:
       - name: Test
         env:
           TSAN_OPTIONS: halt_on_error=1 suppressions=${{ github.workspace }}/tests/tsan_suppressions.txt
-        run: ./build/bin/brimir_tests "[jit],[preload]"
+        run: ./build/bin/brimir_tests "[jit],[preload],[readahead]"
 
       # No suppressions file: the VDP1 TVMD race fix (each VDP1 command and erase uses the TVMD of the emulation thread
       # at issue time) must stay race free. Before the fix this reported 4 TVMD/VRes races (evidence task5c,

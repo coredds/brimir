@@ -6,9 +6,13 @@
 #include "binary_reader_file.hpp"
 #include "binary_reader_mem.hpp"
 
+#include <ymir/util/thread_name.hpp>
+
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <deque>
 #include <filesystem>
 #include <memory>
@@ -23,10 +27,10 @@ namespace ymir::media {
 
 // Copies files into memory on one background thread, one file after another in the order they were added. The readers
 // of a disc's files share one queue; the last of them to go stops the copy and waits for the thread, for one chunk at
-// most.
+// most. A file that would take the copies over the budget is not copied.
 class PreloadQueue {
 public:
-    static constexpr size_t kChunkBytes = 256 * 1024;
+    static constexpr size_t kChunkBytes = 64 * 1024; // a read of the game waits for one of these at most
 
     struct Job {
         std::shared_ptr<IBinaryReader> source; // used by the queue's thread only
@@ -36,7 +40,8 @@ public:
         std::atomic<bool> cancelled{false};
     };
 
-    PreloadQueue() = default;
+    explicit PreloadQueue(uintmax_t budget = DefaultBudget())
+        : m_budget(budget) {}
     PreloadQueue(const PreloadQueue &) = delete;
     PreloadQueue &operator=(const PreloadQueue &) = delete;
 
@@ -50,6 +55,41 @@ public:
             m_thread.join();
         }
     }
+
+    // An eighth of the memory of this device. The copy cannot be given back to the system when memory runs short, as
+    // its own cache of the file can.
+    static uintmax_t DefaultBudget();
+
+    static constexpr uintmax_t BudgetFor(uintmax_t deviceMemory) {
+        return deviceMemory == 0 ? UINTMAX_MAX : deviceMemory / 8;
+    }
+
+    // Reserves memory for a copy. False if it is over the budget.
+    bool Reserve(uintmax_t size) {
+        std::lock_guard lock{m_mutex};
+        if (size > m_budget) {
+            return false;
+        }
+        m_budget -= size;
+        return true;
+    }
+
+    // While one exists, the copy waits: the game is reading a file.
+    class GameRead {
+    public:
+        explicit GameRead(PreloadQueue &queue)
+            : m_queue(queue) {
+            ++m_queue.m_gameReads;
+        }
+        ~GameRead() {
+            --m_queue.m_gameReads;
+        }
+        GameRead(const GameRead &) = delete;
+        GameRead &operator=(const GameRead &) = delete;
+
+    private:
+        PreloadQueue &m_queue;
+    };
 
     // Without a thread (the system refused one) nothing is copied.
     void Add(std::shared_ptr<Job> job) {
@@ -67,6 +107,7 @@ public:
 
 private:
     void Run() {
+        util::SetCurrentThreadName("Disc preload");
         std::unique_lock lock{m_mutex};
         while (true) {
             m_wake.wait(lock, [&] { return m_stop || !m_jobs.empty(); });
@@ -85,6 +126,10 @@ private:
     void Copy(Job &job) const {
         uintmax_t loaded = 0;
         while (loaded < job.size && !m_stop && !job.cancelled) {
+            if (m_gameReads > 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                continue;
+            }
             const size_t count = static_cast<size_t>(std::min<uintmax_t>(kChunkBytes, job.size - loaded));
             if (job.source->Read(loaded, count, std::span{&job.data[loaded], count}) != count) {
                 break; // the readers go on reading the file
@@ -99,6 +144,8 @@ private:
     std::condition_variable m_wake;
     std::deque<std::shared_ptr<Job>> m_jobs;
     std::atomic<bool> m_stop{false};
+    std::atomic<int> m_gameReads{0};
+    uintmax_t m_budget;
     std::thread m_thread;
 };
 
@@ -107,7 +154,7 @@ private:
 class PreloadingBinaryReader final : public IBinaryReader {
 public:
     // Reads from `direct` until the queue has copied `source`, a second reader of the same file, into memory.
-    // Without enough memory for the copy, it only reads from `direct`.
+    // Without enough memory for the copy, or over the queue's budget, it only reads from `direct`.
     PreloadingBinaryReader(std::shared_ptr<IBinaryReader> direct, std::shared_ptr<IBinaryReader> source,
                            std::shared_ptr<PreloadQueue> queue)
         : m_direct(std::move(direct))
@@ -115,9 +162,11 @@ public:
         , m_job(std::make_shared<PreloadQueue::Job>()) {
         m_job->source = std::move(source);
         m_job->size = m_direct->Size();
-        m_job->data.reset(new (std::nothrow) uint8[static_cast<size_t>(m_job->size)]);
-        if (m_job->data) {
-            m_queue->Add(m_job);
+        if (m_queue->Reserve(m_job->size)) {
+            m_job->data.reset(new (std::nothrow) uint8[static_cast<size_t>(m_job->size)]);
+            if (m_job->data) {
+                m_queue->Add(m_job);
+            }
         }
     }
 
@@ -155,6 +204,7 @@ public:
             std::copy_n(&m_job->data[offset], size, output.begin());
             return size;
         }
+        const PreloadQueue::GameRead gameRead{*m_queue};
         return m_direct->Read(offset, size, output);
     }
 

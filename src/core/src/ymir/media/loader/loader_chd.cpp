@@ -1,6 +1,7 @@
 #include <ymir/media/loader/loader_chd.hpp>
 
 #include <ymir/media/binary_reader/binary_reader_preload.hpp> // Brimir: background preload (BRIMIR_FORK.md)
+#include <ymir/media/binary_reader/binary_reader_readahead.hpp> // Brimir: read-ahead (BRIMIR_FORK.md)
 #include <ymir/media/binary_reader/binary_reader_subview.hpp>
 #include <ymir/media/loader/chd_hunk_cache.hpp> // Brimir: bounded hunk cache (BRIMIR_FORK.md)
 #include <ymir/media/frame_address.hpp>
@@ -129,8 +130,8 @@ public:
     }
 
 private:
-    // Brimir: about 1.25 MB with the usual CD hunk size (19,584 bytes: 8 sectors of 2,448).
-    static constexpr size_t kCachedHunks = 64;
+    // Brimir: ReadAheadBinaryReader reads whole hunks and keeps the last 64 of them.
+    static constexpr size_t kCachedHunks = 1;
 
     chd_file *m_file;
     const chd_header *m_header;
@@ -257,7 +258,9 @@ bool Load(std::filesystem::path chdPath, Disc &disc, bool preloadToRAM, CbLoader
     }
     const chd_header *header = chd_get_header(file);
 
-    auto binaryReader = std::make_shared<CHDBinaryReader>(file);
+    // Brimir: hunks are read and decompressed ahead of the game (BRIMIR_FORK.md)
+    auto binaryReader =
+        std::make_shared<ReadAheadBinaryReader>(std::make_shared<CHDBinaryReader>(file), header->hunkbytes);
 
     auto &session = disc.sessions.emplace_back();
 

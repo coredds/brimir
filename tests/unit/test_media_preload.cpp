@@ -51,7 +51,9 @@ public:
     uintmax_t Read(uintmax_t offset, uintmax_t size, std::span<uint8> output) const final {
         if (m_gated) {
             std::unique_lock lock{m_mutex};
+            ++waiting;
             m_cv.wait(lock, [&] { return m_allowed > 0; });
+            --waiting;
             --m_allowed;
         }
         ++reads;
@@ -77,6 +79,7 @@ public:
     }
 
     mutable std::atomic<uint64_t> reads{0};
+    mutable std::atomic<int> waiting{0};
     std::function<void()> onRead;
     uintmax_t failFrom = UINTMAX_MAX;
 
@@ -233,6 +236,46 @@ TEST_CASE("Closing one file of a disc leaves the others being copied", "[media][
     CHECK(blocked->reads <= 1); // 0 when the copy had not started yet
 }
 
+TEST_CASE("A disc over the memory budget is read from the file", "[media][reader][preload]") {
+    auto queue = std::make_shared<PreloadQueue>(5 * kChunk);
+    auto big = std::make_shared<PatternReader>(3 * kChunk);
+    auto tooMuch = std::make_shared<PatternReader>(3 * kChunk);
+    PreloadingBinaryReader first{std::make_shared<PatternReader>(3 * kChunk), big, queue};
+    PreloadingBinaryReader second{std::make_shared<PatternReader>(3 * kChunk), tooMuch, queue};
+    PreloadingBinaryReader third{std::make_shared<PatternReader>(2 * kChunk),
+                                 std::make_shared<PatternReader>(2 * kChunk), queue};
+    CHECK(WaitFor([&] { return third.LoadedBytes() == 2 * kChunk; }));
+    CHECK(first.LoadedBytes() == 3 * kChunk);
+    CHECK(second.LoadedBytes() == 0);
+    CHECK(tooMuch->reads == 0);
+    CHECK(ReadsPattern(second, 0, 3 * kChunk));
+}
+
+TEST_CASE("The memory budget is an eighth of the memory of the device", "[media][reader][preload]") {
+    CHECK(PreloadQueue::BudgetFor(2000000000) == 250000000);
+    CHECK(PreloadQueue::BudgetFor(0) == UINTMAX_MAX); // unknown: as before, no limit
+    const uintmax_t budget = PreloadQueue::DefaultBudget();
+    CHECK(budget >= (64u << 20));
+    CHECK(budget != UINTMAX_MAX); // known on every system the tests run on
+}
+
+TEST_CASE("The copy waits while the game reads the file", "[media][reader][preload]") {
+    auto direct = std::make_shared<PatternReader>(200 * kChunk, true);
+    auto source = std::make_shared<PatternReader>(200 * kChunk);
+    source->onRead = [] { std::this_thread::sleep_for(std::chrono::milliseconds(1)); };
+    PreloadingBinaryReader reader{direct, source, std::make_shared<PreloadQueue>()};
+    REQUIRE(WaitFor([&] { return source->reads > 0; }));
+    std::thread game{[&] { CHECK(ReadsPattern(reader, 199 * kChunk, 2048)); }};
+    REQUIRE(WaitFor([&] { return direct->waiting > 0; }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(20)); // the chunk under way ends
+    const uint64_t reads = source->reads;
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(source->reads == reads);
+    direct->Allow(1);
+    game.join();
+    CHECK(WaitFor([&] { return reader.LoadedBytes() == reader.Size(); }));
+}
+
 TEST_CASE("Preloading reader opens a file", "[media][reader][preload]") {
     const TempFile file{2 * kChunk + 77};
     std::error_code error;
@@ -280,13 +323,11 @@ TEST_CASE("CHD loader reads the same sectors with and without preloading", "[med
     }
 }
 
-TEST_CASE("ISO loader copies the disc in the background when it preloads", "[media][loader][preload]") {
+TEST_CASE("ISO loader reads the disc while it is copied in the background", "[media][loader][preload]") {
     const TempFile file{2048 * 1000};
     ymir::media::Disc disc;
     REQUIRE(ymir::media::LoadDisc(file.path, disc, true, [](ymir::media::MessageType, std::string) {}));
-    const auto *reader =
-        dynamic_cast<const PreloadingBinaryReader *>(disc.sessions[0].tracks[0].binaryReader.get());
-    REQUIRE(reader != nullptr);
-    CHECK(ReadsPattern(*reader, 999 * 2048, 2048));
-    CHECK(WaitFor([&] { return reader->LoadedBytes() == reader->Size(); }));
+    const auto &reader = *disc.sessions[0].tracks[0].binaryReader;
+    CHECK(ReadsPattern(reader, 999 * 2048, 2048));
+    CHECK(ReadsPattern(reader, 0, 1000 * 2048));
 }

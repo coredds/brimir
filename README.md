@@ -11,6 +11,7 @@ Compatibility: all 46 Saturn titles in the developer's collection (48 discs) wor
 ## What's New in 0.18.0
 
 - **Games start faster**: the disc is now copied into memory in the background instead of before the game starts. On a Retroid Pocket 6 with an SD card, big discs start in 0.7 s instead of 5-6 s, and Android no longer says "RetroArch isn't responding" while they load.
+- **Smooth music without the whole disc in memory**: Brimir now reads the disc a couple of seconds ahead of the game, so slow storage no longer makes the sound stutter. On devices with little memory, big discs are no longer copied into it, and Preload Disc to RAM = OFF works (it was ignored before).
 - **SH-2 JIT for ARM64** (Android and Linux; experimental, off by default): runs the Saturn's main CPUs as native ARM code, with the same results as before. On the Retroid Pocket 6 whole frames took 14-22 % less time on the fast cores and 19-26 % less on the slow ones. Turn it on in Core Options > System > SH-2 JIT (Experimental), also while playing.
 - **No macOS core in this release**: macOS builds are paused; the last macOS core is 0.15.0's.
 - Save states and saves are unchanged from 0.17.1 (format 14). Netplay peers should use the same Brimir version.
@@ -763,7 +764,7 @@ The deployment helper uses its own `build` directory, not `build-release`. For t
 | Audio | Audio Volume | 0%, 25%, 50%, 75%, 100%, 125%, 150%, 175%, 200% |
 | Audio | SCSP Step Granularity | 0 (default) to 5 |
 | Media | CD Read Speed | 2x, 4x, 6x, 8x, 12x, 16x, 24x, 32x, Max (200x) |
-| Media | Preload Disc to RAM | On/Off |
+| Media | Preload Disc to RAM | On/Off (discs up to an eighth of the device's memory; bigger ones are read ahead of the game) |
 | Media | CD Block Low-Level Emulation | On/Off (default Off; needs the CD Block ROM; applies on content load; see [Accuracy options](#accuracy-options)) |
 | Input | Gun Crosshair | Cross (default), Dot, Off |
 | Input | Analog Stick Deadzone | 0% to 30% in 5% steps (default 15%) |

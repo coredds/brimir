@@ -263,6 +263,8 @@ bool Load(std::filesystem::path ccdPath, Disc &disc, bool preloadToRAM, CbLoader
         errorMsg(fmt::format("IMG/CCD: Failed to load image file {}: {}", imgPath, err.message()));
         return false;
     }
+    // Brimir: read ahead of the game (BRIMIR_FORK.md)
+    imgFile = std::make_shared<ReadAheadBinaryReader>(std::move(imgFile), ReadAheadBinaryReader::kRawBlockBytes);
 
     // Read the header
     {

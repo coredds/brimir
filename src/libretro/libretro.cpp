@@ -26,6 +26,7 @@
 #if BRIMIR_VDP1_PROBE
 #include <ymir/hw/vdp/renderer/vdp1_probe.hpp>
 #endif
+#include <ymir/media/binary_reader/binary_reader_preload.hpp>
 
 #include <cstdio>
 #include <cstdlib>
@@ -2396,6 +2397,8 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game) {
     g_core->SetSH2CacheEmulation(g_options.sh2_cache == "enabled");
     g_options.cdblock_lle = get_option_value("brimir_cdblock_lle", "disabled");
     g_core->SetCDBlockLLE(g_options.cdblock_lle == "enabled");
+    g_options.cd_preload = get_option_value("brimir_cd_preload", "enabled");
+    g_core->SetDiscPreloadEnabled(g_options.cd_preload == "enabled");
     if (no_content) {
         g_core->ApplyLoadTimeOptions(system_dir); // LoadGame applies them for content
     }
@@ -2422,6 +2425,11 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game) {
         brimir_log(RETRO_LOG_INFO, "Game loaded successfully");
         if (g_core->IsSTVLoaded()) {
             brimir_log(RETRO_LOG_INFO, "%s", g_core->GetSTVLoadDescription().c_str());
+        } else if (g_core->IsDiscPreloadEnabled()) {
+            brimir_log(RETRO_LOG_INFO, "Disc: copied into memory in the background if it is at most %llu MB",
+                       static_cast<unsigned long long>(ymir::media::PreloadQueue::DefaultBudget() / 1000000));
+        } else {
+            brimir_log(RETRO_LOG_INFO, "Disc: read from the file (Preload Disc to RAM is off)");
         }
         log_backup_ram_save_error();
         brimir_log(RETRO_LOG_INFO, "Cartridge: %s", g_core->GetCartridgeDescription().c_str());

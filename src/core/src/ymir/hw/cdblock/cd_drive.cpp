@@ -656,6 +656,12 @@ FORCE_INLINE void CDDrive::SetupSeek(bool read) {
 
 FORCE_INLINE uint64 CDDrive::BeginSeek(bool read) {
     SetupSeek(read);
+    // Brimir: the disc reader gets the first sectors during the seek
+    if (read && !m_disc.sessions.empty()) {
+        if (const media::Track *track = m_disc.sessions.back().FindTrack(m_currFAD)) {
+            track->Prefetch(m_currFAD);
+        }
+    }
 
     m_status.operation = Operation::Seek;
     OutputDriveStatus();

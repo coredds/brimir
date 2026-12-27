@@ -465,6 +465,7 @@ public:
     /// @brief Set whether disc images are preloaded entirely into RAM
     /// @param enable True to load the whole image into memory (avoids streaming hitches)
     void SetDiscPreloadEnabled(bool enable) { m_discPreload = enable; }
+    bool IsDiscPreloadEnabled() const { return m_discPreload; }
 
     /// @brief Set SH-2 CPU clock factor (underclock below 100, overclock above)
     /// @param factor Clock percentage (50-300), 100 = stock

@@ -656,7 +656,8 @@ bool Load(std::filesystem::path cuePath, Disc &disc, bool preloadToRAM, CbLoader
 
             // POSTGAP is handled per-track by the SharedSubviewBinaryReader created when tracks are closed.
         }
-        reader = compReader;
+        // Brimir: read ahead of the game (BRIMIR_FORK.md)
+        reader = std::make_shared<ReadAheadBinaryReader>(compReader, ReadAheadBinaryReader::kRawBlockBytes);
 
         // NOTE: INDEX 00 is present in the binary files, PREGAP/POSTGAP are not but do exist on the disc.
 

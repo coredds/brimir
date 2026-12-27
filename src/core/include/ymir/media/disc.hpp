@@ -87,6 +87,13 @@ struct Track {
         userDataOffset = hasSyncBytes ? (mode2 ? 24 : 16) : hasHeader ? (mode2 ? 12 : 4) : 0;
     }
 
+    // Brimir: gets a sector and those after it ready for reading, without waiting.
+    void Prefetch(uint32 frameAddress) const {
+        if (binaryReader && frameAddress >= startFrameAddress && frameAddress <= endFrameAddress) {
+            binaryReader->Prefetch(static_cast<uintmax_t>(frameAddress - startFrameAddress) * unitSize);
+        }
+    }
+
     // Reads the user data portion of a sector.
     // Returns true if the sector was read successfully.
     // Returns false if the sector could not be fully read or the frame address is out of range.

@@ -505,9 +505,9 @@ static struct retro_core_option_v2_definition option_defs[] = {
         "brimir_cd_preload",
         "Preload Disc to RAM",
         nullptr,
-        "Copy the entire disc image into memory in the background while the game starts. "
-        "This avoids the brief hitches that can occur when streaming CD-DA audio or seeking from compressed CHD files. "
-        "Disable only on systems with very limited RAM; the next disc load will use the new setting.",
+        "Copy the disc image into memory in the background while the game starts, if it is no bigger than an eighth of "
+        "this device's memory. The game then never waits for slow storage. OFF uses less memory: the core still reads "
+        "about two seconds ahead of the game. A change applies to the next disc loaded.",
         nullptr,
         "media",
         {
