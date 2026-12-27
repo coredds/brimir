@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Android says "RetroArch isn't responding" while a game loads** - with Preload Disc to RAM on (the default), the core
+  copied the whole disc into memory before the game started: about 5 s for a 455 MB disc on the Retroid Pocket 6's SD
+  card, the time after which Android shows that message if a button was pressed. The copy now runs in the background
+  while the game starts, on every system and for every disc format. Until it is done, the game reads the disc as it
+  does with the option off.
+
 ## [0.17.1] - 2026-12-26
 
 ### Fixed

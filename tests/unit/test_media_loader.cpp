@@ -809,7 +809,7 @@ void WriteBE64(std::vector<uint8_t> &data, size_t offset, uint64_t value) {
 }
 
 // Loads an uncompressed one-hunk CHD v5 whose only metadata entry is the given CHT2 track string.
-bool LoadChd(const TempDir &tmp, std::string_view trackMetadata) {
+bool LoadChd(const TempDir &tmp, std::string_view trackMetadata, bool preload = false) {
     constexpr uint32_t kHunkBytes = 2448;
     std::vector<uint8_t> file(kHunkBytes * 2, 0);
     std::copy_n("MComprHD", 8, file.begin());
@@ -828,7 +828,7 @@ bool LoadChd(const TempDir &tmp, std::string_view trackMetadata) {
     const auto chd = tmp.path / "disc.chd";
     WriteBytes(chd, file);
     ymir::media::Disc disc;
-    return ymir::media::loader::chd::Load(chd, disc, false, SilentCb());
+    return ymir::media::loader::chd::Load(chd, disc, preload, SilentCb());
 }
 
 std::string ChdTrack(std::string_view number) {
@@ -921,8 +921,10 @@ TEST_CASE("CUE loader rejects a track number lower than the one before it", "[me
 }
 
 TEST_CASE("CHD loader accepts track 1", "[media][loader][chd][tracknum]") {
+    const bool preload = GENERATE(false, true);
+    CAPTURE(preload);
     TempDir tmp;
-    REQUIRE(LoadChd(tmp, ChdTrack("1")));
+    REQUIRE(LoadChd(tmp, ChdTrack("1"), preload));
 }
 
 TEST_CASE("CHD loader rejects a track number outside 1-99", "[media][loader][chd][tracknum]") {

@@ -488,6 +488,7 @@ bool Load(std::filesystem::path cuePath, Disc &disc, bool preloadToRAM, CbLoader
         // are handled uniformly regardless of how many files the CUE sheet references.
         std::shared_ptr<IBinaryReader> reader;
         auto compReader = std::make_shared<CompositeBinaryReader>();
+        auto preloadQueue = std::make_shared<PreloadQueue>(); // Brimir: copies in the background (BRIMIR_FORK.md)
         for (uint32 fileIndex = 0; fileIndex < sheet.files.size(); ++fileIndex) {
             auto &file = sheet.files[fileIndex];
 
@@ -504,7 +505,7 @@ bool Load(std::filesystem::path cuePath, Disc &disc, bool preloadToRAM, CbLoader
                 file.size = fileReader->Size();
             } else {
                 if (preloadToRAM) {
-                    fileReader = std::make_shared<MemoryBinaryReader>(file.path, err);
+                    fileReader = PreloadingBinaryReader::Open(file.path, preloadQueue, err);
                 } else {
                     fileReader = std::make_shared<MemoryMappedBinaryReader>(file.path, err);
                 }
