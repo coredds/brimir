@@ -1,7 +1,7 @@
 # Brimir Roadmap
 
-**Status**: Active — version 0.17.1. Every upstream Ymir core change up to `2f2f1ef5` (2026-12-07) is reviewed (selective sync; see `src/core/UPSTREAM_SYNC_2026-11.md`)
-**Last Updated**: 2026-12-26 - v0.17.1 brings back the sprites that Vulkan lost on Adreno GPUs (Retroid Pocket 6) and draws the VDP2 backgrounds faster; v0.17.0 added VDP1 Crack Fill and VDP1 Exact Corners (experimental, off by default: fewer gaps and steadier polygons at 2x-4x) and ST-V ROM sets in `.7z` files; v0.16.0 added the OpenGL renderer (VDP1 and VDP2 on the GPU, 1x-4x, for RetroArch's `glcore` driver), ten more tested ST-V games (23 in all) and the PAL fixes (no crash on the Vulkan driver, 50 fps everywhere), with no macOS core; v0.15.0 lets every MAME ST-V set load (thirteen tested, the rest untested with an on-screen notice; the game list is generated from MAME's driver), adds clearer zip refusals, split ST-V sets and SH-2 underclocking (50%); v0.14.0 added Input Read Timing (the controllers read at the game's first read, on by default: input 4-7 ms fresher, the same emulation); v0.13.0 took upstream Ymir's game fixes up to `2f2f1ef5` (27 Japanese releases boot, Die Hard Trilogy, NHL 98) with save-state format 14; v0.12.1 made the cores portable (no Visual C++ Redistributable, glibc 2.27/2.28 on Linux, a `.dylib` on macOS) and the repository ready for libretro's buildbot; v0.12.0 added the Widescreen Hack (36 releases), the Aspect Ratio option and cheats that wait for the game to start, with fixes from an automated code review; v0.11.1 added the compatibility list and sweep tooling, turned the developer log off in release cores (Albert Odyssey's speed) and took three upstream game fixes; v0.11.0 added five more ST-V games (thirteen in all), Screen Rotation Auto and the SMEM save
+**Status**: Active — version 0.18.0. Every upstream Ymir core change up to `2f2f1ef5` (2026-12-07) is reviewed (selective sync; see `src/core/UPSTREAM_SYNC_2026-11.md`)
+**Last Updated**: 2026-12-26 - v0.18.0 adds an experimental SH-2 JIT for ARM64 (Android and Linux, off by default) and copies the disc into memory in the background, so games start at once; v0.17.1 brought back the sprites that Vulkan lost on Adreno GPUs (Retroid Pocket 6) and drew the VDP2 backgrounds faster; v0.17.0 added VDP1 Crack Fill and VDP1 Exact Corners (experimental, off by default: fewer gaps and steadier polygons at 2x-4x) and ST-V ROM sets in `.7z` files; v0.16.0 added the OpenGL renderer (VDP1 and VDP2 on the GPU, 1x-4x, for RetroArch's `glcore` driver), ten more tested ST-V games (23 in all) and the PAL fixes (no crash on the Vulkan driver, 50 fps everywhere), with no macOS core; v0.15.0 lets every MAME ST-V set load (thirteen tested, the rest untested with an on-screen notice; the game list is generated from MAME's driver), adds clearer zip refusals, split ST-V sets and SH-2 underclocking (50%); v0.14.0 added Input Read Timing (the controllers read at the game's first read, on by default: input 4-7 ms fresher, the same emulation); v0.13.0 took upstream Ymir's game fixes up to `2f2f1ef5` (27 Japanese releases boot, Die Hard Trilogy, NHL 98) with save-state format 14; v0.12.1 made the cores portable (no Visual C++ Redistributable, glibc 2.27/2.28 on Linux, a `.dylib` on macOS) and the repository ready for libretro's buildbot; v0.12.0 added the Widescreen Hack (36 releases), the Aspect Ratio option and cheats that wait for the game to start, with fixes from an automated code review; v0.11.1 added the compatibility list and sweep tooling, turned the developer log off in release cores (Albert Odyssey's speed) and took three upstream game fixes; v0.11.0 added five more ST-V games (thirteen in all), Screen Rotation Auto and the SMEM save
 
 Gap-analysis-driven roadmap derived from comparing Brimir against mature RetroArch cores (Flycast, Beetle PSX, DuckStation, PCSX2, Genesis Plus GX, mGBA, bsnes). The release history is in [CHANGELOG.md](CHANGELOG.md).
 
@@ -32,7 +32,7 @@ Open items below are tagged:
 - **Cartridges** — RAM cartridge saves, the 4 Mbit backup memory cartridge (`<game>.bcr`, Beetle's layout), the King of Fighters '95 and Ultraman ROM cartridges
 - **Vulkan renderer** — Brimir's own compute renderer, identical to software at 1x, internal resolution up to 4x with VDP1 upscaling
 - **OpenGL renderer** — the same compute renderer on OpenGL 4.3 for RetroArch's `glcore` driver (Windows and Linux), identical to software at 1x and to Vulkan at 2x-4x in the games tested
-- **SH-2 JIT, experimental** — opt-in x86-64 native backend and IR-interpreter backend (see item 20 below for what is open)
+- **SH-2 JIT, experimental** — opt-in x86-64 native backend, IR-interpreter backend and, since 0.18.0, a small ARM64 JIT of its own (Android and Linux) (see item 20 below for what is open)
 - **Accuracy options** — SH-2 cache emulation, CD Block low-level emulation, SCSP step granularity
 - **Android (arm64) core** — tested on a Galaxy A56 and a Retroid Pocket 6 (Vulkan at 1x)
 - **ST-V arcade support** — 23 tested games from MAME ROM sets, thirteen of them compared with MAME or libretro-stv: Baku Baku Animal, Columns '97, Puyo Puyo Sun, Die Hard Arcade, Golden Axe: The Duel, Cotton 2, Guardian Force, Radiant Silvergun, Shienryu (upright under Screen Rotation Auto), Final Fight Revenge, Steep Slope Sliders (the 315-5881 protection chip), DaeJeon! SanJeon SuJeon and Decathlete (the 315-5838 chip, checked against libretro-stv), the others against MAME 0.289 (board emulation in `src/bridge/stv/`). Since 0.15.0 every other set of MAME's ST-V driver also loads, untested, with an on-screen notice (the game list is generated from MAME's `stv.cpp` by `tools/stv_db_gen`; results in `COMPATIBILITY.md`, ST-V)
@@ -99,7 +99,7 @@ Decision (2026-11-26): the JIT stays as it is, experimental and off by default, 
 Still open on the JIT itself:
 - a long Burning Rangers session stutters while it loads a lot of new code (358 of 33,600 frames over 16.7 ms; the interpreter has none).
 
-Next steps, including moving block decoding off the emulation thread and milestone 3 (ARM64 backend), are listed in [design/sh2-jit.md](design/sh2-jit.md), "Where to pick up".
+The ARM64 JIT of 0.18.0 (`src/jit/src/a64`) is not milestone 3's backend but a smaller design without the IR: whole frames take 14-26 % less time on a Retroid Pocket 6. Next steps for the IR JIT, including moving block decoding off the emulation thread, are listed in [design/sh2-jit.md](design/sh2-jit.md), "Where to pick up".
 
 ### 21. Widescreen Hacks
 **Layer**: Upstream | **Target**: Post-JIT
@@ -161,7 +161,7 @@ Full speed on the target devices (desktop and the tested Android phones; a JIT i
 
 | Feature | Brimir | Flycast | Beetle PSX | DuckStation | PCSX2 | Status |
 |---|---|---|---|---|---|---|
-| JIT/Dynarec | SH-2, experimental (x86-64 native, opt-in) | SH-4 | MIPS | MIPS | EE/VU | Open |
+| JIT/Dynarec | SH-2, experimental (x86-64 and ARM64 native, opt-in) | SH-4 | MIPS | MIPS | EE/VU | Open |
 | Hardware renderer | Vulkan and OpenGL (compute, 1x-4x) | Vulkan/OGL | Vulkan/OGL | Vulkan/OGL/D3D | Vulkan/OGL/D3D | Done |
 | Cheats | Action Replay, RetroArch database | Yes | Yes | Yes | Yes | Done |
 | RetroAchievements | Yes, Beetle layout | Yes | Yes | No | Yes | Done |

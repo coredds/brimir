@@ -8,14 +8,14 @@ Brimir is a libretro core that wraps Ymir's cycle-accurate hardware layer. It pr
 
 Compatibility: all 46 Saturn titles in the developer's collection (48 discs) work at the level the list states (2026-11-27 sweep; a small collection, not a percentage of the library). See [COMPATIBILITY.md](COMPATIBILITY.md).
 
-## What's New in 0.17.1
+## What's New in 0.18.0
 
-- **Sprites are back on Adreno GPUs** (Vulkan renderer): on a Retroid Pocket 6 (Adreno 740), games such as Sega Rally and Fighters Megamix lost sprites. If you play on a device with a Snapdragon chip, update to this version.
-- **Faster backgrounds** (Vulkan and OpenGL renderers): much less work for the GPU, most of all on handhelds and phones. On the Retroid Pocket 6, Virtua Fighter 2 with deinterlacing went from 19.8 to 7.3 ms of GPU time per frame. The picture is the same.
+- **Games start faster**: the disc is now copied into memory in the background instead of before the game starts. On a Retroid Pocket 6 with an SD card, big discs start in 0.7 s instead of 5-6 s, and Android no longer says "RetroArch isn't responding" while they load.
+- **SH-2 JIT for ARM64** (Android and Linux; experimental, off by default): runs the Saturn's main CPUs as native ARM code, with the same results as before. On the Retroid Pocket 6 whole frames took 14-22 % less time on the fast cores and 19-26 % less on the slow ones. Turn it on in Core Options > System > SH-2 JIT (Experimental), also while playing.
 - **No macOS core in this release**: macOS builds are paused; the last macOS core is 0.15.0's.
-- Save states and saves are unchanged from 0.17.0 (format 14). Netplay peers should use the same Brimir version.
+- Save states and saves are unchanged from 0.17.1 (format 14). Netplay peers should use the same Brimir version.
 
-New in 0.17.0: two experimental options for cleaner 3D at 2x-4x, VDP1 Crack Fill and VDP1 Exact Corners (see [Core Options](#core-options)), and ST-V games in `.7z` files (see [ST-V arcade games](#st-v-arcade-games)). If you update by hand from an older version, copy the new `brimir_libretro.info` too (see [Manual Install](#manual-install)).
+New in 0.17.1: sprites that the Vulkan renderer lost on Adreno GPUs (Snapdragon chips) are back, and backgrounds take much less GPU time. If you update by hand from 0.16.0 or older, copy the new `brimir_libretro.info` too (see [Manual Install](#manual-install)).
 The history of every release is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Features
@@ -632,22 +632,15 @@ need RetroArch, a Saturn BIOS and your own games.
 Vulkan renderer ran at full speed at 1x in the games tried (the developer's observation; no frame times recorded); the
 **software renderer had poor performance on this phone**, so use Vulkan on phones with a Vulkan 1.2 GPU. Also tested on
 a Retroid Pocket 6 (Snapdragon 8 Gen 2, Adreno 740 GPU, Android 13): with Vulkan at 1x, eight games and the BIOS menu
-draw the same frames as the software renderer (600 frames each). Also tested
-on the x86_64 Android emulator (Android 14 and 15). **Not tested: Android 8-12, Mali GPUs, other Adreno GPUs, phones
-with 16 KB memory pages, and app kill or swipe-away** (the saves advice below comes from RetroArch's source and Brimir's
-tests); the
+draw the same frames as the software renderer (600 frames each), with the SH-2 JIT off and on. Also tested on the x86_64
+Android emulator (Android 14 and 15). **Not tested: Android 8-12, Mali GPUs, other Adreno GPUs, phones with 16 KB memory
+pages, and app kill or swipe-away** (the saves advice below comes from RetroArch's source and Brimir's tests); the
 A56's Vulkan `Device report:` log line was not read. Reports are welcome, with that line from the log.
-
-**"RetroArch isn't responding" while a game loads.** Choose Wait: the game starts a moment later. The core copies the
-whole disc into memory before it starts, and Android shows that message when a button press goes unanswered for 5
-seconds. It came up twice on the Retroid Pocket 6, with discs of 410 and 455 MB on an SD card. Discs in internal storage
-load faster; Core Options > Media > Preload Disc to RAM = OFF skips the copy, with possible short hitches in music and
-loading. A later version will copy the disc in the background.
 
 **Limits.** No internal resolution above 1x on Android yet (see [Vulkan renderer](#vulkan-renderer)). Close Content or
 Quit before leaving RetroArch: swiping it away saves only what RetroArch's periodic autosave already wrote (an in-game
-save is on disk within about 10-15 s of play). ST-V games were tried on the
-x86_64 emulator only (Baku Baku Animal), not on a phone.
+save is on disk within about 10-15 s of play). Few ST-V games were tried on Android: Radiant Silvergun, Cotton 2 and Final
+Fight Revenge on the Retroid Pocket 6 (each played for a few minutes), and Baku Baku Animal on the emulator.
 
 ## Build Requirements
 

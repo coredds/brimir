@@ -9,19 +9,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-26
+
 ### Added
 - **SH-2 JIT on ARM64** (core option "SH-2 JIT (Experimental)", off by default; Android and Linux) - runs the Saturn's
-  two main CPUs as native ARM code, with exactly the same results as the interpreter. On a Retroid Pocket 6 those CPUs
-  took 34% less time on its slow cores and 41% less on its fast ones (median of eight games). It can be switched while
-  playing. Games that need SH-2 cache emulation, such as Astal, keep using the interpreter. The x86-64 JIT is unchanged.
+  two main CPUs as native ARM code, with exactly the same results as the interpreter. On a Retroid Pocket 6 a whole
+  frame with the Vulkan renderer took 14-22 % less time on the fast cores and 19-26 % less on the slow ones, in the
+  seven games measured. It can be switched while playing. The longest frames get longer when much new code runs at once
+  (up to about 15 ms of CPU time on the fast cores and 60 ms on the slow ones). Games that need SH-2 cache emulation,
+  such as Astal, keep using the interpreter, and VDP1 Exact Corners has no effect with the JIT. RetroArch's log says
+  when it goes on or off. Tried in RetroArch on the Retroid Pocket 6; the Linux ARM64 build was not run on a device.
+  The x86-64 JIT is unchanged.
 
 ### Fixed
 - **Android says "RetroArch isn't responding" while a game loads** - with Preload Disc to RAM on (the default), the core
   copied the whole disc into memory before the game started: about 5 s for a 455 MB disc on the Retroid Pocket 6's SD
   card, the time after which Android shows that message if a button was pressed. The copy now runs in the background
-  while the game starts, on every system and for every disc format. Until it is done, the game reads the disc as it
-  does with the option off.
+  while the game starts, on every system and for every disc format: discs of 407 to 487 MB on that card start in 0.7 s
+  instead of 5.4 to 6.0 s. Until the copy is done, the game reads the disc as it does with the option off.
 
+### Changed
+- Save states and saves are unchanged from 0.17.1 (format 14): states load in either version. Netplay peers should use
+  the same Brimir version.
+- There is no macOS core in this release: macOS builds are paused.
 ## [0.17.1] - 2026-12-26
 
 ### Fixed
