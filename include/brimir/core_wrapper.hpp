@@ -78,6 +78,7 @@ struct STVStateBlock;
 
 namespace brimir::jit {
 class CompileWorker;
+class A64Executor;
 class Executor;
 enum class BackendKind : uint8_t;
 } // namespace brimir::jit
@@ -584,7 +585,7 @@ public:
     bool SetVertexTracking(bool enable);
     bool IsVertexTrackingActive() const;
 
-    /// @brief Select the JIT code backend (default: jit::DefaultBackend()). An unavailable kind
+    /// @brief Select the JIT code backend (default: jit::CoreBackend()). An unavailable kind
     /// selects the IR backend. Changing it drops both executors (and their compiled blocks); if the
     /// JIT is enabled they are recreated with the new backend. Remembered across Initialize().
     void SetSH2JitBackend(jit::BackendKind kind);
@@ -609,6 +610,10 @@ public:
     /// @brief The JIT executor of the master or slave SH-2, or nullptr if the JIT was never enabled.
     const jit::Executor* GetSH2JitExecutor(bool master) const {
         return master ? m_jitMaster.get() : m_jitSlave.get();
+    }
+    /// @brief The same for the lean ARM64 JIT: nullptr unless it was enabled with BackendKind::A64.
+    const jit::A64Executor* GetA64JitExecutor(bool master) const {
+        return master ? m_a64Master.get() : m_a64Slave.get();
     }
 
     /// @brief Set deinterlacing enable
@@ -862,7 +867,7 @@ private:
 
     // SH-2 JIT executors (one per CPU), created on first enable
     bool m_sh2JitEnabled = false;
-    jit::BackendKind m_sh2JitBackend; // set to jit::DefaultBackend() in the constructor
+    jit::BackendKind m_sh2JitBackend; // set to jit::CoreBackend() in the constructor
     bool m_sh2JitCompileThread = true;
     // Declared before the executors so it is destroyed after them: their block caches cancel
     // their jobs on it when they are destroyed.
@@ -873,6 +878,8 @@ private:
     std::string m_jitWorkerWarning;
     std::unique_ptr<jit::Executor> m_jitMaster;
     std::unique_ptr<jit::Executor> m_jitSlave;
+    std::unique_ptr<jit::A64Executor> m_a64Master; // instead of the two above with BackendKind::A64
+    std::unique_ptr<jit::A64Executor> m_a64Slave;
 
     // Detaches both CPUs, then destroys the executors and the worker, in that order.
     void DropSH2JitExecutors();

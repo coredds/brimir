@@ -4831,6 +4831,7 @@ void SH2::InitJitContext() {
     m_jitContext.read = &SH2::JitRead;
     m_jitContext.write = &SH2::JitWrite;
     m_jitContext.onChipRead = &SH2::JitOnChipRead; // Brimir: direct on-chip register reads
+    m_jitContext.steadyFTCSR = &SH2::JitSteadyFTCSR;
     m_jitContext.peekInstruction = &SH2::JitPeekInstruction;
     m_jitContext.accessCycles = &SH2::JitAccessCycles;
     m_jitContext.busWait = &SH2::JitBusWait;
@@ -4916,6 +4917,12 @@ uint32 SH2::JitOnChipRead(void *ctx, uint32 address, uint32 size) {
     case 2: return read.operator()<uint16>();
     default: return read.operator()<uint32>();
     }
+}
+
+sint32 SH2::JitSteadyFTCSR(void *ctx, uint64 cycles) {
+    auto &sh2 = *static_cast<SH2 *>(ctx);
+    const uint64 now = sh2.GetCurrentCycleCount();
+    return sh2.FRT.IsQuietUntil(now - sh2.m_cyclesExecuted + cycles) ? sh2.FRT.ReadFTCSR<true>() : -1;
 }
 
 uint16 SH2::JitPeekInstruction(void *ctx, uint32 address) {

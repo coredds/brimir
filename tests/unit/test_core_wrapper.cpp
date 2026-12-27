@@ -6,6 +6,7 @@
 #include "unit/frame_path_cases.hpp"
 #include "unit/test_fixtures.hpp"
 #include <brimir/core_wrapper.hpp>
+#include <brimir/jit/backend.hpp>
 #include <brimir/savestate_codec.hpp>
 #include <brimir/jit/executor.hpp>
 #include <brimir/lockstep.hpp>
@@ -3153,6 +3154,7 @@ TEST_CASE("accuracy: sh2 cache option reaches configuration", "[core][accuracy]"
     REQUIRE(core.GetFramebuffer() != nullptr);
 
     SECTION("the SH-2 JIT stays off while the cache is emulated") {
+        core.SetSH2JitBackend(brimir::jit::DefaultBackend());
         core.SetSH2JitEnabled(true);
         for (int i = 0; i < 10; ++i) {
             core.RunFrame();
@@ -3167,6 +3169,7 @@ TEST_CASE("accuracy: sh2 cache option reaches configuration", "[core][accuracy]"
         CHECK_FALSE(*core.GetSaturn()->configuration.system.emulateSH2Cache);
         CHECK_FALSE(core.IsSH2CacheEmulationActive());
         // Control: without the cache the JIT runs
+        core.SetSH2JitBackend(brimir::jit::DefaultBackend());
         core.SetSH2JitEnabled(true);
         for (int i = 0; i < 10; ++i) {
             core.RunFrame();

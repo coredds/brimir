@@ -125,9 +125,7 @@ void RunFrames(CoreWrapper &core, int frames) {
 TEST_CASE("Frames run with the JIT compile thread", "[jit][integration][worker]") {
     CoreWrapper core;
     core.SetSH2JitCompileThread(true);
-    if (brimir::jit::IsBackendAvailable(brimir::jit::BackendKind::X64)) {
-        core.SetSH2JitBackend(brimir::jit::BackendKind::X64);
-    }
+    core.SetSH2JitBackend(brimir::jit::DefaultBackend());
     core.SetSH2JitEnabled(true);
     REQUIRE(core.Initialize());
     REQUIRE(core.LoadIPL(HotLoopIpl()));
@@ -174,9 +172,7 @@ TEST_CASE("Core unload with compiles in flight", "[jit][integration][worker]") {
     for (int round = 0; round < 20; ++round) {
         CoreWrapper core;
         core.SetSH2JitCompileThread(true);
-        if (brimir::jit::IsBackendAvailable(brimir::jit::BackendKind::X64)) {
-            core.SetSH2JitBackend(brimir::jit::BackendKind::X64);
-        }
+        core.SetSH2JitBackend(brimir::jit::DefaultBackend());
         core.SetSH2JitEnabled(true);
         REQUIRE(core.Initialize());
         REQUIRE(core.LoadIPL(HotLoopIpl()));
@@ -195,9 +191,7 @@ TEST_CASE("The JIT falls back to synchronous compiles if the compile thread cann
 
     CoreWrapper core;
     core.SetSH2JitCompileThread(true);
-    if (brimir::jit::IsBackendAvailable(brimir::jit::BackendKind::X64)) {
-        core.SetSH2JitBackend(brimir::jit::BackendKind::X64);
-    }
+    core.SetSH2JitBackend(brimir::jit::DefaultBackend());
     core.SetSH2JitEnabled(true);
     REQUIRE(core.Initialize());
     REQUIRE(core.LoadIPL(HotLoopIpl()));
