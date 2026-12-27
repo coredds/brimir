@@ -632,12 +632,17 @@ need RetroArch, a Saturn BIOS and your own games.
 Vulkan renderer ran at full speed at 1x in the games tried (the developer's observation; no frame times recorded); the
 **software renderer had poor performance on this phone**, so use Vulkan on phones with a Vulkan 1.2 GPU. Also tested on
 a Retroid Pocket 6 (Snapdragon 8 Gen 2, Adreno 740 GPU, Android 13): with Vulkan at 1x, eight games and the BIOS menu
-draw the same frames as the software renderer (600 frames each). RetroArch froze there once, in Virtua Fighter 2 with a
-CRT shader, while waiting for the screen; the cause is unknown and it has not come back. Also tested
+draw the same frames as the software renderer (600 frames each). Also tested
 on the x86_64 Android emulator (Android 14 and 15). **Not tested: Android 8-12, Mali GPUs, other Adreno GPUs, phones
 with 16 KB memory pages, and app kill or swipe-away** (the saves advice below comes from RetroArch's source and Brimir's
 tests); the
 A56's Vulkan `Device report:` log line was not read. Reports are welcome, with that line from the log.
+
+**"RetroArch isn't responding" while a game loads.** Choose Wait: the game starts a moment later. The core copies the
+whole disc into memory before it starts, and Android shows that message when a button press goes unanswered for 5
+seconds. It came up twice on the Retroid Pocket 6, with discs of 410 and 455 MB on an SD card. Discs in internal storage
+load faster; Core Options > Media > Preload Disc to RAM = OFF skips the copy, with possible short hitches in music and
+loading. A later version will copy the disc in the background.
 
 **Limits.** No internal resolution above 1x on Android yet (see [Vulkan renderer](#vulkan-renderer)). Close Content or
 Quit before leaving RetroArch: swiping it away saves only what RetroArch's periodic autosave already wrote (an in-game
