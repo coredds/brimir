@@ -3,10 +3,12 @@
 // (tests/unit/vdp1_raster_reference.cpp; vdp1_nx_reference.cpp per N x word). Brimir only.
 //
 // Dispatched indirectly (g_batchState kBatchStateResolveArgs) over the batch's unit range [unitLo, unitHi): with G =
-// min(unitHi - unitLo, 4096) groups, thread t of group g owns units u = unitLo + G (t + 64 r) + g, in rounds r = 0, 1, ..
-// while u < unitHi (one round for a native range of at most 64 G units; up to N^2 for an N x range). The words of a group
-// lie G apart, so the deep stacks around one apex, on neighbouring words, are resolved by different groups in parallel
-// instead of one after another by one group. Units outside the range have no fragment. A unit's fragments are the slots
+// min(unitHi - unitLo, 4096) groups, thread t of group g owns units u = unitLo + 16 (G (t / 16 + 4 r) + g) + t % 16, in
+// rounds r = 0, 1, .. while u < unitHi (one round for a native range of at most 64 G units; up to N^2 for an N x range):
+// a group has four runs of 16 neighbours (kResolveRun) that lie 16 G apart. The runs keep the reads of the counts,
+// offsets and framebuffer in few cache lines (with units G apart the pass took twice the time on an Adreno 740), and
+// the distance between them spreads the deep stacks around one apex, on neighbouring words, over several groups
+// instead of one after another in one group. Units outside the range have no fragment. A unit's fragments are the slots
 // in its bucket, g_bucket[begin, begin + n) with n = g_unitCounts[u] and begin + n = g_scanSums[u / 64] +
 // g_unitOffsets[u] (after the scatter pass). The slots are the order keys, distinct, in arbitrary order; applied in
 // ascending order with the write half of VDP1PlotPixel (ApplyFragment) to the unit's (main, mesh) word pair they give
@@ -59,32 +61,24 @@ struct UnitInfo {
 };
 
 UnitInfo GetUnit(uint unit, uint fb) {
-    uint offsets, sums, stride;
-    g_unitOffsets.GetDimensions(offsets, stride);
-    g_scanSums.GetDimensions(sums, stride);
     UnitInfo info;
     ResolveUnitWords(unit, fb, info.mainAddress, info.meshAddress);
     info.count = g_unitCounts[unit];
-    const uint end = (unit < offsets && (unit >> 6) < sums) ? g_scanSums[unit >> 6] + g_unitOffsets[unit] : 0;
+    const uint end = g_scanSums[unit >> 6] + g_unitOffsets[unit];
     info.count = min(info.count, end);
     info.begin = end - info.count;
     return info;
 }
 
-// Bucket entry i of the unit, or kNoKey outside the unit or the buffer
+// Bucket entry i of the unit, or kNoKey outside it
 uint BucketKey(UnitInfo info, uint i) {
-    uint capacity, stride;
-    g_bucket.GetDimensions(capacity, stride);
-    const uint index = info.begin + i;
-    return i < info.count && index < capacity ? g_bucket[index] : kNoKey;
+    return i < info.count ? g_bucket[info.begin + i] : kNoKey;
 }
 
 void LoadFragment(uint key, out uint target, out uint color) {
-    uint capacity, stride;
-    g_fragments.GetDimensions(capacity, stride);
     target = 0;
     color = 0;
-    if (key < capacity) {
+    if (key != kNoKey) {
         const Fragment f = g_fragments[key];
         target = f.target;
         color = f.color;
@@ -335,7 +329,7 @@ void CSMain(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
         }
         GroupMemoryBarrierWithGroupSync();
 
-        const uint unit = unitLo + (t + 64 * r) * groups + gid.x;
+        const uint unit = unitLo + ResolveUnitOffset(gid.x, t, r, groups);
         if (unit < unitHi && unit < limit && unit < counts && g_unitCounts[unit] != 0) {
             const UnitInfo info = GetUnit(unit, fb);
             if (info.count <= kSmallMax) {

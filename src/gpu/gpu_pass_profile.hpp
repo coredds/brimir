@@ -29,7 +29,7 @@ public:
         kVdp1NxErase, kVdp1NxFbWrite, kVdp1NxRebuild, kVdp1NxResolveFast, kVdp1NxFilter,
         kVdp1NxCrackFill,
         // VDP2
-        kVdp2Sprite, kVdp2SpriteNx, kVdp2Other,
+        kVdp2Sprite, kVdp2SpriteNx, kVdp2Nbgs, kVdp2NbgsFx, kVdp2Rbgs, kVdp2Compose, kVdp2Other,
         kLabelCount
     };
     static const char *Name(Label label);

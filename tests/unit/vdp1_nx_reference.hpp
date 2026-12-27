@@ -35,7 +35,8 @@
 //     Clipping, mesh, double interlace, the alternate field and the FB address come from the native coordinates
 //     (floor(X / N), floor(Y / N)) of every N x pixel. Lines are rejected as VDP1IsLineSystemClipped does, at native
 //     coordinates; the N x quad termination (a box with a margin) and LineStepper::SystemClip over the N x extent of the
-//     clip area drop no pixel the native clip would keep. Two slots per N x line step: key = base + 2 * step + isAA.
+//     clip area drop no pixel the native clip would keep. One slot per pixel, and one per antialias pixel the
+//     line can have (at most one per minor step).
 //     Degenerate quads (all four vertices collinear) follow ThinRule (T2: N copies offset 0..N-1 on the minor axis). A
 //     quad command is generated whole in the first native batch that holds one of its spans (a command the front half
 //     split at a batch capacity is skipped in the next batch: CommandCounts::Continuation).
@@ -50,7 +51,7 @@
 //     Without such a coordinate nothing changes. The + c was chosen by the sub-pixels between polygons that stay open
 //     on ten captured frames of five games: slightly fewer than without it, and corners at whole coordinates stay where
 //     they are.
-//   - Replicate: each native fragment of a native span becomes its N x N block, key = base + N^2 * nativeKey + j * N + i.
+//   - Replicate: each native fragment of a native span becomes its N x N block, row by row.
 //     For the commands whose native geometry wraps the 13-bit counters, decided from the command alone (so a command
 //     split over batches keeps one kind): an edge delta outside [-4096, 4095], a quad major delta of 2048 or more, or
 //     any native line longer than 1364 pixels (LineStepper's counters, vdp1_clip.hpp: every quad step's line of the
@@ -58,6 +59,8 @@
 //     quad without the quad path.
 //   Lines and polylines with LineRule::Parallel (L2) become N parallel N x lines (offset 0..N-1 on the minor axis, the
 //     major axis area-mapped to cover both end pixels' blocks), quad-kind spans without antialiasing.
+//
+// Keys: a span's fragments are numbered from its slotBase in drawing order, without gaps.
 //
 // Sub-batches: a native batch's N x spans are cut into sub-batches at a slot (and span) capacity, between spans; each
 // sub-batch has its own slot range from 0 and resolves on its own, in order. The order inside a sub-batch is the

@@ -5,17 +5,17 @@
 //
 // Thread i (i < spanCount) takes N x span spanOffset + i (Vdp1NxSpan) and its command (cmdOffset + cmdIndex). Its slots
 // are [slotBase, the next span's slotBase) (the last span's end at fragmentCount, the sub-batch's slot count); every slot
-// is written once, in increasing order: a fragment, or 0. A fragment's target is the N x one (vdp1_hw_params.hpp): N x
+// is written once: the span's fragments one after the other in drawing order, then 0. A fragment's target is the N x one (vdp1_hw_params.hpp): N x
 // unit (native unit) * N^2 + j * N + i, the native target's flags in bits 28-22. By kind:
 // - Rect (a row that is not horizontal is skipped and counted in g_batchState[kBatchStateBadRectSpans], as the reference throws): N x row N * y + subRow of the native row (x0, y0) - (x1, y1): the native LineStepper and SystemClip; native
 //   pixel p gives N sub-steps (textures and Gouraud by K = clamp(phase((N P + s) num / (N den)), c(P), c(P + 1)), phase
-//   floor forwards and ceil backwards) and its N x N block's row: slot N p + s is sub-texel i = s forwards, and
+//   floor forwards and ceil backwards) and its N x N block's row: its s-th fragment is sub-texel i = s forwards, and
 //   backwards i = 0 for s = 0 and i = N - s (sub-step s of the previous pixel; pixel 0 repeats itself) otherwise;
 // - Quad: the 32-bit LineStepper over the N x end points, SystemClip over the N x extent of the clip area, antialiased
 //   as the span says; texture and Gouraud steppers over the N x length, HSS from the native-equivalent length dmaj / N;
-//   slot 2 * step + isAA;
+//   an antialias pixel follows its step's pixel;
 // - Replicate: the native raster's line loop (include/vdp1_raster_line.hlsli), each native fragment written as its
-//   N x N block at slots N^2 * (2 * step + isAA) + j * N + i.
+//   N x N block, row by row.
 // Clipping, mesh, double interlace, the alternate field and the FB address come from the native coordinates
 // (floor(X / N), floor(Y / N)) of each N x pixel.
 // Bindings (src/gpu/vdp1/vdp1_bindings.hpp kRasterNxBindings): commands (0), N x spans (1), VDP1 VRAM (2), fragments
@@ -222,8 +222,8 @@ void NxLeaveOutNative(CommandParams cmd, int x, int y) {
 }
 #endif
 
-// Sub-pixel (i, j) of native pixel (x, y) at `slot`
-void NxPlot(NxPlotter p, inout SlotWriter w, int x, int y, uint i, uint j, uint slot, uint color) {
+// Sub-pixel (i, j) of native pixel (x, y)
+void NxPlot(NxPlotter p, inout SlotWriter w, int x, int y, uint i, uint j, uint color) {
     if ((uint(x ^ y) & p.meshHoles) != 0) {
 #if VDP1_NX_COVER
         NxLeaveOut(p, x, y, i, j);
@@ -235,7 +235,7 @@ void NxPlot(NxPlotter p, inout SlotWriter w, int x, int y, uint i, uint j, uint 
     }
     const uint target = p.targetFlags | NxFbPlace(p, x, y);
     const uint unit = Vdp1NxUnit(Vdp1FragUnit(target), j * p.n + i, p.n);
-    WriteSlot(w, slot, unit, Vdp1MakeNxFragmentTarget(unit, target), color);
+    WriteSlot(w, unit, Vdp1MakeNxFragmentTarget(unit, target), color);
 }
 
 // The native pixel (xy) and sub-pixel (zw) of a quad's N x pixel inside the system clip
@@ -244,11 +244,11 @@ uint4 NxSplit(NxPlotter p, int X, int Y) {
     return uint4(native, uint2(X, Y) - native * p.n);
 }
 
-// N x pixel (X, Y) of a quad at `slot`
-void NxPlotQuad(NxPlotter p, inout SlotWriter w, int X, int Y, uint slot, uint color) {
+// N x pixel (X, Y) of a quad
+void NxPlotQuad(NxPlotter p, inout SlotWriter w, int X, int Y, uint color) {
     if (uint(X) <= p.lastX && uint(Y) <= p.lastY) {
         const uint4 at = NxSplit(p, X, Y);
-        NxPlot(p, w, int(at.x), int(at.y), at.z, at.w, slot, color);
+        NxPlot(p, w, int(at.x), int(at.y), at.z, at.w, color);
     }
 }
 
@@ -400,7 +400,7 @@ uint StateColor(PixelStates st, uint s) {
     return ((s < 2 ? st.color[0] : st.color[1]) >> ((s & 1) * 16)) & 0xFFFF;
 }
 
-// Native pixel p's N x N block row: slot N p + s. Forwards sub-texel s takes sub-step s of p; backwards sub-texel 0 is
+// Native pixel p's N x N block row. Forwards sub-texel s takes sub-step s of p; backwards sub-texel 0 is
 // sub-step 0 of p and sub-texel N - s (s > 0) sub-step s of p - 1 (pixel 0: its own sub-step 0). `back`: 1 backwards
 void EmitRectBlock(NxPlotter p, inout SlotWriter w, uint n, uint back, uint pixel, int x, int y, uint j, PixelStates cur,
                    PixelStates prev) {
@@ -413,7 +413,7 @@ void EmitRectBlock(NxPlotter p, inout SlotWriter w, uint n, uint back, uint pixe
         const bool drawn = before != 0 ? StateDrawn(prev, k) : StateDrawn(cur, k);
         const uint color = before != 0 ? StateColor(prev, k) : StateColor(cur, k);
         if (has && drawn) {
-            NxPlot(p, w, x, y, i, j, n * pixel + s, color);
+            NxPlot(p, w, x, y, i, j, color);
         }
 #if VDP1_NX_COVER
         else if (has) {
@@ -556,9 +556,9 @@ void RasterQuad(NxSpan span, CommandParams cmd, inout SlotWriter w, uint n) {
         const uint color = cmd.color & 0xFFFF;
         for (LineStep(ln); LineCanStep(ln); aa = LineStep(ln)) {
             const uint c = PlotColor(p, color, GouraudBlend(gouraud, color));
-            NxPlotQuad(p, w, ln.x, ln.y, 2 * (ln.step - 1), c);
+            NxPlotQuad(p, w, ln.x, ln.y, c);
             if (aa) {
-                NxPlotQuad(p, w, ln.x + ln.aaXInc, ln.y + ln.aaYInc, 2 * (ln.step - 1) + 1, c);
+                NxPlotQuad(p, w, ln.x + ln.aaXInc, ln.y + ln.aaYInc, c);
             }
             if (p.gouraudEnable) {
                 GouraudStep(gouraud);
@@ -603,9 +603,9 @@ void RasterQuad(NxSpan span, CommandParams cmd, inout SlotWriter w, uint n) {
         TextureStepPixel(u);
         if (!texel.hasEndCode && ((texel.transparent ? 1 : 0) & leaveTransparent) == 0) {
             const uint c = PlotColor(p, texel.color, GouraudBlend(gouraud, texel.color & 0xFFFF));
-            NxPlotQuad(p, w, ln.x, ln.y, 2 * (ln.step - 1), c);
+            NxPlotQuad(p, w, ln.x, ln.y, c);
             if (aa) {
-                NxPlotQuad(p, w, ln.x + ln.aaXInc, ln.y + ln.aaYInc, 2 * (ln.step - 1) + 1, c);
+                NxPlotQuad(p, w, ln.x + ln.aaXInc, ln.y + ln.aaYInc, c);
             }
         }
 #if VDP1_NX_COVER
@@ -673,5 +673,5 @@ void RasterSpan(uint3 id) {
     }
 
     // The slots after the last fragment
-    ZeroSlotsUpTo(writer, writer.end);
+    ZeroSlotsLeft(writer);
 }

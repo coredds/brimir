@@ -983,6 +983,13 @@ bool Vdp2VulkanBackend::Record(const Vdp2FrameRecord &frame, uint32_t contextInd
                     common.bgLayers = pass.layers;
                     Dispatch(cmd, pipeline, arenaBlock, layerOffset, common, batch.layerStartY,
                              batch.layerLines * scale, scaledGroupsX, pass.count, outputSize, scale);
+                    if (m_profile != nullptr) {
+                        // Diagnostics only: one pass after the other, each timed
+                        Barrier(cmd, kCompute, VK_ACCESS_SHADER_WRITE_BIT, kCompute, kShaderRW);
+                        m_profile->Stamp(cmd, pipeline == kNbgs     ? GpuPassProfile::kVdp2Nbgs
+                                              : pipeline == kNbgsFx ? GpuPassProfile::kVdp2NbgsFx
+                                                                    : GpuPassProfile::kVdp2Rbgs);
+                    }
                     ++passes;
                 }
             };
@@ -992,12 +999,18 @@ bool Vdp2VulkanBackend::Record(const Vdp2FrameRecord &frame, uint32_t contextInd
             Barrier(cmd, kCompute, VK_ACCESS_SHADER_WRITE_BIT, kCompute, kShaderRW);
         }
         if (batch.composeLines > 0) {
+            if (m_profile != nullptr) {
+                m_profile->Stamp(cmd, GpuPassProfile::kVdp2Other);
+            }
             const uint32_t composeOffset = static_cast<uint32_t>(arenaBase) + batch.composeParamsOffset;
             Dispatch(cmd, kCompose, arenaBlock, composeOffset, batch.common, batch.composeStartY,
                      batch.composeLines * scale, scaledGroupsX, 1, outputSize, scale, nxSprites ? scale : 0,
                      nxSprites ? arenaBlock.nxComposeSet : VK_NULL_HANDLE);
             stats.nxComposes += nxSprites ? 1 : 0;
             Barrier(cmd, kCompute, VK_ACCESS_SHADER_WRITE_BIT, kCompute, kShaderRW);
+            if (m_profile != nullptr) {
+                m_profile->Stamp(cmd, GpuPassProfile::kVdp2Compose);
+            }
             stats.composeOutputSize = outputSize;
         }
     }

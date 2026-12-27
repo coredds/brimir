@@ -52,11 +52,22 @@ RasterExpectation ExpectedRaster(const gpu::Vdp1OpList &ops, const gpu::Vdp1Draw
     e.slots.assign(b.fragmentCount, gpu::Vdp1Fragment{0, 0});
     e.counts.assign(gpu::kUnitCount, 0);
     std::vector<ref::Fragment> fragments;
+    uint32 keys = 0;
     for (uint32 s = 0; s < b.spanCount; ++s) {
         const ref::Span span = ref::DecodeSpan(ops.spans[b.spanOffset + s]);
         const gpu::Vdp1CommandParams &c = ops.commands[b.cmdOffset + span.cmdIndex];
+        const size_t before = fragments.size();
         ref::RasterSpan(ref::DecodeRasterState(c.rasterFlags, b.drawFB), ref::DecodeCommand(c), span, vram, {},
                         fragments);
+        // The shader writes a span's fragments one after the other from its fragBase, in the keys' order
+        uint32 slot = span.fragBase;
+        for (size_t f = before; f < fragments.size(); ++f) {
+            if (f > before && keys >= fragments[f].key) {
+                throw std::logic_error("ExpectedRaster: a span's keys not in order");
+            }
+            keys = fragments[f].key;
+            fragments[f].key = slot++;
+        }
     }
     for (const ref::Fragment &f : fragments) {
         if (f.key >= b.fragmentCount) {

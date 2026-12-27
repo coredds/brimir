@@ -1088,7 +1088,9 @@ private:
         nx.texV = texV;
         nx.gouraudL = gl;
         nx.gouraudR = gr;
-        nx.slots = 2 * line.length;
+        // Its pixels, and at most one antialias pixel per minor step
+        const uint32 minor = static_cast<uint32>(std::min(std::abs(b.x() - a.x()), std::abs(b.y() - a.y())));
+        nx.slots = line.length + (aa ? std::min<uint32>(line.length, minor + 1) : 0);
         m_out.push_back(nx);
     }
 
@@ -1580,12 +1582,26 @@ std::vector<std::pair<uint32, uint32>> SplitSubBatches(const Options &o, std::ve
 void RasterSpan(uint32 n, const ref::RasterState &state, const ref::CommandParams &cmd, const NxSpan &span,
                 const uint8 *vram, std::vector<NxFragment> &out, const CoverMark &mark) {
     t_mark = mark;
+    const size_t before = out.size();
     switch (span.kind) {
     case SpanKind::Rect: RasterRect(n, state, cmd, span, vram, out); break;
     case SpanKind::Quad: RasterQuad(n, state, cmd, span, vram, out); break;
     case SpanKind::Replicate: RasterReplicate(n, state, cmd, span, vram, out); break;
     }
     t_mark = {};
+    // The kinds number their fragments by step and sub-step, with gaps; the keys are their ranks
+    std::vector<uint32> steps;
+    for (size_t f = before; f < out.size(); ++f) {
+        steps.push_back(out[f].key);
+    }
+    std::sort(steps.begin(), steps.end());
+    if (std::adjacent_find(steps.begin(), steps.end()) != steps.end()) {
+        throw std::logic_error("RasterSpan: two fragments with one key");
+    }
+    for (size_t f = before; f < out.size(); ++f) {
+        const auto rank = std::lower_bound(steps.begin(), steps.end(), out[f].key) - steps.begin();
+        out[f].key = span.slotBase + static_cast<uint32>(rank);
+    }
 }
 
 NxResolveStats Resolve(uint32 drawFB, std::vector<NxFragment> fragments, NxFbram &nx, ResolveOrder order) {

@@ -158,4 +158,12 @@ uint Vdp1EraseFb(uint f) { return f & 1; }
 bool Vdp1EraseMirrorAlt(uint f) { return BitTest(f, 1); }
 bool Vdp1EraseClearMesh(uint f) { return BitTest(f, 2); }
 
+// The resolve passes' dispatch: the unit, from the range's first one, of thread `thread` of group `group` of `groups` in
+// round `round`: a group has four runs of kResolveRun neighbours, 16 `groups` apart (vdp1_resolve.hlsli says why)
+static const uint kResolveRun = 16;
+
+uint ResolveUnitOffset(uint group, uint thread, uint round, uint groups) {
+    return ((thread / kResolveRun + 64 / kResolveRun * round) * groups + group) * kResolveRun + thread % kResolveRun;
+}
+
 #endif

@@ -6,7 +6,7 @@
 // Thread i (i < spanCount) takes span spanOffset + i and its command (cmdOffset + cmdIndex):
 // - rejects the line as VDP1IsLineSystemClipped does, else builds the LineStepper, runs SystemClip and steps the line
 //   one pixel at a time (Gouraud and texture steppers alongside, as software);
-// - every pixel VDP1PlotPixel would write becomes a fragment in slot fragBase + 2 * step + isAA (the order key; the
+// - every pixel VDP1PlotPixel would write becomes a fragment in the span's next slot from fragBase (the order key; the
 //   fragment buffer holds no key) and counts one for its unit (the FBRAM word and field) in g_unitCounts;
 // - writes every one of the span's 2 * Length() slots: the fragment, or 0 (not live) for a slot without one. The spans'
 //   slots partition [0, fragmentCount), so the batch's fragment buffer needs no clearing;
@@ -66,5 +66,5 @@ void RasterSpan(uint3 id) {
                      Vdp1SpanTexV(span.stepTexV), writer, true, room);
 
     // The slots after the last fragment
-    ZeroSlotsUpTo(writer, writer.end);
+    ZeroSlotsLeft(writer);
 }

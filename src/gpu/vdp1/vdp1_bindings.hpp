@@ -242,7 +242,7 @@ static_assert(kMaxPushConstantSize == 36);
 /// - scatter: kScatterSlotsPerThread slots per thread, ceil(fragmentCount / kScatterSlotsPerGroup) groups (at most
 ///   16384; one slot per thread would need 65536 groups for a full batch, beyond the guaranteed 65535);
 /// - resolve: vkCmdDispatchIndirect at kBatchStateResolveArgs: G = min(unitHi - unitLo, kResolveGroupCount = 4096)
-///   groups (batch_range writes it); thread t of group g owns units unitLo + G (t + 64 r) + g, round r = 0 for the
+///   groups (batch_range writes it); thread t of group g owns units unitLo + 16 (G (t / 16 + 4 r) + g) + t % 16, round r = 0 for the
 ///   native range (at most 64 G units) and up to N^2 - 1 for an N x range (resolve_nx);
 /// - erase: kEraseGroupSize x kEraseGroupSize groups over the region (x3 - x1 by y3 - y1 + 1 words);
 /// - fb_write_mark, fb_write, fb_write_clear: one thread per record of the run, ceil(count / 64) groups each (at most
