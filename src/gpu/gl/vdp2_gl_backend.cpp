@@ -636,6 +636,7 @@ bool Vdp2GlBackend::Record(const Vdp2FrameRecord &frame) {
         }
     };
 
+    const uint32_t nativeNBGs = NativeDetailNBGs(frame, scale);
     // Batches in record order: clears, copies, then sprite and backgrounds over the layer rows, then compose.
     for (size_t batchIndex = 0; batchIndex < frame.batches.size(); ++batchIndex) {
         const Vdp2Batch &batch = frame.batches[batchIndex];
@@ -695,6 +696,7 @@ bool Vdp2GlBackend::Record(const Vdp2FrameRecord &frame) {
                 if (pass.count > 0) {
                     VDP2CommonRenderParams common = batch.common;
                     common.bgLayers = pass.layers;
+                    common.nativeNBGs = nativeNBGs;
                     Dispatch(program, layerOffset, common, batch.layerStartY, batch.layerLines, groupsX, pass.count,
                              outputSize, scale);
                 }
@@ -711,7 +713,9 @@ bool Vdp2GlBackend::Record(const Vdp2FrameRecord &frame) {
         if (batch.composeLines > 0) {
             assert(arenaRangeOk(batch.composeParamsOffset, sizeof(VDP2ComposeParams)));
             // With N x sprites, on the N x sprite layers at the N x pixel
-            Dispatch(kCompose, arenaBase + batch.composeParamsOffset, batch.common, batch.composeStartY,
+            VDP2CommonRenderParams common = batch.common;
+            common.nativeNBGs = nativeNBGs;
+            Dispatch(kCompose, arenaBase + batch.composeParamsOffset, common, batch.composeStartY,
                      batch.composeLines, groupsX, 1, outputSize, scale, nxSprites ? scale : 0, nxSprites);
             stats.nxComposes += nxSprites ? 1 : 0;
             // The composite it stored, then the next compose pass's stores; its texelFetch of the layer images before

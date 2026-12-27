@@ -49,7 +49,7 @@ inline constexpr uint32_t kVdp2RenderNbgsFx_CommonRenderParams_outputSize = 44;
 inline constexpr uint32_t kVdp2RenderNbgsFx_CommonRenderParams_renderScale = 48;
 inline constexpr uint32_t kVdp2RenderNbgsFx_CommonRenderParams_spriteScale = 52;
 inline constexpr uint32_t kVdp2RenderNbgsFx_CommonRenderParams_bgLayers = 56;
-inline constexpr uint32_t kVdp2RenderNbgsFx_CommonRenderParams_pad = 60;
+inline constexpr uint32_t kVdp2RenderNbgsFx_CommonRenderParams_nativeNBGs = 60;
 inline constexpr uint32_t kVdp2RenderNbgsFx_CommonRenderParams_size = 64;
 
 // GlobalWindowParams

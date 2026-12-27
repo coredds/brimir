@@ -30,9 +30,11 @@ struct CommonRenderParams {
     // sprite layers).
     uint spriteScale;
     // Brimir: the layer each dispatch z of a backgrounds pass draws, 3 bits each from bit 0 (vdp2_bgs.hlsli). Set per
-    // dispatch; 0 elsewhere. The block is 64 bytes (it aligns to 8).
+    // dispatch; 0 elsewhere.
     uint bgLayers;
-    uint pad;
+    // Brimir: bit n: NBGn is drawn and read at the native size in its layer of the N x background image, as its dots
+    // have no detail between the native pixels (N > 1). The block is 64 bytes.
+    uint nativeNBGs;
 };
 
 #endif

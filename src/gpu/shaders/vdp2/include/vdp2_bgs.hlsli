@@ -25,7 +25,8 @@
 // - internal resolution N (CommonRenderParams::renderScale): one thread per native pixel draws its N x N dots, each a
 //   texel of the N x background layer image (the sprite and mesh layers are in a native image of their own): the
 //   parameters, the line's state, windows and coefficients are the same for all of them, and dots at the same place of
-//   the background are fetched once. A dot's sample is "native value + (sub-position * step) / span" (NBGSubPosition,
+//   the background are fetched once (an NBG of CommonRenderParams::nativeNBGs, without zoom or a scroll fraction that
+//   shows, has one dot per native pixel, at the native size in its layer). A dot's sample is "native value + (sub-position * step) / span" (NBGSubPosition,
 //   RBGSubPosition; stage1c-upscaling-research.md sections 1.2-1.4), which is the native value at sub-position 0:
 //   NBG scroll, zoom, line zoom, vertical scroll and vertical cell scroll; RBG screen coordinates along the line and
 //   between lines with the line's own increments; RBG scale coefficients between a line's entry and the entry one
@@ -129,10 +130,14 @@ static const uint renderScale = UnpackRenderScale(g_commonParams.renderScale);
 // ---------------------------------------------------------------------------------------------------------------------
 // Utilities
 
+// Brimir: the dots per native pixel, each way, of the layer this thread draws: renderScale, or 1 for an NBG drawn at the
+// native size (CommonRenderParams::nativeNBGs). Set by CSMain.
+static uint layerScale;
+
 // Brimir: every dot of the native pixel whose first dot is `at`
 void StoreDots(uint3 at, uint4 color) {
-    for (uint j = 0; j < renderScale; ++j) {
-        for (uint i = 0; i < renderScale; ++i) {
+    for (uint j = 0; j < layerScale; ++j) {
+        for (uint i = 0; i < layerScale; ++i) {
             g_layerOut[uint3(at.x + i, at.y + j, at.z)] = color;
         }
     }
@@ -1166,8 +1171,8 @@ void DrawNBG(uint2 pos, // dispatch coordinates (native)
     // the background repeats it (without zoom, all of them do unless the scroll has a large fraction).
     uint2 last = 0;
     uint4 color = 0;
-    for (uint n = 0; n < renderScale * renderScale; ++n) {
-        const uint2 dot = uint2(n % renderScale, n / renderScale);
+    for (uint n = 0; n < layerScale * layerScale; ++n) {
+        const uint2 dot = uint2(n % layerScale, n / layerScale);
         uint2 span;
         const uint2 nbgSub = NBGSubPosition(params, index, pos.y, dot, span);
         const uint2 scrollPos = NBGScrollPos(params, nbgLine, index, x, nbgSub, span);
@@ -1465,7 +1470,8 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
         return;
     }
     const uint layer = BitExtract(g_commonParams.bgLayers, id.z * 3, 3);
-    const uint3 at = uint3(nativeOut * renderScale, layer);
+    layerScale = layer <= 3 && BitTest(g_commonParams.nativeNBGs, layer) ? 1 : renderScale;
+    const uint3 at = uint3(nativeOut * layerScale, layer);
 #if VDP2_BGS_PASS == VDP2_BGS_RBGS
     DrawRBG(drawCoord, at, layer - 4);
 #else

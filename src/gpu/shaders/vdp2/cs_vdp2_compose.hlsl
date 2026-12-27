@@ -182,7 +182,9 @@ uint2 SpritePos(uint2 outPos) {
 // and mesh layers from their image at SpritePos, blank for kBGLayerInvalid (D3D12's out-of-bounds read).
 uint4 LoadLayer(uint bgLayer, uint2 outPos) {
     if (bgLayer < kBGLayerSprite) {
-        return g_layerIn[uint3(outPos, bgLayer)];
+        // NBGs without detail between the native pixels are drawn at the native size
+        const bool native = bgLayer <= kBGLayerNBG3 && BitTest(g_commonParams.nativeNBGs, bgLayer);
+        return g_layerIn[uint3(native ? NativePos(outPos) : outPos, bgLayer)];
     }
     if (bgLayer <= kBGLayerMesh) {
         return g_spriteLayerIn[uint3(SpritePos(outPos), bgLayer - kBGLayerSprite)];

@@ -342,7 +342,10 @@ struct VDP2CommonRenderParams {
     // Brimir: the layer each dispatch z of a backgrounds pass draws, 3 bits each from bit 0 (vdp2_bgs_passes.hpp
     // BgsPass::layers). Set per dispatch by the back half; 0 for the other passes and in the front half.
     HLSLuint bgLayers;
-    HLSLuint pad; // std430 tail (the block aligns to 8)
+    // Brimir: at internal resolution N > 1, the NBGs (bit n: NBGn) without detail between the native pixels in this
+    // frame (vdp2_bgs_passes.hpp NativeDetailNBGs): the backgrounds passes draw them, and compose reads them, at the
+    // native size in their layer of the N x background image. Set per dispatch by the back half; 0 at N = 1.
+    HLSLuint nativeNBGs;
 };
 static_assert(sizeof(VDP2CommonRenderParams) == 64);
 static_assert(sizeof(VDP2CommonRenderParams) <= 128, "must fit the minimum maxPushConstantsSize");

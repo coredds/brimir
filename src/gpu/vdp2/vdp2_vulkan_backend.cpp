@@ -883,6 +883,7 @@ bool Vdp2VulkanBackend::Record(const Vdp2FrameRecord &frame, uint32_t contextInd
         }
     };
 
+    const uint32_t nativeNBGs = NativeDetailNBGs(frame, scale);
     // Batches in record order: clears, copies, then sprite and backgrounds over the layer rows, then compose, each
     // with the resolution its lines were rendered at.
     std::vector<VkBufferCopy> regions[3];
@@ -980,6 +981,7 @@ bool Vdp2VulkanBackend::Record(const Vdp2FrameRecord &frame, uint32_t contextInd
                 if (pass.count > 0) {
                     VDP2CommonRenderParams common = batch.common;
                     common.bgLayers = pass.layers;
+                    common.nativeNBGs = nativeNBGs;
                     Dispatch(cmd, pipeline, arenaBlock, layerOffset, common, batch.layerStartY, batch.layerLines,
                              groupsX, pass.count, outputSize, scale);
                     if (m_profile != nullptr) {
@@ -1002,7 +1004,9 @@ bool Vdp2VulkanBackend::Record(const Vdp2FrameRecord &frame, uint32_t contextInd
                 m_profile->Stamp(cmd, GpuPassProfile::kVdp2Other);
             }
             const uint32_t composeOffset = static_cast<uint32_t>(arenaBase) + batch.composeParamsOffset;
-            Dispatch(cmd, kCompose, arenaBlock, composeOffset, batch.common, batch.composeStartY,
+            VDP2CommonRenderParams common = batch.common;
+            common.nativeNBGs = nativeNBGs;
+            Dispatch(cmd, kCompose, arenaBlock, composeOffset, common, batch.composeStartY,
                      batch.composeLines, groupsX, 1, outputSize, scale, nxSprites ? scale : 0,
                      nxSprites ? arenaBlock.nxComposeSet : VK_NULL_HANDLE);
             stats.nxComposes += nxSprites ? 1 : 0;

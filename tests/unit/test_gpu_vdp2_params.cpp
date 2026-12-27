@@ -232,6 +232,7 @@ TEST_CASE("RotDotShr10 and RotCoordShr equal the int64_t expressions on 1,000,00
         CHECK_OFFSET(VDP2CommonRenderParams, renderScale, k##shader##_CommonRenderParams_renderScale);                 \
         CHECK_OFFSET(VDP2CommonRenderParams, spriteScale, k##shader##_CommonRenderParams_spriteScale);                 \
         CHECK_OFFSET(VDP2CommonRenderParams, bgLayers, k##shader##_CommonRenderParams_bgLayers);                       \
+        CHECK_OFFSET(VDP2CommonRenderParams, nativeNBGs, k##shader##_CommonRenderParams_nativeNBGs);                   \
         CHECK_SIZE(VDP2CommonRenderParams, k##shader##_CommonRenderParams_size);                                       \
     } while (false)
 

@@ -85,7 +85,9 @@ checks every module's Workgroup variables against it.
 - bgs and compose are dispatched over the native pixels (`(HRes / 32, lines, z)`), and each thread draws the N x N dots
   of its pixel (X, Y) = (N x + i, N row + j), which share the parameters, windows, line state and rotation coefficients;
   a background dot at the previous one's place of the background repeats it (one thread per dot took twice the time on
-  an Adreno 740); bgs writes the background layer texel (X, N * row + j), compose writes the composite at `Y * (N * HRes) + X` and reads every native input (sprite
+  an Adreno 740); an NBG without detail between the native pixels in the whole frame (`CommonRenderParams::nativeNBGs`,
+  `NativeDetailNBGs` in `vdp2_bgs_passes.hpp`: no zoom, effects or scroll fraction that shows) is drawn and read once
+  per native pixel, at the native size in its layer; bgs writes the background layer texel (X, N * row + j), compose writes the composite at `Y * (N * HRes) + X` and reads every native input (sprite
   layers and attributes, colour calculation window, RBG line colours, LNCL/BACK) at the native pixel, colour gradation
   taps at X - N and X - 2N; the colour calculation window and the RBG line colours are native; a vertical mosaic load reads the same sub-pixel of the earlier row;
 - the sprite pass and the NBG fetch pass are native; `outputSize` stays the native size everywhere;

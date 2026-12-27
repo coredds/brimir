@@ -1841,6 +1841,85 @@ TEST_CASE("SelectBgsPasses draws the layers compose reads, each with one shader"
         CHECK(Layers(p.rbgs) == L{});
     }
 }
+
+TEST_CASE("NativeDetailNBGs: the NBGs whose N x N dots are all alike in the whole frame", "[vdp2][front]") {
+    // Two batches of 100 rows with NBG0-3 shown, none zoomed, at whole dots
+    Vdp2FrameRecord frame{};
+    std::array<VDP2LayerRenderParams, 2> params{};
+    for (VDP2LayerRenderParams &p : params) {
+        for (NBGParams &nbg : p.nbg) {
+            nbg.base.enabled = true;
+            nbg.scrollAmount = {5u << 8, 7u << 8};
+            nbg.scrollInc = {0x100, 0x100};
+        }
+    }
+    for (VDP2NBGLine &line : frame.nbgLines) {
+        line.scrollIncH = 0x100;
+    }
+    for (uint32_t b = 0; b < 2; ++b) {
+        Vdp2Batch batch = BgsBatch(0b111100, 0b001111);
+        batch.layerStartY = b * 100;
+        batch.layerLines = 100;
+        batch.layerParamsOffset = b * static_cast<uint32_t>(sizeof(VDP2LayerRenderParams));
+        frame.batches.push_back(batch);
+    }
+    const auto native = [&](uint32_t scale) {
+        frame.arena.resize(sizeof(params));
+        std::memcpy(frame.arena.data(), params.data(), sizeof(params));
+        return NativeDetailNBGs(frame, scale);
+    };
+    CHECK(native(1) == 0);
+    CHECK(native(2) == 0b1111);
+    CHECK(native(4) == 0b1111);
+
+    SECTION("a fraction of a dot shows once the last sub-pixel crosses into the next dot") {
+        params[1].nbg[1].scrollAmount.x += 0x7F;
+        params[1].nbg[2].scrollAmount.y += 0x7F;
+        CHECK(native(2) == 0b1111);
+        CHECK(native(3) == 0b1001);
+        params[1].nbg[1].scrollAmount.x += 1;
+        CHECK(native(2) == 0b1101);
+    }
+    SECTION("a line's own scroll") {
+        frame.nbgLines[2 * kMaxResV + 150].fracScrollX = 0x80;
+        frame.nbgLines[3 * kMaxResV + 199].fracScrollY = 0x80;
+        frame.nbgLines[0 * kMaxResV + 200].fracScrollY = 0x80; // not a row of the frame
+        CHECK(native(2) == 0b0011);
+    }
+    SECTION("zoom") {
+        frame.nbgLines[0].scrollIncH = 0x101;
+        frame.nbgLines[kMaxResV].scrollIncH = 0x200;
+        params[0].nbg[2].scrollInc.y = 0x200;
+        CHECK(native(2) == 0b1000);
+    }
+    SECTION("single-density interlace: the second row of a pair is half a dot on") {
+        for (Vdp2Batch &batch : frame.batches) {
+            batch.common.displayParams.interlaceMode = 2;
+        }
+        CHECK(native(2) == 0b1111);
+        params[0].nbg[0].scrollAmount.y += 0x40;
+        CHECK(native(2) == 0b1110);
+        for (Vdp2Batch &batch : frame.batches) {
+            batch.common.displayParams.exclusiveMonitor = 1;
+        }
+        CHECK(native(2) == 0b1111);
+    }
+    SECTION("effects") {
+        frame.batches[1].nbgEffects = 0b0100;
+        CHECK(native(2) == 0b1011);
+    }
+    SECTION("a layer that is not drawn or disabled does not matter") {
+        params[0].nbg[0].scrollAmount.x = 0x80;
+        params[0].nbg[3].scrollAmount.x = 0x80;
+        params[0].nbg[0].base.enabled = false;
+        frame.batches[0].common.layerParams.layerEnabled = 0b011100;
+        CHECK(native(2) == 0b1111);
+    }
+    SECTION("parameters outside the arena") {
+        frame.batches[1].layerParamsOffset += 4;
+        CHECK(native(2) == 0);
+    }
+}
 TEST_CASE("Vdp2FrontEnd flags the NBGs that need the effects shader", "[vdp2][front]") {
     // NBG0 and NBG1 on; NBG1 with mosaic from line 60 to 119, NBG0 with vertical cell scroll from line 120.
     FrontRig rig;

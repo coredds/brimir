@@ -6,6 +6,7 @@
 
 #include "vdp2_front.hpp"
 
+#include <algorithm>
 #include <cstdint>
 
 namespace brimir::gpu::vdp2 {
@@ -58,6 +59,64 @@ inline BgsPasses SelectBgsPasses(const Vdp2Batch &batch) {
     }
     passes.nbgs.Add(kBgLayerColorCalcWindow);
     return passes;
+}
+
+/// @brief At internal resolution `scale`, the NBGs (bit n: NBGn) whose N x N dots per native pixel are the same in every
+/// row the frame draws: no zoom, no effects, and no scroll fraction that takes a sub-pixel (vdp2_bgs.hlsli
+/// NBGSubPosition) into the next dot. The back half draws them at the native size, once per pixel, in their own layer of
+/// the background image (VDP2CommonRenderParams::nativeNBGs). For the whole frame, since a compose dispatch may cover
+/// rows of several batches.
+inline uint32_t NativeDetailNBGs(const Vdp2FrameRecord &frame, uint32_t scale) {
+    if (scale <= 1) {
+        return 0;
+    }
+    uint32_t native = 0b1111;
+    for (const Vdp2Batch &batch : frame.batches) {
+        if (batch.layerLines == 0) {
+            continue;
+        }
+        if (uint64_t{batch.layerParamsOffset} + sizeof(VDP2LayerRenderParams) > frame.arena.size()) {
+            return 0;
+        }
+        const auto &params =
+            *reinterpret_cast<const VDP2LayerRenderParams *>(frame.arena.data() + batch.layerParamsOffset);
+        const BgsPasses passes = SelectBgsPasses(batch);
+        const auto drawn = [](const BgsPass &pass, uint32_t layer) {
+            for (uint32_t z = 0; z < pass.count; ++z) {
+                if (((pass.layers >> (z * kBgLayerBits)) & ((1u << kBgLayerBits) - 1)) == layer) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        const auto &display = batch.common.displayParams;
+        const bool halfRows = display.interlaceMode == static_cast<uint32_t>(ymir::vdp::InterlaceMode::SingleDensity) &&
+                              !display.exclusiveMonitor;
+        const uint32_t spanY = halfRows ? 2 * scale : scale;
+        for (uint32_t n = 0; n < 4; ++n) {
+            const uint32_t bit = 1u << n;
+            if (drawn(passes.nbgsFx, n)) {
+                native &= ~bit;
+            }
+            const NBGParams &nbg = params.nbg[n];
+            if ((native & bit) == 0 || !drawn(passes.nbgs, n) || !nbg.base.enabled) {
+                continue;
+            }
+            const uint32_t lastSubY = ((spanY - 1) * nbg.scrollInc.y) / spanY;
+            const uint32_t endY = std::min(batch.layerStartY + batch.layerLines, kMaxResV);
+            for (uint32_t y = batch.layerStartY; y < endY; ++y) {
+                const VDP2NBGLine &line = frame.nbgLines[n * kMaxResV + y];
+                const uint32_t incH = static_cast<uint32_t>(line.scrollIncH);
+                const uint32_t fracX = (static_cast<uint32_t>(line.fracScrollX) + nbg.scrollAmount.x) & 0xFF;
+                const uint32_t fracY = (static_cast<uint32_t>(line.fracScrollY) + nbg.scrollAmount.y) & 0xFF;
+                if ((incH & 0xFF) != 0 || fracX + ((scale - 1) * incH) / scale > 0xFF || fracY + lastSubY > 0xFF) {
+                    native &= ~bit;
+                    break;
+                }
+            }
+        }
+    }
+    return native;
 }
 
 } // namespace brimir::gpu::vdp2
