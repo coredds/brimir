@@ -28,7 +28,8 @@ uint ReadVRAM8(uint address) {
 
 uint ReadVRAM16(uint address) {
     address &= kVRAMMask & ~1u;
-    return (ReadVRAM8(address) << 8) | ReadVRAM8(address + 1);
+    const uint bytes = g_vram.Load(address & ~3u) >> ((address & 2) * 8);
+    return ((bytes & 0xFF) << 8) | ((bytes >> 8) & 0xFF);
 }
 
 // The clip rectangles with doubleV applied (VDP1IsPixelSystemClipped / VDP1IsPixelUserClipped)
@@ -88,11 +89,6 @@ static uint s_unitHi = 0;
 void WriteSlot(inout SlotWriter w, uint slot, uint unit, uint target, uint color) {
     if (slot < w.next || slot >= w.end) {
         return; // outside the span's slots (a span list that does not match its commands)
-    }
-    uint counts, stride;
-    g_unitCounts.GetDimensions(counts, stride);
-    if (unit >= counts) {
-        return; // a counts buffer smaller than the unit range: the slot stays empty
     }
     ZeroSlotsUpTo(w, slot);
     Fragment f;

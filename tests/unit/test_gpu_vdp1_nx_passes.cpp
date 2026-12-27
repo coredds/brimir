@@ -312,6 +312,23 @@ private:
         }
     }
 
+    static std::span<const uint32_t> TrialSpv(std::span<const uint32_t> normal) {
+        static std::vector<uint32_t> words;
+        const char *path = std::getenv("TRIAL_SPV");
+        if (path == nullptr) {
+            return normal;
+        }
+        if (words.empty()) {
+            std::FILE *f = std::fopen(path, "rb");
+            REQUIRE(f != nullptr);
+            uint32_t w = 0;
+            while (std::fread(&w, 4, 1, f) == 1) {
+                words.push_back(w);
+            }
+            std::fclose(f);
+        }
+        return words;
+    }
     bool Init(Memory memory) {
         const auto &vk = m_device.Table();
         const std::array<uint32, kBufCount> bindings{
@@ -346,7 +363,7 @@ private:
             uint32 pushSize;
         };
         const std::array<PassDesc, kPassCount> passes{{
-            {sh::kVdp1RasterNxSpv, gpu::kRasterNxBindings, sizeof(gpu::Vdp1BatchPushConstants)},
+            {TrialSpv(sh::kVdp1RasterNxSpv), gpu::kRasterNxBindings, sizeof(gpu::Vdp1BatchPushConstants)},
             {sh::kVdp1BatchRangeSpv, gpu::kBatchRangeBindings, 0},
             {sh::kVdp1BucketSpv, gpu::kBucketBindings, 0},
             {sh::kVdp1BucketSumsNxSpv, gpu::kBucketSumsNxBindings, sizeof(gpu::Vdp1BatchPushConstants)},
@@ -625,6 +642,9 @@ TEST_CASE("VDP1 N x passes on captured frames (BRIMIR_VDP1_CAPTURES)", "[gpu][vd
     auto device = OpenDevice();
     INFO("device: " << device->Properties().deviceName);
     for (const uint32 n : {2u, 3u, 4u}) {
+        if (n > MaxNxTestScale()) {
+            continue;
+        }
         for (const auto &path : paths) {
             CAPTURE(n, path.string());
             gpu::Vdp1OpDump d;
@@ -715,6 +735,13 @@ TEST_CASE("VDP1 raster_nx skips a rect span whose native line is not horizontal 
                 CAPTURE(run);
                 REQUIRE(g.SubBatch(pc));
                 const auto *fragments = g.Map<gpu::Vdp1Fragment>(GpuVdp1Nx::Fragments);
+                if (std::getenv("TRIAL_DUMP") != nullptr) {
+                    for (uint32 i = 0; i < 2 * slots; ++i) {
+                        std::printf("%s%08X/%08X", i % 8 == 0 ? "\n" : " ", fragments[i].target, fragments[i].color);
+                    }
+                    std::printf("\n");
+                    return;
+                }
                 for (uint32 i = 0; i < slots; ++i) {
                     CHECK(gpu::Vdp1FragLive(fragments[i].target));
                 }

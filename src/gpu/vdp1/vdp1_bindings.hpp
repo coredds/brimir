@@ -413,8 +413,8 @@ inline constexpr std::array<std::span<const Binding>, 10> kPipelineBindings{
     std::span<const Binding>(kFbWriteBindings),    std::span<const Binding>(kFbWriteClearBindings)};
 
 // N x pipelines (GPU stage 3). raster_nx has the native raster's bindings; its overwrite-class and hybrid variants
-// (raster_nx_overwrite, raster_nx_hybrid) also the unit offsets (their winners); batch_range, bucket and scatter are
-// the native pipelines.
+// also the unit offsets (their winners), and the hybrid one no unit counts (filter_nx counts); batch_range, bucket and
+// scatter are the native pipelines.
 inline constexpr std::array<Binding, 6> kRasterNxBindings = kRasterBindings;
 inline constexpr std::array<Binding, 7> kRasterNxWinnersBindings{{
     {kBindingCommands, DescriptorKind::StorageBuffer},
@@ -422,6 +422,15 @@ inline constexpr std::array<Binding, 7> kRasterNxWinnersBindings{{
     {kBindingVRAM, DescriptorKind::StorageBuffer},
     {kBindingFragments, DescriptorKind::StorageBuffer},
     {kBindingUnitCounts, DescriptorKind::StorageBuffer},
+    {kBindingUnitOffsets, DescriptorKind::StorageBuffer},
+    {kBindingBatchState, DescriptorKind::StorageBuffer},
+}};
+
+inline constexpr std::array<Binding, 6> kRasterNxHybridBindings{{
+    {kBindingCommands, DescriptorKind::StorageBuffer},
+    {kBindingSpans, DescriptorKind::StorageBuffer},
+    {kBindingVRAM, DescriptorKind::StorageBuffer},
+    {kBindingFragments, DescriptorKind::StorageBuffer},
     {kBindingUnitOffsets, DescriptorKind::StorageBuffer},
     {kBindingBatchState, DescriptorKind::StorageBuffer},
 }};
@@ -496,11 +505,11 @@ inline constexpr std::array<std::span<const Binding>, 11> kNxPipelineBindings{
     std::span<const Binding>(kEraseNxBindings),    std::span<const Binding>(kFbWriteNxBindings),
     std::span<const Binding>(kRebuildNxBindings),  std::span<const Binding>(kResolveFastNxBindings),
     std::span<const Binding>(kFilterNxBindings),     std::span<const Binding>(kRasterNxWinnersBindings),
-    std::span<const Binding>(kRasterNxWinnersBindings)};
+    std::span<const Binding>(kRasterNxHybridBindings)};
 
 // VDP1 crack fill (vdp1_hw_params.hpp "N x cover map"): the raster_nx variants that also mark the cover map, the erase
 // and the CPU writes on the map, and the fill. Made only when the option is on. Not in kMaxStageUsage: the raster
-// variants with winners use kCoverStageStorageBuffers storage buffers, checked when the option is turned on.
+// overwrite variant uses kCoverStageStorageBuffers storage buffers, checked when the option is turned on.
 inline constexpr std::array<Binding, 7> kRasterNxCoverBindings{{
     {kBindingCommands, DescriptorKind::StorageBuffer},
     {kBindingSpans, DescriptorKind::StorageBuffer},
@@ -517,6 +526,15 @@ inline constexpr std::array<Binding, 8> kRasterNxWinnersCoverBindings{{
     {kBindingVRAM, DescriptorKind::StorageBuffer},
     {kBindingFragments, DescriptorKind::StorageBuffer},
     {kBindingUnitCounts, DescriptorKind::StorageBuffer},
+    {kBindingUnitOffsets, DescriptorKind::StorageBuffer},
+    {kBindingBatchState, DescriptorKind::StorageBuffer},
+    {kBindingCoverMap, DescriptorKind::StorageBuffer},
+}};
+inline constexpr std::array<Binding, 7> kRasterNxHybridCoverBindings{{
+    {kBindingCommands, DescriptorKind::StorageBuffer},
+    {kBindingSpans, DescriptorKind::StorageBuffer},
+    {kBindingVRAM, DescriptorKind::StorageBuffer},
+    {kBindingFragments, DescriptorKind::StorageBuffer},
     {kBindingUnitOffsets, DescriptorKind::StorageBuffer},
     {kBindingBatchState, DescriptorKind::StorageBuffer},
     {kBindingCoverMap, DescriptorKind::StorageBuffer},
@@ -541,7 +559,7 @@ inline constexpr std::array<Binding, 2> kCrackFillBindings{{
 /// raster_nx_hybrid_cover, cover_erase, cover_fb_write, crack_fill), in Vdp1VulkanBackend::CoverPass order.
 inline constexpr std::array<std::span<const Binding>, 6> kCoverPipelineBindings{
     std::span<const Binding>(kRasterNxCoverBindings),        std::span<const Binding>(kRasterNxWinnersCoverBindings),
-    std::span<const Binding>(kRasterNxWinnersCoverBindings), std::span<const Binding>(kCoverEraseBindings),
+    std::span<const Binding>(kRasterNxHybridCoverBindings),  std::span<const Binding>(kCoverEraseBindings),
     std::span<const Binding>(kCoverFbWriteBindings),         std::span<const Binding>(kCrackFillBindings)};
 static_assert(sizeof(Vdp1CoverRasterPushConstants) <= kMaxPushConstantSize &&
               sizeof(Vdp1CoverFbWritePushConstants) <= kMaxPushConstantSize &&

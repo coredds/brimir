@@ -26,7 +26,7 @@
 // (cs_vdp1_raster_nx_overwrite.hlsl) keeps each unit's highest slot + 1 instead (8 bpp odd bytes in the second half of
 // the unit offsets, Vdp1NxWinnerIndex), which resolve_fast_nx applies; 2 (cs_vdp1_raster_nx_hybrid.hlsl) keeps each
 // byte's last overwrite-class slot + 1 in the unit offsets, for filter_nx. Variants 1 and 2 also bind the unit offsets
-// (21; kRasterNxWinnersBindings). Variant 0 is the code from before the fast path.
+// (21; kRasterNxWinnersBindings), and 2 no unit counts (kRasterNxHybridBindings).
 // VDP1_NX_COVER 1 (cs_vdp1_raster_nx_cover.hlsl, .._overwrite_cover and .._hybrid_cover: VDP1 crack fill) also marks
 // the draw framebuffer's cover map (25) with the command's number (CoverRasterParams::coverBase + its index): every
 // fragment for the main framebuffer, and the transparent and end-code texels and mesh holes the command steps on.
@@ -59,7 +59,9 @@ StructuredBuffer<CommandParams> g_commands : register(t0);
 StructuredBuffer<NxSpan> g_spans : register(t1);
 ByteAddressBuffer g_vram : register(t2);
 RWStructuredBuffer<Fragment> g_fragments : register(u0);
+#if VDP1_NX_RASTER_MODE != 2
 RWStructuredBuffer<uint> g_unitCounts : register(u1);
+#endif
 #if VDP1_NX_RASTER_MODE != 0
 RWStructuredBuffer<uint> g_unitOffsets : register(u5);
 #endif
@@ -82,29 +84,32 @@ void NxCover(uint unit, uint target) {
 #endif
 
 #if VDP1_NX_RASTER_MODE != 0
-uint UnitOffsetsSize() {
-    uint offsets, stride;
-    g_unitOffsets.GetDimensions(offsets, stride);
-    return offsets;
-}
+// The span's command: 1 when its fragments are overwrite-class (Vdp1NxFragOverwrite); and what an odd byte adds to
+// Vdp1NxWinnerIndex (0: both bytes share the entry). The same for every fragment, so worked out once per span
+static uint s_overwrite = 0;
+static uint s_oddByteBase = 0;
 
-// The unit offsets' size, queried once per invocation
-static const uint kUnitOffsetsSize = UnitOffsetsSize();
+void SetWinnerClass(CommandParams cmd, uint n) {
+    const bool mesh = Vdp1CmdMesh(cmd.drawFlags) && Vdp1RasTransparentMeshes(cmd.rasterFlags);
+    const uint native = Vdp1MakeFragmentTarget(0, false, true, Vdp1CmdColorCalc(cmd.drawFlags), mesh,
+                                               Vdp1CmdMsbOn(cmd.drawFlags), Vdp1RasPixel8(cmd.rasterFlags), false);
+    s_overwrite = Vdp1NxFragOverwrite(native) ? 1 : 0;
+    s_oddByteBase = Vdp1NxWinnerIndex(0, native, n);
+}
 
 // A fragment at absolute `slot` of N x unit `unit` (N x target `target`), in place of the ordered count
 // (vdp1_raster_line.hlsli WriteSlot)
 void NxCountFragment(uint unit, uint slot, uint target) {
-    const uint native = Vdp1NxFragNativeTarget(target);
-    const uint index = Vdp1NxWinnerIndex(unit, native, g_batch.scale);
+    const uint oddByte = (target >> (18 + kNxFragFlagShift)) & 1;
 #if VDP1_NX_RASTER_MODE == 1
-    if (index == unit) {
+    if (oddByte * s_oddByteBase == 0) {
         InterlockedMax(g_unitCounts[unit], slot + 1);
-    } else if (index < kUnitOffsetsSize) {
-        InterlockedMax(g_unitOffsets[index], slot + 1);
+    } else {
+        InterlockedMax(g_unitOffsets[unit + s_oddByteBase], slot + 1);
     }
 #else
-    if (index < kUnitOffsetsSize && Vdp1NxFragOverwrite(native)) {
-        InterlockedMax(g_unitOffsets[index], slot + 1);
+    if (s_overwrite != 0) {
+        InterlockedMax(g_unitOffsets[unit + oddByte * s_oddByteBase], slot + 1);
     }
 #endif
 }
@@ -114,10 +119,6 @@ void NxCountFragment(uint unit, uint slot, uint target) {
 [numthreads(64, 1, 1)]
 void CSMain(uint3 id : SV_DispatchThreadID, uint3 tid : SV_GroupThreadID) {
     RasterMain(id, tid);
-}
-
-int FloorDiv(int v, int n) {
-    return v >= 0 ? v / n : -((-v + n - 1) / n);
 }
 
 // VDP1PlotPixel up to the write at the native coordinates of an N x pixel (the reference's PixelWriter).
@@ -136,7 +137,9 @@ struct NxPlotter {
     uint colorMask, blendMask; // the bits taken from the colour, and from the colour after Gouraud
     uint coverMeshOff;         // 1: the command draws into the mesh framebuffer, which has no cover map
     bool gouraudEnable;
-    int n;
+    uint n;
+    uint lastX, lastY; // the last N x column and row inside the system clip
+    uint inverse;      // of n, in 1/65536: exact for the coordinates inside the clip
 };
 
 NxPlotter MakePlotter(CommandParams cmd, uint n) {
@@ -166,7 +169,10 @@ NxPlotter MakePlotter(CommandParams cmd, uint n) {
     p.blendMask = p.gouraudEnable && !pixel8 ? mask : 0;
     p.colorMask = mask & ~p.blendMask;
     p.coverMeshOff = transparentMeshes && mesh ? 1 : 0;
-    p.n = int(n);
+    p.n = n;
+    p.lastX = n * uint(p.clip.sysH + 1) - 1;
+    p.lastY = n * uint(p.clip.sysV + 1) - 1;
+    p.inverse = n == 2 ? 32768 : n == 3 ? 21846 : 16384;
     return p;
 }
 
@@ -203,14 +209,13 @@ void NxLeaveOut(NxPlotter p, int x, int y, uint i, uint j) {
     }
     const uint place = NxFbPlace(p, x, y);
     const uint fbOffset = ((place & kWordIndexMask) << 1) | (place >> 18);
-    InterlockedMax(g_coverMap[Vdp1NxCoverIndex((place & kFragAltBit) != 0, fbOffset, j * uint(p.n) + i, uint(p.n))],
-                   s_coverId << 2);
+    InterlockedMax(g_coverMap[Vdp1NxCoverIndex((place & kFragAltBit) != 0, fbOffset, j * p.n + i, p.n)], s_coverId << 2);
 }
 
 void NxLeaveOutNative(CommandParams cmd, int x, int y) {
     const NxPlotter p = MakePlotter(cmd, s_scale);
-    for (uint j = 0; j < uint(p.n); ++j) {
-        for (uint i = 0; i < uint(p.n); ++i) {
+    for (uint j = 0; j < p.n; ++j) {
+        for (uint i = 0; i < p.n; ++i) {
             NxLeaveOut(p, x, y, i, j);
         }
     }
@@ -229,22 +234,30 @@ void NxPlot(NxPlotter p, inout SlotWriter w, int x, int y, uint i, uint j, uint 
         return;
     }
     const uint target = p.targetFlags | NxFbPlace(p, x, y);
-    const uint unit = Vdp1NxUnit(Vdp1FragUnit(target), j * uint(p.n) + i, uint(p.n));
+    const uint unit = Vdp1NxUnit(Vdp1FragUnit(target), j * p.n + i, p.n);
     WriteSlot(w, slot, unit, Vdp1MakeNxFragmentTarget(unit, target), color);
+}
+
+// The native pixel (xy) and sub-pixel (zw) of a quad's N x pixel inside the system clip
+uint4 NxSplit(NxPlotter p, int X, int Y) {
+    const uint2 native = (uint2(X, Y) * p.inverse) >> 16;
+    return uint4(native, uint2(X, Y) - native * p.n);
 }
 
 // N x pixel (X, Y) of a quad at `slot`
 void NxPlotQuad(NxPlotter p, inout SlotWriter w, int X, int Y, uint slot, uint color) {
-    const int x = FloorDiv(X, p.n);
-    const int y = FloorDiv(Y, p.n);
-    NxPlot(p, w, x, y, uint(X - x * p.n), uint(Y - y * p.n), slot, color);
+    if (uint(X) <= p.lastX && uint(Y) <= p.lastY) {
+        const uint4 at = NxSplit(p, X, Y);
+        NxPlot(p, w, int(at.x), int(at.y), at.z, at.w, slot, color);
+    }
 }
 
 #if VDP1_NX_COVER
 void NxLeaveOutQuad(NxPlotter p, int X, int Y) {
-    const int x = FloorDiv(X, p.n);
-    const int y = FloorDiv(Y, p.n);
-    NxLeaveOut(p, x, y, uint(X - x * p.n), uint(Y - y * p.n));
+    if (uint(X) <= p.lastX && uint(Y) <= p.lastY) {
+        const uint4 at = NxSplit(p, X, Y);
+        NxLeaveOut(p, int(at.x), int(at.y), at.z, at.w);
+    }
 }
 #endif
 // ---------------------------------------------------------------------------------------------------------------------
@@ -633,6 +646,10 @@ void RasterSpan(uint3 id) {
     const CommandParams cmd = g_commands[cmdIndex];
 #if VDP1_NX_COVER
     s_coverId = g_coverBatch.coverBase + span.cmdIndex;
+#endif
+
+#if VDP1_NX_RASTER_MODE != 0
+    SetWinnerClass(cmd, n);
 #endif
 
     // The span's slots: up to the next span's first slot (the last span's: the sub-batch's slot count)
