@@ -120,118 +120,133 @@ int FloorDiv(int v, int n) {
     return v >= 0 ? v / n : -((-v + n - 1) / n);
 }
 
-// VDP1PlotPixel up to the write at the native coordinates of an N x pixel (the reference's PixelWriter)
+// VDP1PlotPixel up to the write at the native coordinates of an N x pixel (the reference's PixelWriter).
+// What the command fixes for all its pixels is kept as integers combined with the pixel's own bits, not as bools:
+// Adreno 740's driver (0676.53) loses such a bool inside the pixel loops (it took the mesh branch of commands without
+// mesh, so about every third dot of a rectangle was missing).
 struct NxPlotter {
     ClipRect clip;
-    bool userClippingEnable, clippingMode, meshEnable, transparentMeshes;
-    bool deinterlace, doubleDensity, dblInterlaceEnable;
-    int dblInterlaceDrawLine;
-    uint fbSizeH;
-    bool pixel8, msbOn, gouraudEnable, meshToMeshFB;
-    uint calc;
+    uint userClip, clipInside; // 1: user clipping on; 1: it is the inside that is left out
+    uint meshHoles;            // 1: pixels with an odd x ^ y are left out
+    uint oneField, drawLine;   // 1: only rows of drawLine's parity are drawn
+    uint altRows;              // 1: odd rows go to the alternate framebuffer
+    uint rowShift;             // 1: two rows per framebuffer row
+    uint fbSizeH, wordShift;   // wordShift 1: a word per pixel, 0: a byte
+    uint targetFlags;          // the fragment target without word, alternate and odd-byte bits
+    uint colorMask, blendMask; // the bits taken from the colour, and from the colour after Gouraud
+    uint coverMeshOff;         // 1: the command draws into the mesh framebuffer, which has no cover map
+    bool gouraudEnable;
     int n;
 };
 
 NxPlotter MakePlotter(CommandParams cmd, uint n) {
     const uint df = cmd.drawFlags;
     const uint rf = cmd.rasterFlags;
+    const bool mesh = Vdp1CmdMesh(df);
+    const bool transparentMeshes = Vdp1RasTransparentMeshes(rf);
+    const bool bothFields = Vdp1RasDeinterlace(rf) && Vdp1RasDoubleDensity(rf);
+    const bool interlaced = Vdp1RasDblInterlace(rf);
+    const bool pixel8 = Vdp1RasPixel8(rf);
+    const bool msbOn = Vdp1CmdMsbOn(df);
     NxPlotter p;
     p.clip = EffectiveClip(cmd, Vdp1RasDoubleV(rf));
-    p.userClippingEnable = Vdp1CmdUserClip(df);
-    p.clippingMode = Vdp1CmdClippingMode(df);
-    p.meshEnable = Vdp1CmdMesh(df);
-    p.transparentMeshes = Vdp1RasTransparentMeshes(rf);
-    p.deinterlace = Vdp1RasDeinterlace(rf);
-    p.doubleDensity = Vdp1RasDoubleDensity(rf);
-    p.dblInterlaceEnable = Vdp1RasDblInterlace(rf);
-    p.dblInterlaceDrawLine = Vdp1RasDblInterlaceDrawLine(rf) ? 1 : 0;
+    p.userClip = Vdp1CmdUserClip(df) ? 1 : 0;
+    p.clipInside = Vdp1CmdClippingMode(df) ? 1 : 0;
+    p.meshHoles = mesh && !transparentMeshes ? 1 : 0;
+    p.oneField = Vdp1RasDoubleDensity(rf) && !Vdp1RasDeinterlace(rf) && interlaced ? 1 : 0;
+    p.drawLine = Vdp1RasDblInterlaceDrawLine(rf) ? 1 : 0;
+    p.altRows = bothFields ? 1 : 0;
+    p.rowShift = bothFields || interlaced ? 1 : 0;
     p.fbSizeH = Vdp1RasFbSizeH(rf);
-    p.pixel8 = Vdp1RasPixel8(rf);
-    p.msbOn = Vdp1CmdMsbOn(df);
+    p.wordShift = pixel8 ? 0 : 1;
+    p.targetFlags = Vdp1MakeFragmentTarget(0, false, false, Vdp1CmdColorCalc(df), transparentMeshes && mesh, msbOn,
+                                           pixel8, transparentMeshes);
     p.gouraudEnable = Vdp1CmdGouraud(df);
-    p.meshToMeshFB = p.transparentMeshes && p.meshEnable;
-    p.calc = Vdp1CmdColorCalc(df);
+    const uint mask = msbOn ? 0 : pixel8 ? 0xFF : 0xFFFF;
+    p.blendMask = p.gouraudEnable && !pixel8 ? mask : 0;
+    p.colorMask = mask & ~p.blendMask;
+    p.coverMeshOff = transparentMeshes && mesh ? 1 : 0;
     p.n = int(n);
     return p;
 }
 
 // The fragment colour of VDP1PlotPixel, `blended` the colour after Gouraud
 uint PlotColor(NxPlotter p, uint color, uint blended) {
-    if (p.msbOn) {
-        return 0;
-    }
-    if (p.pixel8) {
-        return color & 0xFF;
-    }
-    return p.gouraudEnable ? blended : color & 0xFFFF;
+    return (color & p.colorMask) | (blended & p.blendMask);
+}
+
+// VDP1IsPixelClipped
+bool NxClipped(NxPlotter p, int x, int y) {
+    const ClipRect c = p.clip;
+    const uint user = x < c.userX0 || x > c.userX1 || y < c.userY0 || y > c.userY1 ? 1 : 0;
+    return x < 0 || x > c.sysH || y < 0 || y > c.sysV || ((user ^ p.clipInside) & p.userClip) != 0;
+}
+
+// Whether native row y belongs to the field that is not drawn
+bool NxOtherField(NxPlotter p, int y) {
+    return ((uint(y) ^ p.drawLine) & p.oneField) != 0;
+}
+
+// The native target's word, alternate and odd-byte bits (a mask of kFragUnitMask and bit 18) of native pixel (x, y)
+uint NxFbPlace(NxPlotter p, int x, int y) {
+    const uint alt = uint(y) & p.altRows;
+    const uint fbOffset = (((uint(y) >> p.rowShift) * p.fbSizeH + uint(x)) << p.wordShift) & 0x3FFFF;
+    return (fbOffset >> 1) | (alt << 17) | ((fbOffset & 1) << 18);
 }
 
 #if VDP1_NX_COVER
-// The command steps on the N x pixel (X, Y) and leaves it out (a transparent or end-code texel, a mesh hole)
-void NxLeaveOut(NxPlotter p, int X, int Y) {
-    const int x = FloorDiv(X, p.n);
-    int y = FloorDiv(Y, p.n);
-    const uint sub = uint(Y - y * p.n) * uint(p.n) + uint(X - x * p.n);
-    const bool otherLine =
-        p.doubleDensity && !p.deinterlace && p.dblInterlaceEnable && (y & 1) != p.dblInterlaceDrawLine;
-    if (p.meshToMeshFB || otherLine || PixelClipped(p.clip, x, y, p.userClippingEnable, p.clippingMode)) {
+// The command steps on sub-pixel (i, j) of native pixel (x, y) and leaves it out (a transparent or end-code texel, a
+// mesh hole)
+void NxLeaveOut(NxPlotter p, int x, int y, uint i, uint j) {
+    if (p.coverMeshOff != 0 || NxOtherField(p, y) || NxClipped(p, x, y)) {
         return;
     }
-    const bool altFB = p.deinterlace && p.doubleDensity && (y & 1) != 0;
-    if ((p.deinterlace && p.doubleDensity) || p.dblInterlaceEnable) {
-        y >>= 1;
-    }
-    uint fbOffset = uint(y) * p.fbSizeH + uint(x);
-    if (!p.pixel8) {
-        fbOffset *= 2;
-    }
-    InterlockedMax(g_coverMap[Vdp1NxCoverIndex(altFB, fbOffset & 0x3FFFF, sub, uint(p.n))], s_coverId << 2);
+    const uint place = NxFbPlace(p, x, y);
+    const uint fbOffset = ((place & kWordIndexMask) << 1) | (place >> 18);
+    InterlockedMax(g_coverMap[Vdp1NxCoverIndex((place & kFragAltBit) != 0, fbOffset, j * uint(p.n) + i, uint(p.n))],
+                   s_coverId << 2);
 }
 
 void NxLeaveOutNative(CommandParams cmd, int x, int y) {
     const NxPlotter p = MakePlotter(cmd, s_scale);
-    for (int j = 0; j < p.n; ++j) {
-        for (int i = 0; i < p.n; ++i) {
-            NxLeaveOut(p, x * p.n + i, y * p.n + j);
+    for (uint j = 0; j < uint(p.n); ++j) {
+        for (uint i = 0; i < uint(p.n); ++i) {
+            NxLeaveOut(p, x, y, i, j);
         }
     }
 }
 #endif
 
-// The N x pixel (X, Y) at `slot`: false only when clipped
-bool NxPlot(NxPlotter p, inout SlotWriter w, int X, int Y, uint slot, uint color) {
-    const int x = FloorDiv(X, p.n);
-    int y = FloorDiv(Y, p.n);
-    const uint i = uint(X - x * p.n);
-    const uint j = uint(Y - y * p.n);
-    if (PixelClipped(p.clip, x, y, p.userClippingEnable, p.clippingMode)) {
-        return false;
-    }
-    if (!p.transparentMeshes && p.meshEnable && ((x ^ y) & 1) != 0) {
+// Sub-pixel (i, j) of native pixel (x, y) at `slot`
+void NxPlot(NxPlotter p, inout SlotWriter w, int x, int y, uint i, uint j, uint slot, uint color) {
+    if ((uint(x ^ y) & p.meshHoles) != 0) {
 #if VDP1_NX_COVER
-        NxLeaveOut(p, X, Y);
+        NxLeaveOut(p, x, y, i, j);
 #endif
-        return true;
+        return;
     }
-    const bool altFB = p.deinterlace && p.doubleDensity && (y & 1) != 0;
-    if (p.doubleDensity && !p.deinterlace && p.dblInterlaceEnable && (y & 1) != p.dblInterlaceDrawLine) {
-        return true;
+    if (NxOtherField(p, y) || NxClipped(p, x, y)) {
+        return;
     }
-    if ((p.deinterlace && p.doubleDensity) || p.dblInterlaceEnable) {
-        y >>= 1;
-    }
-    uint fbOffset = uint(y) * p.fbSizeH + uint(x);
-    if (!p.pixel8) {
-        fbOffset *= 2;
-    }
-    fbOffset &= 0x3FFFF;
-    const uint target = Vdp1MakeFragmentTarget(fbOffset >> 1, altFB, (fbOffset & 1) != 0, p.calc, p.meshToMeshFB,
-                                               p.msbOn, p.pixel8, p.transparentMeshes);
+    const uint target = p.targetFlags | NxFbPlace(p, x, y);
     const uint unit = Vdp1NxUnit(Vdp1FragUnit(target), j * uint(p.n) + i, uint(p.n));
     WriteSlot(w, slot, unit, Vdp1MakeNxFragmentTarget(unit, target), color);
-    return true;
 }
 
+// N x pixel (X, Y) of a quad at `slot`
+void NxPlotQuad(NxPlotter p, inout SlotWriter w, int X, int Y, uint slot, uint color) {
+    const int x = FloorDiv(X, p.n);
+    const int y = FloorDiv(Y, p.n);
+    NxPlot(p, w, x, y, uint(X - x * p.n), uint(Y - y * p.n), slot, color);
+}
+
+#if VDP1_NX_COVER
+void NxLeaveOutQuad(NxPlotter p, int X, int Y) {
+    const int x = FloorDiv(X, p.n);
+    const int y = FloorDiv(Y, p.n);
+    NxLeaveOut(p, x, y, uint(X - x * p.n), uint(Y - y * p.n));
+}
+#endif
 // ---------------------------------------------------------------------------------------------------------------------
 // Rect sub-steps (the reference's PhaseCount, NextTexelCount and SubGouraud)
 
@@ -338,53 +353,62 @@ uint SubGouraudBlend(SubGouraud sg, uint base) {
 // Rect
 
 // The states of one native pixel's sub-steps (stepping order): drawn and the colour; `count` sub-steps reached
+// Packed, not arrays: Adreno 740's driver keeps arrays with varying indices in slow memory (raster_nx took 1.7 x the
+// time)
 struct PixelStates {
-    bool drawn[4];
-    uint color[4];
+    uint drawn;    // bit s: sub-step s
+    uint color[2]; // 16 bits per sub-step, constant indices only
     uint count;
 };
 
 PixelStates NoStates() {
     PixelStates st;
-    [unroll] for (uint k = 0; k < 4; ++k) {
-        st.drawn[k] = false;
-        st.color[k] = 0;
-    }
+    st.drawn = 0;
+    st.color[0] = 0;
+    st.color[1] = 0;
     st.count = 0;
     return st;
 }
 
-// Native pixel p's N x N block row: slot N p + s. Forwards sub-texel s takes sub-step s of p; backwards sub-texel 0 is
-// sub-step 0 of p and sub-texel N - s (s > 0) sub-step s of p - 1 (pixel 0: its own sub-step 0)
-void EmitRectBlock(NxPlotter p, inout SlotWriter w, uint n, bool forward, uint pixel, int x, int Y, PixelStates cur,
-                   PixelStates prev) {
-    for (uint s = 0; s < n; ++s) {
-        bool has;
-        bool drawn;
-        uint color;
-        if (forward || s == 0 || pixel == 0) {
-            const uint k = forward ? s : 0;
-            has = k < cur.count;
-            drawn = cur.drawn[k];
-            color = cur.color[k];
-        } else {
-            has = true;
-            drawn = prev.drawn[s];
-            color = prev.color[s];
-        }
-#if VDP1_NX_COVER
-        if (has && !drawn) {
-            NxLeaveOut(p, int(n) * x + int(forward || s == 0 ? s : n - s), Y);
-        }
-#endif
-        if (!has || !drawn) {
-            continue;
-        }
-        const uint i = forward || s == 0 ? s : n - s;
-        NxPlot(p, w, int(n) * x + int(i), Y, n * pixel + s, color);
-    }
+// Sub-step s, set once, in order
+void AddState(inout PixelStates st, uint s, bool drawn, uint color) {
+    st.drawn |= drawn ? 1u << s : 0;
+    const uint part = (color & 0xFFFF) << ((s & 1) * 16);
+    st.color[0] |= s < 2 ? part : 0;
+    st.color[1] |= s < 2 ? 0 : part;
+    st.count = s + 1;
 }
 
+bool StateDrawn(PixelStates st, uint s) {
+    return ((st.drawn >> s) & 1) != 0;
+}
+
+uint StateColor(PixelStates st, uint s) {
+    return ((s < 2 ? st.color[0] : st.color[1]) >> ((s & 1) * 16)) & 0xFFFF;
+}
+
+// Native pixel p's N x N block row: slot N p + s. Forwards sub-texel s takes sub-step s of p; backwards sub-texel 0 is
+// sub-step 0 of p and sub-texel N - s (s > 0) sub-step s of p - 1 (pixel 0: its own sub-step 0). `back`: 1 backwards
+void EmitRectBlock(NxPlotter p, inout SlotWriter w, uint n, uint back, uint pixel, int x, int y, uint j, PixelStates cur,
+                   PixelStates prev) {
+    for (uint s = 0; s < n; ++s) {
+        const uint later = min(s, 1) & back;         // 1: backwards, not the first sub-step
+        const uint before = later & min(pixel, 1);   // 1: ... which the previous pixel has
+        const uint k = before != 0 ? s : s * (1 - back);
+        const uint i = later != 0 ? n - s : s;
+        const bool has = before != 0 || k < cur.count;
+        const bool drawn = before != 0 ? StateDrawn(prev, k) : StateDrawn(cur, k);
+        const uint color = before != 0 ? StateColor(prev, k) : StateColor(cur, k);
+        if (has && drawn) {
+            NxPlot(p, w, x, y, i, j, n * pixel + s, color);
+        }
+#if VDP1_NX_COVER
+        else if (has) {
+            NxLeaveOut(p, x, y, i, j);
+        }
+#endif
+    }
+}
 void RasterRect(NxSpan span, CommandParams cmd, inout SlotWriter w, uint n) {
     const NxPlotter p = MakePlotter(cmd, n);
     const int ax = asint(span.x0), ay = asint(span.y0), bx = asint(span.x1), by = asint(span.y1);
@@ -405,7 +429,8 @@ void RasterRect(NxSpan span, CommandParams cmd, inout SlotWriter w, uint n) {
         return;
     }
     const bool forward = ln.xMajInc > 0;
-    const int Y = int(n) * ay + int(Vdp1NxSpanSubRow(span.flags));
+    const uint back = forward ? 0 : 1;
+    const uint subRow = Vdp1NxSpanSubRow(span.flags);
 
     SubGouraud gouraud;
     if (p.gouraudEnable) {
@@ -422,14 +447,12 @@ void RasterRect(NxSpan span, CommandParams cmd, inout SlotWriter w, uint n) {
         for (LineStep(ln); LineCanStep(ln); LineStep(ln)) {
             PixelStates cur = NoStates();
             for (uint s = 0; s < n; ++s) {
-                cur.drawn[s] = true;
-                cur.color[s] = PlotColor(p, color, SubGouraudBlend(gouraud, color));
-                cur.count = s + 1;
+                AddState(cur, s, true, PlotColor(p, color, SubGouraudBlend(gouraud, color)));
                 if (p.gouraudEnable) {
                     SubGouraudStep(gouraud);
                 }
             }
-            EmitRectBlock(p, w, n, forward, pixel, ln.x, Y, cur, prev);
+            EmitRectBlock(p, w, n, back, pixel, ln.x, ay, subRow, cur, prev);
             prev = cur;
             ++pixel;
         }
@@ -438,7 +461,7 @@ void RasterRect(NxSpan span, CommandParams cmd, inout SlotWriter w, uint n) {
 
     const uint colorMode = Vdp1CmdColorMode(df);
     const bool endCodeDisable = Vdp1CmdEndCodeDisable(df);
-    const bool transparentPixelDisable = Vdp1CmdTransparentPixelDisable(df);
+    const uint leaveTransparent = Vdp1CmdTransparentPixelDisable(df) ? 0 : 1;
     const uint charSizeH = max(Vdp1Lo16(cmd.charSize), 1u);
     int uStart = 0;
     int uEnd = int(charSizeH) - 1;
@@ -483,15 +506,14 @@ void RasterRect(NxSpan span, CommandParams cmd, inout SlotWriter w, uint n) {
                 ended = true; // the line ends before this sub-step
                 break;
             }
-            cur.drawn[s] = !(texel.hasEndCode || (texel.transparent && !transparentPixelDisable));
-            cur.color[s] = PlotColor(p, texel.color, SubGouraudBlend(gouraud, texel.color));
-            cur.count = s + 1;
+            AddState(cur, s, !texel.hasEndCode && ((texel.transparent ? 1 : 0) & leaveTransparent) == 0,
+                     PlotColor(p, texel.color, SubGouraudBlend(gouraud, texel.color)));
             if (p.gouraudEnable) {
                 SubGouraudStep(gouraud);
             }
         }
         TextureStepPixel(u);
-        EmitRectBlock(p, w, n, forward, pixel, ln.x, Y, cur, prev);
+        EmitRectBlock(p, w, n, back, pixel, ln.x, ay, subRow, cur, prev);
         prev = cur;
         ++pixel;
     }
@@ -521,9 +543,9 @@ void RasterQuad(NxSpan span, CommandParams cmd, inout SlotWriter w, uint n) {
         const uint color = cmd.color & 0xFFFF;
         for (LineStep(ln); LineCanStep(ln); aa = LineStep(ln)) {
             const uint c = PlotColor(p, color, GouraudBlend(gouraud, color));
-            NxPlot(p, w, ln.x, ln.y, 2 * (ln.step - 1), c);
+            NxPlotQuad(p, w, ln.x, ln.y, 2 * (ln.step - 1), c);
             if (aa) {
-                NxPlot(p, w, ln.x + ln.aaXInc, ln.y + ln.aaYInc, 2 * (ln.step - 1) + 1, c);
+                NxPlotQuad(p, w, ln.x + ln.aaXInc, ln.y + ln.aaYInc, 2 * (ln.step - 1) + 1, c);
             }
             if (p.gouraudEnable) {
                 GouraudStep(gouraud);
@@ -534,7 +556,7 @@ void RasterQuad(NxSpan span, CommandParams cmd, inout SlotWriter w, uint n) {
 
     const uint colorMode = Vdp1CmdColorMode(df);
     const bool endCodeDisable = Vdp1CmdEndCodeDisable(df);
-    const bool transparentPixelDisable = Vdp1CmdTransparentPixelDisable(df);
+    const uint leaveTransparent = Vdp1CmdTransparentPixelDisable(df) ? 0 : 1;
     const uint charSizeH = max(Vdp1Lo16(cmd.charSize), 1u);
     int uStart = 0;
     int uEnd = int(charSizeH) - 1;
@@ -566,18 +588,18 @@ void RasterQuad(NxSpan span, CommandParams cmd, inout SlotWriter w, uint n) {
             return;
         }
         TextureStepPixel(u);
-        if (!(texel.hasEndCode || (texel.transparent && !transparentPixelDisable))) {
+        if (!texel.hasEndCode && ((texel.transparent ? 1 : 0) & leaveTransparent) == 0) {
             const uint c = PlotColor(p, texel.color, GouraudBlend(gouraud, texel.color & 0xFFFF));
-            NxPlot(p, w, ln.x, ln.y, 2 * (ln.step - 1), c);
+            NxPlotQuad(p, w, ln.x, ln.y, 2 * (ln.step - 1), c);
             if (aa) {
-                NxPlot(p, w, ln.x + ln.aaXInc, ln.y + ln.aaYInc, 2 * (ln.step - 1) + 1, c);
+                NxPlotQuad(p, w, ln.x + ln.aaXInc, ln.y + ln.aaYInc, 2 * (ln.step - 1) + 1, c);
             }
         }
 #if VDP1_NX_COVER
         else {
-            NxLeaveOut(p, ln.x, ln.y);
+            NxLeaveOutQuad(p, ln.x, ln.y);
             if (aa) {
-                NxLeaveOut(p, ln.x + ln.aaXInc, ln.y + ln.aaYInc);
+                NxLeaveOutQuad(p, ln.x + ln.aaXInc, ln.y + ln.aaYInc);
             }
         }
 #endif

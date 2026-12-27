@@ -19,6 +19,13 @@
 #include <gpu/shaders/generated/vdp1_layout_probe.spv.h>
 #include <gpu/shaders/generated/vdp1_nx_layout_probe.layout.h>
 #include <gpu/shaders/generated/vdp1_nx_layout_probe.spv.h>
+#include <gpu/shaders/generated/vdp1_raster.spv.h>
+#include <gpu/shaders/generated/vdp1_raster_nx.spv.h>
+#include <gpu/shaders/generated/vdp1_raster_nx_cover.spv.h>
+#include <gpu/shaders/generated/vdp1_raster_nx_hybrid.spv.h>
+#include <gpu/shaders/generated/vdp1_raster_nx_hybrid_cover.spv.h>
+#include <gpu/shaders/generated/vdp1_raster_nx_overwrite.spv.h>
+#include <gpu/shaders/generated/vdp1_raster_nx_overwrite_cover.spv.h>
 #include <gpu/vdp1/vdp1_bindings.hpp>
 #include <gpu/vdp1/vdp1_front.hpp>
 #include <gpu/vdp1/vdp1_hw_params.hpp>
@@ -629,6 +636,39 @@ std::array<uint32_t, kNxProbeWords> NxProbeExpected(const Vdp1NxSpan &s, const V
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Bindings and limits
+
+// The stores of a whole constant array or struct in a module
+uint32_t WholeConstantStores(std::span<const uint32_t> words) {
+    constexpr uint32_t kOpTypeStruct = 30, kOpConstantComposite = 44, kOpConstantNull = 46, kOpStore = 62;
+    std::set<uint32_t> aggregates, constants;
+    uint32_t stores = 0;
+    for (size_t i = 5; i < words.size() && (words[i] >> 16) != 0; i += words[i] >> 16) {
+        switch (words[i] & 0xFFFF) {
+        case kOpTypeArray:
+        case kOpTypeStruct: aggregates.insert(words[i + 1]); break;
+        case kOpConstantComposite:
+        case kOpConstantNull:
+            if (aggregates.contains(words[i + 1])) {
+                constants.insert(words[i + 2]);
+            }
+            break;
+        case kOpStore: stores += constants.contains(words[i + 2]) ? 1 : 0; break;
+        default: break;
+        }
+    }
+    return stores;
+}
+
+TEST_CASE("The VDP1 raster shaders store no constant array or struct whole", "[vdp1][params][nx]") {
+    // Adreno 740's driver (0676.53) rejects the pipeline of a shader that stores one into a buffer
+    CHECK(WholeConstantStores(sh::kVdp1RasterSpv) == 0);
+    CHECK(WholeConstantStores(sh::kVdp1RasterNxSpv) == 0);
+    CHECK(WholeConstantStores(sh::kVdp1RasterNxOverwriteSpv) == 0);
+    CHECK(WholeConstantStores(sh::kVdp1RasterNxHybridSpv) == 0);
+    CHECK(WholeConstantStores(sh::kVdp1RasterNxCoverSpv) == 0);
+    CHECK(WholeConstantStores(sh::kVdp1RasterNxOverwriteCoverSpv) == 0);
+    CHECK(WholeConstantStores(sh::kVdp1RasterNxHybridCoverSpv) == 0);
+}
 
 TEST_CASE("VDP1 bindings: seven storage buffers at most, the rest within the VDP2 maxima", "[vdp1][params][limits]") {
     STATIC_CHECK(kMaxStageUsage.storageBuffers == 7);

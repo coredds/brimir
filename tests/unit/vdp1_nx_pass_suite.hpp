@@ -16,6 +16,7 @@
 
 #include "catch_amalgamated.hpp"
 
+#include "nx_test_scale.hpp"
 #include "vdp1_nx_reference.hpp"
 #include "vdp1_raster_reference.hpp"
 #include "vdp1_scenario.hpp"
@@ -413,7 +414,7 @@ template <class G, class Make>
 void CheckNxHandScenes(Make make, bool cpu) {
     NxSceneStats total;
     // N = 3 only on a GPU (a CPU device such as lavapipe runs 2 and 4; the random tables cover 3 there)
-    for (uint32 n = 2; n <= gpu::kMaxNxScale; n += cpu ? 2 : 1) {
+    for (uint32 n = 2; n <= MaxNxTestScale(); n += cpu ? 2 : 1) {
         const std::unique_ptr<G> runner = make(n);
         G &g = *runner;
         REQUIRE(g.Ok());
@@ -447,7 +448,7 @@ void CheckNxHandScenes(Make make, bool cpu) {
 template <class G, class Make>
 void CheckNxResolveSets(Make make, bool cpu, bool light = false) {
     TestRng rng{4242};
-    for (uint32 n = 2; n <= gpu::kMaxNxScale; n += light ? 2 : 1) {
+    for (uint32 n = 2; n <= MaxNxTestScale(); n += light ? 2 : 1) {
         CAPTURE(n);
         const std::unique_ptr<G> runner = make(n);
         G &g = *runner;
@@ -561,7 +562,7 @@ void CheckNxResolveSets(Make make, bool cpu, bool light = false) {
 template <class G, class Make>
 void CheckNxConsistencyPasses(Make make) {
     TestRng rng{2718};
-    for (uint32 n = 2; n <= gpu::kMaxNxScale; ++n) {
+    for (uint32 n = 2; n <= MaxNxTestScale(); ++n) {
         CAPTURE(n);
         const std::unique_ptr<G> runner = make(n);
         G &g = *runner;
