@@ -108,6 +108,8 @@ bool Load(std::filesystem::path mdsPath, Disc &disc, bool preloadToRAM, CbLoader
         return false;
     }
 
+    auto preloadQueue = std::make_shared<PreloadQueue>(); // Brimir: copies in the background (BRIMIR_FORK.md)
+
     auto read = [&](auto &value) {
         in.read(reinterpret_cast<char *>(&value), sizeof(value));
         if (!in) {
@@ -301,7 +303,7 @@ bool Load(std::filesystem::path mdsPath, Disc &disc, bool preloadToRAM, CbLoader
                 if (!files.contains(mdfPath)) {
                     std::error_code err{};
                     if (preloadToRAM) {
-                        files.insert({mdfPath, std::make_shared<MemoryBinaryReader>(mdfPath, err)});
+                        files.insert({mdfPath, PreloadingBinaryReader::Open(mdfPath, preloadQueue, err)});
                     } else {
                         files.insert({mdfPath, std::make_shared<MemoryMappedBinaryReader>(mdfPath, err)});
                     }

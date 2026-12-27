@@ -1,5 +1,6 @@
 #include <ymir/media/loader/loader_chd.hpp>
 
+#include <ymir/media/binary_reader/binary_reader_preload.hpp> // Brimir: background preload (BRIMIR_FORK.md)
 #include <ymir/media/binary_reader/binary_reader_subview.hpp>
 #include <ymir/media/loader/chd_hunk_cache.hpp> // Brimir: bounded hunk cache (BRIMIR_FORK.md)
 #include <ymir/media/frame_address.hpp>
@@ -14,12 +15,57 @@
 #include <libchdr/chd.h>
 
 #include <charconv>
+#include <cstdio>
 #include <span>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace ymir::media::loader::chd {
+
+// Brimir: lets libchdr read a CHD file through an IBinaryReader. libchdr deletes it with the file, or when it cannot
+// open the file.
+class CHDCoreFile {
+public:
+    static chd_error Open(std::shared_ptr<IBinaryReader> reader, chd_file **file) {
+        return chd_open_core_file(&(new CHDCoreFile(std::move(reader)))->m_file, CHD_OPEN_READ, nullptr, file);
+    }
+
+private:
+    explicit CHDCoreFile(std::shared_ptr<IBinaryReader> reader)
+        : m_reader(std::move(reader)) {
+        m_file.argp = this;
+        m_file.fsize = [](core_file *file) -> uint64_t { return Self(file)->m_reader->Size(); };
+        m_file.fread = [](void *out, size_t size, size_t count, core_file *file) -> size_t {
+            CHDCoreFile *self = Self(file);
+            const uintmax_t bytes = size * count;
+            const uintmax_t read =
+                self->m_reader->Read(self->m_position, bytes, std::span{static_cast<uint8 *>(out), bytes});
+            self->m_position += read;
+            return size == 0 ? 0 : read / size;
+        };
+        m_file.fclose = [](core_file *file) -> int {
+            delete Self(file);
+            return 0;
+        };
+        m_file.fseek = [](core_file *file, int64_t offset, int whence) -> int {
+            CHDCoreFile *self = Self(file);
+            const uintmax_t base = whence == SEEK_SET   ? 0
+                                   : whence == SEEK_CUR ? self->m_position
+                                                        : self->m_reader->Size();
+            self->m_position = base + offset;
+            return 0;
+        };
+    }
+
+    static CHDCoreFile *Self(core_file *file) {
+        return static_cast<CHDCoreFile *>(file->argp);
+    }
+
+    core_file m_file{};
+    std::shared_ptr<IBinaryReader> m_reader;
+    uintmax_t m_position = 0;
+};
 
 // Implementation of IBinaryReader that reads from a CHD file.
 class CHDBinaryReader final : public IBinaryReader {
@@ -197,11 +243,19 @@ bool Load(std::filesystem::path chdPath, Disc &disc, bool preloadToRAM, CbLoader
         errorMsg(fmt::format("CHD: Failed to open file: {}", e.what()));
         return false;
     }
-    const chd_header *header = chd_get_header(file);
 
     if (preloadToRAM) {
-        chd_precache(file);
+        // Brimir: upstream waits for chd_precache here (5 s for a 455 MB file on an SD card); the file is opened again
+        // through a reader that copies it in the background. It is a CHD file, so other formats are not copied twice.
+        std::error_code err{};
+        auto reader = PreloadingBinaryReader::Open(chdPath, std::make_shared<PreloadQueue>(), err);
+        chd_file *preloaded = nullptr;
+        if (!err && CHDCoreFile::Open(std::move(reader), &preloaded) == CHDERR_NONE) {
+            chd_close(file);
+            file = preloaded;
+        }
     }
+    const chd_header *header = chd_get_header(file);
 
     auto binaryReader = std::make_shared<CHDBinaryReader>(file);
 

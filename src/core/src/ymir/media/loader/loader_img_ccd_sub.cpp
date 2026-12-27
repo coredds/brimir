@@ -254,7 +254,8 @@ bool Load(std::filesystem::path ccdPath, Disc &disc, bool preloadToRAM, CbLoader
     std::error_code err{};
     std::shared_ptr<IBinaryReader> imgFile;
     if (preloadToRAM) {
-        imgFile = std::make_shared<MemoryBinaryReader>(imgPath, err);
+        // Brimir: copied in the background (BRIMIR_FORK.md)
+        imgFile = PreloadingBinaryReader::Open(imgPath, std::make_shared<PreloadQueue>(), err);
     } else {
         imgFile = std::make_shared<MemoryMappedBinaryReader>(imgPath, err);
     }

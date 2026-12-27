@@ -86,7 +86,7 @@ jobs:
         run: ctest --test-dir build --output-on-failure
 
   # The JIT tests under ThreadSanitizer: the compile worker thread against the emulation thread
-  # (milestone 2E). Upstream's threaded VDP races are suppressed in tests/tsan_suppressions.txt.
+  # (milestone 2E); and the background copy of disc images. Upstream's threaded VDP races are suppressed in tests/tsan_suppressions.txt.
   test-linux-tsan:
     runs-on: ubuntu-24.04
     steps:
@@ -123,7 +123,7 @@ jobs:
       - name: Test
         env:
           TSAN_OPTIONS: halt_on_error=1 suppressions=${{ github.workspace }}/tests/tsan_suppressions.txt
-        run: ./build/bin/brimir_tests "[jit]"
+        run: ./build/bin/brimir_tests "[jit],[preload]"
 
       # No suppressions file: the VDP1 TVMD race fix (each VDP1 command and erase uses the TVMD of the emulation thread
       # at issue time) must stay race free. Before the fix this reported 4 TVMD/VRes races (evidence task5c,

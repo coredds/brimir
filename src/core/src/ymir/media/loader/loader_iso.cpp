@@ -92,7 +92,8 @@ bool Load(std::filesystem::path isoPath, Disc &disc, bool preloadToRAM, CbLoader
 
     std::error_code err{};
     if (preloadToRAM) {
-        track.binaryReader = std::make_unique<MemoryBinaryReader>(isoPath, err);
+        // Brimir: copied in the background (BRIMIR_FORK.md)
+        track.binaryReader = PreloadingBinaryReader::Open(isoPath, std::make_shared<PreloadQueue>(), err);
     } else {
         track.binaryReader = std::make_unique<MemoryMappedBinaryReader>(isoPath, err);
     }
