@@ -641,8 +641,7 @@ A56's Vulkan `Device report:` log line was not read. Reports are welcome, with t
 **"RetroArch isn't responding" while a game loads.** Choose Wait: the game starts a moment later. The core copies the
 whole disc into memory before it starts, and Android shows that message when a button press goes unanswered for 5
 seconds. It came up twice on the Retroid Pocket 6, with discs of 410 and 455 MB on an SD card. Discs in internal storage
-load faster; Core Options > Media > Preload Disc to RAM = OFF skips the copy, with possible short hitches in music and
-loading. A later version will copy the disc in the background.
+load faster. (Core Options > Media > Preload Disc to RAM = OFF does not help: 0.17.1 ignores it when a game starts.)
 
 **Limits.** No internal resolution above 1x on Android yet (see [Vulkan renderer](#vulkan-renderer)). Close Content or
 Quit before leaving RetroArch: swiping it away saves only what RetroArch's periodic autosave already wrote (an in-game
