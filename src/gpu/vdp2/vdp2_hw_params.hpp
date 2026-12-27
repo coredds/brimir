@@ -335,7 +335,7 @@ struct VDP2CommonRenderParams {
     // half sets it per dispatch like startY; the front half leaves it 0, which the shaders read as 1.
     HLSLuint renderScale;
     // Brimir: VDP1 upscaling (GPU stage 3): N in the N x sprite pass (renderScale N too: it decodes the N x VDP1
-    // surface into the N x sprite layers, N x N threads per native pixel) and in the compose dispatches that read those
+    // surface into the N x sprite layers, N x N dots per native pixel) and in the compose dispatches that read those
     // layers and attributes at the N x pixel; 0 everywhere else (the native sprite layers, read at the native pixel).
     // Set per dispatch by the back half; the front half leaves it 0.
     HLSLuint spriteScale;

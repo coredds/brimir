@@ -41,6 +41,7 @@
 #include "gpu/shaders/generated_gl/vdp2_render_nbgs_fx.glsl.h"
 #include "gpu/shaders/generated_gl/vdp2_render_rbgs.glsl.h"
 #include "gpu/shaders/generated_gl/vdp2_render_sprite.glsl.h"
+#include "gpu/shaders/generated_gl/vdp2_render_sprite_nx.glsl.h"
 #include "gpu/shaders/generated_gl/vdp2_rescale.glsl.h"
 
 #include <array>
@@ -48,7 +49,7 @@
 namespace brimir::gpu::gl {
 
 // In generated-name order.
-inline constexpr std::array<const shaders::GlProgramSource *, 29> kRendererGlPrograms{
+inline constexpr std::array<const shaders::GlProgramSource *, 30> kRendererGlPrograms{
     &shaders::kCsFrameOutputGl,
     &shaders::kVdp1BatchRangeGl,
     &shaders::kVdp1BucketGl,
@@ -77,6 +78,7 @@ inline constexpr std::array<const shaders::GlProgramSource *, 29> kRendererGlPro
     &shaders::kVdp2RenderNbgsFxGl,
     &shaders::kVdp2RenderRbgsGl,
     &shaders::kVdp2RenderSpriteGl,
+    &shaders::kVdp2RenderSpriteNxGl,
     &shaders::kVdp2RescaleGl,
 };
 

@@ -176,12 +176,12 @@ public:
         uint32_t scale = 0;
         bool rescaled = false;
         bool pendingClear = false;
-        uint32_t nxSpritePasses = 0, nxComposes = 0;
+        uint32_t nativeSpritePasses = 0, nxSpritePasses = 0, nxComposes = 0;
     };
     const RecordStatsForTest &LastRecordStatsForTest() const { return m_lastStats; }
 
 private:
-    enum Program : uint32_t { kSprite, kNbgs, kNbgsFx, kRbgs, kCompose, kNBGFetch, kRescale, kProgramCount };
+    enum Program : uint32_t { kSprite, kNbgs, kNbgsFx, kRbgs, kCompose, kNBGFetch, kRescale, kSpriteNx, kProgramCount };
     // The native buffers first (AllocateGlStorage makes them in one call), then the scaled one.
     enum Buffer : uint32_t {
         kVRAM,

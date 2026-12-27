@@ -21,6 +21,7 @@
 #include <gpu/shaders/generated/vdp2_render_nbgs_fx.spv.h>
 #include <gpu/shaders/generated/vdp2_render_rbgs.spv.h>
 #include <gpu/shaders/generated/vdp2_render_sprite.spv.h>
+#include <gpu/shaders/generated/vdp2_render_sprite_nx.spv.h>
 #include <gpu/shaders/generated/vdp2_rescale.layout.h>
 #include <gpu/shaders/generated/vdp2_rescale.spv.h>
 #include <gpu/vdp2/vdp2_bindings.hpp>
@@ -58,6 +59,7 @@ struct ShaderCase {
 const std::vector<ShaderCase> &Shaders() {
     static const std::vector<ShaderCase> shaders{
         {"vdp2_render_sprite", sh::kVdp2RenderSpriteSpv, kRenderSpriteBindings, kPushConstantSize},
+        {"vdp2_render_sprite_nx", sh::kVdp2RenderSpriteNxSpv, kRenderSpriteNxBindings, kPushConstantSize},
         {"vdp2_render_nbgs", sh::kVdp2RenderNbgsSpv, kRenderNbgsBindings, kPushConstantSize},
         {"vdp2_render_nbgs_fx", sh::kVdp2RenderNbgsFxSpv, kRenderNbgsFxBindings, kPushConstantSize},
         {"vdp2_render_rbgs", sh::kVdp2RenderRbgsSpv, kRenderRbgsBindings, kPushConstantSize},
@@ -353,6 +355,7 @@ TEST_CASE("VDP2 shader modules use only the Vulkan 1.2 baseline", "[vdp2][pipeli
     // Storage images per module: sprite writes the layer and sprite-attribute images, the backgrounds shaders the layer
     // image and (NBGs) the colour calculation window or (RBGs) the line colours, compose none (its output is a buffer).
     CHECK(StorageImageVariables(sh::kVdp2RenderSpriteSpv) == 2);
+    CHECK(StorageImageVariables(sh::kVdp2RenderSpriteNxSpv) == 2);
     CHECK(StorageImageVariables(sh::kVdp2RenderNbgsSpv) == 2);
     CHECK(StorageImageVariables(sh::kVdp2RenderNbgsFxSpv) == 1);
     CHECK(StorageImageVariables(sh::kVdp2RenderRbgsSpv) == 2);
@@ -432,6 +435,7 @@ TEST_CASE("Groupshared memory: the NBG fetch pass declares kNBGFetchSharedMemory
           "[vdp2][pipelines]") {
     CHECK(WorkgroupBytes(sh::kVdp2NbgFetchSpv) == kNBGFetchSharedMemorySize);
     CHECK(WorkgroupBytes(sh::kVdp2RenderSpriteSpv) == 0);
+    CHECK(WorkgroupBytes(sh::kVdp2RenderSpriteNxSpv) == 0);
     CHECK(WorkgroupBytes(sh::kVdp2RenderNbgsSpv) == 0);
     CHECK(WorkgroupBytes(sh::kVdp2RenderNbgsFxSpv) == 0);
     CHECK(WorkgroupBytes(sh::kVdp2RenderRbgsSpv) == 0);
@@ -511,9 +515,9 @@ TEST_CASE("VDP2 binding table: read-only bindings 0-15, storage 16-31, parameter
     STATIC_CHECK(kRotParamBaseCount == 2 * 512);
     STATIC_CHECK(kLnclBackCount == 2 * 512);
 
-    // The largest per-stage use, which the device limits in gpu_version.hpp must cover (sprite: 6 storage
-    // buffers, 2 storage images, 8 descriptors; compose: 5 sampled images, the native sprite layer image included).
-    STATIC_CHECK(kMaxStageUsage.storageBuffers == 6);
+    // The largest per-stage use, which the device limits in gpu_version.hpp must cover (sprite: 5 storage
+    // buffers, 2 storage images; compose: 5 sampled images, the native sprite layer image included, 8 descriptors).
+    STATIC_CHECK(kMaxStageUsage.storageBuffers == 5);
     STATIC_CHECK(kMaxStageUsage.storageImages == 2);
     STATIC_CHECK(kMaxStageUsage.sampledImages == 5);
     STATIC_CHECK(kMaxStageUsage.resources == 8);

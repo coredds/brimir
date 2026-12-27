@@ -1719,6 +1719,40 @@ TEST_CASE("Vdp2FrontEnd flags the batches that need the NBG fetch pass", "[vdp2]
     CHECK(needs[200]);
 }
 
+TEST_CASE("Vdp2FrontEnd flags the batches with a layer cut by the sprite window", "[vdp2][front]") {
+    // At N x sprites the native sprite pass runs for these batches only. Each layer's sprite window enable in turn:
+    // WCTLA (NBG0 bit 5, NBG1 bit 13), WCTLB (NBG2, NBG3), WCTLC (RBG0), WCTLD (colour calculation window, bit 13).
+    static constexpr struct {
+        uint32_t y, reg;
+        uint16_t value;
+        bool expected;
+    } kSteps[] = {{0, 0x0D0, 0x0202, false}, {20, 0x0D0, 0x0020, true},   {40, 0x0D0, 0x2000, true},
+                  {60, 0x0D0, 0x0000, false}, {80, 0x0D2, 0x0020, true},   {100, 0x0D2, 0x2000, true},
+                  {120, 0x0D2, 0x0000, false}, {140, 0x0D4, 0x0020, true}, {160, 0x0D4, 0x0000, false},
+                  {180, 0x0D6, 0x2000, true}, {200, 0x0D6, 0x0000, false}};
+    FrontRig rig;
+    DisplayOn(rig.writer);
+    rig.writer.Reg(BGON, 0x001F);
+    const auto &rec = rig.Run([](Vdp2SceneWriter &w, uint32_t y) {
+        for (const auto &step : kSteps) {
+            if (step.y == y) {
+                w.Reg(step.reg, step.value);
+            }
+        }
+    });
+    std::array<bool, 224> uses{};
+    for (const Vdp2Batch &b : rec.batches) {
+        for (uint32_t y = b.layerStartY; y < b.layerStartY + b.layerLines && y < uses.size(); ++y) {
+            uses[y] = b.usesSpriteWindow;
+        }
+    }
+    for (const auto &step : kSteps) {
+        CAPTURE(step.y);
+        CHECK(uses[step.y + 1] == step.expected);
+        CHECK(uses[step.y + 18] == step.expected);
+    }
+}
+
 TEST_CASE("NBGNeedsEffects selects mosaic, vertical cell scroll and the character table", "[vdp2][front]") {
     NBGParams p{};
     CHECK_FALSE(NBGNeedsEffects(p, 0));

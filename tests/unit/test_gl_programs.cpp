@@ -47,6 +47,7 @@
 #include <gpu/shaders/generated/vdp2_render_nbgs_fx.layout.h>
 #include <gpu/shaders/generated/vdp2_render_rbgs.layout.h>
 #include <gpu/shaders/generated/vdp2_render_sprite.layout.h>
+#include <gpu/shaders/generated/vdp2_render_sprite_nx.layout.h>
 #include <gpu/shaders/generated/vdp2_rescale.layout.h>
 
 #include <gpu/shaders/generated_gl/cs_fill_test.glsl.h>
@@ -81,6 +82,7 @@
 #include <gpu/shaders/generated_gl/vdp2_render_nbgs_fx.glsl.h>
 #include <gpu/shaders/generated_gl/vdp2_render_rbgs.glsl.h>
 #include <gpu/shaders/generated_gl/vdp2_render_sprite.glsl.h>
+#include <gpu/shaders/generated_gl/vdp2_render_sprite_nx.glsl.h>
 #include <gpu/shaders/generated_gl/vdp2_rescale.glsl.h>
 
 #include <algorithm>
@@ -161,6 +163,7 @@ const Program kPrograms[] = {
     {&shaders::kVdp2RenderNbgsFxGl, "CommonRenderParams", shaders::kVdp2RenderNbgsFx_CommonRenderParams_size},
     {&shaders::kVdp2RenderRbgsGl, "CommonRenderParams", shaders::kVdp2RenderRbgs_CommonRenderParams_size},
     {&shaders::kVdp2RenderSpriteGl, "CommonRenderParams", shaders::kVdp2RenderSprite_CommonRenderParams_size},
+    {&shaders::kVdp2RenderSpriteNxGl, "CommonRenderParams", shaders::kVdp2RenderSpriteNx_CommonRenderParams_size},
     {&shaders::kVdp2RescaleGl, "RescaleParams", shaders::kVdp2Rescale_RescaleParams_size},
 };
 
@@ -521,6 +524,7 @@ TEST_CASE("GL programs: the binding tables cover the Vulkan bindings", "[gl-load
         std::span<const vdp2::Binding> vulkan;
     } cases[] = {
         {&shaders::kVdp2RenderSpriteGl, vdp2::kRenderSpriteBindings},
+        {&shaders::kVdp2RenderSpriteNxGl, vdp2::kRenderSpriteNxBindings},
         {&shaders::kVdp2RenderNbgsGl, vdp2::kRenderNbgsBindings},
         {&shaders::kVdp2RenderNbgsFxGl, vdp2::kRenderNbgsFxBindings},
         {&shaders::kVdp2RenderRbgsGl, vdp2::kRenderRbgsBindings},
@@ -631,7 +635,7 @@ TEST_CASE("GL programs: the limit minimums are the renderer programs' largest ne
     CHECK(most.storageBuffers == 7);
     CHECK(most.images == 2);
     CHECK(most.textures == 5);
-    CHECK(most.outputResources == 8); // what every GL 4.3 context has
+    CHECK(most.outputResources == 7); // one below what every GL 4.3 context has
     CHECK(most.invocations == 64);
     CHECK(shared == 14208);
     CHECK(SharedBytes(shaders::kVdp2NbgFetchGl) == vdp2::kNBGFetchSharedMemorySize);

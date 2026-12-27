@@ -18,19 +18,19 @@
 //   2  t2  g_vram               ByteAddressBuffer                    STORAGE_BUFFER
 //   3  t3  g_cramColor          StructuredBuffer<uint>               STORAGE_BUFFER
 //   5  t5  g_rotParamBases      StructuredBuffer<RotParamBase>       STORAGE_BUFFER
-//   6  t6  g_spriteFB           ByteAddressBuffer                    STORAGE_BUFFER
+//   6  t6  g_spriteFB           ByteAddressBuffer                    STORAGE_BUFFER  native pass
 //  17  u1  g_spriteAttrsOut     RWTexture2DArray<uint> r32ui         STORAGE_IMAGE
 //  22  u6  g_spriteLayerOut     RWTexture2DArray<uint4> rgba8ui      STORAGE_IMAGE
-//  23  u7  g_spriteFBNx         RWByteAddressBuffer (read only)      STORAGE_BUFFER
+//  23  u7  g_spriteFBNx         RWByteAddressBuffer (read only)      STORAGE_BUFFER  N x pass
 // Push constants: CommonRenderParams (64 bytes). Dispatch: (HRes / 32, lines, 1 + transparent meshes), native at every
 // internal resolution (renderScale and spriteScale 0 or 1).
 //
-// Brimir: VDP1 upscaling (GPU stage 3; stage3-research.md section 3.2): with spriteScale N > 1 the same pass decodes
-// the N x VDP1 surface (vdp1_hw_params.hpp "N x surface") into the N x sprite layer images, dispatched like bgs at N:
-// (N * HRes / 32, N * lines, 1 + transparent meshes). The N x pixel (X, Y) is native pixel (x, row) = (X / N, startY +
-// Y / N) with sub-pixel (i, j) = (X % N, Y % N), written at (X, N * GetY(row) + j). Windows, the field, the framebuffer
-// and everything decided per native pixel stay native; the framebuffer position is taken at N x (FB_N below) and read
-// at its native pixel FB_N / N, sub-texel FB_N % N, of the N x surface:
+// Brimir: VDP1 upscaling (GPU stage 3; stage3-research.md section 3.2): cs_vdp2_render_sprite_nx.hlsl (VDP2_SPRITE_NX 1;
+// a shader of its own, since the native pass was slower with its code) decodes the N x VDP1 surface (vdp1_hw_params.hpp
+// "N x surface") into the N x sprite layer images, N = spriteScale > 1, dispatched like the native pass: a thread draws
+// the N x N dots of its native pixel (x, row = startY + y), sub-pixel (i, j) at (N x + i, N * GetY(row) + j). Windows,
+// the field, the framebuffer and everything decided per native pixel stay native; the framebuffer position is taken at
+// N x (FB_N below) and read at its native pixel FB_N / N, sub-texel FB_N % N, of the N x surface:
 // - normal: FB_N = (N x + i, N fieldLine + j) (deinterlaced: j within the field row of the line);
 // - 8-bit input doubled (inHalfResH): FB_N.x = 2 (N x + i);
 // - doubled output (outHalfResH): FB_N.x = N (x >> 1) + ((x & 1) N + i) / 2, smooth across the pair (the odd column's
@@ -40,6 +40,10 @@
 //   At (i, j) = (0, 0) the native pixel is the native one, but the sub-texel is that of c's fraction (an exception
 //   class of the sample-point invariant).
 // At sub-texel (0, 0) of every other mapping the read is the native word's sub-texel (0, 0).
+
+#ifndef VDP2_SPRITE_NX
+#define VDP2_SPRITE_NX 0
+#endif
 
 #include "vdp2_common_params.hlsli"
 #include "vdp2_render_params_layer.hlsli"
@@ -59,15 +63,19 @@ ByteAddressBuffer g_vram : register(t2);
 // Brimir: StructuredBuffer<uint> of packed RGBA8 instead of Buffer<uint4>.
 StructuredBuffer<uint> g_cramColor : register(t3);
 StructuredBuffer<RotParamBase> g_rotParamBases : register(t5);
+#if !VDP2_SPRITE_NX
 ByteAddressBuffer g_spriteFB : register(t6);
+#endif
 
 // Brimir: explicit storage formats (DXC would infer Rgba32ui for uint4).
 // Brimir: the sprite and mesh layers have their own native image (layers 0 and 1; the background layers are N x the
 // native size).
 [[vk::image_format("rgba8ui")]] RWTexture2DArray<uint4> g_spriteLayerOut : register(u6);
 [[vk::image_format("r32ui")]] RWTexture2DArray<uint> g_spriteAttrsOut : register(u1);
-// Brimir: the N x VDP1 surface (read only; bound to the native framebuffer when there is none, never read then).
+#if VDP2_SPRITE_NX
+// Brimir: the N x VDP1 surface (read only).
 RWByteAddressBuffer g_spriteFBNx : register(u7);
+#endif
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Parameters
@@ -102,9 +110,14 @@ static const uint kVDP1MeshFBOffset = kVDP1FBRAMSize * 2 * 2;
 // Brimir: the frame's output size (bounds of the outputs).
 static const uint2 outputSize = UnpackOutputSize(g_commonParams.outputSize);
 
-// Brimir: the N x sprite pass (spriteScale N > 1), else native (1).
+// Brimir: the N x sprite pass (spriteScale N > 1), else native.
+#if VDP2_SPRITE_NX
 static const uint spriteScale = UnpackRenderScale(g_commonParams.spriteScale);
-static const bool nxSprites = spriteScale > 1;
+static const bool nxSprites = true;
+#else
+static const uint spriteScale = 1;
+static const bool nxSprites = false;
+#endif
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Utilities
@@ -120,7 +133,11 @@ uint GetY(uint y) {
 // Brimir: reads beyond the framebuffer buffer return 0, as D3D12 raw-buffer reads do (Ymir relies on it: rotated or
 // half-resolution coordinates can address past the slices).
 uint LoadSpriteFB(uint address) {
+#if VDP2_SPRITE_NX
+    return 0;
+#else
     return address < kVDP1FBRAMBufferSize ? g_spriteFB.Load(address) : 0;
+#endif
 }
 
 // Brimir: matches software (sw:5522, 5528, 2766): framebuffer offsets wrap within the 256 KiB framebuffer
@@ -133,6 +150,7 @@ uint NxByteAddress(uint address, uint sliceBase, uint sub) {
     return (sliceBase / kVDP1FBRAMSize) * kVDP1FBRAMSize * n2 + ((address >> 1) * n2 + sub) * 2 + (address & 1);
 }
 
+#if VDP2_SPRITE_NX
 uint SpriteFBNxSize() {
     uint size;
     g_spriteFBNx.GetDimensions(size);
@@ -145,6 +163,11 @@ static const uint kSpriteFBNxSize = SpriteFBNxSize();
 uint LoadSpriteFBNx(uint address) {
     return address < kSpriteFBNxSize ? g_spriteFBNx.Load(address) : 0;
 }
+#else
+uint LoadSpriteFBNx(uint address) {
+    return 0;
+}
+#endif
 
 uint ReadFB8(uint address, uint sliceBase, uint sub) {
     if (nxSprites) {
@@ -369,8 +392,8 @@ uint GetSpecialPattern(uint rawData, uint colorDataBits) {
     }
 }
 
-// Brimir: `sub` is the N x sub-texel (0 natively).
-SpriteData FetchSpriteData(uint fbAddr, uint field, bool meshLayer, uint sub) {
+// Brimir: the data and its decoding apart. `sub` is the N x sub-texel (0 natively).
+uint ReadSpriteData(uint fbAddr, uint field, bool meshLayer, uint sub) {
     // Adjust offset based on VDP1 data size.
     // The majority of games actually set the sprite readout size to match the VDP1 sprite data size, but there's
     // *always* an exception...
@@ -387,6 +410,10 @@ SpriteData FetchSpriteData(uint fbAddr, uint field, bool meshLayer, uint sub) {
         rawData = meshLayer ? ReadMesh16(fbAddr, field, sub) : ReadSprite16(fbAddr, field, sub);
     }
 
+    return rawData;
+}
+
+SpriteData DecodeSpriteData(uint rawData) {
     // Sprite types 0-7 are 16-bit, 8-15 are 8-bit
     //  type |15  14  13  12  11  10   9   8   7   6   5   4   3   2   1   0|
     //    0  |PR1-0  |CC2-0      |DC10-0                                    |
@@ -558,14 +585,17 @@ struct SpriteOutput {
     uint special;
 };
 
-// index 0 = sprite
-// index 1 = transparent meshes
-// Brimir: subPixel is the N x sub-pixel (i, j) of the N x sprite pass ((0, 0) natively).
-SpriteOutput DrawSprite(uint2 pos, uint2 outPos, uint index, uint2 subPixel) {
-    const bool meshLayer = index == 1;
-    const uint origX = pos.x;
+// Brimir: DrawSprite in three parts: what the dots of a native pixel share (SpritePixel), where a dot is in the
+// framebuffer (LocateSpriteDot) and what its data shows (DecodeSprite).
+struct SpritePixel {
+    uint2 pos;
+    uint origX;
+    uint fieldLine, field;
+    bool hidden; // by the windows
+};
 
-    SpriteOutput output = { kTransparentPixel, 0, false, false, false };
+SpritePixel MakeSpritePixel(uint2 pos, uint2 outPos) {
+    const uint origX = pos.x;
 
     // Brimir: matches software (sw:2558-2563, 2685-2690): when deinterlacing, pos.y is (line << 1) | alt field (the
     // front half doubles rows outside exclusive monitor modes only). Both fields of a line use the line's rotation
@@ -587,8 +617,23 @@ SpriteOutput DrawSprite(uint2 pos, uint2 outPos, uint index, uint2 subPixel) {
         outPos.x &= ~1u;
     }
 
+    SpritePixel p;
+    p.pos = pos;
+    p.origX = origX;
+    p.fieldLine = fieldLine;
+    p.field = field;
+    p.hidden = InsideWindows(outPos);
+    return p;
+}
+
+// Brimir: subPixel is the N x sub-pixel (i, j) of the N x sprite pass ((0, 0) natively). False: outside the framebuffer.
+bool LocateSpriteDot(const SpritePixel p, uint2 subPixel, out uint fbAddr, out uint sub) {
+    const uint2 pos = p.pos;
+    const uint origX = p.origX;
+    const uint fieldLine = p.fieldLine;
+    fbAddr = 0;
+    sub = 0; // Brimir: the N x sub-texel of the framebuffer position (VDP1 upscaling)
     uint2 spritePos;
-    uint sub = 0; // Brimir: the N x sub-texel of the framebuffer position (VDP1 upscaling)
     if (rotate) {
         // Brimir: matches software (sw:2223-2225, 2678-2682, 53bfa4c): in hi-res modes the coordinates are per dot of
         // half the output width, also when the output is not doubled (8-bit framebuffer).
@@ -599,7 +644,7 @@ SpriteOutput DrawSprite(uint2 pos, uint2 outPos, uint index, uint2 subPixel) {
             const int2 fbN = CalcRotationSpriteCoordinatesNx(rotPos, s, hiResH ? 2 * spriteScale : spriteScale,
                                                              subPixel.y);
             if (any(fbN < 0)) {
-                return output;
+                return false;
             }
             spritePos = uint2(fbN) / spriteScale;
             const uint2 texel = uint2(fbN) % spriteScale;
@@ -608,7 +653,7 @@ SpriteOutput DrawSprite(uint2 pos, uint2 outPos, uint index, uint2 subPixel) {
             spritePos = CalcRotationSpriteCoordinates(rotPos);
         }
         if (any(spritePos >= fbSize)) {
-            return output;
+            return false;
         }
     } else {
         spritePos = uint2(pos.x, fieldLine);
@@ -625,15 +670,17 @@ SpriteOutput DrawSprite(uint2 pos, uint2 outPos, uint index, uint2 subPixel) {
             sub = subPixel.y * spriteScale + xN % spriteScale;
         }
     }
-    const uint fbAddr = spritePos.x + spritePos.y * fbSize.x;
+    fbAddr = spritePos.x + spritePos.y * fbSize.x;
+    return true;
+}
 
-    if (InsideWindows(outPos)) {
-        return output;
-    }
+static const SpriteOutput kNoSprite = { kTransparentPixel, 0, false, false, false };
+
+// spriteDataValue: the framebuffer word in the mixed format; rawData: ReadSpriteData
+SpriteOutput DecodeSprite(uint spriteDataValue, uint rawData) {
+    SpriteOutput output = kNoSprite;
 
     if (mixedFormat) {
-        const uint spriteDataValue =
-            meshLayer ? ReadMesh16(fbAddr << 1, field, sub) : ReadSprite16(fbAddr << 1, field, sub);
         if (BitTest(spriteDataValue, 15)) {
             // RGB data
 
@@ -662,7 +709,7 @@ SpriteOutput DrawSprite(uint2 pos, uint2 outPos, uint index, uint2 subPixel) {
     }
 
     // Palette data
-    const SpriteData spriteData = FetchSpriteData(fbAddr, field, meshLayer, sub);
+    const SpriteData spriteData = DecodeSpriteData(rawData);
 
     // Handle sprite window
     const bool spriteWindowEnabled = BitTest(g_commonParams.spriteParams, 21);
@@ -698,21 +745,45 @@ SpriteOutput DrawSprite(uint2 pos, uint2 outPos, uint index, uint2 subPixel) {
 // TODO: 32 threads might be suboptimal on AMD GPUs
 [numthreads(32, 1, 1)]
 void CSMain(uint3 id : SV_DispatchThreadID) {
-    // Brimir: in the N x sprite pass id.xy is the N x pixel: native (x, row) = (id.x / N, startY + id.y / N), the
-    // sub-pixel id.xy % N, written at (id.x, N * GetY(row) + j) of the N x layer images (N = 1: as Ymir).
-    const uint2 subPixel = id.xy % spriteScale;
-    const uint2 drawCoord = uint2(id.x / spriteScale, id.y / spriteScale + g_commonParams.startY);
+    // Brimir: id.xy is the native pixel (x, startY + id.y); in the N x sprite pass its N x N dots are written from
+    // (N * id.x, N * GetY(row)) of the N x layer images (N = 1: as Ymir).
+    const uint2 drawCoord = uint2(id.x, id.y + g_commonParams.startY);
     const uint2 outCoord = uint2(drawCoord.x, GetY(drawCoord.y));
     // Brimir: nothing outside the frame (HRes x VRes) or beyond the mesh layer is written (no robust access).
     if (any(outCoord >= outputSize) || id.z > 1) {
         return;
     }
-    const uint2 store = uint2(id.x, outCoord.y * spriteScale + subPixel.y);
-    const SpriteOutput output = DrawSprite(drawCoord, outCoord.xy, id.z, subPixel);
-    g_spriteLayerOut[uint3(store, id.z)] = output.layer;
-    g_spriteAttrsOut[uint3(store, id.z)] =
-        output.colorCalcRatio |
-        ((output.colorMSB ? 1u : 0u) << kSpriteAttrBitColorMSB) |
-        ((output.shadowOrWindow ? 1u : 0u) << kSpriteAttrBitShadowWindow) |
-        (output.special << kSpriteAttrBitSpecial);
+    const bool meshLayer = id.z == 1;
+    const SpritePixel p = MakeSpritePixel(drawCoord, outCoord);
+    uint4 layer = kTransparentPixel;
+    uint attrs = 0;
+    uint3 last = uint3(0, 0, 0); // drawn, the word and the data of the dot that layer and attrs show
+    for (uint n = 0; n < spriteScale * spriteScale; ++n) {
+        const uint2 dot = uint2(n % spriteScale, n / spriteScale);
+        uint fbAddr, sub;
+        uint3 now = uint3(0, 0, 0);
+        if (!p.hidden && LocateSpriteDot(p, dot, fbAddr, sub)) {
+            now.x = 1;
+            if (mixedFormat) {
+                now.y = meshLayer ? ReadMesh16(fbAddr << 1, p.field, sub) : ReadSprite16(fbAddr << 1, p.field, sub);
+            }
+            now.z = ReadSpriteData(fbAddr, p.field, meshLayer, sub);
+        }
+        if (any(now != last)) {
+            // A dot with the previous one's data repeats it
+            last = now;
+            SpriteOutput output = kNoSprite;
+            if (now.x != 0) {
+                output = DecodeSprite(now.y, now.z);
+            }
+            layer = output.layer;
+            attrs = output.colorCalcRatio |
+                    ((output.colorMSB ? 1u : 0u) << kSpriteAttrBitColorMSB) |
+                    ((output.shadowOrWindow ? 1u : 0u) << kSpriteAttrBitShadowWindow) |
+                    (output.special << kSpriteAttrBitSpecial);
+        }
+        const uint3 at = uint3(outCoord * spriteScale + dot, id.z);
+        g_spriteLayerOut[at] = layer;
+        g_spriteAttrsOut[at] = attrs;
+    }
 }

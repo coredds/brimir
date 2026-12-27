@@ -9,11 +9,11 @@
 //   RWStructuredBuffer<uint> at y * HRes + x instead of a float4 UNORM image;
 // - bounds guards replace D3D12's robust out-of-range accesses (no robustness features): pixels outside HRes x VRes
 //   write nothing and RBG line colour reads outside their image return 0;
-// - internal resolution N (CommonRenderParams::renderScale): one thread per N x output pixel (X, Y), written at
-//   Y * (N * HRes) + X; the background layers are read at (X, Y) from the N x layer image, every native input (the
-//   sprite and mesh layers, which have a native image of their own, sprite attributes, colour calculation window, RBG
-//   line colours, LNCL/BACK) at the native pixel (X / N, Y / N); colour gradation taps X - N and X - 2N (the native
-//   neighbours' distance);
+// - internal resolution N (CommonRenderParams::renderScale): one thread per native pixel composes its N x N
+//   output pixels (X, Y), written at Y * (N * HRes) + X; the background layers are read at (X, Y) from the N x layer
+//   image, every native input (the sprite and mesh layers, which have a native image of their own, sprite attributes,
+//   colour calculation window, RBG line colours, LNCL/BACK) at the native pixel (X / N, Y / N); colour gradation taps
+//   X - N and X - 2N (the native neighbours' distance);
 // - VDP1 upscaling (GPU stage 3; CommonRenderParams::spriteScale = N): the sprite and mesh layers and the sprite
 //   attributes are N x images (the N x sprite pass's), read at the N x pixel (SpritePos); the colour calculation window,
 //   line colours and the other native inputs stay at the native pixel.
@@ -31,7 +31,7 @@
 //  12  t12  g_colorCalcWindowIn  Texture2D<uint>                  SAMPLED_IMAGE
 //  14  t14  g_spriteLayerIn      Texture2DArray<uint4>            SAMPLED_IMAGE
 //  20  u4   g_compositeOut       RWStructuredBuffer<uint>         STORAGE_BUFFER
-// Push constants: CommonRenderParams (64 bytes). Dispatch: (N * HRes / 32, N * lines, 1).
+// Push constants: CommonRenderParams (64 bytes). Dispatch: (HRes / 32, lines, 1).
 
 #include "vdp2_common_params.hlsli"
 #include "vdp2_compose_params.hlsli"
@@ -625,20 +625,22 @@ uint3 Compose(uint2 outPos) {
 // TODO: 32 threads might be suboptimal on AMD GPUs
 [numthreads(32, 1, 1)]
 void CSMain(uint3 id : SV_DispatchThreadID) {
-    // Brimir: at internal resolution N, id.xy is the N x pixel: the native row is startY + id.y / N, the output pixel
-    // (id.x, N * GetOutputY(row) + id.y % N).
-    const uint2 drawCoord = uint2(id.x / renderScale, id.y / renderScale + g_commonParams.startY);
+    // Brimir: id.xy is the native pixel (x, startY + id.y); at internal resolution N its N x N output pixels are written
+    // from (N * id.x, N * GetOutputY(row)).
+    const uint2 drawCoord = uint2(id.x, id.y + g_commonParams.startY);
     const uint2 nativeOut = uint2(drawCoord.x, GetOutputY(drawCoord.y));
     // Brimir: nothing outside the frame (HRes x VRes) is written (no robust access; the pitch is N * HRes).
     if (any(nativeOut >= outputSize)) {
         return;
     }
-    const uint2 outCoord = uint2(id.x, nativeOut.y * renderScale + id.y % renderScale);
-    const uint3 outColor = Compose(outCoord);
-    // Brimir: packed XBGR (the UNORM store clamped to 1.0; min() keeps that) instead of float4(outColor / 255.0, 1).
-    const uint3 c = min(outColor, 255u);
-    const uint packed = c.r | (c.g << 8) | (c.b << 16) | 0xFF000000u;
-    g_compositeOut[outCoord.y * (outputSize.x * renderScale) + outCoord.x] = packed;
+    for (uint n = 0; n < renderScale * renderScale; ++n) {
+        const uint2 outCoord = nativeOut * renderScale + uint2(n % renderScale, n / renderScale);
+        const uint3 outColor = Compose(outCoord);
+        // Brimir: packed XBGR (the UNORM store clamped to 1.0; min() keeps that) instead of float4(outColor / 255.0, 1).
+        const uint3 c = min(outColor, 255u);
+        const uint packed = c.r | (c.g << 8) | (c.b << 16) | 0xFF000000u;
+        g_compositeOut[outCoord.y * (outputSize.x * renderScale) + outCoord.x] = packed;
+    }
     // Brimir: Ymir's first-interlaced-frame duplication of the row into the other field is dropped (software clears
     // the composite on a resolution change instead, and the front half never sets displayParams bit 17).
 }

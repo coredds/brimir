@@ -79,6 +79,7 @@ struct Vdp2Batch {
     bool needsFetchPass;                  // an NBG of its layer parameters uses the NBG character table
                                           // (NBGUsesCharTable): the NBG fetch pass runs before bgs
     uint32_t nbgEffects;                  // bit n: NBGn needs the effects shader (NBGNeedsEffects)
+    bool usesSpriteWindow;                // a background or the colour calculation window is cut by the sprite window
 };
 
 /// @brief A composite clear inside a frame (a resolution change or reset between two lines), applied between batches.

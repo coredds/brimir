@@ -707,8 +707,9 @@ above 1, two immutable 2D array textures of 704N x 512N texels and 2 layers each
 and attributes (`R32UI`), the native ones' formats (`SpriteNxImageBytes`: 22, 49 and 88 MiB at 2x, 3x and 4x); a
 failure logs `VDP1 upscaling: the Nx sprite layers (M MiB) could not be allocated (<error>)`, keeps nothing, and the
 shared layer then logs `VDP1 upscaling off at this internal resolution` and frees the surface. `SetScale` frees them
-first. With a surface, `Record` runs a second sprite pass right after the native one (which still feeds the sprite
-windows), over N x the rows, storing only the N x images (no barrier between the two), before the existing
+first. With a surface, `Record` runs the N x sprite pass (`cs_vdp2_render_sprite_nx.hlsl`), after the native one where a
+sprite window needs that (`Vdp2Batch::usesSpriteWindow`), storing only the N x images (no barrier between the two),
+before the existing
 `GL_TEXTURE_FETCH_BARRIER_BIT`; compose then reads the N x layers at the N x pixel (`spriteScale` N). `BindPass` picks
 the objects by Vulkan binding, as everywhere: with `nx`, binding 23 (`kBindingSpriteFBNx`) is the VDP1 back half's
 N x surface and the sprite layer and attribute images and textures are the N x ones; the GL units come from the

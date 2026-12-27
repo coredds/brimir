@@ -82,12 +82,12 @@ checks every module's Workgroup variables against it.
 `CommonRenderParams::renderScale` (N = 1-4; 1 is exactly the stage 1B output):
 - the layer image is split: NBG0-3 and RBG0-1 in a background layer image at N x the native size (bindings 10/16),
   the sprite and mesh layers in a native image of their own (bindings 14/22, sprite pass and compose);
-- bgs and compose are dispatched over N x N threads per native pixel (`(N * HRes / 32, N * lines, z)`), mapping thread
-  (X, Y) to the native pixel (X / N, startY + Y / N) and the sub-pixel (X % N, Y % N); bgs writes the background layer
-  texel (X, N * row + j), compose writes the composite at `Y * (N * HRes) + X` and reads every native input (sprite
+- bgs and compose are dispatched over the native pixels (`(HRes / 32, lines, z)`), and each thread draws the N x N dots
+  of its pixel (X, Y) = (N x + i, N row + j), which share the parameters, windows, line state and rotation coefficients;
+  a background dot at the previous one's place of the background repeats it (one thread per dot took twice the time on
+  an Adreno 740); bgs writes the background layer texel (X, N * row + j), compose writes the composite at `Y * (N * HRes) + X` and reads every native input (sprite
   layers and attributes, colour calculation window, RBG line colours, LNCL/BACK) at the native pixel, colour gradation
-  taps at X - N and X - 2N; the colour calculation window and the RBG line colours are native and written by the
-  sub-pixel (0, 0) only; a vertical mosaic load reads the same sub-pixel of the earlier row;
+  taps at X - N and X - 2N; the colour calculation window and the RBG line colours are native; a vertical mosaic load reads the same sub-pixel of the earlier row;
 - the sprite pass and the NBG fetch pass are native; `outputSize` stays the native size everywhere;
 - bgs evaluates each sample as `native value + (sub-position * step) / span` (integer division; the native value at
   sub-position 0, so 1x and the sample points (N x, N y) are unchanged; stage1c-upscaling-research.md sections
@@ -99,7 +99,7 @@ checks every module's Workgroup variables against it.
     and Xst/Yst plus t / (R N) of the line's own deltaXst/deltaYst (no interpolation towards the next line); S = 2 in
     hi-res (s = (x & 1) N + i), R = 2 in interlaced modes outside exclusive monitor modes (t = (composite row & 1) N
     + j, deinterlaced or woven: both fields share the line's rotation bases, so the woven pair is monotone too); the
-    RBG line colour is stored by sub-pixel (0, 0) with the native screen coordinates;
+    RBG line colour is stored with the native screen coordinates;
   - RBG scale coefficients between lines (`CalcRotationScreenCoords`, stage3-research.md section 4; design Ruling 11):
     on a sub-line (t != 0) in a scale mode (not viewpoint X), with c0 the native coefficient at KA and c1 the entry at
     KA + dKAst (the line's own dKAst, not the next line's KA, which may be a reload), the value is
@@ -115,14 +115,15 @@ checks every module's Workgroup variables against it.
 
 With VDP1 on the GPU at N > 1 and `brimir_vdp1_upscaling` on, the VDP1 back half also draws the N x surface
 (`vdp1_hw_params.hpp`), and `CommonRenderParams::spriteScale` = N selects:
-- an **N x sprite pass**: the sprite shader dispatched like bgs at N, writing N x sprite layer and attribute images
-  (own descriptor sets: bindings 14/22 and 9/17 on the N x images, 23 the N x surface). Windows, the field and every
+- an **N x sprite pass**: `cs_vdp2_render_sprite_nx.hlsl` (the sprite shader with `VDP2_SPRITE_NX`), dispatched like
+  the native one, writing N x sprite layer and attribute images (bindings 14/22 and 9/17 on the N x images, 23 the N x
+  surface). Windows, the field and every
   per-native-pixel decision stay native; the framebuffer position is taken at N x and read at sub-texel FB_N % N of the
   N x surface: normal and deinterlaced `(N x + i, N fieldLine + j)`, doubled 8-bit input `2 (N x + i)`, doubled hi-res
   output `N (x >> 1) + ((x & 1) N + i) / 2` (smooth; the odd column's sample point reads sub-texel N / 2, excluded like
   the hi-res RBG), rotation `floor(N c_sub / 1024)` at the sub-pixel (S = 2N per dot of half the width in hi-res; the
-  sample point reads sub-texel floor(frac N): an exception class). The native sprite pass still runs and feeds the
-  sprite window of bgs and the fetch pass;
+  sample point reads sub-texel floor(frac N): an exception class). The native sprite pass runs only when the
+  sprite window of bgs or the fetch pass needs it (`Vdp2Batch::usesSpriteWindow`);
 - compose reads the sprite and mesh layers and the sprite attributes at the N x pixel (`SpritePos`); the colour
   calculation window, line colours and the other native inputs stay native.
 Otherwise (option off, N = 1, Software VDP1 mode) `spriteScale` is 0 and everything is exactly section 1b.

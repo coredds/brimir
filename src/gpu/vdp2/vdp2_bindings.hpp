@@ -146,8 +146,8 @@ static_assert(CompositeBufferSize(kMaxRenderScale) <= (1u << 27));
 inline constexpr uint32_t kNBGCharCount = 4 * kMaxResV * kMaxResH;
 inline constexpr uint32_t kNBGCharBufferSize = kNBGCharCount * sizeof(uint32_t);
 
-/// @brief Workgroup sizes: sprite dispatches (HRes / 32, lines, 1 or 2 layers), compose (N * HRes / 32, N * lines,
-/// 1), the backgrounds passes (N * HRes / 32, N * lines, BgsPass::count), the NBG fetch pass (lines, 1,
+/// @brief Workgroup sizes: sprite dispatches (HRes / 32, lines, 1 or 2 layers), compose (HRes / 32, lines, 1), the
+/// backgrounds passes (HRes / 32, lines, BgsPass::count), the NBG fetch pass (lines, 1,
 /// kNBGFetchDispatchZ): one workgroup per native row and NBG.
 inline constexpr uint32_t kWorkgroupWidth = 32;
 inline constexpr uint32_t kNBGFetchDispatchZ = 4; // NBG0-3
@@ -199,12 +199,22 @@ struct Binding {
     ImageFormat format = ImageFormat::None;
 };
 
-inline constexpr std::array<Binding, 8> kRenderSpriteBindings{{
+inline constexpr std::array<Binding, 7> kRenderSpriteBindings{{
     {kBindingLayerParams, DescriptorKind::StorageBufferDynamic},
     {kBindingVRAM, DescriptorKind::StorageBuffer},
     {kBindingCRAMColor, DescriptorKind::StorageBuffer},
     {kBindingRotParamBases, DescriptorKind::StorageBuffer},
     {kBindingSpriteFB, DescriptorKind::StorageBuffer},
+    {kBindingSpriteLayerOut, DescriptorKind::StorageImage, ImageFormat::Rgba8ui},
+    {kBindingSpriteAttrsOut, DescriptorKind::StorageImage, ImageFormat::R32ui},
+}};
+
+// The N x sprite pass (VDP1 upscaling): the N x surface instead of the framebuffer
+inline constexpr std::array<Binding, 7> kRenderSpriteNxBindings{{
+    {kBindingLayerParams, DescriptorKind::StorageBufferDynamic},
+    {kBindingVRAM, DescriptorKind::StorageBuffer},
+    {kBindingCRAMColor, DescriptorKind::StorageBuffer},
+    {kBindingRotParamBases, DescriptorKind::StorageBuffer},
     {kBindingSpriteLayerOut, DescriptorKind::StorageImage, ImageFormat::Rgba8ui},
     {kBindingSpriteAttrsOut, DescriptorKind::StorageImage, ImageFormat::R32ui},
     {kBindingSpriteFBNx, DescriptorKind::StorageBuffer},
@@ -288,7 +298,7 @@ struct StageUsage {
 
 constexpr StageUsage MaxStageUsage() {
     StageUsage usage;
-    for (std::span<const Binding> bindings : {std::span<const Binding>(kRenderSpriteBindings),
+    for (std::span<const Binding> bindings : {std::span<const Binding>(kRenderSpriteBindings), std::span<const Binding>(kRenderSpriteNxBindings),
                                               std::span<const Binding>(kRenderNbgsBindings),
                                               std::span<const Binding>(kRenderNbgsFxBindings),
                                               std::span<const Binding>(kRenderRbgsBindings),
