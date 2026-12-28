@@ -5274,7 +5274,9 @@ TEST_CASE("Scene: each background layer runs only the shader it needs", "[gpu][v
     CHECK(result.identical);
     REQUIRE_FALSE(stats.empty());
     for (const auto &s : stats) {
-        CHECK(s.nbgPasses == (mosaic ? 3 : 1));
+        // At N x (BRIMIR_VDP2_SCALE) NBG0, with mosaic somewhere in the frame, and NBG1 have shaders of their own: two
+        // passes in each of the two parts without mosaic
+        CHECK(s.nbgPasses == (mosaic ? (s.scale > 1 ? 5 : 3) : 1));
         CHECK(s.nbgFxPasses == (mosaic ? 1 : 0));
         CHECK(s.rbgPasses == 0);
     }
