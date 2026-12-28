@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transparent meshes are drawn only where there are any, and the work is handed to the GPU in bigger groups. On the Retroid
   Pocket 6 the GPU time of a frame at 1x fell from 7.3 to 3.0 ms in Virtua Fighter 2, 6.7 to 2.8 ms in Fighters Megamix
   and 4.1 to 1.4 ms in Sega Rally; at 2x from 28.7 to 7.4, 22.6 to 6.0 and 13.8 to 4.4 ms. The picture is the same.
+- macOS builds (Apple Silicon) are on again; 0.16.0 to 0.18.0 have no macOS core.
 
 ## [0.18.0] - 2026-12-26
 

@@ -1,6 +1,6 @@
 # Brimir
 
-A Sega Saturn and Sega ST-V emulation core for libretro, built on the [Ymir](https://github.com/StrikerX3/ymir) emulator by StrikerX3. It builds for Windows, Linux and Android; there is no macOS core at present.
+A Sega Saturn and Sega ST-V emulation core for libretro, built on the [Ymir](https://github.com/StrikerX3/ymir) emulator by StrikerX3. It builds for Windows, Linux, macOS (Apple Silicon) and Android; 0.18.0 has no macOS core (the last one is 0.15.0's).
 
 ## Overview
 
@@ -654,7 +654,7 @@ Fight Revenge on the Retroid Pocket 6 (each played for a few minutes), and Baku 
 
 ## Build Requirements
 
-- Release targets: Windows x64, Linux x64/ARM64 and Android arm64 (built with the Android NDK; see `tools/android/README.md`). No macOS core is built at present.
+- Release targets: Windows x64, Linux x64/ARM64, macOS ARM64 (14 or later) and Android arm64 (built with the Android NDK; see `tools/android/README.md`). 0.16.0 to 0.18.0 have no macOS core.
 - C++20 compiler: release CI uses MSVC 2022+ (C and C++ runtimes linked in: no Visual C++ Redistributable needed), GCC 14 against an old glibc (Linux x64 on Ubuntu 18.04, glibc 2.27; arm64 in manylinux_2_28, glibc 2.28; the C++ runtime linked in)
 - CMake 3.25+
 
@@ -687,7 +687,7 @@ On Windows, run the commands from a *Developer PowerShell for VS 2022* (or any s
 
 ### Vulkan renderer
 
-`-DBRIMIR_VULKAN=ON` (the default on 64-bit Windows x64, Linux x64/arm64 and Android arm64, and on macOS arm64, which is not built or released at present) builds the Vulkan renderer, its core options and the `brimir_vkhost` tool ([tools/README.md](tools/README.md)). `-DBRIMIR_VULKAN=OFF -DBRIMIR_OPENGL=OFF` builds the core without a GPU renderer (no option, no GPU code). The core never links the Vulkan loader (volk loads it at runtime) and a normal build needs neither the Vulkan SDK nor a shader compiler: the SPIR-V and the reflected buffer layouts (`*.layout.h`) are committed in `src/gpu/shaders/generated/`. After editing a shader in `src/gpu/shaders/`, regenerate them with DXC, `spirv-val` and `spirv-cross` on the path (Vulkan SDK):
+`-DBRIMIR_VULKAN=ON` (the default on 64-bit Windows x64, Linux x64/arm64 and Android arm64, and on macOS arm64) builds the Vulkan renderer, its core options and the `brimir_vkhost` tool ([tools/README.md](tools/README.md)). `-DBRIMIR_VULKAN=OFF -DBRIMIR_OPENGL=OFF` builds the core without a GPU renderer (no option, no GPU code). The core never links the Vulkan loader (volk loads it at runtime) and a normal build needs neither the Vulkan SDK nor a shader compiler: the SPIR-V and the reflected buffer layouts (`*.layout.h`) are committed in `src/gpu/shaders/generated/`. After editing a shader in `src/gpu/shaders/`, regenerate them with DXC, `spirv-val` and `spirv-cross` on the path (Vulkan SDK):
 
 ```bash
 cmake -P tools/shaders/build_shaders.cmake
@@ -716,7 +716,7 @@ A few integration tests boot a real Saturn BIOS. They run only when a BIOS image
 
 The ST-V tests (`[stv]`) need no ROMs and run with the suite. The cases that boot real games are hidden (`[.stv-rom]`, like `[.cheat-db]`): they read the folders named by `BRIMIR_STV_BIOS_DIR` (the ST-V BIOS files) and `BRIMIR_STV_ROM_DIR` (the MAME zips) and skip when those are unset. `"[.stv-rom-quick]"` boots every game to its attract mode and takes one coin; `"[.stv-rom][rsgun]"` runs one game (the tag is the MAME set name); `"[.stv-rom]"` runs everything. See `src/bridge/stv/STATUS.md`.
 
-Continuous integration (`.github/workflows/ci.yml`) builds the core and runs the test suite on Windows x64 and Linux x64, with the GPU renderers' tests on Mesa's lavapipe and llvmpipe and the Android core built and tested on an emulator, for every push to any branch and every pull request (its macOS job is off at present), and runs the JIT tests under ThreadSanitizer on Linux x64. Tagged releases are built by `.github/workflows/release.yml`.
+Continuous integration (`.github/workflows/ci.yml`) builds the core and runs the test suite on Windows x64 and Linux x64, with the GPU renderers' tests on Mesa's lavapipe and llvmpipe and the Android core built and tested on an emulator, for every push to any branch and every pull request and the core and tests on macOS arm64, and runs the JIT tests under ThreadSanitizer on Linux x64. Tagged releases are built by `.github/workflows/release.yml`.
 
 ## Installation
 
