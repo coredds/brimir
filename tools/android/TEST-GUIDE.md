@@ -545,7 +545,7 @@ VULKAN RENDERER (step 15-17)
   Picture right (not black): yes / no
   Game 1 name: frame rate calm / heavy:      picture and sound:
   Game 2 name: frame rate calm / heavy:      picture and sound:
-  (Internal resolution is 1x only on Android: nothing to report.)
+  Internal resolution 2x (save first; it may freeze some devices): works / problem / not tried:
 
 RUN-AHEAD, second instance (step 18, optional)
   Software: ok / problem:
