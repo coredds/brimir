@@ -217,8 +217,9 @@ reads info files **only** from that folder. Its own ones (292 of them in the emu
 copy their info files into the same folder, or set the folder back to the default when you use them. (Online Updater >
 "Update Core Info Files" may download them into the chosen folder; **[not tested]**.)
 
-An official fix is planned: Brimir's `.info` is to be added to libretro's own set of core info files, so that RetroArch
-ships it and "Update Core Info Files" installs it. Until then, use these steps.
+**Try this first:** libretro's own set of core info files now includes Brimir's, so Main Menu > **Online Updater** >
+**Update Core Info Files** should install it; restart RetroArch afterwards **[not tested]**. If your games show and load,
+skip the steps below. If not, use them.
 
 1. Copy `brimir_libretro.info` into an `info` folder inside the RetroArch folder of your build (create it): for the
    APK `/storage/emulated/0/RetroArch/info`, for the Play Store build

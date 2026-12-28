@@ -23,8 +23,15 @@ the file. Then Load Core > brimir_libretro_
 android.so. "Start Core" runs the BIOS menu.
 
 3. THE .INFO FILE AND THE FILE FILTER
-Without both, RetroArch hid the games or
-said no core is available for .chd. Do both:
+RetroArch needs Brimir's .info file, or it
+may hide the games or say no core is
+available for .chd. libretro's own set now
+includes it, so try this first: Main Menu >
+Online Updater > Update Core Info Files,
+then restart RetroArch (not tried on a
+phone yet).
+Games still not shown? Do both of these,
+which worked on the Galaxy A56:
   - Copy brimir_libretro.info to a folder,
     set Settings > Directory > Core Info to
     it, restart RetroArch.
@@ -41,8 +48,6 @@ core_info.refresh in that folder (or delete
 core_info.cache there) with RetroArch
 closed: RetroArch keeps its cached copy of
 the old .info otherwise.
-An official fix (Brimir's .info in
-libretro's core info files) is planned.
 
 4. FOLDERS, BIOS AND GAMES
 RetroArch's folder: APK

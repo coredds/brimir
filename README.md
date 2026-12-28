@@ -8,6 +8,20 @@ Brimir is a libretro core that wraps Ymir's cycle-accurate hardware layer. It pr
 
 Compatibility: all 46 Saturn titles in the developer's collection (48 discs) work at the level the list states (2026-11-27 sweep; a small collection, not a percentage of the library). See [COMPATIBILITY.md](COMPATIBILITY.md).
 
+## Why Brimir?
+
+The goal is accuracy close to Beetle Saturn at the speed of Yaba Sanshiro, by letting the GPU do the video work. It is
+not there yet on speed, but that is where it is heading.
+
+- **Choose Brimir** if you want Ymir's emulation in RetroArch with GPU rendering and sharper 3D (up to 4x, or 2x on
+  Android). At 1x, the picture is identical to the software renderer's.
+- **Choose Beetle Saturn** if you want the most proven core and don't need upscaling.
+- **Choose Yaba Sanshiro** if your device is too slow for the others.
+- **Choose Kronos** if you want upscaling from a long-established core and have a desktop GPU with OpenGL 4.3.
+- **Choose Emir** if you want Ymir with software rendering, straight from RetroArch's Core Downloader.
+
+Brimir is young: it has been tested with 46 Saturn games and 23 ST-V games, and on only a few devices.
+
 ## What's New in 0.19.0
 
 - **2x resolution on Android** (Vulkan renderer): Core Options > Video > Internal Resolution now offers 2x for sharper 3D; 1x stays the default. It was tested on one device, a Retroid Pocket 6, where all eight games tried need less than the 16.7 ms of a 60 fps frame at 2x. It may not work on every GPU (an older version froze a Galaxy A56), so save first and see [Android (Vulkan)](#android-vulkan). Reports are very welcome.
@@ -624,13 +638,13 @@ need RetroArch, a Saturn BIOS and your own games.
 3. Put a Saturn BIOS in that RetroArch's `system` folder and your games in a folder RetroArch can browse (for example
    a `roms` folder inside the RetroArch folder). Check the file sizes after copying big games to the phone:
    incomplete copies happened over Phone Link, and large adb transfers stalled.
-4. **The `.info` file and the file filter are needed.** On the A56 RetroArch hid the games, or said no core was
-   available for `.chd`, until both were set. Copy `brimir_libretro.info` to a folder and set Settings > Directory >
-   Core Info to it (restart RetroArch), **and** turn the file browser's filter off (Settings > User Interface > File
-   Browser > Filter Unknown Extensions; config key `menu_navigation_browser_filter_supported_extensions_enable`; the
-   menu label is from RetroArch's source and was not checked on a phone). Trade-off: the Core Info folder replaces
-   RetroArch's own info files for every core. Getting Brimir's `.info` into libretro's own core info files is
-   planned, so that this step goes away.
+4. **RetroArch needs Brimir's `.info` file**, or it may hide your games or say no core is available for `.chd`.
+   libretro's own set now includes it, so try Main Menu > Online Updater > Update Core Info Files first, then restart
+   RetroArch (this way was not tested on a phone yet). If your games still don't show, do what worked on the A56: copy
+   `brimir_libretro.info` to a folder and set Settings > Directory > Core Info to it (restart RetroArch), **and** turn
+   the file browser's filter off (Settings > User Interface > File Browser > Filter Unknown Extensions; config key
+   `menu_navigation_browser_filter_supported_extensions_enable`; the menu label is from RetroArch's source and was not
+   checked on a phone). Trade-off: the Core Info folder replaces RetroArch's own info files for every core.
 5. For the Vulkan renderer set the video driver to `vulkan`, restart RetroArch, set Renderer to Vulkan, then close the
    content and load the game again (the renderer applies on load).
 
