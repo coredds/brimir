@@ -4,6 +4,7 @@
 
 #include "options.hpp"
 #include <brimir/core_wrapper.hpp>
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 
@@ -116,18 +117,20 @@ static struct retro_core_option_v2_definition option_defs[] = {
         nullptr,
         "Renders at a multiple of the Saturn resolution: backgrounds (VDP2) always, rotating and zoomed ones getting "
         "sharper, and polygons and sprites (VDP1) when VDP1 Upscaling is on. Used by " BRIMIR_RENDERERS_USING "; "
-        "ignored by the software renderer and by " BRIMIR_NATIVE_OUTPUTS ". Applies immediately. 3x and 4x of "
-        "high-resolution modes exceed 1080p."
+        "ignored by the software renderer and by " BRIMIR_NATIVE_OUTPUTS ". Applies immediately."
 #if defined(__ANDROID__)
-        " Internal resolutions above 1x are not available on Android yet (they can freeze some phone GPUs)."
+        " 2x is new on Android and may not work on every GPU: an older version froze a Samsung Galaxy A56. Save first, and "
+        "go back to 1x if the device freezes."
+#else
+        " 3x and 4x of high-resolution modes exceed 1080p."
 #endif
         ,
         nullptr,
         "video",
         {
             { "1", "1x (Native)" },
-#if !defined(__ANDROID__)
             { "2", "2x" },
+#if !defined(__ANDROID__)
             { "3", "3x" },
             { "4", "4x" },
 #endif
@@ -732,12 +735,12 @@ unsigned brimir_internal_resolution_scale(const char* value, bool android, unsig
     if (requested) {
         *requested = asked;
     }
-    return android ? 1u : asked;
+    return android ? std::min(asked, 2u) : asked;
 }
 
 std::string brimir_internal_resolution_cap_note(unsigned requested) {
     return "Internal resolution " + std::to_string(requested) +
-           "x is not available on Android (it can freeze some phone GPUs); using 1x";
+           "x is not available on Android; using 2x";
 }
 const char* brimir_rotation_hint(const char* rotationOption, bool stv, int gameRotation) {
     if (!stv || gameRotation == 0 || rotationOption == nullptr || std::strcmp(rotationOption, "auto") == 0) {

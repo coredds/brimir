@@ -70,9 +70,11 @@ A56). Vulkan: Settings > Drivers > Video =
 vulkan, restart RetroArch, core option
 Renderer = Vulkan, then CLOSE CONTENT AND
 LOAD THE GAME AGAIN (applies on load).
-Needs a Vulkan 1.2 GPU, else Software. No
-internal resolution above 1x on Android yet
-(it froze an A56). Guide:
+Needs a Vulkan 1.2 GPU, else Software.
+Internal Resolution 2x is new on Android
+and may not work on every GPU (an older
+version froze an A56): save first, and go
+back to 1x if the device freezes. Guide:
 https://github.com/coredds/brimir/blob/master/tools/android/TEST-GUIDE.md
 
 TESTED ON
@@ -84,7 +86,7 @@ TESTED ON
     performance.
   - Retroid Pocket 6 (Snapdragon 8 Gen 2,
     Adreno 740 GPU, Android 13): BIOS menu
-    and games run with Vulkan at 1x.
+    and games run with Vulkan at 1x and 2x.
   - x86_64 Android emulator (Android 14, 15)
 NOT tested: Android 8-12; Mali and other
 Adreno GPUs; phones with 16 KB pages; app
