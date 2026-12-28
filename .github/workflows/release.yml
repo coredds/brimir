@@ -288,17 +288,21 @@ jobs:
 
             ### ${{ github.ref_name }}
 
-            Games start much faster, and ARM handhelds and phones get an experimental speed boost.
+            Android devices can now render at twice the Saturn's resolution, and the GPU has far less to do on every system.
 
-            **Games start right away** - Brimir used to copy the whole disc into memory before starting a game. Now it does that in the background while the game runs. On a Retroid Pocket 6 with an SD card, big discs start in 0.7 seconds instead of 5 to 6, and Android no longer says "RetroArch isn't responding" while they load. This helps on every system.
+            **2x resolution on Android** - the Vulkan renderer can now draw at 2x, so 3D games look much sharper. On a Retroid Pocket 6, the eight games I measured average 9 to 12 ms per frame at 2x, well inside the 16.7 ms a 60 fps game allows. To try it, open Quick Menu > Core Options > Video > Internal Resolution. 1x is still the default.
 
-            **Smooth music on devices with little memory** - Brimir now also reads the disc a couple of seconds ahead of the game, so slow storage no longer makes the sound stutter when a new music track starts. Because of that it doesn't need the whole disc in memory any more: discs bigger than an eighth of the device's memory are read from the file. The option Preload Disc to RAM = OFF was ignored when a game started; now it works.
+            **Please save your game before you try 2x.** I could only test it on the Retroid Pocket 6, and an older version froze a Galaxy A56 so badly that Android restarted. This version is very different, but I haven't tried it on that phone. If your device freezes, restart it and go back to 1x before playing that game. If it freezes as soon as the game loads, set Settings > Drivers > Video to `gl`, change Internal Resolution to 1x, then switch back to `vulkan`.
 
-            **SH-2 JIT for ARM64 (experimental, off by default)** - on Android and ARM64 Linux, Brimir can now run the Saturn's two main CPUs as native ARM code. The results are exactly the same, only faster: on the Retroid Pocket 6 whole frames took 14-22 % less time on the fast cores and 19-26 % less on the slow ones. Turn it on in Quick Menu > Core Options > System > SH-2 JIT (Experimental). You can switch it while playing. Some games, like *Astal*, can't use it and run as before, and you may notice a short hitch when a game loads something new, mostly on slow devices. The Linux ARM64 build hasn't been tried on a real device yet, so reports are very welcome.
+            **Tell me how it goes** - whether 2x works or not, please open an issue with your device's name, the game and how it ran. A screenshot and the `Device report:` line from the log help a lot. That's how I'll find out which phones and handhelds can use it.
 
-            If your phone or handheld draws something wrong or runs slowly, please open an issue with the device's name, the game and a screenshot.
+            **Lighter on the GPU everywhere** - the Vulkan and OpenGL renderers draw the same picture with much less work. At 1x on the Retroid Pocket 6, *Virtua Fighter 2* went from 7.2 to 3.0 ms of GPU time per frame and *Sega Rally* from 3.5 to 1.4 ms. On a desktop Radeon RX 9060 XT at 4x, the five games I measured need about 40 to 60 % less. The first start with one of these renderers may take a little longer, because there are more shaders to prepare.
 
-            **Coming from 0.17.0 or older?** 0.17.1 brought back sprites that the Vulkan renderer lost on Adreno GPUs (Snapdragon chips) and made backgrounds much lighter for the GPU. If you update by hand from 0.16.0 or older, copy the new `brimir_libretro.info` into RetroArch's `info` folder too, then create an empty `core_info.refresh` there (or delete `core_info.cache`) with RetroArch closed. Otherwise the file browser won't show `.7z` files for Brimir.
+            **Missing dots on Adreno GPUs** - on Snapdragon chips, sprites and polygons drawn above 1x could lose about every third dot. That's fixed.
+
+            **The macOS core is back** - for Apple Silicon Macs with macOS 14 or later. The last one was in 0.15.0.
+
+            **Coming from 0.17.1 or older?** Since 0.18.0, games start much faster, because the disc is copied into memory in the background, and there's an experimental SH-2 JIT for ARM64 (off by default) that makes Android and ARM64 Linux devices faster. If you update by hand from 0.16.0 or older, copy the new `brimir_libretro.info` into RetroArch's `info` folder too, then create an empty `core_info.refresh` there (or delete `core_info.cache`) with RetroArch closed. Otherwise the file browser won't show `.7z` files for Brimir.
 
             **Saves and save states** - unchanged (format 14, as since 0.14.0), so your states keep working. Netplay peers should use the same Brimir version.
 

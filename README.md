@@ -1,6 +1,6 @@
 # Brimir
 
-A Sega Saturn and Sega ST-V emulation core for libretro, built on the [Ymir](https://github.com/StrikerX3/ymir) emulator by StrikerX3. It builds for Windows, Linux, macOS (Apple Silicon) and Android; 0.18.0 has no macOS core (the last one is 0.15.0's).
+A Sega Saturn and Sega ST-V emulation core for libretro, built on the [Ymir](https://github.com/StrikerX3/ymir) emulator by StrikerX3. It builds for Windows, Linux, macOS (Apple Silicon) and Android.
 
 ## Overview
 
@@ -8,15 +8,14 @@ Brimir is a libretro core that wraps Ymir's cycle-accurate hardware layer. It pr
 
 Compatibility: all 46 Saturn titles in the developer's collection (48 discs) work at the level the list states (2026-11-27 sweep; a small collection, not a percentage of the library). See [COMPATIBILITY.md](COMPATIBILITY.md).
 
-## What's New in 0.18.0
+## What's New in 0.19.0
 
-- **Games start faster**: the disc is now copied into memory in the background instead of before the game starts. On a Retroid Pocket 6 with an SD card, big discs start in 0.7 s instead of 5-6 s, and Android no longer says "RetroArch isn't responding" while they load.
-- **Smooth music without the whole disc in memory**: Brimir now reads the disc a couple of seconds ahead of the game, so slow storage no longer makes the sound stutter. On devices with little memory, big discs are no longer copied into it, and Preload Disc to RAM = OFF works (it was ignored before).
-- **SH-2 JIT for ARM64** (Android and Linux; experimental, off by default): runs the Saturn's main CPUs as native ARM code, with the same results as before. On the Retroid Pocket 6 whole frames took 14-22 % less time on the fast cores and 19-26 % less on the slow ones. Turn it on in Core Options > System > SH-2 JIT (Experimental), also while playing.
-- **No macOS core in this release**: macOS builds are paused; the last macOS core is 0.15.0's.
-- Save states and saves are unchanged from 0.17.1 (format 14). Netplay peers should use the same Brimir version.
+- **2x resolution on Android** (Vulkan renderer): Core Options > Video > Internal Resolution now offers 2x for sharper 3D; 1x stays the default. It was tested on one device, a Retroid Pocket 6, where all eight games tried need less than the 16.7 ms of a 60 fps frame at 2x. It may not work on every GPU (an older version froze a Galaxy A56), so save first and see [Android (Vulkan)](#android-vulkan). Reports are very welcome.
+- **Much less work for the GPU** (Vulkan and OpenGL renderers), with the same picture. On the Retroid Pocket 6 at 1x, Virtua Fighter 2 went from 7.2 to 3.0 ms of GPU time per frame and Sega Rally from 3.5 to 1.4 ms. On a desktop Radeon at 4x, the five games measured take about 40 to 60 % less.
+- **The macOS core is back** (Apple Silicon, macOS 14 or later).
+- Save states and saves are unchanged from 0.18.0 (format 14). Netplay peers should use the same Brimir version.
 
-New in 0.17.1: sprites that the Vulkan renderer lost on Adreno GPUs (Snapdragon chips) are back, and backgrounds take much less GPU time. If you update by hand from 0.16.0 or older, copy the new `brimir_libretro.info` too (see [Manual Install](#manual-install)).
+New in 0.18.0: games start much faster because the disc is copied into memory in the background, and there is an experimental SH-2 JIT for ARM64 (off by default). If you update by hand from 0.16.0 or older, copy the new `brimir_libretro.info` too (see [Manual Install](#manual-install)).
 The history of every release is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Features
@@ -486,8 +485,6 @@ software renderer) and back to `vulkan` afterwards. Please report how it went, w
   [src/gpu/shaders/vdp2/README.md](src/gpu/shaders/vdp2/README.md#documented-exceptions).
 - Daytona USA CE: the SEGA logo and the restart of the attract mode stutter at 4x (and are slow at 1x too). Gameplay
   is not affected.
-- Burning Rangers at 4x: its slowest 1% of frames take 10-11 ms of VDP1 GPU time on the test GPU (a Radeon RX 9060
-  XT), close to the 12 ms target, and up to 18 ms at worst; a slower GPU may drop frames there. Use 2x or 3x then.
 - Android: 2x may freeze some devices. An older version froze a Samsung Galaxy A56 (a GPU job of the VDP1 upscaling on
   its Xclipse 540 never finished, and Android restarted). The shaders have changed a lot since, and 2x was not tried
   there again; the cause is not known (see [Android (Vulkan)](#android-vulkan)). 3x and 4x are not offered on Android.

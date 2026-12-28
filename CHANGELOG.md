@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-28
+
 ### Added
 - **2x internal resolution on Android** (Vulkan renderer; 1x stays the default) - tested on one device, a Retroid Pocket 6
   (Snapdragon 8 Gen 2, Adreno 740): eight games and the BIOS menu draw the same frames as on a PC at 2x, 600 each, in
@@ -20,11 +22,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lost on the Retroid Pocket 6, because its driver compiled the shader wrongly.
 
 ### Changed
-- **Faster GPU rendering on mobile GPUs** (Vulkan and OpenGL renderers) - rarely used code has shaders of its own,
-  transparent meshes are drawn only where there are any, and the work is handed to the GPU in bigger groups. On the Retroid
-  Pocket 6 the GPU time of a frame at 1x fell from 7.3 to 3.0 ms in Virtua Fighter 2, 6.7 to 2.8 ms in Fighters Megamix
-  and 4.1 to 1.4 ms in Sega Rally; at 2x from 28.7 to 7.4, 22.6 to 6.0 and 13.8 to 4.4 ms. The picture is the same.
+- **Faster GPU rendering** (Vulkan and OpenGL renderers) - rarely used code has shaders of its own, transparent meshes are
+  drawn only where there are any, and the work is handed to the GPU in bigger groups. On the Retroid Pocket 6 the GPU
+  time of a frame at 1x fell on average from 7.2 to 3.0 ms in Virtua Fighter 2, 6.7 to 2.8 ms in Fighters Megamix and 3.5
+  to 1.4 ms in Sega Rally; at 2x from 28.7 to 7.4, 22.6 to 6.0 and 13.8 to 4.4 ms (2x was not offered before). On a
+  Radeon RX 9060 XT at 4x the five games measured take 42-60 % less GPU time with Vulkan and 40-57 % less with OpenGL,
+  and Burning Rangers' slowest 1% of frames went from about 10 to 3.6 ms with Vulkan. The picture is the same.
+- The core has more shaders to compile when a game starts with the Vulkan or OpenGL renderer, which can take a little
+  longer the first time.
 - macOS builds (Apple Silicon) are on again; 0.16.0 to 0.18.0 have no macOS core.
+- Save states and saves are unchanged from 0.18.0 (format 14): states load in either version. Netplay peers should use
+  the same Brimir version.
 
 ## [0.18.0] - 2026-12-26
 
