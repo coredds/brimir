@@ -39,15 +39,24 @@
 #include <gpu/shaders/generated/vdp1_rebuild_nx.layout.h>
 #include <gpu/shaders/generated/vdp1_resolve.layout.h>
 #include <gpu/shaders/generated/vdp1_resolve_fast_nx.layout.h>
+#include <gpu/shaders/generated/vdp1_resolve_large.layout.h>
+#include <gpu/shaders/generated/vdp1_resolve_large_nx.layout.h>
 #include <gpu/shaders/generated/vdp1_resolve_nx.layout.h>
 #include <gpu/shaders/generated/vdp1_scatter.layout.h>
 #include <gpu/shaders/generated/vdp2_compose.layout.h>
+#include <gpu/shaders/generated/vdp2_compose_mesh.layout.h>
 #include <gpu/shaders/generated/vdp2_nbg_fetch.layout.h>
 #include <gpu/shaders/generated/vdp2_render_nbgs.layout.h>
+#include <gpu/shaders/generated/vdp2_render_nbgs_bitmap.layout.h>
+#include <gpu/shaders/generated/vdp2_render_nbgs_nx.layout.h>
+#include <gpu/shaders/generated/vdp2_render_nbgs_nx_bitmap.layout.h>
 #include <gpu/shaders/generated/vdp2_render_nbgs_fx.layout.h>
 #include <gpu/shaders/generated/vdp2_render_rbgs.layout.h>
+#include <gpu/shaders/generated/vdp2_render_rbgs_bitmap.layout.h>
 #include <gpu/shaders/generated/vdp2_render_sprite.layout.h>
+#include <gpu/shaders/generated/vdp2_render_sprite_mixed.layout.h>
 #include <gpu/shaders/generated/vdp2_render_sprite_nx.layout.h>
+#include <gpu/shaders/generated/vdp2_render_sprite_nx_mixed.layout.h>
 #include <gpu/shaders/generated/vdp2_rescale.layout.h>
 
 #include <gpu/shaders/generated_gl/cs_fill_test.glsl.h>
@@ -74,15 +83,24 @@
 #include <gpu/shaders/generated_gl/vdp1_rebuild_nx.glsl.h>
 #include <gpu/shaders/generated_gl/vdp1_resolve.glsl.h>
 #include <gpu/shaders/generated_gl/vdp1_resolve_fast_nx.glsl.h>
+#include <gpu/shaders/generated_gl/vdp1_resolve_large.glsl.h>
+#include <gpu/shaders/generated_gl/vdp1_resolve_large_nx.glsl.h>
 #include <gpu/shaders/generated_gl/vdp1_resolve_nx.glsl.h>
 #include <gpu/shaders/generated_gl/vdp1_scatter.glsl.h>
 #include <gpu/shaders/generated_gl/vdp2_compose.glsl.h>
+#include <gpu/shaders/generated_gl/vdp2_compose_mesh.glsl.h>
 #include <gpu/shaders/generated_gl/vdp2_nbg_fetch.glsl.h>
 #include <gpu/shaders/generated_gl/vdp2_render_nbgs.glsl.h>
+#include <gpu/shaders/generated_gl/vdp2_render_nbgs_bitmap.glsl.h>
+#include <gpu/shaders/generated_gl/vdp2_render_nbgs_nx.glsl.h>
+#include <gpu/shaders/generated_gl/vdp2_render_nbgs_nx_bitmap.glsl.h>
 #include <gpu/shaders/generated_gl/vdp2_render_nbgs_fx.glsl.h>
 #include <gpu/shaders/generated_gl/vdp2_render_rbgs.glsl.h>
+#include <gpu/shaders/generated_gl/vdp2_render_rbgs_bitmap.glsl.h>
 #include <gpu/shaders/generated_gl/vdp2_render_sprite.glsl.h>
+#include <gpu/shaders/generated_gl/vdp2_render_sprite_mixed.glsl.h>
 #include <gpu/shaders/generated_gl/vdp2_render_sprite_nx.glsl.h>
+#include <gpu/shaders/generated_gl/vdp2_render_sprite_nx_mixed.glsl.h>
 #include <gpu/shaders/generated_gl/vdp2_rescale.glsl.h>
 
 #include <algorithm>
@@ -155,15 +173,25 @@ const Program kPrograms[] = {
     {&shaders::kVdp1RebuildNxGl, "RebuildNxParams", shaders::kVdp1RebuildNx_RebuildNxParams_size},
     {&shaders::kVdp1ResolveGl, "BatchParams", shaders::kVdp1Resolve_BatchParams_size},
     {&shaders::kVdp1ResolveFastNxGl, "BatchParams", shaders::kVdp1ResolveFastNx_BatchParams_size},
+    {&shaders::kVdp1ResolveLargeGl, "BatchParams", shaders::kVdp1ResolveLarge_BatchParams_size},
+    {&shaders::kVdp1ResolveLargeNxGl, "BatchParams", shaders::kVdp1ResolveLargeNx_BatchParams_size},
     {&shaders::kVdp1ResolveNxGl, "BatchParams", shaders::kVdp1ResolveNx_BatchParams_size},
     {&shaders::kVdp1ScatterGl, "BatchParams", shaders::kVdp1Scatter_BatchParams_size},
     {&shaders::kVdp2ComposeGl, "CommonRenderParams", shaders::kVdp2Compose_CommonRenderParams_size},
+    {&shaders::kVdp2ComposeMeshGl, "CommonRenderParams", shaders::kVdp2ComposeMesh_CommonRenderParams_size},
     {&shaders::kVdp2NbgFetchGl, "NBGFetchPushConstants", shaders::kVdp2NbgFetch_NBGFetchPushConstants_size},
     {&shaders::kVdp2RenderNbgsGl, "CommonRenderParams", shaders::kVdp2RenderNbgs_CommonRenderParams_size},
+    {&shaders::kVdp2RenderNbgsBitmapGl, "CommonRenderParams", shaders::kVdp2RenderNbgsBitmap_CommonRenderParams_size},
     {&shaders::kVdp2RenderNbgsFxGl, "CommonRenderParams", shaders::kVdp2RenderNbgsFx_CommonRenderParams_size},
+    {&shaders::kVdp2RenderNbgsNxGl, "CommonRenderParams", shaders::kVdp2RenderNbgsNx_CommonRenderParams_size},
+    {&shaders::kVdp2RenderNbgsNxBitmapGl, "CommonRenderParams",
+     shaders::kVdp2RenderNbgsNxBitmap_CommonRenderParams_size},
     {&shaders::kVdp2RenderRbgsGl, "CommonRenderParams", shaders::kVdp2RenderRbgs_CommonRenderParams_size},
+    {&shaders::kVdp2RenderRbgsBitmapGl, "CommonRenderParams", shaders::kVdp2RenderRbgsBitmap_CommonRenderParams_size},
     {&shaders::kVdp2RenderSpriteGl, "CommonRenderParams", shaders::kVdp2RenderSprite_CommonRenderParams_size},
+    {&shaders::kVdp2RenderSpriteMixedGl, "CommonRenderParams", shaders::kVdp2RenderSpriteMixed_CommonRenderParams_size},
     {&shaders::kVdp2RenderSpriteNxGl, "CommonRenderParams", shaders::kVdp2RenderSpriteNx_CommonRenderParams_size},
+    {&shaders::kVdp2RenderSpriteNxMixedGl, "CommonRenderParams", shaders::kVdp2RenderSpriteNxMixed_CommonRenderParams_size},
     {&shaders::kVdp2RescaleGl, "RescaleParams", shaders::kVdp2Rescale_RescaleParams_size},
 };
 
@@ -524,11 +552,18 @@ TEST_CASE("GL programs: the binding tables cover the Vulkan bindings", "[gl-load
         std::span<const vdp2::Binding> vulkan;
     } cases[] = {
         {&shaders::kVdp2RenderSpriteGl, vdp2::kRenderSpriteBindings},
+        {&shaders::kVdp2RenderSpriteMixedGl, vdp2::kRenderSpriteBindings},
         {&shaders::kVdp2RenderSpriteNxGl, vdp2::kRenderSpriteNxBindings},
+        {&shaders::kVdp2RenderSpriteNxMixedGl, vdp2::kRenderSpriteNxBindings},
         {&shaders::kVdp2RenderNbgsGl, vdp2::kRenderNbgsBindings},
+        {&shaders::kVdp2RenderNbgsBitmapGl, vdp2::kRenderNbgLayersBindings},
+        {&shaders::kVdp2RenderNbgsNxGl, vdp2::kRenderNbgLayersBindings},
+        {&shaders::kVdp2RenderNbgsNxBitmapGl, vdp2::kRenderNbgLayersBindings},
         {&shaders::kVdp2RenderNbgsFxGl, vdp2::kRenderNbgsFxBindings},
         {&shaders::kVdp2RenderRbgsGl, vdp2::kRenderRbgsBindings},
+        {&shaders::kVdp2RenderRbgsBitmapGl, vdp2::kRenderRbgsBindings},
         {&shaders::kVdp2ComposeGl, vdp2::kComposeBindings},
+        {&shaders::kVdp2ComposeMeshGl, vdp2::kComposeBindings},
         {&shaders::kVdp2NbgFetchGl, vdp2::kNBGFetchBindings},
         {&shaders::kVdp2RescaleGl, vdp2::kRescaleBindings},
         {&shaders::kCsFrameOutputGl, frameOutput},
@@ -636,10 +671,10 @@ TEST_CASE("GL programs: the limit minimums are the renderer programs' largest ne
     CHECK(most.images == 2);
     CHECK(most.textures == 5);
     CHECK(most.outputResources == 7); // one below what every GL 4.3 context has
-    CHECK(most.invocations == 64);
+    CHECK(most.invocations == 128);
     CHECK(shared == 14208);
     CHECK(SharedBytes(shaders::kVdp2NbgFetchGl) == vdp2::kNBGFetchSharedMemorySize);
-    CHECK(SharedBytes(shaders::kVdp1ResolveGl) == brimir::gpu::vdp1::kMaxComputeSharedMemorySize);
+    CHECK(SharedBytes(shaders::kVdp1ResolveLargeGl) == brimir::gpu::vdp1::kMaxComputeSharedMemorySize);
 
     CHECK(Limit(GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS) == GLint64{most.storageBuffers});
     CHECK(Limit(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS) == GLint64{most.storageBuffers});

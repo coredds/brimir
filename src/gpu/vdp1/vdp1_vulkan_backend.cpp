@@ -27,6 +27,8 @@
 #include "gpu/shaders/generated/vdp1_raster_nx_overwrite_cover.spv.h"
 #include "gpu/shaders/generated/vdp1_rebuild_nx.spv.h"
 #include "gpu/shaders/generated/vdp1_resolve_fast_nx.spv.h"
+#include "gpu/shaders/generated/vdp1_resolve_large.spv.h"
+#include "gpu/shaders/generated/vdp1_resolve_large_nx.spv.h"
 #include "gpu/shaders/generated/vdp1_resolve_nx.spv.h"
 
 #include <algorithm>
@@ -113,6 +115,7 @@ VkResult Vdp1VulkanBackend::Init(uint32_t frameContexts) {
         {shaders::kVdp1FbWriteMarkSpv, kPipelineBindings[kFbWriteMark], sizeof(Vdp1FbWritePushConstants)},
         {shaders::kVdp1FbWriteSpv, kPipelineBindings[kFbWrite], sizeof(Vdp1FbWritePushConstants)},
         {shaders::kVdp1FbWriteClearSpv, kPipelineBindings[kFbWriteClear], sizeof(Vdp1FbWritePushConstants)},
+        {shaders::kVdp1ResolveLargeSpv, kPipelineBindings[kResolveLarge], sizeof(Vdp1BatchPushConstants)},
     }};
     uint32_t descriptors = 0;
     for (const PassDesc &p : passes) {
@@ -248,6 +251,7 @@ VkResult Vdp1VulkanBackend::CreateNxPipelines() {
         {shaders::kVdp1FilterNxSpv, b[kNxFilter], sizeof(Vdp1BatchPushConstants)},
         {shaders::kVdp1RasterNxOverwriteSpv, b[kNxRasterOverwrite], sizeof(Vdp1BatchPushConstants)},
         {shaders::kVdp1RasterNxHybridSpv, b[kNxRasterHybrid], sizeof(Vdp1BatchPushConstants)},
+        {shaders::kVdp1ResolveLargeNxSpv, b[kNxResolveLarge], sizeof(Vdp1BatchPushConstants)},
     }};
     return CreatePipes(m_nxPipes, passes);
 }
@@ -792,7 +796,8 @@ GpuPassProfile::Label Vdp1VulkanBackend::ProfileLabel(const Pipe &p) const {
             case kBucket: return nx ? P::kVdp1NxBucket : P::kVdp1Bucket;
             case kBucketSums: return nx ? P::kVdp1NxBucketSums : P::kVdp1BucketSums;
             case kScatter: return nx ? P::kVdp1NxScatter : P::kVdp1Scatter;
-            case kResolve: return nx ? P::kVdp1NxResolve : P::kVdp1Resolve;
+            case kResolve:
+            case kResolveLarge: return nx ? P::kVdp1NxResolve : P::kVdp1Resolve;
             case kErase: return P::kVdp1Erase;
             default: return P::kVdp1FbWrite;
             }
@@ -806,7 +811,8 @@ GpuPassProfile::Label Vdp1VulkanBackend::ProfileLabel(const Pipe &p) const {
             case kNxRasterHybrid: return P::kVdp1NxRaster;
             case kNxBucketSums:
             case kNxBucketSumsAdd: return P::kVdp1NxBucketSums;
-            case kNxResolve: return P::kVdp1NxResolve;
+            case kNxResolve:
+            case kNxResolveLarge: return P::kVdp1NxResolve;
             case kNxErase: return P::kVdp1NxErase;
             case kNxFbWrite: return P::kVdp1NxFbWrite;
             case kNxResolveFast: return P::kVdp1NxResolveFast;
@@ -990,6 +996,7 @@ bool Vdp1VulkanBackend::Record(const Vdp1OpList &ops, const Vdp1Segment &segment
                 Dispatch(cmd, kScatter, &pc, groups);
             }
             DispatchIndirect(cmd, kResolve, &pc, kBatchStateResolveArgs);
+            DispatchIndirect(cmd, kResolveLarge, &pc, kBatchStateLargeArgs);
             ++m_stats.batches;
             if (nx != 0) {
                 // The same batch at N x: its sub-batches in order (each resolves on its own; a continuation has none)
@@ -1088,6 +1095,8 @@ bool Vdp1VulkanBackend::Record(const Vdp1OpList &ops, const Vdp1Segment &segment
                     }
                     DispatchIndirectWith(cmd, m_nxPipes[kNxResolve], m_nxPipes[kNxResolve].set, &npc,
                                          kBatchStateResolveArgs);
+                    DispatchIndirectWith(cmd, m_nxPipes[kNxResolveLarge], m_nxPipes[kNxResolveLarge].set, &npc,
+                                         kBatchStateLargeArgs);
                 }
                 m_profileNx = false;
                 m_stats.nxMaxSubBatchesPerBatch = std::max(m_stats.nxMaxSubBatchesPerBatch, draw.subBatches);

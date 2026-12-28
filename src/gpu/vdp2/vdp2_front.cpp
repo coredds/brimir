@@ -1026,6 +1026,7 @@ void Vdp2FrontEnd::StartRecord() {
     m_record.copies.clear();
     m_record.clears.clear();
     m_record.spriteSliceOffset.fill(UINT32_MAX);
+    m_record.meshWords.fill({});
     m_record.features = {};
     m_record.clearComposite = m_pendingClear;
     m_record.clearColor = m_pendingClearColor;
@@ -1545,10 +1546,12 @@ void Vdp2FrontEnd::EmitBatch(uint32_t layerStartY, uint32_t layerLines, const Pe
         for (uint32_t i = 0; i < 4; ++i) {
             batch.needsFetchPass |= NBGUsesCharTable(params.nbg[i], i);
             batch.nbgEffects |= (NBGNeedsEffects(params.nbg[i], i) ? 1u : 0u) << i;
+            batch.bitmapLayers |= (params.nbg[i].base.bitmap ? 1u : 0u) << i;
             batch.usesSpriteWindow |= params.nbg[i].base.windowParams.spriteWindowEnable != 0;
         }
-        for (const RBGParams &rbg : params.rbg) {
-            batch.usesSpriteWindow |= rbg.base.windowParams.spriteWindowEnable != 0;
+        for (uint32_t i = 0; i < 2; ++i) {
+            batch.bitmapLayers |= (params.rbg[i].base.bitmap ? 1u : 0u) << (4 + i);
+            batch.usesSpriteWindow |= params.rbg[i].base.windowParams.spriteWindowEnable != 0;
         }
     }
     m_pendingCopiesStart = static_cast<uint32_t>(m_record.copies.size());

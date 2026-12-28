@@ -4,14 +4,22 @@
 #include "gl_resources.hpp"
 
 #include "gpu/shaders/generated_gl/vdp2_compose.glsl.h"
+#include "gpu/shaders/generated_gl/vdp2_compose_mesh.glsl.h"
 #include "gpu/shaders/generated_gl/vdp2_nbg_fetch.glsl.h"
 #include "gpu/shaders/generated_gl/vdp2_render_nbgs.glsl.h"
+#include "gpu/shaders/generated_gl/vdp2_render_nbgs_bitmap.glsl.h"
+#include "gpu/shaders/generated_gl/vdp2_render_nbgs_nx.glsl.h"
+#include "gpu/shaders/generated_gl/vdp2_render_nbgs_nx_bitmap.glsl.h"
 #include "gpu/shaders/generated_gl/vdp2_render_nbgs_fx.glsl.h"
 #include "gpu/shaders/generated_gl/vdp2_render_rbgs.glsl.h"
+#include "gpu/shaders/generated_gl/vdp2_render_rbgs_bitmap.glsl.h"
 #include "gpu/shaders/generated_gl/vdp2_render_sprite.glsl.h"
+#include "gpu/shaders/generated_gl/vdp2_render_sprite_mixed.glsl.h"
 #include "gpu/shaders/generated_gl/vdp2_render_sprite_nx.glsl.h"
+#include "gpu/shaders/generated_gl/vdp2_render_sprite_nx_mixed.glsl.h"
 #include "gpu/shaders/generated_gl/vdp2_rescale.glsl.h"
 #include "gpu/vdp2/vdp2_bgs_passes.hpp"
+#include "gpu/vdp2/vdp2_mesh_rows.hpp"
 #include "gpu/vdp2/vdp2_bindings.hpp"
 
 #include <algorithm>
@@ -106,7 +114,11 @@ std::string Vdp2GlBackend::Init(uint32_t scale, uint32_t fallbackScale) {
     const std::array<const shaders::GlProgramSource *, kProgramCount> sources{
         &shaders::kVdp2RenderSpriteGl, &shaders::kVdp2RenderNbgsGl, &shaders::kVdp2RenderNbgsFxGl,
         &shaders::kVdp2RenderRbgsGl,   &shaders::kVdp2ComposeGl,    &shaders::kVdp2NbgFetchGl,
-        &shaders::kVdp2RescaleGl,      &shaders::kVdp2RenderSpriteNxGl};
+        &shaders::kVdp2RescaleGl,      &shaders::kVdp2RenderSpriteNxGl,
+        &shaders::kVdp2ComposeMeshGl,  &shaders::kVdp2RenderNbgsBitmapGl,
+        &shaders::kVdp2RenderRbgsBitmapGl, &shaders::kVdp2RenderSpriteMixedGl,
+        &shaders::kVdp2RenderSpriteNxMixedGl, &shaders::kVdp2RenderNbgsNxGl,
+        &shaders::kVdp2RenderNbgsNxBitmapGl};
     for (uint32_t p = 0; p < kProgramCount; ++p) {
         std::string error;
         m_programs[p] = GlProgram::Create(m_gl, *sources[p], error);
@@ -441,16 +453,17 @@ void Vdp2GlBackend::BindPass(Program program, GLintptr paramsOffset, bool nx) co
 }
 
 void Vdp2GlBackend::Dispatch(Program program, GLintptr paramsOffset, const VDP2CommonRenderParams &common,
-                             uint32_t startY, uint32_t lines, uint32_t groupsX, uint32_t groupsZ, uint32_t outputSize,
+                             uint32_t startY, uint32_t lines, uint32_t dots, uint32_t groupsZ, uint32_t outputSize,
                              uint32_t scale, uint32_t spriteScale, bool nx) const {
     VDP2CommonRenderParams push = common;
-    push.startY = startY;
+    push.startY = MakeDispatchRows(startY, lines);
     push.outputSize = outputSize;
     push.renderScale = scale;
     push.spriteScale = spriteScale;
     BindPass(program, paramsOffset, nx);
     m_programs[program]->SetPush(&push, sizeof(push));
-    m_gl.glDispatchCompute(groupsX, lines, groupsZ);
+    m_gl.glDispatchCompute(PixelGroups((outputSize & 0xFFFF) * dots, kPixelGroupWidth),
+                           PixelGroups(lines * dots, kPixelGroupHeight), groupsZ);
 }
 
 void Vdp2GlBackend::DispatchNBGFetch(GLintptr paramsOffset, const VDP2CommonRenderParams &common, uint32_t startY,
@@ -646,7 +659,7 @@ bool Vdp2GlBackend::Record(const Vdp2FrameRecord &frame) {
         // outputSize is native at every internal resolution; a thread of bgs, compose and the N x sprite pass draws
         // the N x N dots of its native pixel.
         const uint32_t outputSize = MakeOutputSize(hres, vres);
-        const uint32_t groupsX = (hres + kWorkgroupWidth - 1) / kWorkgroupWidth;
+        const MeshRows meshRows = FindMeshRows(frame, batch);
         // VRAM, CRAM and coefficient snapshots, in order: each copy is its own command, so a later snapshot of the same
         // range lands after an earlier one, and all of them after the earlier dispatches' reads (the GL orders them;
         // Vulkan's region batching, flushes and transfer barriers have no counterpart).
@@ -667,18 +680,24 @@ bool Vdp2GlBackend::Record(const Vdp2FrameRecord &frame) {
         if (batch.layerLines > 0) {
             const GLintptr layerOffset = arenaBase + batch.layerParamsOffset;
             assert(arenaRangeOk(batch.layerParamsOffset, sizeof(VDP2LayerRenderParams)));
-            const uint32_t spriteLayers = batch.common.enhancements.transparentMeshes ? 2 : 1;
+            const bool mixed = batch.common.spriteParams.mixedFormat != 0;
             // With N x sprites, compose reads theirs, and only the sprite windows need the native pass
             if (!nxSprites || batch.usesSpriteWindow) {
-                Dispatch(kSprite, layerOffset, batch.common, batch.layerStartY, batch.layerLines, groupsX, spriteLayers,
-                         outputSize, 1);
+                ForMeshRows(meshRows, batch.layerStartY, batch.layerLines,
+                            [&](uint32_t start, uint32_t lines, bool mesh) {
+                                Dispatch(mixed ? kSpriteMixed : kSprite, layerOffset, batch.common, start, lines,
+                                         1, mesh && !nxSprites ? 2 : 1, outputSize, 1);
+                            });
                 ++stats.nativeSpritePasses;
             }
             if (nxSprites) {
                 // VDP1 upscaling: the N x sprite pass. It stores only the N x sprite images, which the native pass does
                 // not touch: no barrier between the two.
-                Dispatch(kSpriteNx, layerOffset, batch.common, batch.layerStartY, batch.layerLines, groupsX,
-                         spriteLayers, outputSize, scale, scale, true);
+                ForMeshRows(meshRows, batch.layerStartY, batch.layerLines,
+                            [&](uint32_t start, uint32_t lines, bool mesh) {
+                                Dispatch(mixed ? kSpriteNxMixed : kSpriteNx, layerOffset, batch.common, start, lines,
+                                         scale, mesh ? 2 : 1, outputSize, scale, scale, true);
+                            });
                 ++stats.nxSpritePasses;
             }
             // The sprite images they stored, then the fetch, bgs and compose passes' texelFetch of them (later image
@@ -691,19 +710,23 @@ bool Vdp2GlBackend::Record(const Vdp2FrameRecord &frame) {
                 m_gl.glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
             }
             // The passes write different layers: no barrier between them.
-            const BgsPasses bgs = SelectBgsPasses(batch);
+            const BgsPasses bgs = SelectBgsPasses(batch, scale > 1 ? nativeNBGs : 0b1111);
             const auto drawLayers = [&](Program program, const BgsPass &pass) {
                 if (pass.count > 0) {
                     VDP2CommonRenderParams common = batch.common;
                     common.bgLayers = pass.layers;
                     common.nativeNBGs = nativeNBGs;
-                    Dispatch(program, layerOffset, common, batch.layerStartY, batch.layerLines, groupsX, pass.count,
+                    Dispatch(program, layerOffset, common, batch.layerStartY, batch.layerLines, 1, pass.count,
                              outputSize, scale);
                 }
             };
             drawLayers(kNbgs, bgs.nbgs);
+            drawLayers(kNbgBitmaps, bgs.nbgBitmaps);
+            drawLayers(kNbgsNx, bgs.nbgsNx);
+            drawLayers(kNbgBitmapsNx, bgs.nbgBitmapsNx);
             drawLayers(kNbgsFx, bgs.nbgsFx);
             drawLayers(kRbgs, bgs.rbgs);
+            drawLayers(kRbgBitmaps, bgs.rbgBitmaps);
             // The layer, RBG line colour and colour calculation window images it stored, then compose's texelFetch of
             // them and the next bgs pass's image loads and stores; its reads (the character table, the sprite
             // attributes) before the next fetch pass's storage buffer stores and the next sprite pass's image stores
@@ -715,8 +738,13 @@ bool Vdp2GlBackend::Record(const Vdp2FrameRecord &frame) {
             // With N x sprites, on the N x sprite layers at the N x pixel
             VDP2CommonRenderParams common = batch.common;
             common.nativeNBGs = nativeNBGs;
-            Dispatch(kCompose, arenaBase + batch.composeParamsOffset, common, batch.composeStartY,
-                     batch.composeLines, groupsX, 1, outputSize, scale, nxSprites ? scale : 0, nxSprites);
+            // Different rows, different pixels: no barrier between them
+            ForMeshRows(meshRows, batch.composeStartY, batch.composeLines,
+                        [&](uint32_t start, uint32_t lines, bool mesh) {
+                            Dispatch(mesh ? kComposeMesh : kCompose, arenaBase + batch.composeParamsOffset, common,
+                                     start, lines, scale, 1, outputSize, scale, nxSprites ? scale : 0,
+                                     nxSprites);
+                        });
             stats.nxComposes += nxSprites ? 1 : 0;
             // The composite it stored, then the next compose pass's stores; its texelFetch of the layer images before
             // the next sprite and bgs passes' image stores

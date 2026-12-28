@@ -141,7 +141,12 @@ uint32 SpanSlots(const RasterState &state, const CommandParams &cmd, const Span 
     }
     port::Line line{span.a, span.b, cmd.antiAlias};
     line.SystemClip(clip.sysH, clip.sysV);
-    return 2 * line.length;
+    if (!cmd.antiAlias) {
+        return line.length;
+    }
+    // At most one antialias pixel per minor step, except on lines long enough for the 13-bit counters to wrap
+    const sint32 dx = std::abs(span.b.x() - span.a.x()), dy = std::abs(span.b.y() - span.a.y());
+    return line.length + (std::max(dx, dy) < 2048 ? std::min<uint32>(line.length, std::min(dx, dy)) : line.length);
 }
 
 void RasterSpan(const RasterState &state, const CommandParams &cmd, const Span &span, const uint8 *vram,
@@ -151,6 +156,7 @@ void RasterSpan(const RasterState &state, const CommandParams &cmd, const Span &
         return;
     }
     const VDP1Command::DrawMode mode = cmd.mode;
+    const size_t before = out.size();
 
     port::Line line{span.a, span.b, cmd.antiAlias};
     const uint32 skipSteps = line.SystemClip(clip.sysH, clip.sysV);
@@ -168,7 +174,7 @@ void RasterSpan(const RasterState &state, const CommandParams &cmd, const Span &
                               (state.transparentMeshes ? kTargetTransparentMeshesBit : 0u);
 
     // VDP1PlotPixel up to the write; returns its result (false only when clipped)
-    auto plot = [&](CoordS32 coord, uint32 step, uint32 isAA, uint16 color) -> bool {
+    auto plot = [&](CoordS32 coord, uint16 color) -> bool {
         if (PixelClipped(clip, coord, mode.userClippingEnable, mode.clippingMode)) {
             return false;
         }
@@ -195,7 +201,7 @@ void RasterSpan(const RasterState &state, const CommandParams &cmd, const Span &
         fbOffset &= 0x3FFFF;
 
         Fragment f;
-        f.key = span.fragBase + 2u * step + isAA;
+        f.key = span.fragBase + static_cast<uint32>(out.size() - before);
         f.target = (fbOffset >> 1) | (altFB ? kTargetAltBit : 0u) | ((fbOffset & 1) ? kTargetOddBit : 0u) | targetMode;
         if (mode.msbOn) {
             f.color = 0;
@@ -215,10 +221,9 @@ void RasterSpan(const RasterState &state, const CommandParams &cmd, const Span &
         bool aa = false;
         bool plotted = false;
         for (line.Step(); line.CanStep(); aa = line.Step()) {
-            const uint32 step = line.step - 1;
-            bool plottedPixel = plot(line.Coord(), step, 0, cmd.color);
+            bool plottedPixel = plot(line.Coord(), cmd.color);
             if (aa) {
-                plottedPixel |= plot(line.AACoord(), step, 1, cmd.color);
+                plottedPixel |= plot(line.AACoord(), cmd.color);
             }
             if (plottedPixel) {
                 plotted = true;
@@ -310,7 +315,6 @@ void RasterSpan(const RasterState &state, const CommandParams &cmd, const Span &
     bool aa = false;
     bool plotted = false;
     for (line.Step(); line.CanStep(); aa = line.Step()) {
-        const uint32 step = line.step - 1;
         while (uStepper.ShouldStepTexel()) {
             uStepper.StepTexel();
             readTexel();
@@ -353,9 +357,9 @@ void RasterSpan(const RasterState &state, const CommandParams &cmd, const Span &
             continue;
         }
 
-        bool plottedPixel = plot(line.Coord(), step, 0, color);
+        bool plottedPixel = plot(line.Coord(), color);
         if (aa) {
-            plottedPixel |= plot(line.AACoord(), step, 1, color);
+            plottedPixel |= plot(line.AACoord(), color);
         }
         if (plottedPixel) {
             plotted = true;

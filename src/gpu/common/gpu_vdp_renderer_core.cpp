@@ -564,6 +564,9 @@ void GpuVdpRendererCore::QueueFbramUpload(uint32_t sliceMask, const SpriteFB *al
     for (uint32_t alt = 0; alt < 2; ++alt) {
         for (uint32_t fb = 0; fb < 2; ++fb) {
             put(vdp1::Vdp1MeshSlice(alt, fb), &m_shadow.Mesh()[alt][fb]);
+            if (((sliceMask >> vdp1::Vdp1MeshSlice(alt, fb)) & 1u) != 0) {
+                m_vdp1Front.SetMeshFB(alt, fb, m_shadow.Mesh()[alt][fb]);
+            }
         }
     }
     m_vdp1Queue.push_back(std::move(work));
@@ -1397,6 +1400,12 @@ void GpuVdpRendererCore::VDP2RenderLine(uint32_t y) {
 void GpuVdpRendererCore::VDP2EndFrame() {
     {
         ProbeTimer timer(FrameProbe != nullptr, m_frontSeconds);
+        for (uint32_t slice = 0; m_gpuVdp1 && slice < 4; ++slice) {
+            const vdp1::Vdp1MeshArea &area = m_vdp1Front.MeshArea(slice >> 1, slice & 1);
+            m_front.SetMeshWords(slice >> 1, slice & 1,
+                                 area.Empty() ? vdp2::Vdp2MeshWords{1, 0}
+                                              : vdp2::Vdp2MeshWords{area.FirstWord(), area.LastWord()});
+        }
         m_front.EndFrame();
     }
     if (m_gpuVdp1) {

@@ -181,7 +181,24 @@ public:
     const RecordStatsForTest &LastRecordStatsForTest() const { return m_lastStats; }
 
 private:
-    enum Program : uint32_t { kSprite, kNbgs, kNbgsFx, kRbgs, kCompose, kNBGFetch, kRescale, kSpriteNx, kProgramCount };
+    enum Program : uint32_t {
+        kSprite,
+        kNbgs,
+        kNbgsFx,
+        kRbgs,
+        kCompose,
+        kNBGFetch,
+        kRescale,
+        kSpriteNx,
+        kComposeMesh,
+        kNbgBitmaps,
+        kRbgBitmaps,
+        kSpriteMixed,
+        kSpriteNxMixed,
+        kNbgsNx, // at internal resolution N
+        kNbgBitmapsNx,
+        kProgramCount
+    };
     // The native buffers first (AllocateGlStorage makes them in one call), then the scaled one.
     enum Buffer : uint32_t {
         kVRAM,
@@ -216,9 +233,9 @@ private:
     // surface and the sprite layer and attribute images and textures (9/17, 14/22) are the N x ones.
     void BindPass(Program program, GLintptr paramsOffset, bool nx = false) const;
     // Vdp2VulkanBackend::Dispatch: the push block is the batch's common parameters with startY, outputSize (native),
-    // renderScale and spriteScale set; dispatches (groupsX, lines, groupsZ). `nx`: BindPass's.
+    // renderScale and spriteScale set; `dots` threads per native pixel along each axis. `nx`: BindPass's.
     void Dispatch(Program program, GLintptr paramsOffset, const vdp2::VDP2CommonRenderParams &common, uint32_t startY,
-                  uint32_t lines, uint32_t groupsX, uint32_t groupsZ, uint32_t outputSize, uint32_t scale,
+                  uint32_t lines, uint32_t dots, uint32_t groupsZ, uint32_t outputSize, uint32_t scale,
                   uint32_t spriteScale = 0, bool nx = false) const;
     // Deletes the N x sprite textures (names 0 are ignored), with no surface after.
     void DestroySpriteNx();

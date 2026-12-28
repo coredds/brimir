@@ -667,7 +667,7 @@ void RasterSpan(uint3 id) {
     case kNxSpanQuad: RasterQuad(span, cmd, writer, n); break;
     case kNxSpanReplicate:
         RasterNativeLine(cmd, asint(span.x0), asint(span.y0), asint(span.x1), asint(span.y1), span.gouraudLR,
-                         Vdp1NxSpanTexV(span.flags), writer, false, 0);
+                         Vdp1NxSpanTexV(span.flags), writer);
         break;
     default: break;
     }

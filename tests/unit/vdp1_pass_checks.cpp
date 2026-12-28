@@ -113,7 +113,7 @@ std::string CompareRaster(const RasterExpectation &e, std::span<const gpu::Vdp1F
 }
 
 // Unit u of the range's bucket is [prefix(u), prefix(u) + count(u)) of the exclusive prefix of the range's counts,
-// holding exactly the unit's live slots (units outside the range have no fragment and stale offsets)
+// holding exactly the unit's live slots (units without a fragment have stale offsets)
 std::string CompareBuckets(const RasterExpectation &e, std::span<const uint32> sums, std::span<const uint32> offsets,
                            std::span<const uint32> bucket, std::span<const uint32> state) {
     if (sums.size() < gpu::kScanSumsBufferSize / 4 || offsets.size() < gpu::kUnitCount ||
@@ -133,27 +133,28 @@ std::string CompareBuckets(const RasterExpectation &e, std::span<const uint32> s
     if (state[gpu::kBatchStateAccLoInv] != 0 || state[gpu::kBatchStateAccHi] != 0) {
         return "the range accumulator was not reset";
     }
-    if (state[gpu::kBatchStateBucketArgs] != ((hi + 63) >> 6) - (lo >> 6) ||
-        state[gpu::kBatchStateBucketArgs + 1] != (hi != lo ? 1u : 0u) ||
+    if (state[gpu::kBatchStateBucketArgs] != (((hi + 63) >> 6) - (lo >> 6) + 63) / 64 ||
+        state[gpu::kBatchStateBucketArgs + 1] != 1 ||
         state[gpu::kBatchStateResolveArgs] != std::min(hi - lo, gpu::kResolveGroupCount)) {
         return "indirect dispatch arguments do not match the range";
     }
     uint32 prefix = 0;
     for (uint32 u = (lo >> 6) << 6; u < hi; ++u) {
+        if (e.counts[u] == 0) {
+            continue;
+        }
         const uint32 end = sums[u >> 6] + offsets[u];
         if (end != prefix + e.counts[u]) {
             return "unit " + std::to_string(u) + " bucket ends at " + std::to_string(end) + ", expected " +
                    std::to_string(prefix + e.counts[u]);
         }
-        if (e.counts[u] != 0) {
-            if (end > bucket.size()) {
-                return "unit " + std::to_string(u) + " bucket ends past the buffer";
-            }
-            std::vector<uint32> got(bucket.begin() + prefix, bucket.begin() + end);
-            std::sort(got.begin(), got.end());
-            if (got != expected[u]) {
-                return "unit " + std::to_string(u) + " bucket holds other slots";
-            }
+        if (end > bucket.size()) {
+            return "unit " + std::to_string(u) + " bucket ends past the buffer";
+        }
+        std::vector<uint32> got(bucket.begin() + prefix, bucket.begin() + end);
+        std::sort(got.begin(), got.end());
+        if (got != expected[u]) {
+            return "unit " + std::to_string(u) + " bucket holds other slots";
         }
         prefix = end;
     }

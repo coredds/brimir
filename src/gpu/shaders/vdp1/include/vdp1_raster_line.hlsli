@@ -197,11 +197,10 @@ void ReadTexel(CommandParams cmd, uint colorMode, bool endCodeDisable, uint u, u
 
 // Software's line loop over the native span (ax, ay) - (bx, by) of command `cmd`: every pixel VDP1PlotPixel would write
 // becomes a fragment through WriteFragment. The line is rejected as
-// VDP1IsLineSystemClipped does (nothing written), else stepped after SystemClip. With `endFromLine` the writer's end is
-// set here to min(2 * Length(), room) (native spans; a replicate span's end comes from its slot range). The caller
-// writes the slots after the last fragment (ZeroSlotsLeft).
-void RasterNativeLine(CommandParams cmd, int ax, int ay, int bx, int by, uint gouraudLR, uint v, inout SlotWriter writer,
-                      bool endFromLine, uint room) {
+// VDP1IsLineSystemClipped does (nothing written), else stepped after SystemClip. The caller writes the slots after the
+// last fragment (ZeroSlotsLeft).
+void RasterNativeLine(CommandParams cmd, int ax, int ay, int bx, int by, uint gouraudLR, uint v,
+                      inout SlotWriter writer) {
     const uint df = cmd.drawFlags;
     const uint rf = cmd.rasterFlags;
     const ClipRect clip = EffectiveClip(cmd, Vdp1RasDoubleV(rf));
@@ -212,9 +211,6 @@ void RasterNativeLine(CommandParams cmd, int ax, int ay, int bx, int by, uint go
 
     LineStepper ln = MakeLineStepper(ax, ay, bx, by, Vdp1CmdAntiAlias(df));
     const uint skipSteps = LineSystemClip(ln, clip.sysH, clip.sysV);
-    if (endFromLine) {
-        writer.end = min(2 * ln.length, room);
-    }
 
     // Draw mode and registers
     const bool gouraudEnable = Vdp1CmdGouraud(df);

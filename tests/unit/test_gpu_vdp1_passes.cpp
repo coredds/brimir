@@ -29,6 +29,7 @@
 #include <gpu/shaders/generated/vdp1_fb_write_mark.spv.h>
 #include <gpu/shaders/generated/vdp1_raster.spv.h>
 #include <gpu/shaders/generated/vdp1_resolve.spv.h>
+#include <gpu/shaders/generated/vdp1_resolve_large.spv.h>
 #include <gpu/shaders/generated/vdp1_scatter.spv.h>
 #include <gpu/vdp1/vdp1_bindings.hpp>
 #include <gpu/vdp1/vdp1_front.hpp>
@@ -56,11 +57,13 @@ using brimir::test::CloseAndCheckValidation;
 using brimir::test::OpenDevice;
 
 enum class Pass : uint32 {
-    Raster, BatchRange, Bucket, BucketSums, Scatter, Resolve, Erase, FbWriteMark, FbWrite, FbWriteClear, Count
+    Raster, BatchRange, Bucket, BucketSums, Scatter, Resolve, ResolveLarge, Erase, FbWriteMark, FbWrite, FbWriteClear,
+    Count
 };
 constexpr uint32 kPassCount = static_cast<uint32>(Pass::Count);
 constexpr const char *kPassNames[kPassCount] = {"raster", "batch_range", "bucket", "bucket_sums", "scatter",
-                                                "resolve", "erase", "fb_write_mark", "fb_write", "fb_write_clear"};
+                                                "resolve", "resolve_large", "erase", "fb_write_mark",
+                                                "fb_write", "fb_write_clear"};
 
 struct Timings {
     std::array<double, kPassCount> ms{};
@@ -230,6 +233,7 @@ public:
         };
         auto resolve = [&](VkCommandBuffer cmd) {
             DispatchIndirect(cmd, Pass::Resolve, &pc, gpu::kBatchStateResolveArgs);
+            DispatchIndirect(cmd, Pass::ResolveLarge, &pc, gpu::kBatchStateLargeArgs);
         };
         if (inspect == nullptr) {
             return Submit([&](VkCommandBuffer cmd) {
@@ -278,6 +282,7 @@ public:
             Dispatch(cmd, Pass::Scatter, &pc,
                      (pc.fragmentCount + gpu::kScatterSlotsPerGroup - 1) / gpu::kScatterSlotsPerGroup);
             DispatchIndirect(cmd, Pass::Resolve, &pc, gpu::kBatchStateResolveArgs);
+            DispatchIndirect(cmd, Pass::ResolveLarge, &pc, gpu::kBatchStateLargeArgs);
         });
     }
 
@@ -364,6 +369,7 @@ private:
             {sh::kVdp1BucketSumsSpv, gpu::kBucketSumsBindings, 0},
             {sh::kVdp1ScatterSpv, gpu::kScatterBindings, sizeof(gpu::Vdp1BatchPushConstants)},
             {sh::kVdp1ResolveSpv, gpu::kResolveBindings, sizeof(gpu::Vdp1BatchPushConstants)},
+            {sh::kVdp1ResolveLargeSpv, gpu::kResolveBindings, sizeof(gpu::Vdp1BatchPushConstants)},
             {sh::kVdp1EraseSpv, gpu::kEraseBindings, sizeof(gpu::Vdp1ErasePushConstants)},
             {sh::kVdp1FbWriteMarkSpv, gpu::kFbWriteMarkBindings, sizeof(gpu::Vdp1FbWritePushConstants)},
             {sh::kVdp1FbWriteSpv, gpu::kFbWriteBindings, sizeof(gpu::Vdp1FbWritePushConstants)},
@@ -735,6 +741,46 @@ TEST_CASE("VDP1 resolve pass: synthetic fragment sets of up to 50000 per word eq
             CHECK(CompareFbram(*reversed, *got, "descending", "GPU") != "");
         }
         UNSCOPED_INFO("resolve timings: " << g.Times().Format());
+    }
+    CloseAndCheckValidation(device);
+}
+
+TEST_CASE("VDP1 resolve pass: more large words than resolve groups equal the reference", "[gpu][vdp1][passes]") {
+    // 5000 words with 33 fragments (each takes a group of the large resolve pass, which has at most 4096) between words
+    // with 32, the most one thread resolves; then a batch without large words after it
+    auto device = OpenDevice();
+    INFO("device: " << device->Properties().deviceName);
+    {
+        GpuVdp1 g(*device);
+        REQUIRE(g.Ok());
+        TestRng rng{5000};
+        for (const uint32 deepest : {33u, 32u}) {
+            CAPTURE(deepest);
+            std::vector<gpu::Vdp1Fragment> slots;
+            for (uint32 k = 0; k < deepest; ++k) {
+                for (uint32 word = 0; word < 10000; ++word) {
+                    if (k < 32 || word % 2 == 0) {
+                        slots.push_back({gpu::Vdp1MakeFragmentTarget(word * 3, false, false,
+                                                                     static_cast<uint32>(rng.Range(0, 3)), false, false,
+                                                                     false, false),
+                                         static_cast<uint32>(rng.Next() & 0xFFFF)});
+                    }
+                }
+            }
+            auto initial = ApexInitialFbram();
+            g.Reset(*initial);
+            REQUIRE(g.ResolveFragments(slots, 0));
+            const uint32 *state = g.Map<uint32>(GpuVdp1::BatchState);
+            CHECK(state[gpu::kBatchStateLargeCount] == (deepest > 32 ? 5000 : 0));
+            CHECK(state[gpu::kBatchStateLargeArgs] == (deepest > 32 ? gpu::kResolveGroupCount : 0));
+            auto expected = std::make_unique<ref::Fbram>(*initial);
+            const ref::ResolveStats rs = ref::Resolve(0, LiveFragments(slots), *expected);
+            CHECK(rs.maxPerUnit == deepest);
+            auto got = std::make_unique<ref::Fbram>();
+            g.GetFbram(*got);
+            CHECK(CompareFbram(*expected, *got, "reference", "GPU") == "");
+            CHECK(g.CountsZero());
+        }
     }
     CloseAndCheckValidation(device);
 }

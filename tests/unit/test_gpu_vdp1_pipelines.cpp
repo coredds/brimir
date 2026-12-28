@@ -54,6 +54,8 @@
 #include <gpu/shaders/generated/vdp1_resolve.spv.h>
 #include <gpu/shaders/generated/vdp1_resolve_fast_nx.layout.h>
 #include <gpu/shaders/generated/vdp1_resolve_fast_nx.spv.h>
+#include <gpu/shaders/generated/vdp1_resolve_large.spv.h>
+#include <gpu/shaders/generated/vdp1_resolve_large_nx.spv.h>
 #include <gpu/shaders/generated/vdp1_resolve_nx.layout.h>
 #include <gpu/shaders/generated/vdp1_resolve_nx.spv.h>
 #include <gpu/shaders/generated/vdp1_scatter.layout.h>
@@ -96,11 +98,10 @@ const std::vector<ShaderCase> &Shaders() {
         {"vdp1_raster", sh::kVdp1RasterSpv, kRasterBindings, sizeof(Vdp1BatchPushConstants), 64, 1,
          kRasterSharedMemorySize},
         {"vdp1_batch_range", sh::kVdp1BatchRangeSpv, kBatchRangeBindings, 0, 64, 1, 0},
-        {"vdp1_bucket", sh::kVdp1BucketSpv, kBucketBindings, 0, 64, 1, kScanSharedMemorySize},
+        {"vdp1_bucket", sh::kVdp1BucketSpv, kBucketBindings, 0, 64, 1, 0},
         {"vdp1_bucket_sums", sh::kVdp1BucketSumsSpv, kBucketSumsBindings, 0, 64, 1, kScanSharedMemorySize},
         {"vdp1_scatter", sh::kVdp1ScatterSpv, kScatterBindings, sizeof(Vdp1BatchPushConstants), 64, 1, 0},
-        {"vdp1_resolve", sh::kVdp1ResolveSpv, kResolveBindings, sizeof(Vdp1BatchPushConstants), 64, 1,
-         kResolveSharedMemorySize},
+        {"vdp1_resolve", sh::kVdp1ResolveSpv, kResolveBindings, sizeof(Vdp1BatchPushConstants), 64, 1, 0},
         {"vdp1_erase", sh::kVdp1EraseSpv, kEraseBindings, sizeof(Vdp1ErasePushConstants), kEraseGroupSize,
          kEraseGroupSize, 0},
         {"vdp1_fb_write_mark", sh::kVdp1FbWriteMarkSpv, kFbWriteMarkBindings, sizeof(Vdp1FbWritePushConstants), 64, 1,
@@ -108,6 +109,8 @@ const std::vector<ShaderCase> &Shaders() {
         {"vdp1_fb_write", sh::kVdp1FbWriteSpv, kFbWriteBindings, sizeof(Vdp1FbWritePushConstants), 64, 1, 0},
         {"vdp1_fb_write_clear", sh::kVdp1FbWriteClearSpv, kFbWriteClearBindings, sizeof(Vdp1FbWritePushConstants), 64,
          1, 0},
+        {"vdp1_resolve_large", sh::kVdp1ResolveLargeSpv, kResolveBindings, sizeof(Vdp1BatchPushConstants), 64, 1,
+         kResolveSharedMemorySize},
         // N x passes (GPU stage 3), in kNxPipelineBindings order
         {"vdp1_raster_nx", sh::kVdp1RasterNxSpv, kRasterNxBindings, sizeof(Vdp1BatchPushConstants), 64, 1,
          kRasterSharedMemorySize},
@@ -115,8 +118,7 @@ const std::vector<ShaderCase> &Shaders() {
          kScanSharedMemorySize},
         {"vdp1_bucket_sums_nx_add", sh::kVdp1BucketSumsNxAddSpv, kBucketSumsNxBindings, sizeof(Vdp1BatchPushConstants),
          64, 1, 0},
-        {"vdp1_resolve_nx", sh::kVdp1ResolveNxSpv, kResolveNxBindings, sizeof(Vdp1BatchPushConstants), 64, 1,
-         kResolveSharedMemorySize},
+        {"vdp1_resolve_nx", sh::kVdp1ResolveNxSpv, kResolveNxBindings, sizeof(Vdp1BatchPushConstants), 64, 1, 0},
         {"vdp1_erase_nx", sh::kVdp1EraseNxSpv, kEraseNxBindings, sizeof(Vdp1EraseNxPushConstants), kEraseGroupSize,
          kEraseGroupSize, 0},
         {"vdp1_fb_write_nx", sh::kVdp1FbWriteNxSpv, kFbWriteNxBindings, sizeof(Vdp1FbWriteNxPushConstants), 64, 1, 0},
@@ -128,6 +130,8 @@ const std::vector<ShaderCase> &Shaders() {
          sizeof(Vdp1BatchPushConstants), 64, 1, kRasterSharedMemorySize},
         {"vdp1_raster_nx_hybrid", sh::kVdp1RasterNxHybridSpv, kRasterNxHybridBindings, sizeof(Vdp1BatchPushConstants),
          64, 1, kRasterSharedMemorySize},
+        {"vdp1_resolve_large_nx", sh::kVdp1ResolveLargeNxSpv, kResolveNxBindings, sizeof(Vdp1BatchPushConstants), 64,
+         1, kResolveSharedMemorySize},
         // VDP1 crack fill, in kCoverPipelineBindings order
         {"vdp1_raster_nx_cover", sh::kVdp1RasterNxCoverSpv, kRasterNxCoverBindings,
          sizeof(Vdp1CoverRasterPushConstants), 64, 1, kRasterSharedMemorySize},
@@ -449,7 +453,7 @@ TEST_CASE("VDP1 dispatch shapes and groupshared sizes stay within the baseline",
     STATIC_CHECK((428 + kEraseGroupSize - 1) / kEraseGroupSize <= 65535);
     // Groupshared memory: the resolve pass's window, histogram and chunk; all within the guaranteed 16384 and the
     // VDP2 NBG fetch pass's share, so the device limit stays VDP2's
-    STATIC_CHECK(kResolveSharedMemorySize == 11536);
+    STATIC_CHECK(kResolveSharedMemorySize == 11276);
     STATIC_CHECK(kScanSharedMemorySize == 256);
     STATIC_CHECK(kRasterSharedMemorySize == 8);
     STATIC_CHECK(kMaxComputeSharedMemorySize == kResolveSharedMemorySize);
@@ -460,6 +464,7 @@ TEST_CASE("VDP1 dispatch shapes and groupshared sizes stay within the baseline",
     STATIC_CHECK(kResolveBindings.size() == 7);
     // The resolve's small path and window
     STATIC_CHECK(kResolveSmallMax == 32);
+    STATIC_CHECK(kMaxLargeUnits == 127100);
     STATIC_CHECK(kResolveSortCapacity == 2048);
     STATIC_CHECK(kResolveHistogramBins == 256);
     STATIC_CHECK(kResolveFoldChunk == 256);
@@ -503,7 +508,7 @@ TEST_CASE("The VDP1 SPIR-V check rejects modules that depart from the rules", "[
     }
     SECTION("another groupshared size") {
         ShaderCase other = resolve;
-        other.sharedBytes = 0;
+        other.sharedBytes = kResolveSharedMemorySize;
         CHECK_FALSE(CheckModule(words, other).empty());
     }
     SECTION("another workgroup shape") {

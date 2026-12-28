@@ -1,7 +1,9 @@
 #pragma once
 
-// Which backgrounds shader draws which layer of a batch (cs_vdp2_render_nbgs.hlsl, cs_vdp2_render_nbgs_fx.hlsl,
-// cs_vdp2_render_rbgs.hlsl), shared by the Vulkan and OpenGL back halves. The layers are NBG0-3 (0-3), RBG0-1 (4-5)
+// Which backgrounds shader draws which layer of a batch (cs_vdp2_render_nbgs.hlsl, cs_vdp2_render_nbgs_bitmap.hlsl,
+// cs_vdp2_render_nbgs_nx.hlsl, cs_vdp2_render_nbgs_nx_bitmap.hlsl,
+// cs_vdp2_render_nbgs_fx.hlsl, cs_vdp2_render_rbgs.hlsl, cs_vdp2_render_rbgs_bitmap.hlsl), shared by the Vulkan and
+// OpenGL back halves. The layers are NBG0-3 (0-3), RBG0-1 (4-5)
 // and the colour calculation window (6).
 
 #include "vdp2_front.hpp"
@@ -27,20 +29,31 @@ struct BgsPass {
 
 /// @brief A batch's backgrounds dispatches. They write different layers, so they need no barrier between them.
 struct BgsPasses {
-    BgsPass nbgs;   // NBGs without effects, and the colour calculation window
-    BgsPass nbgsFx; // NBGs with effects (NBGNeedsEffects)
-    BgsPass rbgs;
+    BgsPass nbgs;         // scroll NBGs without effects, and the colour calculation window
+    BgsPass nbgBitmaps;   // bitmap NBGs without effects
+    BgsPass nbgsNx;       // the same two, for the NBGs with N x N dots per native pixel
+    BgsPass nbgBitmapsNx;
+    BgsPass nbgsFx;       // NBGs with effects (NBGNeedsEffects)
+    BgsPass rbgs;         // scroll RBGs
+    BgsPass rbgBitmaps;
 };
 
 /// @brief The dispatches that draw the layers compose reads (cs_vdp2_compose.hlsl GetBGLayerIndex of the layers in
 /// layerEnabled). The other layers' images keep what an earlier batch or frame left in them: the front half closes the
-/// layer and the compose rows together when the common parameters change, so no compose reads them.
-inline BgsPasses SelectBgsPasses(const Vdp2Batch &batch) {
+/// layer and the compose rows together when the common parameters change, so no compose reads them. `nativeNBGs`: the
+/// NBGs with one dot per native pixel (NativeDetailNBGs; all of them at internal resolution 1).
+inline BgsPasses SelectBgsPasses(const Vdp2Batch &batch, uint32_t nativeNBGs = 0b1111) {
     const auto &params = batch.common.layerParams;
     BgsPasses passes;
+    const auto bitmap = [&](uint32_t layer) { return ((batch.bitmapLayers >> layer) & 1u) != 0; };
     const auto addNBG = [&](uint32_t index) {
-        (((batch.nbgEffects >> index) & 1u) != 0 ? passes.nbgsFx : passes.nbgs).Add(index);
+        const bool native = ((nativeNBGs >> index) & 1u) != 0;
+        BgsPass &pass = ((batch.nbgEffects >> index) & 1u) != 0 ? passes.nbgsFx
+                        : bitmap(index) ? (native ? passes.nbgBitmaps : passes.nbgBitmapsNx)
+                                        : (native ? passes.nbgs : passes.nbgsNx);
+        pass.Add(index);
     };
+    const auto addRBG = [&](uint32_t layer) { (bitmap(layer) ? passes.rbgBitmaps : passes.rbgs).Add(layer); };
     const bool rbg1 = ((params.bgEnabled >> 5) & 1u) != 0;
     const auto shown = [&](uint32_t layer) { return ((params.layerEnabled >> layer) & 1u) != 0; };
     if (shown(2) && !rbg1) {
@@ -52,10 +65,10 @@ inline BgsPasses SelectBgsPasses(const Vdp2Batch &batch) {
         }
     }
     if (shown(1)) {
-        passes.rbgs.Add(4);
+        addRBG(4);
     }
     if (shown(2) && rbg1) {
-        passes.rbgs.Add(5);
+        addRBG(5);
     }
     passes.nbgs.Add(kBgLayerColorCalcWindow);
     return passes;
@@ -99,7 +112,7 @@ inline uint32_t NativeDetailNBGs(const Vdp2FrameRecord &frame, uint32_t scale) {
                 native &= ~bit;
             }
             const NBGParams &nbg = params.nbg[n];
-            if ((native & bit) == 0 || !drawn(passes.nbgs, n) || !nbg.base.enabled) {
+            if ((native & bit) == 0 || !(drawn(passes.nbgs, n) || drawn(passes.nbgBitmaps, n)) || !nbg.base.enabled) {
                 continue;
             }
             const uint32_t lastSubY = ((spanY - 1) * nbg.scrollInc.y) / spanY;

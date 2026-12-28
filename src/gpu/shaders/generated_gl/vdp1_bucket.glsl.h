@@ -9,15 +9,15 @@ inline constexpr const char *kVdp1BucketGlslChunks[] = {
     R"glsl(#version 430
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
-layout(binding = 0, std430) buffer type_RWStructuredBuffer_uint
+layout(binding = 0, std430) buffer type_RWByteAddressBuffer
 {
     uint _m0[];
 } g_unitCounts;
 
-layout(binding = 1, std430) buffer g_scanSums
+layout(binding = 1, std430) buffer type_RWStructuredBuffer_uint
 {
     uint _m0[];
-} g_scanSums_1;
+} g_scanSums;
 
 layout(binding = 2, std430) buffer g_unitOffsets
 {
@@ -29,101 +29,52 @@ layout(binding = 3, std430) buffer g_batchState
     uint _m0[];
 } g_batchState_1;
 
-shared uint gs_scan[64];
-
 void main()
 {
-    uint _50;
-    if (uint(g_batchState_1._m0.length()) > 7u)
+    do
     {
-        _50 = g_batchState_1._m0[7u];
-    }
-    else
-    {
-        _50 = 0u;
-    }
-    uint _58;
-    if (uint(g_batchState_1._m0.length()) > 6u)
-    {
-        _58 = g_batchState_1._m0[6u] >> 6u;
-    }
-    else
-    {
-        _58 = 0u;
-    }
-    uint _60 = _58 + gl_WorkGroupID.x;
-    uint _63 = _60 + (gl_WorkGroupID.y * 4096u);
-    uint _65 = (_63 * 64u) + gl_LocalInvocationID.x;
-    bool _72;
-    if (_63 < ((_50 + 63u) >> 6u))
-    {
-        _72 = _65 < 4194304u;
-    }
-    else
-    {
-        _72 = false;
-    }
-    bool _76;
-    if (_72)
-    {
-        _76 = _65 < uint(g_unitCounts._m0.length());
-    }
-    else
-    {
-        _76 = false;
-    }
-    uint _82;
-    if (_76)
-    {
-        _82 = g_unitCounts._m0[_65];
-    }
-    else
-    {
-        _82 = 0u;
-    }
-    gs_scan[gl_LocalInvocationID.x] = _82;
-    barrier();
-    for (uint _85 = 1u; _85 < 64u; _85 = _85 << 1u)
-    {
-        uint _98;
-        if (gl_LocalInvocationID.x >= _85)
+        if (uint(g_batchState_1._m0.length()) <= 7u)
         {
-            _98 = gs_scan[gl_LocalInvocationID.x - _85];
+            break;
         }
-        else
+        uint _50 = g_batchState_1._m0[6u];
+        uint _53 = (_50 >> 6u) + gl_GlobalInvocationID.x;
+        if (_53 >= min(min(((g_batchState_1._m0[7u] + 63u) >> 6u), min(65536u, uint(g_scanSums._m0.length()))), (min((uint(g_unitCounts._m0.length()) * 4u), (uint(g_unitOffsets_1._m0.length()) * 4u)) / 256u)))
         {
-            _98 = 0u;
+            break;
         }
-        barrier();
-        gs_scan[gl_LocalInvocationID.x] += _98;
-        barrier();
-    }
-    bool _104;
-    if (_72)
-    {
-        _104 = _65 < uint(g_unitOffsets_1._m0.length());
-    }
-    else
-    {
-        _104 = false;
-    }
-    if (_104)
-    {
-        g_unitOffsets_1._m0[_65] = gs_scan[gl_LocalInvocationID.x] - _82;
-    }
-    bool _115;
-    if ((gl_LocalInvocationID.x == 63u) ? _72 : false)
-    {
-        _115 = _63 < uint(g_scanSums_1._m0.length());
-    }
-    else
-    {
-        _115 = false;
-    }
-    if (_115)
-    {
-        g_scanSums_1._m0[_63] = gs_scan[63];
-    }
+        uint _67;
+        _67 = 0u;
+        uint _68;
+        for (uint _70 = 0u; _70 < 16u; _67 = _68, _70++)
+        {
+            uint _78 = ((_53 * 256u) + (_70 * 16u)) >> 2u;
+            uint _80 = g_unitCounts._m0[_78];
+            uint _81 = _78 + 1u;
+            uint _83 = g_unitCounts._m0[_81];
+            uint _84 = _78 + 2u;
+            uint _86 = g_unitCounts._m0[_84];
+            uint _87 = _78 + 3u;
+            uint _89 = g_unitCounts._m0[_87];
+            if (any(notEqual(uvec4(_80, _83, _86, _89), uvec4(0u))))
+            {
+                uint _95 = _67 + _80;
+                uint _96 = _95 + _83;
+                uint _97 = _96 + _86;
+                g_unitOffsets_1._m0[_78] = _67;
+                g_unitOffsets_1._m0[_81] = _95;
+                g_unitOffsets_1._m0[_84] = _96;
+                g_unitOffsets_1._m0[_87] = _97;
+                _68 = _97 + _89;
+            }
+            else
+            {
+                _68 = _67;
+            }
+        }
+        g_scanSums._m0[_53] = _67;
+        break;
+    } while(false);
 }
 
 )glsl",

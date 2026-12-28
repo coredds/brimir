@@ -199,7 +199,7 @@ private:
 
     enum Pass : uint32_t {
         kRaster, kBatchRange, kBucket, kBucketSums, kScatter, kResolve, kErase, kFbWriteMark, kFbWrite, kFbWriteClear,
-        kPassCount
+        kResolveLarge, kPassCount
     };
     enum Buf : uint32_t {
         kCommands, kSpans, kVram, kFbWrites, kFragments, kUnitCounts, kBucketBuf, kScanSums, kUnitOffsets, kBatchState,
@@ -228,7 +228,7 @@ private:
     // pipelines, bucket and scatter with N x descriptor sets.
     enum NxPass : uint32_t {
         kNxRaster, kNxBucketSums, kNxBucketSumsAdd, kNxResolve, kNxErase, kNxFbWrite, kNxRebuild, kNxResolveFast,
-        kNxFilter, kNxRasterOverwrite, kNxRasterHybrid, kNxPassCount
+        kNxFilter, kNxRasterOverwrite, kNxRasterHybrid, kNxResolveLarge, kNxPassCount
     };
     enum NxBuf : uint32_t { kNxUnitCounts, kNxUnitOffsets, kNxScanSums, kNxSurface, kNxBufCount };
     // The crack fill's pipelines (vdp1_bindings.hpp kCoverPipelineBindings order; the rasters in kNxRaster,

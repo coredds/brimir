@@ -146,9 +146,19 @@ static_assert(CompositeBufferSize(kMaxRenderScale) <= (1u << 27));
 inline constexpr uint32_t kNBGCharCount = 4 * kMaxResV * kMaxResH;
 inline constexpr uint32_t kNBGCharBufferSize = kNBGCharCount * sizeof(uint32_t);
 
-/// @brief Workgroup sizes: sprite dispatches (HRes / 32, lines, 1 or 2 layers), compose (HRes / 32, lines, 1), the
-/// backgrounds passes (HRes / 32, lines, BgsPass::count), the NBG fetch pass (lines, 1,
-/// kNBGFetchDispatchZ): one workgroup per native row and NBG.
+/// @brief The workgroup of the sprite, backgrounds and compose passes (VDP2_GROUP_X and VDP2_GROUP_Y in
+/// vdp2_common_params.hlsli), a thread per pixel: HRes x lines for the backgrounds (z: BgsPass::count layers) and the
+/// native sprites (z: 1 or 2 layers), N times both for compose and the N x sprites.
+inline constexpr uint32_t kPixelGroupWidth = 64;
+inline constexpr uint32_t kPixelGroupHeight = 2;
+
+/// @brief The groups of a dispatch of `pixels` threads along an axis.
+constexpr uint32_t PixelGroups(uint32_t pixels, uint32_t groupSize) {
+    return (pixels + groupSize - 1) / groupSize;
+}
+
+/// @brief The workgroup width of the rescale pass and the NBG fetch pass (lines, 1, kNBGFetchDispatchZ: one workgroup
+/// per native row and NBG).
 inline constexpr uint32_t kWorkgroupWidth = 32;
 inline constexpr uint32_t kNBGFetchDispatchZ = 4; // NBG0-3
 
@@ -176,8 +186,8 @@ inline bool NBGNeedsEffects(const NBGParams &params, uint32_t index) {
 /// shader the renderer runs declares, which the device limit maxComputeWorkGroupInvocations must cover.
 inline constexpr uint32_t kFrameOutputGroupSize = 8;
 inline constexpr uint32_t kMaxWorkgroupInvocations =
-    std::max(kWorkgroupWidth, kFrameOutputGroupSize * kFrameOutputGroupSize);
-static_assert(kMaxWorkgroupInvocations == 64);
+    std::max({kWorkgroupWidth, kPixelGroupWidth * kPixelGroupHeight, kFrameOutputGroupSize * kFrameOutputGroupSize});
+static_assert(kMaxWorkgroupInvocations == 128, "the least every Vulkan device has");
 
 /// @brief Workgroup (groupshared) memory of the NBG fetch pass (cs_vdp2_nbg_fetch.hlsl: five uint[kMaxResH] arrays and
 /// uint[kWorkgroupWidth] scan totals); the other shaders use none. The device limit maxComputeSharedMemorySize must
@@ -230,6 +240,16 @@ inline constexpr std::array<Binding, 7> kRenderNbgsBindings{{
     {kBindingSpriteAttrsIn, DescriptorKind::SampledImage, ImageFormat::R32ui},
     {kBindingLayerOut, DescriptorKind::StorageImage, ImageFormat::Rgba8ui},
     {kBindingColorCalcWindowOut, DescriptorKind::StorageImage, ImageFormat::R32ui},
+}};
+
+/// @brief The scaled and the bitmap NBGs' shaders: kRenderNbgsBindings without the colour calculation window.
+inline constexpr std::array<Binding, 6> kRenderNbgLayersBindings{{
+    {kBindingLayerParams, DescriptorKind::StorageBufferDynamic},
+    {kBindingVRAM, DescriptorKind::StorageBuffer},
+    {kBindingCRAMColor, DescriptorKind::StorageBuffer},
+    {kBindingNBGLines, DescriptorKind::StorageBuffer},
+    {kBindingSpriteAttrsIn, DescriptorKind::SampledImage, ImageFormat::R32ui},
+    {kBindingLayerOut, DescriptorKind::StorageImage, ImageFormat::Rgba8ui},
 }};
 
 inline constexpr std::array<Binding, 7> kRenderNbgsFxBindings{{
@@ -300,6 +320,7 @@ constexpr StageUsage MaxStageUsage() {
     StageUsage usage;
     for (std::span<const Binding> bindings : {std::span<const Binding>(kRenderSpriteBindings), std::span<const Binding>(kRenderSpriteNxBindings),
                                               std::span<const Binding>(kRenderNbgsBindings),
+                                              std::span<const Binding>(kRenderNbgLayersBindings),
                                               std::span<const Binding>(kRenderNbgsFxBindings),
                                               std::span<const Binding>(kRenderRbgsBindings),
                                               std::span<const Binding>(kComposeBindings),

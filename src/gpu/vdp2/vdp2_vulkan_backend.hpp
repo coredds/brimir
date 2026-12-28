@@ -194,6 +194,13 @@ private:
         kCompose,
         kNBGFetch,
         kSpriteNx, // VDP1 upscaling
+        kComposeMesh,
+        kNbgBitmaps,
+        kRbgBitmaps,
+        kSpriteMixed,
+        kSpriteNxMixed,
+        kNbgsNx, // at internal resolution N
+        kNbgBitmapsNx,
         kPipelineCount,
         kRescale = kPipelineCount
     };
@@ -203,8 +210,8 @@ private:
         VkDeviceSize used = 0;
         VkDescriptorPool pool = VK_NULL_HANDLE;              // created with the sets, on the first arena placement
         std::array<VkDescriptorSet, kPipelineCount> sets{}; // parameter bindings point into this block
-        // VDP1 upscaling: compose's set on the N x sprite images, as kSpriteNx's own (the native images while there are
-        // none)
+        // VDP1 upscaling: the compose shaders' set on the N x sprite images, as the N x sprite shaders' own (the native
+        // images while there are none)
         VkDescriptorSet nxComposeSet = VK_NULL_HANDLE;
     };
     struct FrameContext {
@@ -245,9 +252,9 @@ private:
                  VkPipelineStageFlags dstStage, VkAccessFlags dstAccess) const;
     // `scale` is the dispatch's renderScale (1 for the native sprite pass), `spriteScale` its spriteScale (N in the
     // N x sprite pass and the compose dispatches reading the N x sprite layers, with `set` their N x set; 0 otherwise,
-    // with the block's set of the pipeline).
+    // with the block's set of the pipeline). dots: the threads per native pixel along each axis, 1 or N.
     void Dispatch(VkCommandBuffer cmd, Pipeline pipeline, const UploadBlock &block, uint32_t paramsOffset,
-                  const VDP2CommonRenderParams &common, uint32_t startY, uint32_t lines, uint32_t groupsX,
+                  const VDP2CommonRenderParams &common, uint32_t startY, uint32_t lines, uint32_t dots,
                   uint32_t groupsZ, uint32_t outputSize, uint32_t scale, uint32_t spriteScale = 0,
                   VkDescriptorSet set = VK_NULL_HANDLE) const;
     void DestroySpriteNx();

@@ -184,10 +184,31 @@ struct SoftwareRun {
     }
 };
 
+using MeshAreas = std::array<std::array<gpu::Vdp1MeshArea, 2>, 2>; // [alternate field][framebuffer]
+
+// Throws if a mesh framebuffer word that used(alt, fb, word) reports is outside the front half's area for it: the VDP2
+// mesh shaders draw no other rows
+template <typename Used>
+void CheckMeshAreas(const MeshAreas &areas, Used &&used) {
+    for (uint32 slice = 0; slice < 4; ++slice) {
+        const gpu::Vdp1MeshArea &area = areas[slice >> 1][slice & 1];
+        const uint32 pitch = std::max(area.pitch, 1u);
+        for (uint32 word = 0; word < vdp::kVDP1FBRAMSize / 2; ++word) {
+            const uint32 x = word % pitch, y = word / pitch;
+            if ((area.Empty() || x < area.x0 || x > area.x1 || y < area.y0 || y > area.y1) &&
+                used(slice >> 1, slice & 1, word)) {
+                throw std::logic_error("a mesh pixel outside the front half's area, slice " + std::to_string(slice) +
+                                       " word " + std::to_string(word));
+            }
+        }
+    }
+}
+
 struct ReferenceRun {
     std::unique_ptr<ref::Fbram> fb = std::make_unique<ref::Fbram>();
     ref::ReferenceStats stats;
     gpu::Vdp1FrontStats front;
+    MeshAreas meshAreas{}; // after the last op list
     std::unique_ptr<vdp::VDPState> state = std::make_unique<vdp::VDPState>(); // the front half's
     bool doubleV = false;
 };

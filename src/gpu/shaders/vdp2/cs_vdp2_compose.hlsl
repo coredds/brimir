@@ -9,14 +9,16 @@
 //   RWStructuredBuffer<uint> at y * HRes + x instead of a float4 UNORM image;
 // - bounds guards replace D3D12's robust out-of-range accesses (no robustness features): pixels outside HRes x VRes
 //   write nothing and RBG line colour reads outside their image return 0;
-// - internal resolution N (CommonRenderParams::renderScale): one thread per native pixel composes its N x N
-//   output pixels (X, Y), written at Y * (N * HRes) + X; the background layers are read at (X, Y) from the N x layer
+// - internal resolution N (CommonRenderParams::renderScale): one thread per output pixel (X, Y), written at
+//   Y * (N * HRes) + X; the background layers are read at (X, Y) from the N x layer
 //   image, every native input (the sprite and mesh layers, which have a native image of their own, sprite attributes,
 //   colour calculation window, RBG line colours, LNCL/BACK) at the native pixel (X / N, Y / N); colour gradation taps
 //   X - N and X - 2N (the native neighbours' distance);
 // - VDP1 upscaling (GPU stage 3; CommonRenderParams::spriteScale = N): the sprite and mesh layers and the sprite
 //   attributes are N x images (the N x sprite pass's), read at the N x pixel (SpritePos); the colour calculation window,
-//   line colours and the other native inputs stay at the native pixel.
+//   line colours and the other native inputs stay at the native pixel;
+// - transparent meshes have a shader of their own, cs_vdp2_compose_mesh.hlsl (VDP2_COMPOSE_MESH 1): their code took
+//   half the time of a frame without them on a mobile GPU.
 // Where Ymir's compositor differs from Brimir's software renderer (the reference), the software semantics are ported,
 // each marked "// Brimir: matches software (sw:<lines>)" (vdp_renderer_sw.cpp; stage1b-port-inventory.md section 4.1):
 // per-layer shadow enable, the extended colour calculation layer-1 enable, the back screen ratio, LNCL/BACK per field
@@ -31,7 +33,11 @@
 //  12  t12  g_colorCalcWindowIn  Texture2D<uint>                  SAMPLED_IMAGE
 //  14  t14  g_spriteLayerIn      Texture2DArray<uint4>            SAMPLED_IMAGE
 //  20  u4   g_compositeOut       RWStructuredBuffer<uint>         STORAGE_BUFFER
-// Push constants: CommonRenderParams (64 bytes). Dispatch: (HRes / 32, lines, 1).
+// Push constants: CommonRenderParams (64 bytes). Dispatch: N * HRes x N * lines threads.
+
+#ifndef VDP2_COMPOSE_MESH
+#define VDP2_COMPOSE_MESH 0
+#endif
 
 #include "vdp2_common_params.hlsli"
 #include "vdp2_compose_params.hlsli"
@@ -99,7 +105,12 @@ static const bool normalTVMode = BitExtract(g_commonParams.displayParams, 10, 3)
 static const bool colorGradEnable = BitTest(g_commonParams.layerParams, 28);
 
 static const bool deinterlace = BitTest(g_commonParams.enhancements, 0);
+#if VDP2_COMPOSE_MESH
+// Always true here, but not a constant: with one, Adreno 740's driver (0676.53) composes some pixels wrong
 static const bool transparentMeshes = BitTest(g_commonParams.enhancements, 1);
+#else
+static const bool transparentMeshes = false;
+#endif
 
 // Brimir: the frame's native output size (bounds of the composite; its pitch is renderScale * HRes) and the internal
 // resolution.
@@ -624,25 +635,24 @@ uint3 Compose(uint2 outPos) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Entrypoint
 
-// TODO: 32 threads might be suboptimal on AMD GPUs
-[numthreads(32, 1, 1)]
+[numthreads(VDP2_GROUP_X, VDP2_GROUP_Y, 1)]
 void CSMain(uint3 id : SV_DispatchThreadID) {
-    // Brimir: id.xy is the native pixel (x, startY + id.y); at internal resolution N its N x N output pixels are written
-    // from (N * id.x, N * GetOutputY(row)).
-    const uint2 drawCoord = uint2(id.x, id.y + g_commonParams.startY);
+    // Brimir: at internal resolution N a thread per output pixel: id.xy is sub-pixel id.xy % N of the native pixel
+    // (x, startY + y), written at (N * x, N * GetOutputY(row)) + the sub-pixel. A thread per native pixel with a loop
+    // over its N x N took over twice as long on Adreno 740, whose driver (0676.53) also got the loop's odd dots wrong.
+    const uint2 dot = id.xy % renderScale;
+    const uint2 drawCoord = id.xy / renderScale + uint2(0, FirstRow(g_commonParams));
     const uint2 nativeOut = uint2(drawCoord.x, GetOutputY(drawCoord.y));
-    // Brimir: nothing outside the frame (HRes x VRes) is written (no robust access; the pitch is N * HRes).
-    if (any(nativeOut >= outputSize)) {
+    // Brimir: nothing outside the dispatch's rows or the frame (HRes x VRes) is written (no robust access; the pitch is
+    // N * HRes).
+    if (drawCoord.y >= EndRow(g_commonParams) || any(nativeOut >= outputSize)) {
         return;
     }
-    for (uint n = 0; n < renderScale * renderScale; ++n) {
-        const uint2 outCoord = nativeOut * renderScale + uint2(n % renderScale, n / renderScale);
-        const uint3 outColor = Compose(outCoord);
-        // Brimir: packed XBGR (the UNORM store clamped to 1.0; min() keeps that) instead of float4(outColor / 255.0, 1).
-        const uint3 c = min(outColor, 255u);
-        const uint packed = c.r | (c.g << 8) | (c.b << 16) | 0xFF000000u;
-        g_compositeOut[outCoord.y * (outputSize.x * renderScale) + outCoord.x] = packed;
-    }
+    const uint2 outCoord = nativeOut * renderScale + dot;
+    // Brimir: packed XBGR (the UNORM store clamped to 1.0; min() keeps that) instead of float4(outColor / 255.0, 1).
+    const uint3 c = min(Compose(outCoord), 255u);
+    g_compositeOut[outCoord.y * (outputSize.x * renderScale) + outCoord.x] =
+        c.r | (c.g << 8) | (c.b << 16) | 0xFF000000u;
     // Brimir: Ymir's first-interlaced-frame duplication of the row into the other field is dropped (software clears
     // the composite on a resolution change instead, and the front half never sets displayParams bit 17).
 }

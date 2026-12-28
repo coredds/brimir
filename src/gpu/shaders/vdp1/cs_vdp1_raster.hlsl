@@ -8,8 +8,8 @@
 //   one pixel at a time (Gouraud and texture steppers alongside, as software);
 // - every pixel VDP1PlotPixel would write becomes a fragment in the span's next slot from fragBase (the order key; the
 //   fragment buffer holds no key) and counts one for its unit (the FBRAM word and field) in g_unitCounts;
-// - writes every one of the span's 2 * Length() slots: the fragment, or 0 (not live) for a slot without one. The spans'
-//   slots partition [0, fragmentCount), so the batch's fragment buffer needs no clearing;
+// - writes every one of the span's slots (up to the next span's fragBase): the fragment, or 0 (not live) for a slot
+//   without one. The spans' slots partition [0, fragmentCount), so the batch's fragment buffer needs no clearing;
 // - the group's lowest and highest counted unit go into the batch's range accumulator (g_batchState; one atomic pair
 //   per group), from which batch_range sizes the bucket and resolve dispatches.
 // The line loop is shared with the N x raster (include/vdp1_raster_line.hlsli).
@@ -56,14 +56,16 @@ void RasterSpan(uint3 id) {
     }
     const CommandParams cmd = g_commands[cmdIndex];
 
+    const uint slotEnd = id.x + 1 < g_batch.spanCount && spanIndex + 1 < spanCount ? g_spans[spanIndex + 1].fragBase
+                                                                                   : g_batch.fragmentCount;
+    const uint limit = min(g_batch.fragmentCount, fragCapacity);
+    const uint room = span.fragBase < limit ? limit - span.fragBase : 0;
     SlotWriter writer;
     writer.fragBase = span.fragBase;
     writer.next = 0;
-    writer.end = 0;
-    const uint limit = min(g_batch.fragmentCount, fragCapacity);
-    const uint room = span.fragBase < limit ? limit - span.fragBase : 0;
+    writer.end = min(slotEnd > span.fragBase ? slotEnd - span.fragBase : 0, room);
     RasterNativeLine(cmd, asint(span.x0), asint(span.y0), asint(span.x1), asint(span.y1), span.gouraudLR,
-                     Vdp1SpanTexV(span.stepTexV), writer, true, room);
+                     Vdp1SpanTexV(span.stepTexV), writer);
 
     // The slots after the last fragment
     ZeroSlotsLeft(writer);

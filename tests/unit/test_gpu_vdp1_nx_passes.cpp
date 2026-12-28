@@ -34,6 +34,7 @@
 #include <gpu/shaders/generated/vdp1_fb_write_nx.spv.h>
 #include <gpu/shaders/generated/vdp1_raster_nx.spv.h>
 #include <gpu/shaders/generated/vdp1_rebuild_nx.spv.h>
+#include <gpu/shaders/generated/vdp1_resolve_large_nx.spv.h>
 #include <gpu/shaders/generated/vdp1_resolve_nx.spv.h>
 #include <gpu/shaders/generated/vdp1_scatter.spv.h>
 #include <gpu/vdp1/vdp1_bindings.hpp>
@@ -218,7 +219,10 @@ public:
             }
         };
         auto bucket = [&](VkCommandBuffer cmd) { BucketChain(cmd, pc); };
-        auto resolve = [&](VkCommandBuffer cmd) { DispatchIndirect(cmd, Pass::Resolve, &pc, gpu::kBatchStateResolveArgs); };
+        auto resolve = [&](VkCommandBuffer cmd) {
+            DispatchIndirect(cmd, Pass::Resolve, &pc, gpu::kBatchStateResolveArgs);
+            DispatchIndirect(cmd, Pass::ResolveLarge, &pc, gpu::kBatchStateLargeArgs);
+        };
         if (!afterRaster && !afterScatter) {
             return Submit([&](VkCommandBuffer cmd) {
                 raster(cmd);
@@ -262,6 +266,7 @@ public:
         return Submit([&](VkCommandBuffer cmd) {
             BucketChain(cmd, pc);
             DispatchIndirect(cmd, Pass::Resolve, &pc, gpu::kBatchStateResolveArgs);
+            DispatchIndirect(cmd, Pass::ResolveLarge, &pc, gpu::kBatchStateLargeArgs);
         });
     }
 
@@ -312,23 +317,6 @@ private:
         }
     }
 
-    static std::span<const uint32_t> TrialSpv(std::span<const uint32_t> normal) {
-        static std::vector<uint32_t> words;
-        const char *path = std::getenv("TRIAL_SPV");
-        if (path == nullptr) {
-            return normal;
-        }
-        if (words.empty()) {
-            std::FILE *f = std::fopen(path, "rb");
-            REQUIRE(f != nullptr);
-            uint32_t w = 0;
-            while (std::fread(&w, 4, 1, f) == 1) {
-                words.push_back(w);
-            }
-            std::fclose(f);
-        }
-        return words;
-    }
     bool Init(Memory memory) {
         const auto &vk = m_device.Table();
         const std::array<uint32, kBufCount> bindings{
@@ -363,13 +351,14 @@ private:
             uint32 pushSize;
         };
         const std::array<PassDesc, kPassCount> passes{{
-            {TrialSpv(sh::kVdp1RasterNxSpv), gpu::kRasterNxBindings, sizeof(gpu::Vdp1BatchPushConstants)},
+            {sh::kVdp1RasterNxSpv, gpu::kRasterNxBindings, sizeof(gpu::Vdp1BatchPushConstants)},
             {sh::kVdp1BatchRangeSpv, gpu::kBatchRangeBindings, 0},
             {sh::kVdp1BucketSpv, gpu::kBucketBindings, 0},
             {sh::kVdp1BucketSumsNxSpv, gpu::kBucketSumsNxBindings, sizeof(gpu::Vdp1BatchPushConstants)},
             {sh::kVdp1BucketSumsNxAddSpv, gpu::kBucketSumsNxBindings, sizeof(gpu::Vdp1BatchPushConstants)},
             {sh::kVdp1ScatterSpv, gpu::kScatterBindings, sizeof(gpu::Vdp1BatchPushConstants)},
             {sh::kVdp1ResolveNxSpv, gpu::kResolveNxBindings, sizeof(gpu::Vdp1BatchPushConstants)},
+            {sh::kVdp1ResolveLargeNxSpv, gpu::kResolveNxBindings, sizeof(gpu::Vdp1BatchPushConstants)},
             {sh::kVdp1EraseNxSpv, gpu::kEraseNxBindings, sizeof(gpu::Vdp1EraseNxPushConstants)},
             {sh::kVdp1FbWriteNxSpv, gpu::kFbWriteNxBindings, sizeof(gpu::Vdp1FbWriteNxPushConstants)},
             {sh::kVdp1RebuildNxSpv, gpu::kRebuildNxBindings, sizeof(gpu::Vdp1RebuildNxPushConstants)},
@@ -735,13 +724,6 @@ TEST_CASE("VDP1 raster_nx skips a rect span whose native line is not horizontal 
                 CAPTURE(run);
                 REQUIRE(g.SubBatch(pc));
                 const auto *fragments = g.Map<gpu::Vdp1Fragment>(GpuVdp1Nx::Fragments);
-                if (std::getenv("TRIAL_DUMP") != nullptr) {
-                    for (uint32 i = 0; i < 2 * slots; ++i) {
-                        std::printf("%s%08X/%08X", i % 8 == 0 ? "\n" : " ", fragments[i].target, fragments[i].color);
-                    }
-                    std::printf("\n");
-                    return;
-                }
                 for (uint32 i = 0; i < slots; ++i) {
                     CHECK(gpu::Vdp1FragLive(fragments[i].target));
                 }

@@ -22,13 +22,13 @@
 //  17  u1  g_spriteAttrsOut     RWTexture2DArray<uint> r32ui         STORAGE_IMAGE
 //  22  u6  g_spriteLayerOut     RWTexture2DArray<uint4> rgba8ui      STORAGE_IMAGE
 //  23  u7  g_spriteFBNx         RWByteAddressBuffer (read only)      STORAGE_BUFFER  N x pass
-// Push constants: CommonRenderParams (64 bytes). Dispatch: (HRes / 32, lines, 1 + transparent meshes), native at every
-// internal resolution (renderScale and spriteScale 0 or 1).
+// Push constants: CommonRenderParams (64 bytes). Dispatch: HRes x lines x (1 + transparent meshes) threads, native at
+// every internal resolution (renderScale and spriteScale 0 or 1).
 //
 // Brimir: VDP1 upscaling (GPU stage 3; stage3-research.md section 3.2): cs_vdp2_render_sprite_nx.hlsl (VDP2_SPRITE_NX 1;
 // a shader of its own, since the native pass was slower with its code) decodes the N x VDP1 surface (vdp1_hw_params.hpp
-// "N x surface") into the N x sprite layer images, N = spriteScale > 1, dispatched like the native pass: a thread draws
-// the N x N dots of its native pixel (x, row = startY + y), sub-pixel (i, j) at (N x + i, N * GetY(row) + j). Windows,
+// "N x surface") into the N x sprite layer images, N = spriteScale > 1, with a thread per dot (N * HRes x N * lines):
+// sub-pixel (i, j) of native pixel (x, row = FirstRow + y), at (N x + i, N * GetY(row) + j). Windows,
 // the field, the framebuffer and everything decided per native pixel stay native; the framebuffer position is taken at
 // N x (FB_N below) and read at its native pixel FB_N / N, sub-texel FB_N % N, of the N x surface:
 // - normal: FB_N = (N x + i, N fieldLine + j) (deinterlaced: j within the field row of the line);
@@ -40,9 +40,16 @@
 //   At (i, j) = (0, 0) the native pixel is the native one, but the sub-texel is that of c's fraction (an exception
 //   class of the sample-point invariant).
 // At sub-texel (0, 0) of every other mapping the read is the native word's sub-texel (0, 0).
+//
+// Brimir: framebuffers that mix palette and RGB data (SPCTL.SPCLMD) have shaders of their own,
+// cs_vdp2_render_sprite_mixed.hlsl and cs_vdp2_render_sprite_nx_mixed.hlsl (VDP2_SPRITE_MIXED 1): the others were
+// slower with their code.
 
 #ifndef VDP2_SPRITE_NX
 #define VDP2_SPRITE_NX 0
+#endif
+#ifndef VDP2_SPRITE_MIXED
+#define VDP2_SPRITE_MIXED 0
 #endif
 
 #include "vdp2_common_params.hlsli"
@@ -94,7 +101,7 @@ static const uint2 fbSize = uint2(
 );
 static const bool inHalfResH = BitTest(g_commonParams.spriteParams, 8);
 static const bool outHalfResH = BitTest(g_commonParams.spriteParams, 9);
-static const bool mixedFormat = BitTest(g_commonParams.spriteParams, 10);
+static const bool mixedFormat = VDP2_SPRITE_MIXED != 0;
 static const bool useSpriteWindow = BitTest(g_commonParams.spriteParams, 20);
 static const uint spriteDisplayFB = BitExtract(g_commonParams.spriteParams, 23, 1);
 
@@ -441,136 +448,19 @@ SpriteData DecodeSpriteData(uint rawData) {
     // SP: shared PR+DC
     // SC: shared CC+DC
 
+    // Brimir: a table instead of a case per type (faster on mobile GPUs). Bits 3-0: the colour data's size; 7-4: the
+    // special patterns' size; 11-8 and 13-12: the ratio's first bit and size; 19-16 and 21-20: the priority's; 24: SD.
+    static const uint kSpriteTypes[16] = {
+        0x002E3BBB, 0x003D2BBB, 0x011E3BBB, 0x012D2BBB, 0x012D3AAA, 0x013C1BBB, 0x013C2AAA, 0x013C3999,
+        0x00170077, 0x00171666, 0x00260066, 0x00002666, 0x00170088, 0x00171688, 0x00260088, 0x00002688
+    };
+    const uint layout = kSpriteTypes[type];
     SpriteData data;
-    switch (type) {
-        case 0x0:
-            data.colorData = BitExtract(rawData, 0, 11);
-            data.colorCalcRatio = BitExtract(rawData, 11, 3);
-            data.priority = BitExtract(rawData, 14, 2);
-            data.shadowOrWindow = false;
-            data.special = GetSpecialPattern(rawData, 11);
-            break;
-
-        case 0x1:
-            data.colorData = BitExtract(rawData, 0, 11);
-            data.colorCalcRatio = BitExtract(rawData, 11, 2);
-            data.priority = BitExtract(rawData, 13, 3);
-            data.shadowOrWindow = false;
-            data.special = GetSpecialPattern(rawData, 11);
-            break;
-
-        case 0x2:
-            data.colorData = BitExtract(rawData, 0, 11);
-            data.colorCalcRatio = BitExtract(rawData, 11, 3);
-            data.priority = BitExtract(rawData, 14, 1);
-            data.shadowOrWindow = BitTest(rawData, 15);
-            data.special = GetSpecialPattern(rawData, 11);
-            break;
-
-        case 0x3:
-            data.colorData = BitExtract(rawData, 0, 11);
-            data.colorCalcRatio = BitExtract(rawData, 11, 2);
-            data.priority = BitExtract(rawData, 13, 2);
-            data.shadowOrWindow = BitTest(rawData, 15);
-            data.special = GetSpecialPattern(rawData, 11);
-            break;
-
-        case 0x4:
-            data.colorData = BitExtract(rawData, 0, 10);
-            data.colorCalcRatio = BitExtract(rawData, 10, 3);
-            data.priority = BitExtract(rawData, 13, 2);
-            data.shadowOrWindow = BitTest(rawData, 15);
-            data.special = GetSpecialPattern(rawData, 10);
-            break;
-
-        case 0x5:
-            data.colorData = BitExtract(rawData, 0, 11);
-            data.colorCalcRatio = BitExtract(rawData, 11, 1);
-            data.priority = BitExtract(rawData, 12, 3);
-            data.shadowOrWindow = BitTest(rawData, 15);
-            data.special = GetSpecialPattern(rawData, 11);
-            break;
-
-        case 0x6:
-            data.colorData = BitExtract(rawData, 0, 10);
-            data.colorCalcRatio = BitExtract(rawData, 10, 2);
-            data.priority = BitExtract(rawData, 12, 3);
-            data.shadowOrWindow = BitTest(rawData, 15);
-            data.special = GetSpecialPattern(rawData, 10);
-            break;
-
-        case 0x7:
-            data.colorData = BitExtract(rawData, 0, 9);
-            data.colorCalcRatio = BitExtract(rawData, 9, 3);
-            data.priority = BitExtract(rawData, 12, 3);
-            data.shadowOrWindow = BitTest(rawData, 15);
-            data.special = GetSpecialPattern(rawData, 9);
-            break;
-
-        case 0x8:
-            data.colorData = BitExtract(rawData, 0, 7);
-            data.colorCalcRatio = 0;
-            data.priority = BitExtract(rawData, 7, 1);
-            data.shadowOrWindow = false;
-            data.special = GetSpecialPattern(rawData, 7);
-            break;
-
-        case 0x9:
-            data.colorData = BitExtract(rawData, 0, 6);
-            data.colorCalcRatio = BitExtract(rawData, 6, 1);
-            data.priority = BitExtract(rawData, 7, 1);
-            data.shadowOrWindow = false;
-            data.special = GetSpecialPattern(rawData, 6);
-            break;
-
-        case 0xA:
-            data.colorData = BitExtract(rawData, 0, 6);
-            data.colorCalcRatio = 0;
-            data.priority = BitExtract(rawData, 6, 2);
-            data.shadowOrWindow = false;
-            data.special = GetSpecialPattern(rawData, 6);
-            break;
-
-        case 0xB:
-            data.colorData = BitExtract(rawData, 0, 6);
-            data.colorCalcRatio = BitExtract(rawData, 6, 2);
-            data.priority = 0;
-            data.shadowOrWindow = false;
-            data.special = GetSpecialPattern(rawData, 6);
-            break;
-
-        case 0xC:
-            data.colorData = BitExtract(rawData, 0, 8);
-            data.colorCalcRatio = 0;
-            data.priority = BitExtract(rawData, 7, 1);
-            data.shadowOrWindow = false;
-            data.special = GetSpecialPattern(rawData, 8);
-            break;
-
-        case 0xD:
-            data.colorData = BitExtract(rawData, 0, 8);
-            data.colorCalcRatio = BitExtract(rawData, 6, 1);
-            data.priority = BitExtract(rawData, 7, 1);
-            data.shadowOrWindow = false;
-            data.special = GetSpecialPattern(rawData, 8);
-            break;
-
-        case 0xE:
-            data.colorData = BitExtract(rawData, 0, 8);
-            data.colorCalcRatio = 0;
-            data.priority = BitExtract(rawData, 6, 2);
-            data.shadowOrWindow = false;
-            data.special = GetSpecialPattern(rawData, 8);
-            break;
-
-        case 0xF:
-            data.colorData = BitExtract(rawData, 0, 8);
-            data.colorCalcRatio = BitExtract(rawData, 6, 2);
-            data.priority = 0;
-            data.shadowOrWindow = false;
-            data.special = GetSpecialPattern(rawData, 8);
-            break;
-    }
+    data.colorData = BitExtract(rawData, 0, layout & 15);
+    data.special = GetSpecialPattern(rawData, (layout >> 4) & 15);
+    data.colorCalcRatio = BitExtract(rawData, (layout >> 8) & 15, (layout >> 12) & 3);
+    data.priority = BitExtract(rawData, (layout >> 16) & 15, (layout >> 20) & 3);
+    data.shadowOrWindow = ((rawData >> 15) & (layout >> 24)) != 0;
     return data;
 }
 
@@ -742,48 +632,34 @@ SpriteOutput DecodeSprite(uint spriteDataValue, uint rawData) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Entrypoint
 
-// TODO: 32 threads might be suboptimal on AMD GPUs
-[numthreads(32, 1, 1)]
+[numthreads(VDP2_GROUP_X, VDP2_GROUP_Y, 1)]
 void CSMain(uint3 id : SV_DispatchThreadID) {
-    // Brimir: id.xy is the native pixel (x, startY + id.y); in the N x sprite pass its N x N dots are written from
-    // (N * id.x, N * GetY(row)) of the N x layer images (N = 1: as Ymir).
-    const uint2 drawCoord = uint2(id.x, id.y + g_commonParams.startY);
+    // Brimir: id.xy is the native pixel (x, startY + id.y); in the N x sprite pass, a thread per dot: dot id.xy % N of
+    // native pixel id.xy / N, written at (N * x, N * GetY(row)) + the dot of the N x layer images.
+    const uint2 dot = id.xy % spriteScale;
+    const uint2 drawCoord = id.xy / spriteScale + uint2(0, FirstRow(g_commonParams));
     const uint2 outCoord = uint2(drawCoord.x, GetY(drawCoord.y));
-    // Brimir: nothing outside the frame (HRes x VRes) or beyond the mesh layer is written (no robust access).
-    if (any(outCoord >= outputSize) || id.z > 1) {
+    // Brimir: nothing outside the dispatch's rows and the frame (HRes x VRes) or beyond the mesh layer is written (no
+    // robust access).
+    if (drawCoord.y >= EndRow(g_commonParams) || any(outCoord >= outputSize) || id.z > 1) {
         return;
     }
     const bool meshLayer = id.z == 1;
     const SpritePixel p = MakeSpritePixel(drawCoord, outCoord);
-    uint4 layer = kTransparentPixel;
-    uint attrs = 0;
-    uint3 last = uint3(0, 0, 0); // drawn, the word and the data of the dot that layer and attrs show
-    for (uint n = 0; n < spriteScale * spriteScale; ++n) {
-        const uint2 dot = uint2(n % spriteScale, n / spriteScale);
-        uint fbAddr, sub;
-        uint3 now = uint3(0, 0, 0);
-        if (!p.hidden && LocateSpriteDot(p, dot, fbAddr, sub)) {
-            now.x = 1;
-            if (mixedFormat) {
-                now.y = meshLayer ? ReadMesh16(fbAddr << 1, p.field, sub) : ReadSprite16(fbAddr << 1, p.field, sub);
-            }
-            now.z = ReadSpriteData(fbAddr, p.field, meshLayer, sub);
+    SpriteOutput output = kNoSprite;
+    uint fbAddr, sub;
+    if (!p.hidden && LocateSpriteDot(p, dot, fbAddr, sub)) {
+        uint spriteDataValue = 0;
+        if (mixedFormat) {
+            spriteDataValue =
+                meshLayer ? ReadMesh16(fbAddr << 1, p.field, sub) : ReadSprite16(fbAddr << 1, p.field, sub);
         }
-        if (any(now != last)) {
-            // A dot with the previous one's data repeats it
-            last = now;
-            SpriteOutput output = kNoSprite;
-            if (now.x != 0) {
-                output = DecodeSprite(now.y, now.z);
-            }
-            layer = output.layer;
-            attrs = output.colorCalcRatio |
-                    ((output.colorMSB ? 1u : 0u) << kSpriteAttrBitColorMSB) |
-                    ((output.shadowOrWindow ? 1u : 0u) << kSpriteAttrBitShadowWindow) |
-                    (output.special << kSpriteAttrBitSpecial);
-        }
-        const uint3 at = uint3(outCoord * spriteScale + dot, id.z);
-        g_spriteLayerOut[at] = layer;
-        g_spriteAttrsOut[at] = attrs;
+        output = DecodeSprite(spriteDataValue, ReadSpriteData(fbAddr, p.field, meshLayer, sub));
     }
+    const uint3 at = uint3(outCoord * spriteScale + dot, id.z);
+    g_spriteLayerOut[at] = output.layer;
+    g_spriteAttrsOut[at] = output.colorCalcRatio |
+                           ((output.colorMSB ? 1u : 0u) << kSpriteAttrBitColorMSB) |
+                           ((output.shadowOrWindow ? 1u : 0u) << kSpriteAttrBitShadowWindow) |
+                           (output.special << kSpriteAttrBitSpecial);
 }

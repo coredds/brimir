@@ -18,45 +18,48 @@ void main()
 {
     do
     {
-        bool _42;
+        bool _47;
         if (gl_LocalInvocationID.x == 0u)
         {
-            _42 = uint(g_batchState._m0.length()) <= 9u;
+            _47 = uint(g_batchState._m0.length()) <= 16u;
         }
         else
         {
-            _42 = true;
+            _47 = true;
         }
-        if (_42)
+        if (_47)
         {
             break;
         }
-        uint _46 = g_batchState._m0[9u];
-        uint _47 = min(_46, 4194304u);
-        uint _49 = g_batchState._m0[8u];
-        uint _50 = ~_49;
-        bool _55;
-        if (_46 != 0u)
+        uint _51 = g_batchState._m0[9u];
+        uint _52 = min(_51, 4194304u);
+        uint _54 = g_batchState._m0[8u];
+        uint _55 = ~_54;
+        bool _60;
+        if (_51 != 0u)
         {
-            _55 = _50 >= _47;
+            _60 = _55 >= _52;
         }
         else
         {
-            _55 = true;
+            _60 = true;
         }
-        uint _56 = _55 ? 0u : _47;
-        uint _57 = _55 ? 0u : _50;
-        uint _61 = ((_56 + 63u) >> 6u) - (_57 >> 6u);
-        g_batchState._m0[0u] = min(_61, 4096u);
-        g_batchState._m0[1u] = (_61 + 4095u) / 4096u;
+        uint _61 = _60 ? 0u : _52;
+        uint _62 = _60 ? 0u : _55;
+        g_batchState._m0[0u] = ((((_61 + 63u) >> 6u) - (_62 >> 6u)) + 63u) / 64u;
+        g_batchState._m0[1u] = 1u;
         g_batchState._m0[2u] = 1u;
-        g_batchState._m0[3u] = min((_56 - _57), 4096u);
+        g_batchState._m0[3u] = min((_61 - _62), 4096u);
         g_batchState._m0[4u] = 1u;
         g_batchState._m0[5u] = 1u;
-        g_batchState._m0[6u] = _57;
-        g_batchState._m0[7u] = _56;
+        g_batchState._m0[6u] = _62;
+        g_batchState._m0[7u] = _61;
         g_batchState._m0[8u] = 0u;
         g_batchState._m0[9u] = 0u;
+        g_batchState._m0[11u] = 0u;
+        g_batchState._m0[12u] = 0u;
+        g_batchState._m0[13u] = 1u;
+        g_batchState._m0[14u] = 1u;
         break;
     } while(false);
 }

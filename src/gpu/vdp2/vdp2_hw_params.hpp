@@ -141,6 +141,7 @@ static_assert(sizeof(VDP2RotParamBase) == sizeof(uint32_t) * 4);
 /// @brief Common VDP2 rendering parameters shared by all shaders.
 struct VDP2CommonRenderParams {
     // Top Y coordinate of target rendering area.
+    // Brimir: per dispatch, MakeDispatchRows(first row, rows); 0 in the front half's batches.
     HLSLuint startY;
 
     struct DisplayParams {                 //  bits  use
@@ -355,6 +356,12 @@ static_assert(sizeof(VDP2CommonRenderParams) <= 128, "must fit the minimum maxPu
 inline HLSLuint MakeOutputSize(uint32_t hres, uint32_t vres) {
     assert(hres <= kMaxResH && vres <= kMaxResV);
     return hres | (vres << 16u);
+}
+
+/// @brief Brimir: packs VDP2CommonRenderParams::startY: the dispatch rows [start, start + lines).
+inline HLSLuint MakeDispatchRows(uint32_t start, uint32_t lines) {
+    assert(start + lines <= kMaxResV);
+    return start | ((start + lines) << 16u);
 }
 
 /// @brief Global VDP2 window parameters.

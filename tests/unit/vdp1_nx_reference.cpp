@@ -967,7 +967,7 @@ public:
                 nx.texV = m_texV[r];
                 nx.gouraudL = m_gouraudL[r];
                 nx.gouraudR = m_gouraudR[r];
-                nx.slots = (m_in.spanSlots[s] / 2) * static_cast<uint32>(m_n);
+                nx.slots = m_in.spanSlots[s] * static_cast<uint32>(m_n);
                 m_out.push_back(nx);
             }
         }

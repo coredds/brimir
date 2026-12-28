@@ -1,10 +1,10 @@
 // VDP2 compute shaders ported to the Vulkan 1.2 baseline (src/gpu/shaders/vdp2/cs_vdp2_*.hlsl, generated headers in
 // src/gpu/shaders/generated/vdp2_*.spv.h, bindings in src/gpu/vdp2/vdp2_bindings.hpp).
 // - The SPIR-V words themselves: only the Shader capability (no Int64), storage images only Rgba8ui/R32ui (sampled
-//   images Unknown), no texel buffers, a LocalSize of at most kMaxWorkgroupInvocations (64, the largest workgroup
-//   the renderer's shaders use), and exactly the bindings vdp2_bindings.hpp lists, all in set 0, each with its table kind and storage-image format; the check rejects
-//   modules altered to break each rule. The groupshared (Workgroup storage class) bytes of each module are the ones
-//   vdp2_bindings.hpp states (kNBGFetchSharedMemorySize for the fetch pass, none elsewhere). These run without a Vulkan
+//   images Unknown), no texel buffers, the LocalSize vdp2_bindings.hpp states (at most kMaxWorkgroupInvocations, 128, the
+//   largest workgroup the renderer's shaders use), and exactly the bindings vdp2_bindings.hpp lists, all in set 0, each
+//   with its table kind and storage-image format; the check rejects modules altered to break each rule. The groupshared (Workgroup
+//   storage class) bytes of each module are the ones vdp2_bindings.hpp states (kNBGFetchSharedMemorySize for the fetch pass, none elsewhere). These run without a Vulkan
 //   device ([vdp2]).
 // - The device limits check (gpu_version.hpp UnmetLimit) against crafted VkPhysicalDeviceLimits ([vdp2][limits],
 //   BRIMIR_VULKAN builds).
@@ -16,12 +16,19 @@
 
 #include <gpu/shaders/generated/cs_frame_output.spv.h>
 #include <gpu/shaders/generated/vdp2_compose.spv.h>
+#include <gpu/shaders/generated/vdp2_compose_mesh.spv.h>
 #include <gpu/shaders/generated/vdp2_nbg_fetch.spv.h>
 #include <gpu/shaders/generated/vdp2_render_nbgs.spv.h>
+#include <gpu/shaders/generated/vdp2_render_nbgs_bitmap.spv.h>
+#include <gpu/shaders/generated/vdp2_render_nbgs_nx.spv.h>
+#include <gpu/shaders/generated/vdp2_render_nbgs_nx_bitmap.spv.h>
 #include <gpu/shaders/generated/vdp2_render_nbgs_fx.spv.h>
 #include <gpu/shaders/generated/vdp2_render_rbgs.spv.h>
+#include <gpu/shaders/generated/vdp2_render_rbgs_bitmap.spv.h>
 #include <gpu/shaders/generated/vdp2_render_sprite.spv.h>
+#include <gpu/shaders/generated/vdp2_render_sprite_mixed.spv.h>
 #include <gpu/shaders/generated/vdp2_render_sprite_nx.spv.h>
+#include <gpu/shaders/generated/vdp2_render_sprite_nx_mixed.spv.h>
 #include <gpu/shaders/generated/vdp2_rescale.layout.h>
 #include <gpu/shaders/generated/vdp2_rescale.spv.h>
 #include <gpu/vdp2/vdp2_bindings.hpp>
@@ -60,10 +67,17 @@ const std::vector<ShaderCase> &Shaders() {
     static const std::vector<ShaderCase> shaders{
         {"vdp2_render_sprite", sh::kVdp2RenderSpriteSpv, kRenderSpriteBindings, kPushConstantSize},
         {"vdp2_render_sprite_nx", sh::kVdp2RenderSpriteNxSpv, kRenderSpriteNxBindings, kPushConstantSize},
+        {"vdp2_render_sprite_mixed", sh::kVdp2RenderSpriteMixedSpv, kRenderSpriteBindings, kPushConstantSize},
+        {"vdp2_render_sprite_nx_mixed", sh::kVdp2RenderSpriteNxMixedSpv, kRenderSpriteNxBindings, kPushConstantSize},
         {"vdp2_render_nbgs", sh::kVdp2RenderNbgsSpv, kRenderNbgsBindings, kPushConstantSize},
+        {"vdp2_render_nbgs_bitmap", sh::kVdp2RenderNbgsBitmapSpv, kRenderNbgLayersBindings, kPushConstantSize},
+        {"vdp2_render_nbgs_nx", sh::kVdp2RenderNbgsNxSpv, kRenderNbgLayersBindings, kPushConstantSize},
+        {"vdp2_render_nbgs_nx_bitmap", sh::kVdp2RenderNbgsNxBitmapSpv, kRenderNbgLayersBindings, kPushConstantSize},
         {"vdp2_render_nbgs_fx", sh::kVdp2RenderNbgsFxSpv, kRenderNbgsFxBindings, kPushConstantSize},
         {"vdp2_render_rbgs", sh::kVdp2RenderRbgsSpv, kRenderRbgsBindings, kPushConstantSize},
+        {"vdp2_render_rbgs_bitmap", sh::kVdp2RenderRbgsBitmapSpv, kRenderRbgsBindings, kPushConstantSize},
         {"vdp2_compose", sh::kVdp2ComposeSpv, kComposeBindings, kPushConstantSize},
+        {"vdp2_compose_mesh", sh::kVdp2ComposeMeshSpv, kComposeBindings, kPushConstantSize},
         {"vdp2_nbg_fetch", sh::kVdp2NbgFetchSpv, kNBGFetchBindings, kNBGFetchPushConstantSize},
         {"vdp2_rescale", sh::kVdp2RescaleSpv, kRescaleBindings, kRescalePushConstantSize},
     };
@@ -218,12 +232,14 @@ std::vector<std::string> CheckModule(std::span<const uint32_t> words, std::span<
         }
     }
 
-    // Workgroup size: at most kMaxWorkgroupInvocations (the device limit gpu_version.hpp requires), 32 x 1 x 1 as the
-    // dispatches in vdp2_bindings.hpp assume.
+    // Workgroup size: at most kMaxWorkgroupInvocations (the device limit gpu_version.hpp requires), and what the
+    // dispatches assume (vdp2_bindings.hpp): the pixel passes' group, or a row of kWorkgroupWidth for the other two.
+    const bool pixels = table.data() != kNBGFetchBindings.data() && table.data() != kRescaleBindings.data();
+    const uint32_t width = pixels ? kPixelGroupWidth : kWorkgroupWidth, height = pixels ? kPixelGroupHeight : 1;
     if (m.localSize.size() != 3) {
         fail("no LocalSize");
-    } else if (m.localSize[0] * m.localSize[1] * m.localSize[2] > kMaxWorkgroupInvocations || m.localSize[0] != kWorkgroupWidth ||
-               m.localSize[1] != 1 || m.localSize[2] != 1) {
+    } else if (m.localSize[0] * m.localSize[1] * m.localSize[2] > kMaxWorkgroupInvocations ||
+               m.localSize[0] != width || m.localSize[1] != height || m.localSize[2] != 1) {
         fail("LocalSize " + std::to_string(m.localSize[0]) + "x" + std::to_string(m.localSize[1]) + "x" +
              std::to_string(m.localSize[2]));
     }
@@ -357,6 +373,9 @@ TEST_CASE("VDP2 shader modules use only the Vulkan 1.2 baseline", "[vdp2][pipeli
     CHECK(StorageImageVariables(sh::kVdp2RenderSpriteSpv) == 2);
     CHECK(StorageImageVariables(sh::kVdp2RenderSpriteNxSpv) == 2);
     CHECK(StorageImageVariables(sh::kVdp2RenderNbgsSpv) == 2);
+    CHECK(StorageImageVariables(sh::kVdp2RenderNbgsBitmapSpv) == 1);
+    CHECK(StorageImageVariables(sh::kVdp2RenderNbgsNxSpv) == 1);
+    CHECK(StorageImageVariables(sh::kVdp2RenderNbgsNxBitmapSpv) == 1);
     CHECK(StorageImageVariables(sh::kVdp2RenderNbgsFxSpv) == 1);
     CHECK(StorageImageVariables(sh::kVdp2RenderRbgsSpv) == 2);
     CHECK(StorageImageVariables(sh::kVdp2ComposeSpv) == 0);
@@ -437,9 +456,13 @@ TEST_CASE("Groupshared memory: the NBG fetch pass declares kNBGFetchSharedMemory
     CHECK(WorkgroupBytes(sh::kVdp2RenderSpriteSpv) == 0);
     CHECK(WorkgroupBytes(sh::kVdp2RenderSpriteNxSpv) == 0);
     CHECK(WorkgroupBytes(sh::kVdp2RenderNbgsSpv) == 0);
+    CHECK(WorkgroupBytes(sh::kVdp2RenderNbgsBitmapSpv) == 0);
+    CHECK(WorkgroupBytes(sh::kVdp2RenderNbgsNxSpv) == 0);
+    CHECK(WorkgroupBytes(sh::kVdp2RenderNbgsNxBitmapSpv) == 0);
     CHECK(WorkgroupBytes(sh::kVdp2RenderNbgsFxSpv) == 0);
     CHECK(WorkgroupBytes(sh::kVdp2RenderRbgsSpv) == 0);
     CHECK(WorkgroupBytes(sh::kVdp2ComposeSpv) == 0);
+    CHECK(WorkgroupBytes(sh::kVdp2ComposeMeshSpv) == 0);
     CHECK(WorkgroupBytes(sh::kCsFrameOutputSpv) == 0);
     STATIC_CHECK(kMaxComputeSharedMemorySize == kNBGFetchSharedMemorySize);
 }

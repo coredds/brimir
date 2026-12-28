@@ -236,7 +236,7 @@ constexpr uint32_t Vdp1RasDoubleV(uint32_t f) {
 struct Vdp1Span {
     HLSLuint x0, y0, x1, y1; // the line's end points (int32), before SystemClip
     HLSLuint cmdIndex;       // Vdp1CommandParams index (relative to Vdp1BatchPushConstants::cmdOffset)
-    HLSLuint fragBase;       // first fragment slot of the span (the batch's prefix sum of 2 * Length() after SystemClip)
+    HLSLuint fragBase;       // first fragment slot of the span (the batch's prefix sum of the spans' slots)
     HLSLuint gouraudLR;      // the Gouraud colours at the left and right end: left Color555 | right << 16
     HLSLuint stepTexV;       // quadStep (bits 15-0: the quad step 0-4095 or polyline segment 0-3) | texel row V << 16
                              // (textured; int16, -1 to 255 as Vdp1FrontEnd::AddSpan asserts: rows 0 to CMDSIZE.V - 1,

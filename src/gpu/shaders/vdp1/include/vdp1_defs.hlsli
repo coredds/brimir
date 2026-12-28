@@ -110,6 +110,11 @@ static const uint kBatchStateAccLoInv = 8;
 static const uint kBatchStateAccHi = 9;
 // raster_nx's diagnostic counter: rect spans whose native line was not horizontal (skipped; never reset by the shaders)
 static const uint kBatchStateBadRectSpans = 10;
+// The units with more than 32 fragments, which the resolve pass lists for the large resolve pass: how many, that pass's
+// indirect arguments, the list
+static const uint kBatchStateLargeCount = 11;
+static const uint kBatchStateLargeArgs = 12;
+static const uint kBatchStateLargeUnits = 16;
 
 // g_fbWinners index (vdp1_bindings.hpp Vdp1FbWinnerIndex)
 uint Vdp1FbWinnerIndex(bool alt, uint fb, uint word, bool lowByte) {

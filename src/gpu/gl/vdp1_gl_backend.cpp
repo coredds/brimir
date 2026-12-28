@@ -30,6 +30,8 @@
 #include "gpu/shaders/generated_gl/vdp1_raster_nx_overwrite_cover.glsl.h"
 #include "gpu/shaders/generated_gl/vdp1_rebuild_nx.glsl.h"
 #include "gpu/shaders/generated_gl/vdp1_resolve_fast_nx.glsl.h"
+#include "gpu/shaders/generated_gl/vdp1_resolve_large.glsl.h"
+#include "gpu/shaders/generated_gl/vdp1_resolve_large_nx.glsl.h"
 #include "gpu/shaders/generated_gl/vdp1_resolve_nx.glsl.h"
 #include "gpu/vdp1/vdp1_bindings.hpp"
 
@@ -166,7 +168,7 @@ std::string Vdp1GlBackend::CreateNxPrograms() {
         &shaders::kVdp1RasterNxGl,          &shaders::kVdp1BucketSumsNxGl,  &shaders::kVdp1BucketSumsNxAddGl,
         &shaders::kVdp1ResolveNxGl,         &shaders::kVdp1EraseNxGl,       &shaders::kVdp1FbWriteNxGl,
         &shaders::kVdp1RebuildNxGl,         &shaders::kVdp1ResolveFastNxGl, &shaders::kVdp1FilterNxGl,
-        &shaders::kVdp1RasterNxOverwriteGl, &shaders::kVdp1RasterNxHybridGl};
+        &shaders::kVdp1RasterNxOverwriteGl, &shaders::kVdp1RasterNxHybridGl, &shaders::kVdp1ResolveLargeNxGl};
     const auto start = std::chrono::steady_clock::now();
     for (uint32_t p = 0; p < kNxProgramCount; ++p) {
         std::string error;
@@ -419,7 +421,7 @@ std::string Vdp1GlBackend::Init() {
         &shaders::kVdp1RasterGl,      &shaders::kVdp1BatchRangeGl, &shaders::kVdp1BucketGl,
         &shaders::kVdp1BucketSumsGl,  &shaders::kVdp1ScatterGl,    &shaders::kVdp1ResolveGl,
         &shaders::kVdp1EraseGl,       &shaders::kVdp1FbWriteMarkGl, &shaders::kVdp1FbWriteGl,
-        &shaders::kVdp1FbWriteClearGl};
+        &shaders::kVdp1FbWriteClearGl, &shaders::kVdp1ResolveLargeGl};
     for (uint32_t p = 0; p < kProgramCount; ++p) {
         std::string error;
         m_programs[p] = GlProgram::Create(m_gl, *sources[p], error);
@@ -816,6 +818,7 @@ bool Vdp1GlBackend::Record(const Vdp1OpList &ops, uint32_t context) {
                 Dispatch(kScatter, &pc, sizeof(pc), groups);
             }
             DispatchIndirect(kResolve, &pc, sizeof(pc), kBatchStateResolveArgs);
+            DispatchIndirect(kResolveLarge, &pc, sizeof(pc), kBatchStateLargeArgs);
             ++m_stats.batches;
             if (nx != 0) {
                 // The same batch at N x: its sub-batches in order (each resolves on its own; a continuation has none)
@@ -912,6 +915,7 @@ bool Vdp1GlBackend::Record(const Vdp1OpList &ops, uint32_t context) {
                         Dispatch(*m_programs[kScatter], true, &npc, sizeof(npc), groups);
                     }
                     DispatchIndirect(*m_nxPrograms[kNxResolve], true, &npc, sizeof(npc), kBatchStateResolveArgs);
+                    DispatchIndirect(*m_nxPrograms[kNxResolveLarge], true, &npc, sizeof(npc), kBatchStateLargeArgs);
                 }
                 m_stats.nxMaxSubBatchesPerBatch = std::max(m_stats.nxMaxSubBatchesPerBatch, draw.subBatches);
             }

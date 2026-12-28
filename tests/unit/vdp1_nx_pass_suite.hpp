@@ -43,11 +43,12 @@ using namespace brimir::test::vdp1scene;
 namespace nx = brimir::test::vdp1nx;
 
 enum class Pass : uint32 {
-    Raster, BatchRange, Bucket, BucketSums, BucketSumsAdd, Scatter, Resolve, Erase, FbWrite, Rebuild, Count
+    Raster, BatchRange, Bucket, BucketSums, BucketSumsAdd, Scatter, Resolve, ResolveLarge, Erase, FbWrite, Rebuild, Count
 };
 inline constexpr uint32 kPassCount = static_cast<uint32>(Pass::Count);
 inline constexpr const char *kPassNames[kPassCount] = {"raster_nx",  "batch_range", "bucket",   "bucket_sums_nx",
-                                                       "bucket_sums_nx_add", "scatter", "resolve_nx", "erase_nx",
+                                                       "bucket_sums_nx_add", "scatter", "resolve_nx",
+                                                       "resolve_large_nx", "erase_nx",
                                                        "fb_write_nx", "rebuild_nx"};
 
 struct Timings {
@@ -132,8 +133,7 @@ std::string CompareBuckets(const std::map<uint32, std::vector<uint32>> &units, u
         return "the range accumulator was not reset";
     }
     const uint32 blocks = ((hi + 63) >> 6) - (lo >> 6);
-    if (state[gpu::kBatchStateBucketArgs] != std::min(blocks, gpu::kScanBlockCount) ||
-        state[gpu::kBatchStateBucketArgs + 1] != (blocks + gpu::kScanBlockCount - 1) / gpu::kScanBlockCount ||
+    if (state[gpu::kBatchStateBucketArgs] != (blocks + 63) / 64 || state[gpu::kBatchStateBucketArgs + 1] != 1 ||
         state[gpu::kBatchStateResolveArgs] != std::min(hi - lo, gpu::kResolveGroupCount)) {
         return "indirect dispatch arguments do not match the range";
     }

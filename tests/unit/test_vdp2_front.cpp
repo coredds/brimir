@@ -15,6 +15,7 @@
 #include <gpu/vdp2/vdp2_bgs_passes.hpp>
 #include <gpu/vdp2/vdp2_bindings.hpp>
 #include <gpu/vdp2/vdp2_front.hpp>
+#include <gpu/vdp2/vdp2_mesh_rows.hpp>
 
 #include <ymir/hw/vdp/renderer/vdp_renderer_null.hpp>
 #include <ymir/hw/vdp/renderer/vdp_renderer_sw.hpp>
@@ -1834,6 +1835,30 @@ TEST_CASE("SelectBgsPasses draws the layers compose reads, each with one shader"
         const BgsPasses p = SelectBgsPasses(BgsBatch(0b000101, 0b001101));
         CHECK(Layers(p.nbgs) == L{0, 6});
     }
+    SECTION("NBGs with N x N dots per native pixel have their own shaders, unless they have effects") {
+        Vdp2Batch batch = BgsBatch(0b111101, 0b001111, 0b0100);
+        batch.bitmapLayers = 0b0011;
+        const BgsPasses p = SelectBgsPasses(batch, 0b0001);
+        CHECK(Layers(p.nbgs) == L{6});
+        CHECK(Layers(p.nbgBitmaps) == L{0});
+        CHECK(Layers(p.nbgsNx) == L{3});
+        CHECK(Layers(p.nbgBitmapsNx) == L{1});
+        CHECK(Layers(p.nbgsFx) == L{2});
+    }
+    SECTION("bitmaps go to their own shaders, unless they have effects") {
+        Vdp2Batch batch = BgsBatch(0b011111, 0b011111, 0b0100);
+        batch.bitmapLayers = 0b010101;
+        const BgsPasses p = SelectBgsPasses(batch);
+        CHECK(Layers(p.nbgs) == L{1, 6});
+        CHECK(Layers(p.nbgBitmaps) == L{0});
+        CHECK(Layers(p.nbgsFx) == L{2});
+        CHECK(Layers(p.rbgs) == L{});
+        CHECK(Layers(p.rbgBitmaps) == L{4});
+        batch = BgsBatch(0b000111, 0b111111);
+        batch.bitmapLayers = 0b100000;
+        CHECK(Layers(SelectBgsPasses(batch).rbgs) == L{4});
+        CHECK(Layers(SelectBgsPasses(batch).rbgBitmaps) == L{5});
+    }
     SECTION("NBGs with effects go to their own shader") {
         const BgsPasses p = SelectBgsPasses(BgsBatch(0b111101, 0b001111, 0b0101));
         CHECK(Layers(p.nbgs) == L{1, 3, 6});
@@ -1946,4 +1971,85 @@ TEST_CASE("Vdp2FrontEnd flags the NBGs that need the effects shader", "[vdp2][fr
     CHECK(effects[119] == 0b10);
     CHECK(effects[120] == 0b01);
     CHECK(effects[223] == 0b01);
+}
+
+TEST_CASE("FindMeshRows: the rows that can show transparent meshes", "[vdp2][front]") {
+    using ymir::vdp::InterlaceMode;
+    using R = std::array<uint32_t, 2>;
+    auto frame = std::make_unique<Vdp2FrameRecord>();
+    frame->meshWords.fill({1, 0});
+    Vdp2Batch batch{};
+    batch.hres = 320;
+    batch.vres = 224;
+    batch.common.enhancements.transparentMeshes = 1;
+    batch.common.spriteParams.displayFB = 1;
+    auto &display = batch.common.displayParams;
+    auto &sprite = batch.common.spriteParams;
+    const auto rows = [&] {
+        const MeshRows r = FindMeshRows(*frame, batch);
+        return R{r.first, r.end};
+    };
+    const auto empty = [&] {
+        const R r = rows();
+        return r[0] == r[1];
+    };
+    CHECK(empty());
+    frame->meshWords[0] = {0, 1000}; // the framebuffer not shown
+    CHECK(empty());
+    frame->meshWords[1] = {100 * 512 + 20, 120 * 512 + 40};
+    CHECK(rows() == R{100, 121});
+    frame->meshWords[1] = {100 * 512 + 330, 120 * 512 + 40}; // to the right of row 100's dots
+    CHECK(rows() == R{101, 121});
+    SECTION("no transparent meshes") {
+        batch.common.enhancements.transparentMeshes = 0;
+        CHECK(empty());
+    }
+    SECTION("one framebuffer row for both fields, or a field each") {
+        batch.vres = 448;
+        display.interlaceMode = static_cast<uint32_t>(InterlaceMode::SingleDensity);
+        CHECK(rows() == R{101, 121}); // one field's rows
+        batch.common.enhancements.deinterlace = 1;
+        CHECK(rows() == R{202, 242});
+        frame->meshWords[3] = {130 * 512, 131 * 512};
+        CHECK(rows() == R{202, 242});
+        display.interlaceMode = static_cast<uint32_t>(InterlaceMode::DoubleDensity);
+        CHECK(rows() == R{202, 264});
+    }
+    SECTION("8-bit framebuffers: half as many words a row") {
+        sprite.pixel8Bits = 1;
+        CHECK(rows() == R{201, 241});
+        sprite.fbSizeH = 1;
+        CHECK(rows() == R{101, 121});
+        sprite.mixedFormat = 1; // reads words at twice the offset
+        CHECK(rows() == R{0, 512});
+    }
+    SECTION("rotation: anywhere") {
+        sprite.rotate = 1;
+        CHECK(rows() == R{0, 512});
+        frame->meshWords[1] = {1, 0};
+        CHECK(empty());
+    }
+    SECTION("rows past the end of the framebuffer: anywhere") {
+        batch.vres = 480;
+        display.exclusiveMonitor = 1;
+        CHECK(rows() == R{0, 512});
+    }
+}
+
+TEST_CASE("ForMeshRows splits a batch's rows at the mesh rows", "[vdp2][front]") {
+    using Parts = std::vector<std::array<uint32_t, 3>>;
+    const auto split = [](MeshRows rows, uint32_t start, uint32_t lines) {
+        Parts parts;
+        ForMeshRows(rows, start, lines, [&](uint32_t first, uint32_t count, bool mesh) {
+            parts.push_back({first, count, mesh ? 1u : 0u});
+        });
+        return parts;
+    };
+    CHECK(split({}, 10, 100) == Parts{{10, 100, 0}});
+    CHECK(split({0, 512}, 10, 100) == Parts{{10, 100, 1}});
+    CHECK(split({20, 30}, 10, 100) == Parts{{10, 10, 0}, {20, 10, 1}, {30, 80, 0}});
+    CHECK(split({5, 30}, 10, 100) == Parts{{10, 20, 1}, {30, 80, 0}});
+    CHECK(split({100, 200}, 10, 100) == Parts{{10, 90, 0}, {100, 10, 1}});
+    CHECK(split({200, 210}, 10, 100) == Parts{{10, 100, 0}});
+    CHECK(split({1, 5}, 10, 100) == Parts{{10, 100, 0}});
 }

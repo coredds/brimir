@@ -7,7 +7,7 @@ namespace brimir::gpu::shaders {
 
 inline constexpr const char *kVdp2ComposeGlslChunks[] = {
     R"glsl(#version 430
-layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+layout(local_size_x = 64, local_size_y = 2, local_size_z = 1) in;
 
 struct ComposeParams
 {
@@ -23,9 +23,8 @@ struct ComposeParams
     uint pad[2];
 };
 
-bool _103;
-uvec3 _104;
-uint _105;
+bool _99;
+uint _101;
 
 layout(binding = 0, std430) readonly buffer type_StructuredBuffer_ComposeParams
 {
@@ -51,408 +50,129 @@ layout(binding = 2) uniform usampler2DArray SPIRV_Cross_Combinedg_rbgLineColorIn
 
 void main()
 {
-    uint _111 = (type_PushConstant_CommonRenderParams[0].y >> 2u) & 3u;
-    bool _116 = ((type_PushConstant_CommonRenderParams[0].y >> 5u) & 1u) != 0u;
-    uint _118 = (type_PushConstant_CommonRenderParams[0].y >> 6u) & 3u;
-    uint _119 = type_PushConstant_CommonRenderParams[0].y >> 10u;
-    bool _122 = (_119 & 2u) != 0u;
-    bool _123 = (_119 & 7u) < 2u;
-    bool _128 = ((type_PushConstant_CommonRenderParams[0].z >> 28u) & 1u) != 0u;
-    bool _134 = ((type_PushConstant_CommonRenderParams[2].z >> 1u) & 1u) != 0u;
-    uvec2 _140 = min(uvec2(type_PushConstant_CommonRenderParams[2].w & 65535u, type_PushConstant_CommonRenderParams[2].w >> 16u), uvec2(704u, 512u));
-    uint _143 = clamp(type_PushConstant_CommonRenderParams[3].x, 1u, 4u);
-    bool _148;
+    uint _106 = (type_PushConstant_CommonRenderParams[0].y >> 2u) & 3u;
+    bool _111 = ((type_PushConstant_CommonRenderParams[0].y >> 5u) & 1u) != 0u;
+    uint _114 = type_PushConstant_CommonRenderParams[0].y >> 10u;
+    bool _117 = (_114 & 2u) != 0u;
+    bool _118 = (_114 & 7u) < 2u;
+    uvec2 _132 = min(uvec2(type_PushConstant_CommonRenderParams[2].w & 65535u, type_PushConstant_CommonRenderParams[2].w >> 16u), uvec2(704u, 512u));
+    uint _135 = clamp(type_PushConstant_CommonRenderParams[3].x, 1u, 4u);
+    bool _140;
     if (type_PushConstant_CommonRenderParams[3].y > 1u)
     {
-        _148 = type_PushConstant_CommonRenderParams[3].y == _143;
+        _140 = type_PushConstant_CommonRenderParams[3].y == _135;
     }
     else
     {
-        _148 = false;
+        _140 = false;
     }
     do
     {
-        uint _156 = gl_GlobalInvocationID.y + type_PushConstant_CommonRenderParams[0].x;
-        uint _173;
+        uvec2 _145 = uvec2(_135);
+        uvec2 _152 = (gl_GlobalInvocationID.xy / _145) + uvec2(0u, type_PushConstant_CommonRenderParams[0].x & 65535u);
+        uint _154 = _152.y;
+        uint _171;
         do
         {
-            bool _167;
+            bool _165;
             if ((type_PushConstant_CommonRenderParams[2].z & 1u) == 0u)
             {
-                bool _166;
-                if (_111 >= 2u)
+                bool _164;
+                if (_106 >= 2u)
                 {
-                    _166 = !_116;
+                    _164 = !_111;
                 }
                 else
                 {
-                    _166 = false;
+                    _164 = false;
                 }
-                _167 = _166;
+                _165 = _164;
             }
             else
             {
-                _167 = false;
+                _165 = false;
             }
-            if (_167)
+            if (_165)
             {
-                _173 = (_156 << 1u) | ((type_PushConstant_CommonRenderParams[0].y >> 4u) & 1u);
+                _171 = (_154 << 1u) | ((type_PushConstant_CommonRenderParams[0].y >> 4u) & 1u);
                 break;
             }
             else
             {
-                _173 = _156;
+                _171 = _154;
                 break;
             }
             break; // unreachable workaround
         } while(false);
-        uvec2 _174 = uvec2(gl_GlobalInvocationID.x, _173);
-        if (any(greaterThanEqual(_174, _140)))
+        uvec2 _172 = uvec2(_152.x, _171);
+        bool _179;
+        if (_154 < (type_PushConstant_CommonRenderParams[0].x >> 16u))
+        {
+            _179 = any(greaterThanEqual(_172, _132));
+        }
+        else
+        {
+            _179 = true;
+        }
+        if (_179)
         {
             break;
         }
-        uvec3 _183;
-        _183 = _104;
-        bool _181;
-        uvec3 _184;
-        bool _186;
-        bool _188;
-        bool _180;
-        bool _185;
-        bool _187;
-        for (uint _189 = 0u; _189 < (_143 * _143); _180 = _181, _183 = _184, _185 = _186, _187 = _188, _189++)
+        uvec2 _183 = (_172 * _145) + (gl_GlobalInvocationID.xy % _145);
+        uvec3 _1564;
+        do
         {
-            uvec2 _195 = uvec2(_143);
-            uvec2 _200 = (_174 * _195) + uvec2(_189 % _143, _189 / _143);
-            uvec3 _1744;
-            do
+            uvec2 _186 = _183 / _145;
+            if ((type_PushConstant_CommonRenderParams[0].y & 1u) == 0u)
             {
-                uvec2 _203 = _200 / _195;
-                if ((type_PushConstant_CommonRenderParams[0].y & 1u) == 0u)
+                if (type_PushConstant_CommonRenderParams[1].y != 0u)
                 {
-                    if (type_PushConstant_CommonRenderParams[1].y != 0u)
+                    uint _196 = _186.y;
+                    bool _201;
+                    if (_106 >= 2u)
                     {
-                        uint _213 = _203.y;
-                        bool _218;
-                        if (_111 >= 2u)
-                        {
-                            _218 = !_116;
-                        }
-                        else
-                        {
-                            _218 = false;
-                        }
-                        uint _223;
-                        if (_218)
-                        {
-                            _223 = _213 >> 1u;
-                        }
-                        else
-                        {
-                            _223 = _213;
-                        }
-                        uint _224 = _223 + 512u;
-                        _181 = _180;
-                        _184 = _183;
-                        _186 = _185;
-                        _188 = _187;
-                        _1744 = uvec4(g_lnclBackIn._m0[_224] & 255u, (g_lnclBackIn._m0[_224] >> 8u) & 255u, (g_lnclBackIn._m0[_224] >> 16u) & 255u, _105).xyz;
-                        break;
+                        _201 = !_111;
                     }
-                    _181 = _180;
-                    _184 = _183;
-                    _186 = _185;
-                    _188 = _187;
-                    _1744 = uvec3(0u);
+                    else
+                    {
+                        _201 = false;
+                    }
+                    uint _206;
+                    if (_201)
+                    {
+                        _206 = _196 >> 1u;
+                    }
+                    else
+                    {
+                        _206 = _196;
+                    }
+                    uint _207 = _206 + 512u;
+                    _1564 = uvec4(g_lnclBackIn._m0[_207] & 255u, (g_lnclBackIn._m0[_207] >> 8u) & 255u, (g_lnclBackIn._m0[_207] >> 16u) & 255u, _101).xyz;
                     break;
                 }
-                uint _235;
-                uint _238;
-                uint _240;
-                _235 = 0u;
-                _238 = 0u;
-                _240 = 0u;
-                uint _236;
-                uint _239;
-                uint _241;
-                for (uint _242 = 0u; _242 < 6u; _235 = _236, _238 = _239, _240 = _241, _242++)
+                _1564 = uvec3(0u);
+                break;
+            }
+            uint _218;
+            uint _221;
+            uint _223;
+            _218 = 0u;
+            _221 = 0u;
+            _223 = 0u;
+            uint _219;
+            uint _222;
+            uint _224;
+            for (uint _225 = 0u; _225 < 6u; _218 = _219, _221 = _222, _223 = _224, _225++)
+            {
+                if (((type_PushConstant_CommonRenderParams[0].z >> (_225 & 31u)) & 1u) == 0u)
                 {
-                    if (((type_PushConstant_CommonRenderParams[0].z >> (_242 & 31u)) & 1u) == 0u)
-                    {
-                        _236 = _235;
-                        _239 = _238;
-                        _241 = _240;
-                        continue;
-                    }
-                    uvec4 _343;
-                    switch (_242)
-                    {
-                        case 0u:
-                        {
-                        }
-                        case 8u:
-                        {
-                        }
-                        case 1u:
-                        {
-                        }
-                        case 2u:
-                        {
-                        }
-                        case 3u:
-                        {
-                        }
-                        case 4u:
-                        {
-                        }
-                        case 5u:
-                        {
-                            uint _308;
-                            switch (_242)
-                            {
-                                case 0u:
-                                {
-                                    _308 = 6u;
-                                    break;
-                                }
-                                case 8u:
-                                {
-                                    _308 = 7u;
-                                    break;
-                                }
-                                case 1u:
-                                {
-                                    _308 = 4u;
-                                    break;
-                                }
-                                case 2u:
-                                {
-                                    _308 = (((type_PushConstant_CommonRenderParams[0].z >> 11u) & 1u) != 0u) ? 5u : 0u;
-                                    break;
-                                }
-                                case 3u:
-                                {
-                                    _308 = 1u;
-                                    break;
-                                }
-                                case 4u:
-                                {
-                                    _308 = 2u;
-                                    break;
-                                }
-                                case 5u:
-                                {
-                                    _308 = 3u;
-                                    break;
-                                }
-                                default:
-                                {
-                                    _308 = 8u;
-                                    break;
-                                }
-                            }
-                            uvec4 _342;
-                            do
-                            {
-                                if (_308 < 6u)
-                                {
-                                    bool _323;
-                                    if (_308 <= 3u)
-                                    {
-                                        _323 = ((type_PushConstant_CommonRenderParams[3].w >> (_308 & 31u)) & 1u) != 0u;
-                                    }
-                                    else
-                                    {
-                                        _323 = false;
-                                    }
-                                    bvec2 _324 = bvec2(_323);
-                                    _342 = texelFetch(SPIRV_Cross_Combinedg_layerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_324.x ? _203.x : _200.x, _324.y ? _203.y : _200.y), _308)), int(0u));
-                                    break;
-                                }
-                                if (_308 <= 7u)
-                                {
-                                    bvec2 _334 = bvec2(_148);
-                                    _342 = texelFetch(SPIRV_Cross_Combinedg_spriteLayerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_334.x ? _200.x : _203.x, _334.y ? _200.y : _203.y), _308 - 6u)), int(0u));
-                                    break;
-                                }
-                                _342 = uvec4(0u);
-                                break;
-                            } while(false);
-                            _343 = _342;
-                            break;
-                        }
-                        case 6u:
-                        {
-                            uint _279 = _203.y;
-                            bool _284;
-                            if (_111 >= 2u)
-                            {
-                                _284 = !_116;
-                            }
-                            else
-                            {
-                                _284 = false;
-                            }
-                            uint _289;
-                            if (_284)
-                            {
-                                _289 = _279 >> 1u;
-                            }
-                            else
-                            {
-                                _289 = _279;
-                            }
-                            _343 = uvec4(_105, _105, _105, g_lnclBackIn._m0[_289 + 512u] >> 24u);
-                            break;
-                        }
-                        case 7u:
-                        {
-                            uint _264 = _203.y;
-                            bool _269;
-                            if (_111 >= 2u)
-                            {
-                                _269 = !_116;
-                            }
-                            else
-                            {
-                                _269 = false;
-                            }
-                            uint _274;
-                            if (_269)
-                            {
-                                _274 = _264 >> 1u;
-                            }
-                            else
-                            {
-                                _274 = _264;
-                            }
-                            _343 = uvec4(_105, _105, _105, g_lnclBackIn._m0[_274] >> 24u);
-                            break;
-                        }
-                        default:
-                        {
-                            _343 = uvec4(0u);
-                            break;
-                        }
-                    }
-                    uint _345 = _343.w & 7u;
-                    if (_345 == 0u)
-                    {
-                        _236 = _235;
-                        _239 = _238;
-                        _241 = _240;
-                        continue;
-                    }
-                    if (_242 == 0u)
-                    {
-                        bvec2 _352 = bvec2(_148);
-                        if (((texelFetch(SPIRV_Cross_Combinedg_spriteAttrsInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_352.x ? _200.x : _203.x, _352.y ? _200.y : _203.y), 0u)), int(0u)).x >> 7u) & 3u) != 0u)
-                        {
-                            _236 = _235;
-                            _239 = _238;
-                            _241 = _240;
-                            continue;
-                        }
-                    }
-                    uint _367 = (_345 << 3u) | (6u - _242);
-                    uint _368 = min(_240, _367);
-                    _236 = max(_235, min(_238, _368));
-                    _239 = max(_238, _368);
-                    _241 = max(_240, _367);
+                    _219 = _218;
+                    _222 = _221;
+                    _224 = _223;
+                    continue;
                 }
-                uint _373 = _240 & 7u;
-                uint _374 = 6u - _373;
-                uint _376 = 6u - (_238 & 7u);
-                uint _378 = 6u - (_235 & 7u);
-                uint _107[3] = uint[](_240 >> 3u, _238 >> 3u, _235 >> 3u);
-                bool _387;
-                if (_134)
-                {
-                    _387 = (type_PushConstant_CommonRenderParams[0].z & 1u) != 0u;
-                }
-                else
-                {
-                    _387 = false;
-                }
-                uint _426;
-                uvec3 _427;
-                uint _428;
-                if (_387)
-                {
-                    bvec2 _390 = bvec2(_148);
-                    uvec3 _394 = uvec3(uvec2(_390.x ? _200.x : _203.x, _390.y ? _200.y : _203.y), 1u);
-                    uvec4 _396 = texelFetch(SPIRV_Cross_Combinedg_spriteLayerInSPIRV_Cross_DummySampler, ivec3(_394), int(0u));
-                    uint _399 = _396.w & 7u;
-                    bool _409;
-                    if (_399 > 0u)
-                    {
-                        _409 = ((texelFetch(SPIRV_Cross_Combinedg_spriteAttrsInSPIRV_Cross_DummySampler, ivec3(_394), int(0u)).x >> 7u) & 3u) == 0u;
-                    }
-                    else
-                    {
-                        _409 = false;
-                    }
-                    uint _425;
-                    if (_409)
-                    {
-                        uint _424;
-                        uint _413 = 0u;
-                        for (;;)
-                        {
-                            if (_413 < 3u)
-                            {
-                                if (_399 >= _107[_413])
-                                {
-                                    _424 = _413;
-                                    break;
-                                }
-                                _413++;
-                                continue;
-                            }
-                            else
-                            {
-                                _424 = 255u;
-                                break;
-                            }
-                        }
-                        _425 = _424;
-                    }
-                    else
-                    {
-                        _425 = 255u;
-                    }
-                    _426 = _399;
-                    _427 = _396.xyz;
-                    _428 = _425;
-                }
-                else
-                {
-                    _426 = 0u;
-                    _427 = _183;
-                    _428 = 255u;
-                }
-                bool _432;
-                if (_123)
-                {
-                    _432 = _118 == 0u;
-                }
-                else
-                {
-                    _432 = false;
-                }
-                bool _433 = _432 ? _128 : false;
-)glsl",
-    R"glsl(                bool _443;
-                if (!_433)
-                {
-                    _443 = ((g_composeParams._m0[0u].lineColorEnable >> (_374 & 31u)) & 1u) != 0u;
-                }
-                else
-                {
-                    _443 = false;
-                }
-                uvec4 _545;
-                switch (_374)
+                uvec4 _326;
+                switch (_225)
                 {
                     case 0u:
                     {
@@ -474,1626 +194,1377 @@ void main()
                     }
                     case 5u:
                     {
-                        uint _510;
-                        switch (_374)
+                        uint _291;
+                        switch (_225)
                         {
                             case 0u:
                             {
-                                _510 = 6u;
+                                _291 = 6u;
                                 break;
                             }
                             case 8u:
                             {
-                                _510 = 7u;
+                                _291 = 7u;
                                 break;
                             }
                             case 1u:
                             {
-                                _510 = 4u;
+                                _291 = 4u;
                                 break;
                             }
                             case 2u:
                             {
-                                _510 = (((type_PushConstant_CommonRenderParams[0].z >> 11u) & 1u) != 0u) ? 5u : 0u;
+                                _291 = (((type_PushConstant_CommonRenderParams[0].z >> 11u) & 1u) != 0u) ? 5u : 0u;
                                 break;
                             }
                             case 3u:
                             {
-                                _510 = 1u;
+                                _291 = 1u;
                                 break;
                             }
                             case 4u:
                             {
-                                _510 = 2u;
+                                _291 = 2u;
                                 break;
                             }
                             case 5u:
                             {
-                                _510 = 3u;
+                                _291 = 3u;
                                 break;
                             }
                             default:
                             {
-                                _510 = 8u;
+                                _291 = 8u;
                                 break;
                             }
                         }
-                        uvec4 _544;
+                        uvec4 _325;
                         do
                         {
-                            if (_510 < 6u)
+                            if (_291 < 6u)
                             {
-                                bool _525;
-                                if (_510 <= 3u)
+                                bool _306;
+                                if (_291 <= 3u)
                                 {
-                                    _525 = ((type_PushConstant_CommonRenderParams[3].w >> (_510 & 31u)) & 1u) != 0u;
+                                    _306 = ((type_PushConstant_CommonRenderParams[3].w >> (_291 & 31u)) & 1u) != 0u;
                                 }
                                 else
                                 {
-                                    _525 = false;
+                                    _306 = false;
                                 }
-                                bvec2 _526 = bvec2(_525);
-                                _544 = texelFetch(SPIRV_Cross_Combinedg_layerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_526.x ? _203.x : _200.x, _526.y ? _203.y : _200.y), _510)), int(0u));
+                                bvec2 _307 = bvec2(_306);
+                                _325 = texelFetch(SPIRV_Cross_Combinedg_layerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_307.x ? _186.x : _183.x, _307.y ? _186.y : _183.y), _291)), int(0u));
                                 break;
                             }
-                            if (_510 <= 7u)
+                            if (_291 <= 7u)
                             {
-                                bvec2 _536 = bvec2(_148);
-                                _544 = texelFetch(SPIRV_Cross_Combinedg_spriteLayerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_536.x ? _200.x : _203.x, _536.y ? _200.y : _203.y), _510 - 6u)), int(0u));
+                                bvec2 _317 = bvec2(_140);
+                                _325 = texelFetch(SPIRV_Cross_Combinedg_spriteLayerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_317.x ? _183.x : _186.x, _317.y ? _183.y : _186.y), _291 - 6u)), int(0u));
                                 break;
                             }
-                            _544 = uvec4(0u);
+                            _325 = uvec4(0u);
                             break;
                         } while(false);
-                        _545 = _544;
+                        _326 = _325;
                         break;
                     }
                     case 6u:
                     {
-                        uint _477 = _203.y;
-                        bool _482;
-                        if (_111 >= 2u)
+                        uint _262 = _186.y;
+                        bool _267;
+                        if (_106 >= 2u)
                         {
-                            _482 = !_116;
+                            _267 = !_111;
                         }
                         else
                         {
-                            _482 = false;
+                            _267 = false;
                         }
-                        uint _487;
-                        if (_482)
+                        uint _272;
+                        if (_267)
                         {
-                            _487 = _477 >> 1u;
+                            _272 = _262 >> 1u;
                         }
                         else
                         {
-                            _487 = _477;
+                            _272 = _262;
                         }
-                        uint _488 = _487 + 512u;
-                        _545 = uvec4(g_lnclBackIn._m0[_488] & 255u, (g_lnclBackIn._m0[_488] >> 8u) & 255u, (g_lnclBackIn._m0[_488] >> 16u) & 255u, _105);
+                        _326 = uvec4(_101, _101, _101, g_lnclBackIn._m0[_272 + 512u] >> 24u);
                         break;
                     }
                     case 7u:
                     {
-                        uint _458 = _203.y;
-                        bool _463;
-                        if (_111 >= 2u)
+                        uint _247 = _186.y;
+                        bool _252;
+                        if (_106 >= 2u)
                         {
-                            _463 = !_116;
+                            _252 = !_111;
                         }
                         else
                         {
-                            _463 = false;
+                            _252 = false;
                         }
-                        uint _468;
-                        if (_463)
+                        uint _257;
+                        if (_252)
                         {
-                            _468 = _458 >> 1u;
+                            _257 = _247 >> 1u;
                         }
                         else
                         {
-                            _468 = _458;
+                            _257 = _247;
                         }
-                        _545 = uvec4(g_lnclBackIn._m0[_468] & 255u, (g_lnclBackIn._m0[_468] >> 8u) & 255u, (g_lnclBackIn._m0[_468] >> 16u) & 255u, _105);
+                        _326 = uvec4(_101, _101, _101, g_lnclBackIn._m0[_257] >> 24u);
                         break;
                     }
                     default:
                     {
-                        _545 = uvec4(0u);
+                        _326 = uvec4(0u);
                         break;
                     }
                 }
-                uint _551;
-                bool _673;
+                uint _328 = _326.w & 7u;
+                if (_328 == 0u)
+                {
+                    _219 = _218;
+                    _222 = _221;
+                    _224 = _223;
+                    continue;
+                }
+                if (_225 == 0u)
+                {
+                    bvec2 _335 = bvec2(_140);
+                    if (((texelFetch(SPIRV_Cross_Combinedg_spriteAttrsInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_335.x ? _183.x : _186.x, _335.y ? _183.y : _186.y), 0u)), int(0u)).x >> 7u) & 3u) != 0u)
+                    {
+                        _219 = _218;
+                        _222 = _221;
+                        _224 = _223;
+                        continue;
+                    }
+                }
+                uint _350 = (_328 << 3u) | (6u - _225);
+                uint _351 = min(_223, _350);
+                _219 = max(_218, min(_221, _351));
+                _222 = max(_221, _351);
+                _224 = max(_223, _350);
+            }
+            uint _356 = _223 & 7u;
+            uint _357 = 6u - _356;
+            uint _359 = 6u - (_221 & 7u);
+            uint _361 = 6u - (_218 & 7u);
+            bool _366;
+            if (_118)
+            {
+                _366 = ((type_PushConstant_CommonRenderParams[0].y >> 6u) & 3u) == 0u;
+            }
+            else
+            {
+                _366 = false;
+            }
+            bool _367 = _366 ? (((type_PushConstant_CommonRenderParams[0].z >> 28u) & 1u) != 0u) : false;
+            bool _377;
+            if (!_367)
+            {
+                _377 = ((g_composeParams._m0[0u].lineColorEnable >> (_357 & 31u)) & 1u) != 0u;
+            }
+            else
+            {
+                _377 = false;
+            }
+            uvec4 _479;
+            switch (_357)
+            {
+                case 0u:
+                {
+                }
+                case 8u:
+                {
+                }
+                case 1u:
+                {
+                }
+                case 2u:
+                {
+                }
+                case 3u:
+                {
+                }
+                case 4u:
+                {
+                }
+                case 5u:
+                {
+                    uint _444;
+                    switch (_357)
+                    {
+                        case 0u:
+                        {
+                            _444 = 6u;
+                            break;
+                        }
+                        case 8u:
+                        {
+                            _444 = 7u;
+                            break;
+                        }
+                        case 1u:
+                        {
+                            _444 = 4u;
+                            break;
+                        }
+                        case 2u:
+                        {
+                            _444 = (((type_PushConstant_CommonRenderParams[0].z >> 11u) & 1u) != 0u) ? 5u : 0u;
+                            break;
+                        }
+                        case 3u:
+                        {
+                            _444 = 1u;
+                            break;
+                        }
+                        case 4u:
+                        {
+                            _444 = 2u;
+                            break;
+                        }
+                        case 5u:
+                        {
+                            _444 = 3u;
+                            break;
+                        }
+                        default:
+                        {
+                            _444 = 8u;
+                            break;
+                        }
+                    }
+                    uvec4 _478;
+                    do
+                    {
+                        if (_444 < 6u)
+                        {
+                            bool _459;
+                            if (_444 <= 3u)
+                            {
+                                _459 = ((type_PushConstant_CommonRenderParams[3].w >> (_444 & 31u)) & 1u) != 0u;
+                            }
+                            else
+                            {
+                                _459 = false;
+                            }
+                            bvec2 _460 = bvec2(_459);
+                            _478 = texelFetch(SPIRV_Cross_Combinedg_layerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_460.x ? _186.x : _183.x, _460.y ? _186.y : _183.y), _444)), int(0u));
+                            break;
+                        }
+                        if (_444 <= 7u)
+                        {
+                            bvec2 _470 = bvec2(_140);
+                            _478 = texelFetch(SPIRV_Cross_Combinedg_spriteLayerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_470.x ? _183.x : _186.x, _470.y ? _183.y : _186.y), _444 - 6u)), int(0u));
+                            break;
+                        }
+                        _478 = uvec4(0u);
+                        break;
+                    } while(false);
+                    _479 = _478;
+                    break;
+                }
+                case 6u:
+                {
+                    uint _411 = _186.y;
+                    bool _416;
+                    if (_106 >= 2u)
+                    {
+                        _416 = !_111;
+                    }
+                    else
+                    {
+)glsl",
+    R"glsl(                        _416 = false;
+                    }
+                    uint _421;
+                    if (_416)
+                    {
+                        _421 = _411 >> 1u;
+                    }
+                    else
+                    {
+                        _421 = _411;
+                    }
+                    uint _422 = _421 + 512u;
+                    _479 = uvec4(g_lnclBackIn._m0[_422] & 255u, (g_lnclBackIn._m0[_422] >> 8u) & 255u, (g_lnclBackIn._m0[_422] >> 16u) & 255u, _101);
+                    break;
+                }
+                case 7u:
+                {
+                    uint _392 = _186.y;
+                    bool _397;
+                    if (_106 >= 2u)
+                    {
+                        _397 = !_111;
+                    }
+                    else
+                    {
+                        _397 = false;
+                    }
+                    uint _402;
+                    if (_397)
+                    {
+                        _402 = _392 >> 1u;
+                    }
+                    else
+                    {
+                        _402 = _392;
+                    }
+                    _479 = uvec4(g_lnclBackIn._m0[_402] & 255u, (g_lnclBackIn._m0[_402] >> 8u) & 255u, (g_lnclBackIn._m0[_402] >> 16u) & 255u, _101);
+                    break;
+                }
+                default:
+                {
+                    _479 = uvec4(0u);
+                    break;
+                }
+            }
+            uint _485;
+            bool _607;
+            do
+            {
+                _485 = _357 & 31u;
+                bool _488 = ((g_composeParams._m0[0u].colorCalcEnable >> _485) & 1u) != 0u;
+                if (_357 >= 6u)
+                {
+                    _607 = _488;
+                    break;
+                }
+                if (!_488)
+                {
+                    _607 = false;
+                    break;
+                }
+                if (texelFetch(SPIRV_Cross_Combinedg_colorCalcWindowInSPIRV_Cross_DummySampler, ivec2(_186), int(0u)).x != 0u)
+                {
+                    _607 = false;
+                    break;
+                }
+                bool _503 = ((type_PushConstant_CommonRenderParams[0].z >> 24u) & 1u) != 0u;
+                if (_357 == 0u)
+                {
+                    bvec2 _507 = bvec2(_140);
+                    uvec3 _511 = uvec3(uvec2(_507.x ? _183.x : _186.x, _507.y ? _183.y : _186.y), 0u);
+                    uvec4 _513 = texelFetch(SPIRV_Cross_Combinedg_spriteLayerInSPIRV_Cross_DummySampler, ivec3(_511), int(0u));
+                    uint _514 = _513.w;
+                    bool _520;
+                    if (_503)
+                    {
+                        _520 = ((_514 >> 7u) & 1u) != 0u;
+                    }
+                    else
+                    {
+                        _520 = false;
+                    }
+                    if (_520)
+                    {
+                        _607 = false;
+                        break;
+                    }
+                    uint _526 = _514 & 7u;
+                    uint _530 = (type_PushConstant_CommonRenderParams[1].x >> 12u) & 7u;
+                    bool _544;
+                    bool _545;
+                    switch ((type_PushConstant_CommonRenderParams[1].x >> 15u) & 3u)
+                    {
+                        case 0u:
+                        {
+                            _544 = _526 <= _530;
+                            _545 = true;
+                            break;
+                        }
+                        case 1u:
+                        {
+                            _544 = _526 == _530;
+                            _545 = true;
+                            break;
+                        }
+                        case 2u:
+                        {
+                            _544 = _526 >= _530;
+                            _545 = true;
+                            break;
+                        }
+                        case 3u:
+                        {
+                            _544 = ((texelFetch(SPIRV_Cross_Combinedg_spriteAttrsInSPIRV_Cross_DummySampler, ivec3(_511), int(0u)).x >> 5u) & 1u) != 0u;
+                            _545 = true;
+                            break;
+                        }
+                        default:
+                        {
+                            _544 = _99;
+                            _545 = false;
+                            break;
+                        }
+                    }
+                    if (_545)
+                    {
+                        _607 = _544;
+                        break;
+                    }
+                    _607 = false;
+                    break;
+                }
+                uint _560;
+                switch (_357)
+                {
+                    case 0u:
+                    {
+                        _560 = 6u;
+                        break;
+                    }
+                    case 8u:
+                    {
+                        _560 = 7u;
+                        break;
+                    }
+                    case 1u:
+                    {
+                        _560 = 4u;
+                        break;
+                    }
+                    case 2u:
+                    {
+                        _560 = (((type_PushConstant_CommonRenderParams[0].z >> 11u) & 1u) != 0u) ? 5u : 0u;
+                        break;
+                    }
+                    case 3u:
+                    {
+                        _560 = 1u;
+                        break;
+                    }
+                    case 4u:
+                    {
+                        _560 = 2u;
+                        break;
+                    }
+                    case 5u:
+                    {
+                        _560 = 3u;
+                        break;
+                    }
+                    default:
+                    {
+                        _560 = 8u;
+                        break;
+                    }
+                }
+                uvec4 _594;
                 do
                 {
-                    _551 = _374 & 31u;
-                    bool _554 = ((g_composeParams._m0[0u].colorCalcEnable >> _551) & 1u) != 0u;
-                    if (_374 >= 6u)
+                    if (_560 < 6u)
                     {
-                        _673 = _554;
-                        break;
-                    }
-                    if (!_554)
-                    {
-                        _673 = false;
-                        break;
-                    }
-                    if (texelFetch(SPIRV_Cross_Combinedg_colorCalcWindowInSPIRV_Cross_DummySampler, ivec2(_203), int(0u)).x != 0u)
-                    {
-                        _673 = false;
-                        break;
-                    }
-                    bool _569 = ((type_PushConstant_CommonRenderParams[0].z >> 24u) & 1u) != 0u;
-                    if (_374 == 0u)
-                    {
-                        bvec2 _573 = bvec2(_148);
-                        uvec3 _577 = uvec3(uvec2(_573.x ? _200.x : _203.x, _573.y ? _200.y : _203.y), 0u);
-                        uvec4 _579 = texelFetch(SPIRV_Cross_Combinedg_spriteLayerInSPIRV_Cross_DummySampler, ivec3(_577), int(0u));
-                        uint _580 = _579.w;
-                        bool _586;
-                        if (_569)
+                        bool _575;
+                        if (_560 <= 3u)
                         {
-                            _586 = ((_580 >> 7u) & 1u) != 0u;
+                            _575 = ((type_PushConstant_CommonRenderParams[3].w >> (_560 & 31u)) & 1u) != 0u;
                         }
                         else
                         {
-                            _586 = false;
+                            _575 = false;
                         }
-                        if (_586)
-                        {
-                            _673 = false;
-                            break;
-                        }
-                        uint _592 = _580 & 7u;
-                        uint _596 = (type_PushConstant_CommonRenderParams[1].x >> 12u) & 7u;
-                        bool _610;
-                        bool _611;
-                        switch ((type_PushConstant_CommonRenderParams[1].x >> 15u) & 3u)
+                        bvec2 _576 = bvec2(_575);
+                        _594 = texelFetch(SPIRV_Cross_Combinedg_layerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_576.x ? _186.x : _183.x, _576.y ? _186.y : _183.y), _560)), int(0u));
+                        break;
+                    }
+                    if (_560 <= 7u)
+                    {
+                        bvec2 _586 = bvec2(_140);
+                        _594 = texelFetch(SPIRV_Cross_Combinedg_spriteLayerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_586.x ? _183.x : _186.x, _586.y ? _183.y : _186.y), _560 - 6u)), int(0u));
+                        break;
+                    }
+                    _594 = uvec4(0u);
+                    break;
+                } while(false);
+                bool _601;
+                if (_503)
+                {
+                    _601 = ((_594.w >> 6u) & 1u) != 0u;
+                }
+                else
+                {
+                    _601 = false;
+                }
+                if (_601)
+                {
+                    _607 = false;
+                    break;
+                }
+                _607 = ((_594.w >> 7u) & 1u) != 0u;
+                break;
+            } while(false);
+            uvec3 _1487;
+            if (_607)
+            {
+                uvec4 _709;
+                switch (_359)
+                {
+                    case 0u:
+                    {
+                    }
+                    case 8u:
+                    {
+                    }
+                    case 1u:
+                    {
+                    }
+                    case 2u:
+                    {
+                    }
+                    case 3u:
+                    {
+                    }
+                    case 4u:
+                    {
+                    }
+                    case 5u:
+                    {
+                        uint _674;
+                        switch (_359)
                         {
                             case 0u:
                             {
-                                _610 = _592 <= _596;
-                                _611 = true;
+                                _674 = 6u;
+                                break;
+                            }
+                            case 8u:
+                            {
+                                _674 = 7u;
                                 break;
                             }
                             case 1u:
                             {
-                                _610 = _592 == _596;
-                                _611 = true;
+                                _674 = 4u;
                                 break;
                             }
                             case 2u:
                             {
-                                _610 = _592 >= _596;
-                                _611 = true;
+                                _674 = (((type_PushConstant_CommonRenderParams[0].z >> 11u) & 1u) != 0u) ? 5u : 0u;
                                 break;
                             }
                             case 3u:
                             {
-                                _610 = ((texelFetch(SPIRV_Cross_Combinedg_spriteAttrsInSPIRV_Cross_DummySampler, ivec3(_577), int(0u)).x >> 5u) & 1u) != 0u;
-                                _611 = true;
-                                break;
-                            }
-                            default:
-                            {
-                                _610 = _187;
-                                _611 = false;
-                                break;
-                            }
-                        }
-                        if (_611)
-                        {
-                            _673 = _610;
-                            break;
-                        }
-                        _673 = false;
-                        break;
-                    }
-                    uint _626;
-                    switch (_374)
-                    {
-                        case 0u:
-                        {
-                            _626 = 6u;
-                            break;
-                        }
-                        case 8u:
-                        {
-                            _626 = 7u;
-                            break;
-                        }
-                        case 1u:
-                        {
-                            _626 = 4u;
-                            break;
-                        }
-                        case 2u:
-                        {
-                            _626 = (((type_PushConstant_CommonRenderParams[0].z >> 11u) & 1u) != 0u) ? 5u : 0u;
-                            break;
-                        }
-                        case 3u:
-                        {
-                            _626 = 1u;
-                            break;
-                        }
-                        case 4u:
-                        {
-                            _626 = 2u;
-                            break;
-                        }
-                        case 5u:
-                        {
-                            _626 = 3u;
-                            break;
-                        }
-                        default:
-                        {
-                            _626 = 8u;
-                            break;
-                        }
-                    }
-                    uvec4 _660;
-                    do
-                    {
-                        if (_626 < 6u)
-                        {
-                            bool _641;
-                            if (_626 <= 3u)
-                            {
-                                _641 = ((type_PushConstant_CommonRenderParams[3].w >> (_626 & 31u)) & 1u) != 0u;
-                            }
-                            else
-                            {
-                                _641 = false;
-                            }
-                            bvec2 _642 = bvec2(_641);
-                            _660 = texelFetch(SPIRV_Cross_Combinedg_layerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_642.x ? _203.x : _200.x, _642.y ? _203.y : _200.y), _626)), int(0u));
-                            break;
-                        }
-                        if (_626 <= 7u)
-                        {
-                            bvec2 _652 = bvec2(_148);
-                            _660 = texelFetch(SPIRV_Cross_Combinedg_spriteLayerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_652.x ? _200.x : _203.x, _652.y ? _200.y : _203.y), _626 - 6u)), int(0u));
-                            break;
-                        }
-                        _660 = uvec4(0u);
-                        break;
-                    } while(false);
-                    bool _667;
-                    if (_569)
-                    {
-                        _667 = ((_660.w >> 6u) & 1u) != 0u;
-                    }
-                    else
-                    {
-                        _667 = false;
-                    }
-                    if (_667)
-                    {
-                        _673 = false;
-                        break;
-                    }
-                    _673 = ((_660.w >> 7u) & 1u) != 0u;
-                    break;
-                } while(false);
-                bool _1573;
-                uvec3 _1574;
-                if (_673)
-                {
-                    uvec4 _775;
-                    switch (_376)
-                    {
-                        case 0u:
-                        {
-                        }
-                        case 8u:
-                        {
-                        }
-                        case 1u:
-                        {
-                        }
-                        case 2u:
-                        {
-                        }
-                        case 3u:
-                        {
-                        }
-                        case 4u:
-                        {
-                        }
-                        case 5u:
-                        {
-                            uint _740;
-                            switch (_376)
-                            {
-                                case 0u:
-                                {
-                                    _740 = 6u;
-                                    break;
-                                }
-                                case 8u:
-                                {
-                                    _740 = 7u;
-                                    break;
-                                }
-                                case 1u:
-                                {
-                                    _740 = 4u;
-                                    break;
-                                }
-                                case 2u:
-                                {
-                                    _740 = (((type_PushConstant_CommonRenderParams[0].z >> 11u) & 1u) != 0u) ? 5u : 0u;
-                                    break;
-                                }
-                                case 3u:
-                                {
-                                    _740 = 1u;
-                                    break;
-                                }
-                                case 4u:
-                                {
-                                    _740 = 2u;
-                                    break;
-                                }
-                                case 5u:
-                                {
-                                    _740 = 3u;
-                                    break;
-                                }
-                                default:
-                                {
-                                    _740 = 8u;
-                                    break;
-                                }
-                            }
-                            uvec4 _774;
-                            do
-                            {
-                                if (_740 < 6u)
-                                {
-                                    bool _755;
-                                    if (_740 <= 3u)
-                                    {
-                                        _755 = ((type_PushConstant_CommonRenderParams[3].w >> (_740 & 31u)) & 1u) != 0u;
-                                    }
-                                    else
-)glsl",
-    R"glsl(                                    {
-                                        _755 = false;
-                                    }
-                                    bvec2 _756 = bvec2(_755);
-                                    _774 = texelFetch(SPIRV_Cross_Combinedg_layerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_756.x ? _203.x : _200.x, _756.y ? _203.y : _200.y), _740)), int(0u));
-                                    break;
-                                }
-                                if (_740 <= 7u)
-                                {
-                                    bvec2 _766 = bvec2(_148);
-                                    _774 = texelFetch(SPIRV_Cross_Combinedg_spriteLayerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_766.x ? _200.x : _203.x, _766.y ? _200.y : _203.y), _740 - 6u)), int(0u));
-                                    break;
-                                }
-                                _774 = uvec4(0u);
-                                break;
-                            } while(false);
-                            _775 = _774;
-                            break;
-                        }
-                        case 6u:
-                        {
-                            uint _707 = _203.y;
-                            bool _712;
-                            if (_111 >= 2u)
-                            {
-                                _712 = !_116;
-                            }
-                            else
-                            {
-                                _712 = false;
-                            }
-                            uint _717;
-                            if (_712)
-                            {
-                                _717 = _707 >> 1u;
-                            }
-                            else
-                            {
-                                _717 = _707;
-                            }
-                            uint _718 = _717 + 512u;
-                            _775 = uvec4(g_lnclBackIn._m0[_718] & 255u, (g_lnclBackIn._m0[_718] >> 8u) & 255u, (g_lnclBackIn._m0[_718] >> 16u) & 255u, _105);
-                            break;
-                        }
-                        case 7u:
-                        {
-                            uint _688 = _203.y;
-                            bool _693;
-                            if (_111 >= 2u)
-                            {
-                                _693 = !_116;
-                            }
-                            else
-                            {
-                                _693 = false;
-                            }
-                            uint _698;
-                            if (_693)
-                            {
-                                _698 = _688 >> 1u;
-                            }
-                            else
-                            {
-                                _698 = _688;
-                            }
-                            _775 = uvec4(g_lnclBackIn._m0[_698] & 255u, (g_lnclBackIn._m0[_698] >> 8u) & 255u, (g_lnclBackIn._m0[_698] >> 16u) & 255u, _105);
-                            break;
-                        }
-                        default:
-                        {
-                            _775 = uvec4(0u);
-                            break;
-                        }
-                    }
-                    bool _1505;
-                    uint _1506;
-                    uvec3 _1507;
-                    if (_433)
-                    {
-                        uint _1176;
-                        switch ((type_PushConstant_CommonRenderParams[0].z >> 29u) & 7u)
-                        {
-                            case 2u:
-                            {
-                                _1176 = 2u;
+                                _674 = 1u;
                                 break;
                             }
                             case 4u:
                             {
-                                _1176 = 3u;
+                                _674 = 2u;
                                 break;
                             }
                             case 5u:
                             {
-                                _1176 = 4u;
-                                break;
-                            }
-                            case 6u:
-                            {
-                                _1176 = 5u;
-                                break;
-                            }
-                            case 1u:
-                            {
-                                _1176 = 1u;
-                                break;
-                            }
-                            case 0u:
-                            {
-                                _1176 = 0u;
+                                _674 = 3u;
                                 break;
                             }
                             default:
                             {
-                                _1176 = 6u;
+                                _674 = 8u;
                                 break;
                             }
                         }
-                        bool _1181;
-                        if (_374 != _1176)
+                        uvec4 _708;
+                        do
                         {
-                            _1181 = _376 == _1176;
+                            if (_674 < 6u)
+                            {
+                                bool _689;
+                                if (_674 <= 3u)
+                                {
+                                    _689 = ((type_PushConstant_CommonRenderParams[3].w >> (_674 & 31u)) & 1u) != 0u;
+                                }
+                                else
+                                {
+                                    _689 = false;
+                                }
+                                bvec2 _690 = bvec2(_689);
+                                _708 = texelFetch(SPIRV_Cross_Combinedg_layerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_690.x ? _186.x : _183.x, _690.y ? _186.y : _183.y), _674)), int(0u));
+                                break;
+                            }
+                            if (_674 <= 7u)
+                            {
+                                bvec2 _700 = bvec2(_140);
+                                _708 = texelFetch(SPIRV_Cross_Combinedg_spriteLayerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_700.x ? _183.x : _186.x, _700.y ? _183.y : _186.y), _674 - 6u)), int(0u));
+                                break;
+                            }
+                            _708 = uvec4(0u);
+                            break;
+                        } while(false);
+                        _709 = _708;
+                        break;
+                    }
+                    case 6u:
+                    {
+                        uint _641 = _186.y;
+                        bool _646;
+                        if (_106 >= 2u)
+                        {
+                            _646 = !_111;
                         }
                         else
                         {
-                            _1181 = true;
+                            _646 = false;
                         }
-                        uvec3 _1503;
-                        if (_1181)
+                        uint _651;
+                        if (_646)
                         {
-                            int _1184 = int(_143);
-                            int _1186 = int(_200.x);
-                            uint _1191 = _200.y;
-                            uvec2 _1192 = uvec2(uint(max((_1186 - (2 * _1184)), 0)), _1191);
-                            uvec2 _1196 = uvec2(uint(max((_1186 - _1184), 0)), _1191);
-                            uvec2 _1197 = _1192 / _195;
-                            uvec4 _1296;
-                            switch (_1176)
-                            {
-                                case 0u:
-                                {
-                                }
-                                case 8u:
-                                {
-                                }
-                                case 1u:
-                                {
-                                }
-                                case 2u:
-                                {
-                                }
-                                case 3u:
-                                {
-                                }
-                                case 4u:
-                                {
-                                }
-                                case 5u:
-                                {
-                                    uint _1261;
-                                    switch (_1176)
-                                    {
-                                        case 0u:
-                                        {
-                                            _1261 = 6u;
-                                            break;
-                                        }
-                                        case 8u:
-                                        {
-                                            _1261 = 7u;
-                                            break;
-                                        }
-                                        case 1u:
-                                        {
-                                            _1261 = 4u;
-                                            break;
-                                        }
-                                        case 2u:
-                                        {
-                                            _1261 = (((type_PushConstant_CommonRenderParams[0].z >> 11u) & 1u) != 0u) ? 5u : 0u;
-                                            break;
-                                        }
-                                        case 3u:
-                                        {
-                                            _1261 = 1u;
-                                            break;
-                                        }
-                                        case 4u:
-                                        {
-                                            _1261 = 2u;
-                                            break;
-                                        }
-                                        case 5u:
-                                        {
-                                            _1261 = 3u;
-                                            break;
-                                        }
-                                        default:
-                                        {
-                                            _1261 = 8u;
-                                            break;
-                                        }
-                                    }
-                                    uvec4 _1295;
-                                    do
-                                    {
-                                        if (_1261 < 6u)
-                                        {
-                                            bool _1276;
-                                            if (_1261 <= 3u)
-                                            {
-                                                _1276 = ((type_PushConstant_CommonRenderParams[3].w >> (_1261 & 31u)) & 1u) != 0u;
-                                            }
-                                            else
-                                            {
-                                                _1276 = false;
-                                            }
-                                            bvec2 _1277 = bvec2(_1276);
-                                            _1295 = texelFetch(SPIRV_Cross_Combinedg_layerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_1277.x ? _1197.x : _1192.x, _1277.y ? _1197.y : _1192.y), _1261)), int(0u));
-                                            break;
-                                        }
-                                        if (_1261 <= 7u)
-                                        {
-                                            bvec2 _1287 = bvec2(_148);
-                                            _1295 = texelFetch(SPIRV_Cross_Combinedg_spriteLayerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_1287.x ? _1192.x : _1197.x, _1287.y ? _1192.y : _1197.y), _1261 - 6u)), int(0u));
-                                            break;
-                                        }
-                                        _1295 = uvec4(0u);
-                                        break;
-                                    } while(false);
-                                    _1296 = _1295;
-                                    break;
-                                }
-                                case 6u:
-                                {
-                                    uint _1228 = _1197.y;
-                                    bool _1233;
-                                    if (_111 >= 2u)
-                                    {
-                                        _1233 = !_116;
-                                    }
-                                    else
-                                    {
-                                        _1233 = false;
-                                    }
-                                    uint _1238;
-                                    if (_1233)
-                                    {
-                                        _1238 = _1228 >> 1u;
-                                    }
-                                    else
-                                    {
-                                        _1238 = _1228;
-                                    }
-                                    uint _1239 = _1238 + 512u;
-                                    _1296 = uvec4(g_lnclBackIn._m0[_1239] & 255u, (g_lnclBackIn._m0[_1239] >> 8u) & 255u, (g_lnclBackIn._m0[_1239] >> 16u) & 255u, _105);
-                                    break;
-                                }
-                                case 7u:
-                                {
-                                    uint _1209 = _1197.y;
-                                    bool _1214;
-                                    if (_111 >= 2u)
-                                    {
-                                        _1214 = !_116;
-                                    }
-                                    else
-                                    {
-                                        _1214 = false;
-                                    }
-                                    uint _1219;
-                                    if (_1214)
-                                    {
-                                        _1219 = _1209 >> 1u;
-                                    }
-                                    else
-                                    {
-                                        _1219 = _1209;
-                                    }
-                                    _1296 = uvec4(g_lnclBackIn._m0[_1219] & 255u, (g_lnclBackIn._m0[_1219] >> 8u) & 255u, (g_lnclBackIn._m0[_1219] >> 16u) & 255u, _105);
-                                    break;
-                                }
-                                default:
-                                {
-                                    _1296 = uvec4(0u);
-                                    break;
-                                }
-                            }
-                            uvec2 _1298 = _1196 / _195;
-                            uvec4 _1397;
-                            switch (_1176)
-                            {
-                                case 0u:
-                                {
-                                }
-                                case 8u:
-                                {
-                                }
-                                case 1u:
-                                {
-                                }
-                                case 2u:
-                                {
-                                }
-                                case 3u:
-                                {
-                                }
-                                case 4u:
-                                {
-                                }
-                                case 5u:
-                                {
-                                    uint _1362;
-                                    switch (_1176)
-                                    {
-                                        case 0u:
-                                        {
-                                            _1362 = 6u;
-                                            break;
-                                        }
-                                        case 8u:
-                                        {
-                                            _1362 = 7u;
-                                            break;
-                                        }
-                                        case 1u:
-                                        {
-                                            _1362 = 4u;
-                                            break;
-                                        }
-                                        case 2u:
-                                        {
-                                            _1362 = (((type_PushConstant_CommonRenderParams[0].z >> 11u) & 1u) != 0u) ? 5u : 0u;
-                                            break;
-                                        }
-                                        case 3u:
-                                        {
-                                            _1362 = 1u;
-                                            break;
-                                        }
-                                        case 4u:
-                                        {
-                                            _1362 = 2u;
-                                            break;
-                                        }
-                                        case 5u:
-                                        {
-)glsl",
-    R"glsl(                                            _1362 = 3u;
-                                            break;
-                                        }
-                                        default:
-                                        {
-                                            _1362 = 8u;
-                                            break;
-                                        }
-                                    }
-                                    uvec4 _1396;
-                                    do
-                                    {
-                                        if (_1362 < 6u)
-                                        {
-                                            bool _1377;
-                                            if (_1362 <= 3u)
-                                            {
-                                                _1377 = ((type_PushConstant_CommonRenderParams[3].w >> (_1362 & 31u)) & 1u) != 0u;
-                                            }
-                                            else
-                                            {
-                                                _1377 = false;
-                                            }
-                                            bvec2 _1378 = bvec2(_1377);
-                                            _1396 = texelFetch(SPIRV_Cross_Combinedg_layerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_1378.x ? _1298.x : _1196.x, _1378.y ? _1298.y : _1196.y), _1362)), int(0u));
-                                            break;
-                                        }
-                                        if (_1362 <= 7u)
-                                        {
-                                            bvec2 _1388 = bvec2(_148);
-                                            _1396 = texelFetch(SPIRV_Cross_Combinedg_spriteLayerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_1388.x ? _1196.x : _1298.x, _1388.y ? _1196.y : _1298.y), _1362 - 6u)), int(0u));
-                                            break;
-                                        }
-                                        _1396 = uvec4(0u);
-                                        break;
-                                    } while(false);
-                                    _1397 = _1396;
-                                    break;
-                                }
-                                case 6u:
-                                {
-                                    uint _1329 = _1298.y;
-                                    bool _1334;
-                                    if (_111 >= 2u)
-                                    {
-                                        _1334 = !_116;
-                                    }
-                                    else
-                                    {
-                                        _1334 = false;
-                                    }
-                                    uint _1339;
-                                    if (_1334)
-                                    {
-                                        _1339 = _1329 >> 1u;
-                                    }
-                                    else
-                                    {
-                                        _1339 = _1329;
-                                    }
-                                    uint _1340 = _1339 + 512u;
-                                    _1397 = uvec4(g_lnclBackIn._m0[_1340] & 255u, (g_lnclBackIn._m0[_1340] >> 8u) & 255u, (g_lnclBackIn._m0[_1340] >> 16u) & 255u, _105);
-                                    break;
-                                }
-                                case 7u:
-                                {
-                                    uint _1310 = _1298.y;
-                                    bool _1315;
-                                    if (_111 >= 2u)
-                                    {
-                                        _1315 = !_116;
-                                    }
-                                    else
-                                    {
-                                        _1315 = false;
-                                    }
-                                    uint _1320;
-                                    if (_1315)
-                                    {
-                                        _1320 = _1310 >> 1u;
-                                    }
-                                    else
-                                    {
-                                        _1320 = _1310;
-                                    }
-                                    _1397 = uvec4(g_lnclBackIn._m0[_1320] & 255u, (g_lnclBackIn._m0[_1320] >> 8u) & 255u, (g_lnclBackIn._m0[_1320] >> 16u) & 255u, _105);
-                                    break;
-                                }
-                                default:
-                                {
-                                    _1397 = uvec4(0u);
-                                    break;
-                                }
-                            }
-                            uvec4 _1497;
-                            switch (_1176)
-                            {
-                                case 0u:
-                                {
-                                }
-                                case 8u:
-                                {
-                                }
-                                case 1u:
-                                {
-                                }
-                                case 2u:
-                                {
-                                }
-                                case 3u:
-                                {
-                                }
-                                case 4u:
-                                {
-                                }
-                                case 5u:
-                                {
-                                    uint _1462;
-                                    switch (_1176)
-                                    {
-                                        case 0u:
-                                        {
-                                            _1462 = 6u;
-                                            break;
-                                        }
-                                        case 8u:
-                                        {
-                                            _1462 = 7u;
-                                            break;
-                                        }
-                                        case 1u:
-                                        {
-                                            _1462 = 4u;
-                                            break;
-                                        }
-                                        case 2u:
-                                        {
-                                            _1462 = (((type_PushConstant_CommonRenderParams[0].z >> 11u) & 1u) != 0u) ? 5u : 0u;
-                                            break;
-                                        }
-                                        case 3u:
-                                        {
-                                            _1462 = 1u;
-                                            break;
-                                        }
-                                        case 4u:
-                                        {
-                                            _1462 = 2u;
-                                            break;
-                                        }
-                                        case 5u:
-                                        {
-                                            _1462 = 3u;
-                                            break;
-                                        }
-                                        default:
-                                        {
-                                            _1462 = 8u;
-                                            break;
-                                        }
-                                    }
-                                    uvec4 _1496;
-                                    do
-                                    {
-                                        if (_1462 < 6u)
-                                        {
-                                            bool _1477;
-                                            if (_1462 <= 3u)
-                                            {
-                                                _1477 = ((type_PushConstant_CommonRenderParams[3].w >> (_1462 & 31u)) & 1u) != 0u;
-                                            }
-                                            else
-                                            {
-                                                _1477 = false;
-                                            }
-                                            bvec2 _1478 = bvec2(_1477);
-                                            _1496 = texelFetch(SPIRV_Cross_Combinedg_layerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_1478.x ? _203.x : _200.x, _1478.y ? _203.y : _200.y), _1462)), int(0u));
-                                            break;
-                                        }
-                                        if (_1462 <= 7u)
-                                        {
-                                            bvec2 _1488 = bvec2(_148);
-                                            _1496 = texelFetch(SPIRV_Cross_Combinedg_spriteLayerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_1488.x ? _200.x : _203.x, _1488.y ? _200.y : _203.y), _1462 - 6u)), int(0u));
-                                            break;
-                                        }
-                                        _1496 = uvec4(0u);
-                                        break;
-                                    } while(false);
-                                    _1497 = _1496;
-                                    break;
-                                }
-                                case 6u:
-                                {
-                                    uint _1429 = _203.y;
-                                    bool _1434;
-                                    if (_111 >= 2u)
-                                    {
-                                        _1434 = !_116;
-                                    }
-                                    else
-                                    {
-                                        _1434 = false;
-                                    }
-                                    uint _1439;
-                                    if (_1434)
-                                    {
-                                        _1439 = _1429 >> 1u;
-                                    }
-                                    else
-                                    {
-                                        _1439 = _1429;
-                                    }
-                                    uint _1440 = _1439 + 512u;
-                                    _1497 = uvec4(g_lnclBackIn._m0[_1440] & 255u, (g_lnclBackIn._m0[_1440] >> 8u) & 255u, (g_lnclBackIn._m0[_1440] >> 16u) & 255u, _105);
-                                    break;
-                                }
-                                case 7u:
-                                {
-                                    uint _1410 = _203.y;
-                                    bool _1415;
-                                    if (_111 >= 2u)
-                                    {
-                                        _1415 = !_116;
-                                    }
-                                    else
-                                    {
-                                        _1415 = false;
-                                    }
-                                    uint _1420;
-                                    if (_1415)
-                                    {
-                                        _1420 = _1410 >> 1u;
-                                    }
-                                    else
-                                    {
-                                        _1420 = _1410;
-                                    }
-                                    _1497 = uvec4(g_lnclBackIn._m0[_1420] & 255u, (g_lnclBackIn._m0[_1420] >> 8u) & 255u, (g_lnclBackIn._m0[_1420] >> 16u) & 255u, _105);
-                                    break;
-                                }
-                                default:
-                                {
-                                    _1497 = uvec4(0u);
-                                    break;
-                                }
-                            }
-                            _1503 = (((_1296.xyz + _1397.xyz) >> uvec3(1u)) + _1497.xyz) >> uvec3(1u);
+                            _651 = _641 >> 1u;
                         }
                         else
                         {
-                            _1503 = _775.xyz;
+                            _651 = _641;
                         }
-                        _1505 = _185;
-                        _1506 = _1181 ? _1176 : _376;
-                        _1507 = _1503;
+                        uint _652 = _651 + 512u;
+                        _709 = uvec4(g_lnclBackIn._m0[_652] & 255u, (g_lnclBackIn._m0[_652] >> 8u) & 255u, (g_lnclBackIn._m0[_652] >> 16u) & 255u, _101);
+                        break;
+                    }
+                    case 7u:
+                    {
+                        uint _622 = _186.y;
+                        bool _627;
+                        if (_106 >= 2u)
+                        {
+                            _627 = !_111;
+                        }
+                        else
+                        {
+                            _627 = false;
+                        }
+                        uint _632;
+                        if (_627)
+                        {
+                            _632 = _622 >> 1u;
+                        }
+                        else
+                        {
+                            _632 = _622;
+                        }
+                        _709 = uvec4(g_lnclBackIn._m0[_632] & 255u, (g_lnclBackIn._m0[_632] >> 8u) & 255u, (g_lnclBackIn._m0[_632] >> 16u) & 255u, _101);
+                        break;
+                    }
+                    default:
+                    {
+                        _709 = uvec4(0u);
+                        break;
+                    }
+                }
+                uvec3 _1429;
+                uint _1430;
+                if (_367)
+                {
+                    uint _1100;
+                    switch ((type_PushConstant_CommonRenderParams[0].z >> 29u) & 7u)
+                    {
+                        case 2u:
+                        {
+                            _1100 = 2u;
+                            break;
+                        }
+                        case 4u:
+                        {
+                            _1100 = 3u;
+                            break;
+                        }
+                        case 5u:
+                        {
+                            _1100 = 4u;
+                            break;
+                        }
+                        case 6u:
+                        {
+                            _1100 = 5u;
+                            break;
+                        }
+                        case 1u:
+                        {
+                            _1100 = 1u;
+                            break;
+                        }
+                        case 0u:
+                        {
+                            _1100 = 0u;
+                            break;
+                        }
+                        default:
+                        {
+                            _1100 = 6u;
+                            break;
+                        }
+                    }
+                    bool _1105;
+                    if (_357 != _1100)
+                    {
+                        _1105 = _359 == _1100;
                     }
                     else
                     {
-                        bool _1164;
-                        uvec3 _1165;
-                        if (_123 ? (((type_PushConstant_CommonRenderParams[0].z >> 25u) & 1u) != 0u) : false)
+                        _1105 = true;
+                    }
+                    uvec3 _1427;
+                    if (_1105)
+                    {
+                        int _1108 = int(_135);
+                        int _1110 = int(_183.x);
+                        uint _1115 = _183.y;
+                        uvec2 _1116 = uvec2(uint(max((_1110 - (2 * _1108)), 0)), _1115);
+                        uvec2 _1120 = uvec2(uint(max((_1110 - _1108), 0)), _1115);
+                        uvec2 _1121 = _1116 / _145;
+                        uvec4 _1220;
+                        switch (_1100)
                         {
-                            bool _969;
-                            do
+                            case 0u:
                             {
-                                bool _860 = ((g_composeParams._m0[0u].colorCalcEnable >> (_376 & 31u)) & 1u) != 0u;
-                                bool _864;
-                                if (_860)
-                                {
-                                    _864 = _376 >= 6u;
-                                }
-                                else
-                                {
-                                    _864 = true;
-                                }
-                                if (_864)
-                                {
-                                    _969 = _860;
-                                    break;
-                                }
-                                bool _869 = ((type_PushConstant_CommonRenderParams[0].z >> 24u) & 1u) != 0u;
-                                if (_376 == 0u)
-                                {
-                                    bvec2 _873 = bvec2(_148);
-                                    uvec3 _877 = uvec3(uvec2(_873.x ? _200.x : _203.x, _873.y ? _200.y : _203.y), 0u);
-                                    uvec4 _879 = texelFetch(SPIRV_Cross_Combinedg_spriteLayerInSPIRV_Cross_DummySampler, ivec3(_877), int(0u));
-                                    uint _880 = _879.w;
-                                    bool _886;
-                                    if (_869)
-                                    {
-                                        _886 = ((_880 >> 7u) & 1u) != 0u;
-                                    }
-                                    else
-                                    {
-                                        _886 = false;
-                                    }
-                                    if (_886)
-                                    {
-                                        _969 = false;
-                                        break;
-                                    }
-                                    uint _892 = _880 & 7u;
-                                    uint _896 = (type_PushConstant_CommonRenderParams[1].x >> 12u) & 7u;
-                                    bool _910;
-                                    bool _911;
-                                    switch ((type_PushConstant_CommonRenderParams[1].x >> 15u) & 3u)
-                                    {
-                                        case 0u:
-                                        {
-                                            _910 = _892 <= _896;
-                                            _911 = true;
-                                            break;
-                                        }
+                            }
+                            case 8u:
+                            {
+                            }
+                            case 1u:
+                            {
+                            }
+                            case 2u:
 )glsl",
-    R"glsl(                                        case 1u:
-                                        {
-                                            _910 = _892 == _896;
-                                            _911 = true;
-                                            break;
-                                        }
-                                        case 2u:
-                                        {
-                                            _910 = _892 >= _896;
-                                            _911 = true;
-                                            break;
-                                        }
-                                        case 3u:
-                                        {
-                                            _910 = ((texelFetch(SPIRV_Cross_Combinedg_spriteAttrsInSPIRV_Cross_DummySampler, ivec3(_877), int(0u)).x >> 5u) & 1u) != 0u;
-                                            _911 = true;
-                                            break;
-                                        }
-                                        default:
-                                        {
-                                            _910 = _185;
-                                            _911 = false;
-                                            break;
-                                        }
-                                    }
-                                    if (_911)
-                                    {
-                                        _969 = _910;
-                                        break;
-                                    }
-                                    _969 = false;
-                                    break;
-                                }
-                                uint _926;
-                                switch (_376)
+    R"glsl(                            {
+                            }
+                            case 3u:
+                            {
+                            }
+                            case 4u:
+                            {
+                            }
+                            case 5u:
+                            {
+                                uint _1185;
+                                switch (_1100)
                                 {
                                     case 0u:
                                     {
-                                        _926 = 6u;
+                                        _1185 = 6u;
                                         break;
                                     }
                                     case 8u:
                                     {
-                                        _926 = 7u;
+                                        _1185 = 7u;
                                         break;
                                     }
                                     case 1u:
                                     {
-                                        _926 = 4u;
+                                        _1185 = 4u;
                                         break;
                                     }
                                     case 2u:
                                     {
-                                        _926 = (((type_PushConstant_CommonRenderParams[0].z >> 11u) & 1u) != 0u) ? 5u : 0u;
+                                        _1185 = (((type_PushConstant_CommonRenderParams[0].z >> 11u) & 1u) != 0u) ? 5u : 0u;
                                         break;
                                     }
                                     case 3u:
                                     {
-                                        _926 = 1u;
+                                        _1185 = 1u;
                                         break;
                                     }
                                     case 4u:
                                     {
-                                        _926 = 2u;
+                                        _1185 = 2u;
                                         break;
                                     }
                                     case 5u:
                                     {
-                                        _926 = 3u;
+                                        _1185 = 3u;
                                         break;
                                     }
                                     default:
                                     {
-                                        _926 = 8u;
+                                        _1185 = 8u;
                                         break;
                                     }
                                 }
-                                uvec4 _960;
+                                uvec4 _1219;
                                 do
                                 {
-                                    if (_926 < 6u)
+                                    if (_1185 < 6u)
                                     {
-                                        bool _941;
-                                        if (_926 <= 3u)
+                                        bool _1200;
+                                        if (_1185 <= 3u)
                                         {
-                                            _941 = ((type_PushConstant_CommonRenderParams[3].w >> (_926 & 31u)) & 1u) != 0u;
+                                            _1200 = ((type_PushConstant_CommonRenderParams[3].w >> (_1185 & 31u)) & 1u) != 0u;
                                         }
                                         else
                                         {
-                                            _941 = false;
+                                            _1200 = false;
                                         }
-                                        bvec2 _942 = bvec2(_941);
-                                        _960 = texelFetch(SPIRV_Cross_Combinedg_layerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_942.x ? _203.x : _200.x, _942.y ? _203.y : _200.y), _926)), int(0u));
+                                        bvec2 _1201 = bvec2(_1200);
+                                        _1219 = texelFetch(SPIRV_Cross_Combinedg_layerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_1201.x ? _1121.x : _1116.x, _1201.y ? _1121.y : _1116.y), _1185)), int(0u));
                                         break;
                                     }
-                                    if (_926 <= 7u)
+                                    if (_1185 <= 7u)
                                     {
-                                        bvec2 _952 = bvec2(_148);
-                                        _960 = texelFetch(SPIRV_Cross_Combinedg_spriteLayerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_952.x ? _200.x : _203.x, _952.y ? _200.y : _203.y), _926 - 6u)), int(0u));
+                                        bvec2 _1211 = bvec2(_140);
+                                        _1219 = texelFetch(SPIRV_Cross_Combinedg_spriteLayerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_1211.x ? _1116.x : _1121.x, _1211.y ? _1116.y : _1121.y), _1185 - 6u)), int(0u));
                                         break;
                                     }
-                                    _960 = uvec4(0u);
+                                    _1219 = uvec4(0u);
                                     break;
                                 } while(false);
-                                bool _967;
-                                if (_869)
-                                {
-                                    _967 = ((_960.w >> 6u) & 1u) != 0u;
-                                }
-                                else
-                                {
-                                    _967 = false;
-                                }
-                                _969 = !_967;
+                                _1220 = _1219;
                                 break;
-                            } while(false);
-                            uvec3 _1083;
-                            if (_969)
+                            }
+                            case 6u:
                             {
-                                uvec4 _1070;
-                                switch (_378)
+                                uint _1152 = _1121.y;
+                                bool _1157;
+                                if (_106 >= 2u)
                                 {
-                                    case 0u:
-                                    {
-                                    }
-                                    case 8u:
-                                    {
-                                    }
-                                    case 1u:
-                                    {
-                                    }
-                                    case 2u:
-                                    {
-                                    }
-                                    case 3u:
-                                    {
-                                    }
-                                    case 4u:
-                                    {
-                                    }
-                                    case 5u:
-                                    {
-                                        uint _1035;
-                                        switch (_378)
-                                        {
-                                            case 0u:
-                                            {
-                                                _1035 = 6u;
-                                                break;
-                                            }
-                                            case 8u:
-                                            {
-                                                _1035 = 7u;
-                                                break;
-                                            }
-                                            case 1u:
-                                            {
-                                                _1035 = 4u;
-                                                break;
-                                            }
-                                            case 2u:
-                                            {
-                                                _1035 = (((type_PushConstant_CommonRenderParams[0].z >> 11u) & 1u) != 0u) ? 5u : 0u;
-                                                break;
-                                            }
-                                            case 3u:
-                                            {
-                                                _1035 = 1u;
-                                                break;
-                                            }
-                                            case 4u:
-                                            {
-                                                _1035 = 2u;
-                                                break;
-                                            }
-                                            case 5u:
-                                            {
-                                                _1035 = 3u;
-                                                break;
-                                            }
-                                            default:
-                                            {
-                                                _1035 = 8u;
-                                                break;
-                                            }
-                                        }
-                                        uvec4 _1069;
-                                        do
-                                        {
-                                            if (_1035 < 6u)
-                                            {
-                                                bool _1050;
-                                                if (_1035 <= 3u)
-                                                {
-                                                    _1050 = ((type_PushConstant_CommonRenderParams[3].w >> (_1035 & 31u)) & 1u) != 0u;
-                                                }
-                                                else
-                                                {
-                                                    _1050 = false;
-                                                }
-                                                bvec2 _1051 = bvec2(_1050);
-                                                _1069 = texelFetch(SPIRV_Cross_Combinedg_layerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_1051.x ? _203.x : _200.x, _1051.y ? _203.y : _200.y), _1035)), int(0u));
-                                                break;
-                                            }
-                                            if (_1035 <= 7u)
-                                            {
-                                                bvec2 _1061 = bvec2(_148);
-                                                _1069 = texelFetch(SPIRV_Cross_Combinedg_spriteLayerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_1061.x ? _200.x : _203.x, _1061.y ? _200.y : _203.y), _1035 - 6u)), int(0u));
-                                                break;
-                                            }
-                                            _1069 = uvec4(0u);
-                                            break;
-                                        } while(false);
-                                        _1070 = _1069;
-                                        break;
-                                    }
-                                    case 6u:
-                                    {
-                                        uint _1002 = _203.y;
-                                        bool _1007;
-                                        if (_111 >= 2u)
-                                        {
-                                            _1007 = !_116;
-                                        }
-                                        else
-                                        {
-                                            _1007 = false;
-                                        }
-                                        uint _1012;
-                                        if (_1007)
-                                        {
-                                            _1012 = _1002 >> 1u;
-                                        }
-                                        else
-                                        {
-                                            _1012 = _1002;
-                                        }
-                                        uint _1013 = _1012 + 512u;
-                                        _1070 = uvec4(g_lnclBackIn._m0[_1013] & 255u, (g_lnclBackIn._m0[_1013] >> 8u) & 255u, (g_lnclBackIn._m0[_1013] >> 16u) & 255u, _105);
-                                        break;
-                                    }
-                                    case 7u:
-                                    {
-                                        uint _983 = _203.y;
-                                        bool _988;
-                                        if (_111 >= 2u)
-                                        {
-                                            _988 = !_116;
-                                        }
-                                        else
-                                        {
-                                            _988 = false;
-                                        }
-                                        uint _993;
-                                        if (_988)
-                                        {
-                                            _993 = _983 >> 1u;
-                                        }
-                                        else
-                                        {
-                                            _993 = _983;
-                                        }
-                                        _1070 = uvec4(g_lnclBackIn._m0[_993] & 255u, (g_lnclBackIn._m0[_993] >> 8u) & 255u, (g_lnclBackIn._m0[_993] >> 16u) & 255u, _105);
-                                        break;
-                                    }
-                                    default:
-                                    {
-                                        _1070 = uvec4(0u);
-                                        break;
-                                    }
-                                }
-                                bool _1075;
-                                if (_134)
-                                {
-                                    _1075 = _428 == 2u;
+                                    _1157 = !_111;
                                 }
                                 else
                                 {
-                                    _1075 = false;
+                                    _1157 = false;
                                 }
-                                uvec3 _1080;
-                                if (_1075)
+                                uint _1162;
+                                if (_1157)
                                 {
-                                    _1080 = (_1070.xyz + _427) >> uvec3(1u);
-                                }
-                                else
-                                {
-                                    _1080 = _1070.xyz;
-                                }
-                                _1083 = (_775.xyz + _1080) >> uvec3(1u);
-                            }
-                            else
-                            {
-                                _1083 = _775.xyz;
-                            }
-                            uvec3 _1163;
-                            if (_443)
-                            {
-                                uvec3 _1152;
-                                do
-                                {
-                                    bool _1098;
-                                    if (_374 != 1u)
-                                    {
-                                        bool _1097;
-                                        if (_374 == 2u)
-                                        {
-                                            _1097 = ((type_PushConstant_CommonRenderParams[0].z >> 11u) & 1u) != 0u;
-                                        }
-                                        else
-                                        {
-                                            _1097 = false;
-)glsl",
-    R"glsl(                                        }
-                                        _1098 = _1097;
-                                    }
-                                    else
-                                    {
-                                        _1098 = true;
-                                    }
-                                    if (_1098)
-                                    {
-                                        uint _1101 = _203.y;
-                                        bool _1106;
-                                        if (_111 >= 2u)
-                                        {
-                                            _1106 = !_116;
-                                        }
-                                        else
-                                        {
-                                            _1106 = false;
-                                        }
-                                        uint _1111;
-                                        if (_1106)
-                                        {
-                                            _1111 = _1101 >> 1u;
-                                        }
-                                        else
-                                        {
-                                            _1111 = _1101;
-                                        }
-                                        uint _1112 = _203.x;
-                                        uint _1119;
-                                        do
-                                        {
-                                            if (_122)
-                                            {
-                                                _1119 = _1112 >> 1u;
-                                                break;
-                                            }
-                                            else
-                                            {
-                                                _1119 = _1112;
-                                                break;
-                                            }
-                                            break; // unreachable workaround
-                                        } while(false);
-                                        bool _1124;
-                                        if (_1119 < 352u)
-                                        {
-                                            _1124 = _1111 >= 512u;
-                                        }
-                                        else
-                                        {
-                                            _1124 = true;
-                                        }
-                                        if (_1124)
-                                        {
-                                            _1152 = uvec3(0u);
-                                            break;
-                                        }
-                                        _1152 = texelFetch(SPIRV_Cross_Combinedg_rbgLineColorInSPIRV_Cross_DummySampler, ivec3(uvec3(_1119, _1111, 5u - _373)), int(0u)).xyz;
-                                        break;
-                                    }
-                                    uint _1132 = _203.y;
-                                    bool _1137;
-                                    if (_111 >= 2u)
-                                    {
-                                        _1137 = !_116;
-                                    }
-                                    else
-                                    {
-                                        _1137 = false;
-                                    }
-                                    uint _1142;
-                                    if (_1137)
-                                    {
-                                        _1142 = _1132 >> 1u;
-                                    }
-                                    else
-                                    {
-                                        _1142 = _1132;
-                                    }
-                                    _1152 = uvec4(g_lnclBackIn._m0[_1142] & 255u, (g_lnclBackIn._m0[_1142] >> 8u) & 255u, (g_lnclBackIn._m0[_1142] >> 16u) & 255u, _105).xyz;
-                                    break;
-                                } while(false);
-                                uvec3 _1162;
-                                if (((g_composeParams._m0[0u].colorCalcEnable >> 7u) & 1u) != 0u)
-                                {
-                                    _1162 = (_1083 + _1152) >> uvec3(1u);
+                                    _1162 = _1152 >> 1u;
                                 }
                                 else
                                 {
                                     _1162 = _1152;
                                 }
-                                _1163 = _1162;
+                                uint _1163 = _1162 + 512u;
+                                _1220 = uvec4(g_lnclBackIn._m0[_1163] & 255u, (g_lnclBackIn._m0[_1163] >> 8u) & 255u, (g_lnclBackIn._m0[_1163] >> 16u) & 255u, _101);
+                                break;
                             }
-                            else
+                            case 7u:
                             {
-                                _1163 = _1083;
-                            }
-                            _1164 = _969;
-                            _1165 = _1163;
-                        }
-                        else
-                        {
-                            uvec3 _853;
-                            if (_443)
-                            {
-                                uvec3 _852;
-                                do
+                                uint _1133 = _1121.y;
+                                bool _1138;
+                                if (_106 >= 2u)
                                 {
-                                    bool _798;
-                                    if (_374 != 1u)
+                                    _1138 = !_111;
+                                }
+                                else
+                                {
+                                    _1138 = false;
+                                }
+                                uint _1143;
+                                if (_1138)
+                                {
+                                    _1143 = _1133 >> 1u;
+                                }
+                                else
+                                {
+                                    _1143 = _1133;
+                                }
+                                _1220 = uvec4(g_lnclBackIn._m0[_1143] & 255u, (g_lnclBackIn._m0[_1143] >> 8u) & 255u, (g_lnclBackIn._m0[_1143] >> 16u) & 255u, _101);
+                                break;
+                            }
+                            default:
+                            {
+                                _1220 = uvec4(0u);
+                                break;
+                            }
+                        }
+                        uvec2 _1222 = _1120 / _145;
+                        uvec4 _1321;
+                        switch (_1100)
+                        {
+                            case 0u:
+                            {
+                            }
+                            case 8u:
+                            {
+                            }
+                            case 1u:
+                            {
+                            }
+                            case 2u:
+                            {
+                            }
+                            case 3u:
+                            {
+                            }
+                            case 4u:
+                            {
+                            }
+                            case 5u:
+                            {
+                                uint _1286;
+                                switch (_1100)
+                                {
+                                    case 0u:
                                     {
-                                        bool _797;
-                                        if (_374 == 2u)
-                                        {
-                                            _797 = ((type_PushConstant_CommonRenderParams[0].z >> 11u) & 1u) != 0u;
-                                        }
-                                        else
-                                        {
-                                            _797 = false;
-                                        }
-                                        _798 = _797;
-                                    }
-                                    else
-                                    {
-                                        _798 = true;
-                                    }
-                                    if (_798)
-                                    {
-                                        uint _801 = _203.y;
-                                        bool _806;
-                                        if (_111 >= 2u)
-                                        {
-                                            _806 = !_116;
-                                        }
-                                        else
-                                        {
-                                            _806 = false;
-                                        }
-                                        uint _811;
-                                        if (_806)
-                                        {
-                                            _811 = _801 >> 1u;
-                                        }
-                                        else
-                                        {
-                                            _811 = _801;
-                                        }
-                                        uint _812 = _203.x;
-                                        uint _819;
-                                        do
-                                        {
-                                            if (_122)
-                                            {
-                                                _819 = _812 >> 1u;
-                                                break;
-                                            }
-                                            else
-                                            {
-                                                _819 = _812;
-                                                break;
-                                            }
-                                            break; // unreachable workaround
-                                        } while(false);
-                                        bool _824;
-                                        if (_819 < 352u)
-                                        {
-                                            _824 = _811 >= 512u;
-                                        }
-                                        else
-                                        {
-                                            _824 = true;
-                                        }
-                                        if (_824)
-                                        {
-                                            _852 = uvec3(0u);
-                                            break;
-                                        }
-                                        _852 = texelFetch(SPIRV_Cross_Combinedg_rbgLineColorInSPIRV_Cross_DummySampler, ivec3(uvec3(_819, _811, 5u - _373)), int(0u)).xyz;
+                                        _1286 = 6u;
                                         break;
                                     }
-                                    uint _832 = _203.y;
-                                    bool _837;
-                                    if (_111 >= 2u)
+                                    case 8u:
                                     {
-                                        _837 = !_116;
+                                        _1286 = 7u;
+                                        break;
                                     }
-                                    else
+                                    case 1u:
                                     {
-                                        _837 = false;
+                                        _1286 = 4u;
+                                        break;
                                     }
-                                    uint _842;
-                                    if (_837)
+                                    case 2u:
                                     {
-                                        _842 = _832 >> 1u;
+                                        _1286 = (((type_PushConstant_CommonRenderParams[0].z >> 11u) & 1u) != 0u) ? 5u : 0u;
+                                        break;
                                     }
-                                    else
+                                    case 3u:
                                     {
-                                        _842 = _832;
+                                        _1286 = 1u;
+                                        break;
                                     }
-                                    _852 = uvec4(g_lnclBackIn._m0[_842] & 255u, (g_lnclBackIn._m0[_842] >> 8u) & 255u, (g_lnclBackIn._m0[_842] >> 16u) & 255u, _105).xyz;
+                                    case 4u:
+                                    {
+                                        _1286 = 2u;
+                                        break;
+                                    }
+                                    case 5u:
+                                    {
+                                        _1286 = 3u;
+                                        break;
+                                    }
+                                    default:
+                                    {
+                                        _1286 = 8u;
+                                        break;
+                                    }
+                                }
+                                uvec4 _1320;
+                                do
+                                {
+                                    if (_1286 < 6u)
+                                    {
+                                        bool _1301;
+                                        if (_1286 <= 3u)
+                                        {
+                                            _1301 = ((type_PushConstant_CommonRenderParams[3].w >> (_1286 & 31u)) & 1u) != 0u;
+                                        }
+                                        else
+                                        {
+                                            _1301 = false;
+                                        }
+                                        bvec2 _1302 = bvec2(_1301);
+                                        _1320 = texelFetch(SPIRV_Cross_Combinedg_layerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_1302.x ? _1222.x : _1120.x, _1302.y ? _1222.y : _1120.y), _1286)), int(0u));
+                                        break;
+                                    }
+                                    if (_1286 <= 7u)
+                                    {
+                                        bvec2 _1312 = bvec2(_140);
+                                        _1320 = texelFetch(SPIRV_Cross_Combinedg_spriteLayerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_1312.x ? _1120.x : _1222.x, _1312.y ? _1120.y : _1222.y), _1286 - 6u)), int(0u));
+                                        break;
+                                    }
+                                    _1320 = uvec4(0u);
                                     break;
                                 } while(false);
-                                _853 = _852;
+                                _1321 = _1320;
+                                break;
+                            }
+                            case 6u:
+                            {
+                                uint _1253 = _1222.y;
+                                bool _1258;
+                                if (_106 >= 2u)
+                                {
+                                    _1258 = !_111;
+                                }
+                                else
+                                {
+                                    _1258 = false;
+                                }
+                                uint _1263;
+                                if (_1258)
+                                {
+                                    _1263 = _1253 >> 1u;
+                                }
+                                else
+                                {
+                                    _1263 = _1253;
+                                }
+                                uint _1264 = _1263 + 512u;
+                                _1321 = uvec4(g_lnclBackIn._m0[_1264] & 255u, (g_lnclBackIn._m0[_1264] >> 8u) & 255u, (g_lnclBackIn._m0[_1264] >> 16u) & 255u, _101);
+                                break;
+                            }
+                            case 7u:
+                            {
+                                uint _1234 = _1222.y;
+                                bool _1239;
+                                if (_106 >= 2u)
+                                {
+                                    _1239 = !_111;
+                                }
+                                else
+                                {
+                                    _1239 = false;
+                                }
+                                uint _1244;
+                                if (_1239)
+                                {
+                                    _1244 = _1234 >> 1u;
+                                }
+                                else
+                                {
+                                    _1244 = _1234;
+                                }
+                                _1321 = uvec4(g_lnclBackIn._m0[_1244] & 255u, (g_lnclBackIn._m0[_1244] >> 8u) & 255u, (g_lnclBackIn._m0[_1244] >> 16u) & 255u, _101);
+                                break;
+                            }
+                            default:
+                            {
+                                _1321 = uvec4(0u);
+                                break;
+                            }
+                        }
+                        uvec4 _1421;
+                        switch (_1100)
+                        {
+                            case 0u:
+                            {
+                            }
+                            case 8u:
+                            {
+                            }
+                            case 1u:
+                            {
+                            }
+                            case 2u:
+                            {
+                            }
+                            case 3u:
+                            {
+                            }
+                            case 4u:
+                            {
+                            }
+                            case 5u:
+                            {
+                                uint _1386;
+                                switch (_1100)
+                                {
+                                    case 0u:
+                                    {
+                                        _1386 = 6u;
+                                        break;
+                                    }
+                                    case 8u:
+                                    {
+                                        _1386 = 7u;
+                                        break;
+                                    }
+                                    case 1u:
+                                    {
+                                        _1386 = 4u;
+                                        break;
+                                    }
+                                    case 2u:
+                                    {
+                                        _1386 = (((type_PushConstant_CommonRenderParams[0].z >> 11u) & 1u) != 0u) ? 5u : 0u;
+                                        break;
+                                    }
+                                    case 3u:
+                                    {
+                                        _1386 = 1u;
+                                        break;
+                                    }
+                                    case 4u:
+                                    {
+                                        _1386 = 2u;
+                                        break;
+                                    }
+                                    case 5u:
+                                    {
+)glsl",
+    R"glsl(                                        _1386 = 3u;
+                                        break;
+                                    }
+                                    default:
+                                    {
+                                        _1386 = 8u;
+                                        break;
+                                    }
+                                }
+                                uvec4 _1420;
+                                do
+                                {
+                                    if (_1386 < 6u)
+                                    {
+                                        bool _1401;
+                                        if (_1386 <= 3u)
+                                        {
+                                            _1401 = ((type_PushConstant_CommonRenderParams[3].w >> (_1386 & 31u)) & 1u) != 0u;
+                                        }
+                                        else
+                                        {
+                                            _1401 = false;
+                                        }
+                                        bvec2 _1402 = bvec2(_1401);
+                                        _1420 = texelFetch(SPIRV_Cross_Combinedg_layerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_1402.x ? _186.x : _183.x, _1402.y ? _186.y : _183.y), _1386)), int(0u));
+                                        break;
+                                    }
+                                    if (_1386 <= 7u)
+                                    {
+                                        bvec2 _1412 = bvec2(_140);
+                                        _1420 = texelFetch(SPIRV_Cross_Combinedg_spriteLayerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_1412.x ? _183.x : _186.x, _1412.y ? _183.y : _186.y), _1386 - 6u)), int(0u));
+                                        break;
+                                    }
+                                    _1420 = uvec4(0u);
+                                    break;
+                                } while(false);
+                                _1421 = _1420;
+                                break;
+                            }
+                            case 6u:
+                            {
+                                uint _1353 = _186.y;
+                                bool _1358;
+                                if (_106 >= 2u)
+                                {
+                                    _1358 = !_111;
+                                }
+                                else
+                                {
+                                    _1358 = false;
+                                }
+                                uint _1363;
+                                if (_1358)
+                                {
+                                    _1363 = _1353 >> 1u;
+                                }
+                                else
+                                {
+                                    _1363 = _1353;
+                                }
+                                uint _1364 = _1363 + 512u;
+                                _1421 = uvec4(g_lnclBackIn._m0[_1364] & 255u, (g_lnclBackIn._m0[_1364] >> 8u) & 255u, (g_lnclBackIn._m0[_1364] >> 16u) & 255u, _101);
+                                break;
+                            }
+                            case 7u:
+                            {
+                                uint _1334 = _186.y;
+                                bool _1339;
+                                if (_106 >= 2u)
+                                {
+                                    _1339 = !_111;
+                                }
+                                else
+                                {
+                                    _1339 = false;
+                                }
+                                uint _1344;
+                                if (_1339)
+                                {
+                                    _1344 = _1334 >> 1u;
+                                }
+                                else
+                                {
+                                    _1344 = _1334;
+                                }
+                                _1421 = uvec4(g_lnclBackIn._m0[_1344] & 255u, (g_lnclBackIn._m0[_1344] >> 8u) & 255u, (g_lnclBackIn._m0[_1344] >> 16u) & 255u, _101);
+                                break;
+                            }
+                            default:
+                            {
+                                _1421 = uvec4(0u);
+                                break;
+                            }
+                        }
+                        _1427 = (((_1220.xyz + _1321.xyz) >> uvec3(1u)) + _1421.xyz) >> uvec3(1u);
+                    }
+                    else
+                    {
+                        _1427 = _709.xyz;
+                    }
+                    _1429 = _1427;
+                    _1430 = _1105 ? _1100 : _359;
+                }
+                else
+                {
+                    uvec3 _1089;
+                    if (_118 ? (((type_PushConstant_CommonRenderParams[0].z >> 25u) & 1u) != 0u) : false)
+                    {
+                        bool _903;
+                        do
+                        {
+                            bool _794 = ((g_composeParams._m0[0u].colorCalcEnable >> (_359 & 31u)) & 1u) != 0u;
+                            bool _798;
+                            if (_794)
+                            {
+                                _798 = _359 >= 6u;
                             }
                             else
                             {
-                                _853 = _775.xyz;
+                                _798 = true;
                             }
-                            _1164 = _185;
-                            _1165 = _853;
-                        }
-                        _1505 = _1164;
-                        _1506 = _376;
-                        _1507 = _1165;
-                    }
-                    bool _1511;
-                    if (_134)
-                    {
-                        _1511 = _428 == 1u;
-                    }
-                    else
-                    {
-                        _1511 = false;
-                    }
-                    uvec3 _1516;
-                    if (_1511)
-                    {
-                        _1516 = (_1507 + _427) >> uvec3(1u);
-                    }
-                    else
-                    {
-                        _1516 = _1507;
-                    }
-                    uvec3 _1572;
-                    if (((type_PushConstant_CommonRenderParams[0].z >> 26u) & 1u) != 0u)
-                    {
-                        _1572 = min((_545.xyz + _1516), uvec3(255u));
-                    }
-                    else
-                    {
-                        bool _1525 = ((type_PushConstant_CommonRenderParams[0].z >> 27u) & 1u) != 0u;
-                        int _1561;
-                        if (_1525 ? _443 : false)
-                        {
-                            _1561 = int(g_composeParams._m0[0u].backLineColorCalcRatios[1]);
-                        }
-                        else
-                        {
-                            uint _1530 = _1525 ? _1506 : _374;
-                            int _1557;
-                            switch (_1530)
+                            if (_798)
+                            {
+                                _903 = _794;
+                                break;
+                            }
+                            bool _803 = ((type_PushConstant_CommonRenderParams[0].z >> 24u) & 1u) != 0u;
+                            if (_359 == 0u)
+                            {
+                                bvec2 _807 = bvec2(_140);
+                                uvec3 _811 = uvec3(uvec2(_807.x ? _183.x : _186.x, _807.y ? _183.y : _186.y), 0u);
+                                uvec4 _813 = texelFetch(SPIRV_Cross_Combinedg_spriteLayerInSPIRV_Cross_DummySampler, ivec3(_811), int(0u));
+                                uint _814 = _813.w;
+                                bool _820;
+                                if (_803)
+                                {
+                                    _820 = ((_814 >> 7u) & 1u) != 0u;
+                                }
+                                else
+                                {
+                                    _820 = false;
+                                }
+                                if (_820)
+                                {
+                                    _903 = false;
+                                    break;
+                                }
+                                uint _826 = _814 & 7u;
+                                uint _830 = (type_PushConstant_CommonRenderParams[1].x >> 12u) & 7u;
+                                bool _844;
+                                bool _845;
+                                switch ((type_PushConstant_CommonRenderParams[1].x >> 15u) & 3u)
+                                {
+                                    case 0u:
+                                    {
+                                        _844 = _826 <= _830;
+                                        _845 = true;
+                                        break;
+                                    }
+                                    case 1u:
+                                    {
+                                        _844 = _826 == _830;
+                                        _845 = true;
+                                        break;
+                                    }
+                                    case 2u:
+                                    {
+                                        _844 = _826 >= _830;
+                                        _845 = true;
+                                        break;
+                                    }
+                                    case 3u:
+                                    {
+                                        _844 = ((texelFetch(SPIRV_Cross_Combinedg_spriteAttrsInSPIRV_Cross_DummySampler, ivec3(_811), int(0u)).x >> 5u) & 1u) != 0u;
+                                        _845 = true;
+                                        break;
+                                    }
+                                    default:
+                                    {
+                                        _844 = _99;
+                                        _845 = false;
+                                        break;
+                                    }
+                                }
+                                if (_845)
+                                {
+                                    _903 = _844;
+                                    break;
+                                }
+                                _903 = false;
+                                break;
+                            }
+                            uint _860;
+                            switch (_359)
                             {
                                 case 0u:
                                 {
-                                    bvec2 _1547 = bvec2(_148);
-                                    _1557 = int(texelFetch(SPIRV_Cross_Combinedg_spriteAttrsInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_1547.x ? _200.x : _203.x, _1547.y ? _200.y : _203.y), 0u)), int(0u)).x & 31u);
+                                    _860 = 6u;
                                     break;
+                                }
+                                case 8u:
+                                {
+                                    _860 = 7u;
+                                    break;
+                                }
+                                case 1u:
+                                {
+                                    _860 = 4u;
+                                    break;
+                                }
+                                case 2u:
+                                {
+                                    _860 = (((type_PushConstant_CommonRenderParams[0].z >> 11u) & 1u) != 0u) ? 5u : 0u;
+                                    break;
+                                }
+                                case 3u:
+                                {
+                                    _860 = 1u;
+                                    break;
+                                }
+                                case 4u:
+                                {
+                                    _860 = 2u;
+                                    break;
+                                }
+                                case 5u:
+                                {
+                                    _860 = 3u;
+                                    break;
+                                }
+                                default:
+                                {
+                                    _860 = 8u;
+                                    break;
+                                }
+                            }
+                            uvec4 _894;
+                            do
+                            {
+                                if (_860 < 6u)
+                                {
+                                    bool _875;
+                                    if (_860 <= 3u)
+                                    {
+                                        _875 = ((type_PushConstant_CommonRenderParams[3].w >> (_860 & 31u)) & 1u) != 0u;
+                                    }
+                                    else
+                                    {
+                                        _875 = false;
+                                    }
+                                    bvec2 _876 = bvec2(_875);
+                                    _894 = texelFetch(SPIRV_Cross_Combinedg_layerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_876.x ? _186.x : _183.x, _876.y ? _186.y : _183.y), _860)), int(0u));
+                                    break;
+                                }
+                                if (_860 <= 7u)
+                                {
+                                    bvec2 _886 = bvec2(_140);
+                                    _894 = texelFetch(SPIRV_Cross_Combinedg_spriteLayerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_886.x ? _183.x : _186.x, _886.y ? _183.y : _186.y), _860 - 6u)), int(0u));
+                                    break;
+                                }
+                                _894 = uvec4(0u);
+                                break;
+                            } while(false);
+                            bool _901;
+                            if (_803)
+                            {
+                                _901 = ((_894.w >> 6u) & 1u) != 0u;
+                            }
+                            else
+                            {
+                                _901 = false;
+                            }
+                            _903 = !_901;
+                            break;
+                        } while(false);
+                        uvec3 _1008;
+                        if (_903)
+                        {
+                            uvec4 _1004;
+                            switch (_361)
+                            {
+                                case 0u:
+                                {
+                                }
+                                case 8u:
+                                {
                                 }
                                 case 1u:
                                 {
@@ -2109,226 +1580,509 @@ void main()
                                 }
                                 case 5u:
                                 {
-                                    _1557 = int(g_composeParams._m0[0u].bgColorCalcRatios[_1530 - 1u]);
+                                    uint _969;
+                                    switch (_361)
+                                    {
+                                        case 0u:
+                                        {
+                                            _969 = 6u;
+                                            break;
+                                        }
+                                        case 8u:
+                                        {
+                                            _969 = 7u;
+                                            break;
+                                        }
+                                        case 1u:
+                                        {
+                                            _969 = 4u;
+                                            break;
+                                        }
+                                        case 2u:
+                                        {
+                                            _969 = (((type_PushConstant_CommonRenderParams[0].z >> 11u) & 1u) != 0u) ? 5u : 0u;
+                                            break;
+                                        }
+                                        case 3u:
+                                        {
+                                            _969 = 1u;
+                                            break;
+                                        }
+                                        case 4u:
+                                        {
+                                            _969 = 2u;
+                                            break;
+                                        }
+                                        case 5u:
+                                        {
+                                            _969 = 3u;
+                                            break;
+                                        }
+                                        default:
+                                        {
+)glsl",
+    R"glsl(                                            _969 = 8u;
+                                            break;
+                                        }
+                                    }
+                                    uvec4 _1003;
+                                    do
+                                    {
+                                        if (_969 < 6u)
+                                        {
+                                            bool _984;
+                                            if (_969 <= 3u)
+                                            {
+                                                _984 = ((type_PushConstant_CommonRenderParams[3].w >> (_969 & 31u)) & 1u) != 0u;
+                                            }
+                                            else
+                                            {
+                                                _984 = false;
+                                            }
+                                            bvec2 _985 = bvec2(_984);
+                                            _1003 = texelFetch(SPIRV_Cross_Combinedg_layerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_985.x ? _186.x : _183.x, _985.y ? _186.y : _183.y), _969)), int(0u));
+                                            break;
+                                        }
+                                        if (_969 <= 7u)
+                                        {
+                                            bvec2 _995 = bvec2(_140);
+                                            _1003 = texelFetch(SPIRV_Cross_Combinedg_spriteLayerInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_995.x ? _183.x : _186.x, _995.y ? _183.y : _186.y), _969 - 6u)), int(0u));
+                                            break;
+                                        }
+                                        _1003 = uvec4(0u);
+                                        break;
+                                    } while(false);
+                                    _1004 = _1003;
                                     break;
                                 }
                                 case 6u:
                                 {
-                                    _1557 = int(g_composeParams._m0[0u].backLineColorCalcRatios[0]);
+                                    uint _936 = _186.y;
+                                    bool _941;
+                                    if (_106 >= 2u)
+                                    {
+                                        _941 = !_111;
+                                    }
+                                    else
+                                    {
+                                        _941 = false;
+                                    }
+                                    uint _946;
+                                    if (_941)
+                                    {
+                                        _946 = _936 >> 1u;
+                                    }
+                                    else
+                                    {
+                                        _946 = _936;
+                                    }
+                                    uint _947 = _946 + 512u;
+                                    _1004 = uvec4(g_lnclBackIn._m0[_947] & 255u, (g_lnclBackIn._m0[_947] >> 8u) & 255u, (g_lnclBackIn._m0[_947] >> 16u) & 255u, _101);
+                                    break;
+                                }
+                                case 7u:
+                                {
+                                    uint _917 = _186.y;
+                                    bool _922;
+                                    if (_106 >= 2u)
+                                    {
+                                        _922 = !_111;
+                                    }
+                                    else
+                                    {
+                                        _922 = false;
+                                    }
+                                    uint _927;
+                                    if (_922)
+                                    {
+                                        _927 = _917 >> 1u;
+                                    }
+                                    else
+                                    {
+                                        _927 = _917;
+                                    }
+                                    _1004 = uvec4(g_lnclBackIn._m0[_927] & 255u, (g_lnclBackIn._m0[_927] >> 8u) & 255u, (g_lnclBackIn._m0[_927] >> 16u) & 255u, _101);
                                     break;
                                 }
                                 default:
                                 {
-                                    _1557 = 31;
+                                    _1004 = uvec4(0u);
                                     break;
                                 }
                             }
-                            _1561 = _1557;
+                            _1008 = (_709.xyz + _1004.xyz) >> uvec3(1u);
                         }
-                        ivec3 _1562 = ivec3(_1516);
-                        _1572 = uvec3(_1562 + (((ivec3(_545.xyz) - _1562) * ivec3(_1561)) >> ivec3(5)));
+                        else
+                        {
+                            _1008 = _709.xyz;
+                        }
+                        uvec3 _1088;
+                        if (_377)
+                        {
+                            uvec3 _1077;
+                            do
+                            {
+                                bool _1023;
+                                if (_357 != 1u)
+                                {
+                                    bool _1022;
+                                    if (_357 == 2u)
+                                    {
+                                        _1022 = ((type_PushConstant_CommonRenderParams[0].z >> 11u) & 1u) != 0u;
+                                    }
+                                    else
+                                    {
+                                        _1022 = false;
+                                    }
+                                    _1023 = _1022;
+                                }
+                                else
+                                {
+                                    _1023 = true;
+                                }
+                                if (_1023)
+                                {
+                                    uint _1026 = _186.y;
+                                    bool _1031;
+                                    if (_106 >= 2u)
+                                    {
+                                        _1031 = !_111;
+                                    }
+                                    else
+                                    {
+                                        _1031 = false;
+                                    }
+                                    uint _1036;
+                                    if (_1031)
+                                    {
+                                        _1036 = _1026 >> 1u;
+                                    }
+                                    else
+                                    {
+                                        _1036 = _1026;
+                                    }
+                                    uint _1037 = _186.x;
+                                    uint _1044;
+                                    do
+                                    {
+                                        if (_117)
+                                        {
+                                            _1044 = _1037 >> 1u;
+                                            break;
+                                        }
+                                        else
+                                        {
+                                            _1044 = _1037;
+                                            break;
+                                        }
+                                        break; // unreachable workaround
+                                    } while(false);
+                                    bool _1049;
+                                    if (_1044 < 352u)
+                                    {
+                                        _1049 = _1036 >= 512u;
+                                    }
+                                    else
+                                    {
+                                        _1049 = true;
+                                    }
+                                    if (_1049)
+                                    {
+                                        _1077 = uvec3(0u);
+                                        break;
+                                    }
+                                    _1077 = texelFetch(SPIRV_Cross_Combinedg_rbgLineColorInSPIRV_Cross_DummySampler, ivec3(uvec3(_1044, _1036, 5u - _356)), int(0u)).xyz;
+                                    break;
+                                }
+                                uint _1057 = _186.y;
+                                bool _1062;
+                                if (_106 >= 2u)
+                                {
+                                    _1062 = !_111;
+                                }
+                                else
+                                {
+                                    _1062 = false;
+                                }
+                                uint _1067;
+                                if (_1062)
+                                {
+                                    _1067 = _1057 >> 1u;
+                                }
+                                else
+                                {
+                                    _1067 = _1057;
+                                }
+                                _1077 = uvec4(g_lnclBackIn._m0[_1067] & 255u, (g_lnclBackIn._m0[_1067] >> 8u) & 255u, (g_lnclBackIn._m0[_1067] >> 16u) & 255u, _101).xyz;
+                                break;
+                            } while(false);
+                            uvec3 _1087;
+                            if (((g_composeParams._m0[0u].colorCalcEnable >> 7u) & 1u) != 0u)
+                            {
+                                _1087 = (_1008 + _1077) >> uvec3(1u);
+                            }
+                            else
+                            {
+                                _1087 = _1077;
+                            }
+                            _1088 = _1087;
+                        }
+                        else
+                        {
+                            _1088 = _1008;
+                        }
+                        _1089 = _1088;
                     }
-                    _1573 = _1505;
-                    _1574 = _1572;
+                    else
+                    {
+                        uvec3 _787;
+                        if (_377)
+                        {
+                            uvec3 _786;
+                            do
+                            {
+                                bool _732;
+                                if (_357 != 1u)
+                                {
+                                    bool _731;
+                                    if (_357 == 2u)
+                                    {
+                                        _731 = ((type_PushConstant_CommonRenderParams[0].z >> 11u) & 1u) != 0u;
+                                    }
+                                    else
+                                    {
+                                        _731 = false;
+                                    }
+                                    _732 = _731;
+                                }
+                                else
+                                {
+                                    _732 = true;
+                                }
+                                if (_732)
+                                {
+                                    uint _735 = _186.y;
+                                    bool _740;
+                                    if (_106 >= 2u)
+                                    {
+                                        _740 = !_111;
+                                    }
+                                    else
+                                    {
+                                        _740 = false;
+                                    }
+                                    uint _745;
+                                    if (_740)
+                                    {
+                                        _745 = _735 >> 1u;
+                                    }
+                                    else
+                                    {
+                                        _745 = _735;
+                                    }
+                                    uint _746 = _186.x;
+                                    uint _753;
+                                    do
+                                    {
+                                        if (_117)
+                                        {
+                                            _753 = _746 >> 1u;
+                                            break;
+                                        }
+                                        else
+                                        {
+                                            _753 = _746;
+                                            break;
+                                        }
+                                        break; // unreachable workaround
+                                    } while(false);
+                                    bool _758;
+                                    if (_753 < 352u)
+                                    {
+                                        _758 = _745 >= 512u;
+                                    }
+                                    else
+                                    {
+                                        _758 = true;
+                                    }
+                                    if (_758)
+                                    {
+                                        _786 = uvec3(0u);
+                                        break;
+                                    }
+                                    _786 = texelFetch(SPIRV_Cross_Combinedg_rbgLineColorInSPIRV_Cross_DummySampler, ivec3(uvec3(_753, _745, 5u - _356)), int(0u)).xyz;
+                                    break;
+                                }
+                                uint _766 = _186.y;
+                                bool _771;
+                                if (_106 >= 2u)
+                                {
+                                    _771 = !_111;
+                                }
+                                else
+                                {
+                                    _771 = false;
+                                }
+                                uint _776;
+                                if (_771)
+                                {
+                                    _776 = _766 >> 1u;
+                                }
+                                else
+                                {
+                                    _776 = _766;
+                                }
+                                _786 = uvec4(g_lnclBackIn._m0[_776] & 255u, (g_lnclBackIn._m0[_776] >> 8u) & 255u, (g_lnclBackIn._m0[_776] >> 16u) & 255u, _101).xyz;
+                                break;
+                            } while(false);
+                            _787 = _786;
+                        }
+                        else
+                        {
+                            _787 = _709.xyz;
+                        }
+                        _1089 = _787;
+                    }
+                    _1429 = _1089;
+                    _1430 = _359;
+                }
+                uvec3 _1486;
+                if (((type_PushConstant_CommonRenderParams[0].z >> 26u) & 1u) != 0u)
+                {
+                    _1486 = min((_479.xyz + _1429), uvec3(255u));
                 }
                 else
                 {
-                    _1573 = _185;
-                    _1574 = _545.xyz;
-                }
-                bvec2 _1575 = bvec2(_148);
-                uvec2 _1576 = uvec2(_1575.x ? _200.x : _203.x, _1575.y ? _200.y : _203.y);
-                uint _1577 = _1576.x;
-                uvec3 _1579 = uvec3(_1577, _1576.y, 0u);
-                uvec3 _1627;
-                if ((texelFetch(SPIRV_Cross_Combinedg_spriteLayerInSPIRV_Cross_DummySampler, ivec3(_1579), int(0u)).w & 7u) >= _107[0])
-                {
-                    uvec4 _1590 = texelFetch(SPIRV_Cross_Combinedg_spriteAttrsInSPIRV_Cross_DummySampler, ivec3(_1579), int(0u));
-                    uint _1591 = _1590.x;
-                    bool _1604;
-                    if (((type_PushConstant_CommonRenderParams[1].x >> 20u) & 1u) == 0u)
+                    bool _1439 = ((type_PushConstant_CommonRenderParams[0].z >> 27u) & 1u) != 0u;
+                    int _1475;
+                    if (_1439 ? _377 : false)
                     {
-                        _1604 = ((_1591 >> 6u) & 1u) != 0u;
+                        _1475 = int(g_composeParams._m0[0u].backLineColorCalcRatios[1]);
                     }
                     else
                     {
-                        _1604 = false;
-                    }
-                    uvec3 _1626;
-                    if ((((_1591 >> 7u) & 3u) != 1u) ? _1604 : true)
-                    {
-                        bool _1621;
-                        if (_374 == 0u)
-                        {
-                            _1621 = ((_1591 >> 6u) & 1u) != 0u;
-                        }
-                        else
-                        {
-                            _1621 = ((g_composeParams._m0[0u].shadowEnable >> _551) & 1u) != 0u;
-                        }
-                        uvec3 _1625;
-                        if (_1621)
-                        {
-                            _1625 = _1574 >> uvec3(1u);
-                        }
-                        else
-                        {
-                            _1625 = _1574;
-                        }
-                        _1626 = _1625;
-                    }
-                    else
-                    {
-                        _1626 = _1574;
-                    }
-                    _1627 = _1626;
-                }
 )glsl",
-    R"glsl(                else
-                {
-                    _1627 = _1574;
-                }
-                uvec3 _1652;
-                if (((g_composeParams._m0[0u].colorOffsetEnable >> _551) & 1u) != 0u)
-                {
-                    ivec3 _1647;
-                    if (((g_composeParams._m0[0u].colorOffsetSelect >> _551) & 1u) != 0u)
-                    {
-                        _1647 = g_composeParams._m0[0u].colorOffsetB;
-                    }
-                    else
-                    {
-                        _1647 = g_composeParams._m0[0u].colorOffsetA;
-                    }
-                    _1652 = uvec3(clamp(ivec3(_1627) + _1647, ivec3(0), ivec3(255)));
-                }
-                else
-                {
-                    _1652 = _1627;
-                }
-                bool _1656;
-                if (_134)
-                {
-                    _1656 = _428 == 0u;
-                }
-                else
-                {
-                    _1656 = false;
-                }
-                bool _1741;
-                uvec3 _1742;
-                uvec3 _1743;
-                if (_1656)
-                {
-                    bool _1690;
-                    do
-                    {
-                        if (((type_PushConstant_CommonRenderParams[1].x >> 11u) & 1u) == 0u)
-                        {
-                            _1690 = false;
-                            break;
-                        }
-                        uint _1669 = (type_PushConstant_CommonRenderParams[1].x >> 12u) & 7u;
-                        bool _1687;
-                        bool _1688;
-                        switch ((type_PushConstant_CommonRenderParams[1].x >> 15u) & 3u)
+    R"glsl(                        uint _1444 = _1439 ? _1430 : _357;
+                        int _1471;
+                        switch (_1444)
                         {
                             case 0u:
                             {
-                                _1687 = _426 <= _1669;
-                                _1688 = true;
+                                bvec2 _1461 = bvec2(_140);
+                                _1471 = int(texelFetch(SPIRV_Cross_Combinedg_spriteAttrsInSPIRV_Cross_DummySampler, ivec3(uvec3(uvec2(_1461.x ? _183.x : _186.x, _1461.y ? _183.y : _186.y), 0u)), int(0u)).x & 31u);
                                 break;
                             }
                             case 1u:
                             {
-                                _1687 = _426 == _1669;
-                                _1688 = true;
-                                break;
                             }
                             case 2u:
                             {
-                                _1687 = _426 >= _1669;
-                                _1688 = true;
-                                break;
                             }
                             case 3u:
                             {
-                                _1687 = ((texelFetch(SPIRV_Cross_Combinedg_spriteAttrsInSPIRV_Cross_DummySampler, ivec3(uvec3(_1577, _1576.y, 1u)), int(0u)).x >> 5u) & 1u) != 0u;
-                                _1688 = true;
+                            }
+                            case 4u:
+                            {
+                            }
+                            case 5u:
+                            {
+                                _1471 = int(g_composeParams._m0[0u].bgColorCalcRatios[_1444 - 1u]);
+                                break;
+                            }
+                            case 6u:
+                            {
+                                _1471 = int(g_composeParams._m0[0u].backLineColorCalcRatios[0]);
                                 break;
                             }
                             default:
                             {
-                                _1687 = _180;
-                                _1688 = false;
+                                _1471 = 31;
                                 break;
                             }
                         }
-                        if (_1688)
-                        {
-                            _1690 = _1687;
-                            break;
-                        }
-                        _1690 = false;
-                        break;
-                    } while(false);
-                    uvec3 _1716;
-                    if (_1690)
-                    {
-                        uvec3 _1715;
-                        if (((type_PushConstant_CommonRenderParams[0].z >> 26u) & 1u) != 0u)
-                        {
-                            _1715 = min((_427 + _1652), uvec3(255u));
-                        }
-                        else
-                        {
-                            ivec3 _1705 = ivec3(_1652);
-                            _1715 = uvec3(_1705 + (((ivec3(_427) - _1705) * ivec3(int(texelFetch(SPIRV_Cross_Combinedg_spriteAttrsInSPIRV_Cross_DummySampler, ivec3(uvec3(_1577, _1576.y, 1u)), int(0u)).x & 31u))) >> ivec3(5)));
-                        }
-                        _1716 = _1715;
+                        _1475 = _1471;
                     }
-                    else
-                    {
-                        _1716 = _427;
-                    }
-                    uvec3 _1738;
-                    if ((g_composeParams._m0[0u].colorOffsetEnable & 1u) != 0u)
-                    {
-                        ivec3 _1733;
-                        if ((g_composeParams._m0[0u].colorOffsetSelect & 1u) != 0u)
-                        {
-                            _1733 = g_composeParams._m0[0u].colorOffsetB;
-                        }
-                        else
-                        {
-                            _1733 = g_composeParams._m0[0u].colorOffsetA;
-                        }
-                        _1738 = uvec3(clamp(ivec3(_1716) + _1733, ivec3(0), ivec3(255)));
-                    }
-                    else
-                    {
-                        _1738 = _1716;
-                    }
-                    _1741 = _1690;
-                    _1742 = _1738;
-                    _1743 = (_1652 + _1738) >> uvec3(1u);
+                    ivec3 _1476 = ivec3(_1429);
+                    _1486 = uvec3(_1476 + (((ivec3(_479.xyz) - _1476) * ivec3(_1475)) >> ivec3(5)));
+                }
+                _1487 = _1486;
+            }
+            else
+            {
+                _1487 = _479.xyz;
+            }
+            bvec2 _1488 = bvec2(_140);
+            uvec3 _1492 = uvec3(uvec2(_1488.x ? _183.x : _186.x, _1488.y ? _183.y : _186.y), 0u);
+            uvec3 _1538;
+            if ((texelFetch(SPIRV_Cross_Combinedg_spriteLayerInSPIRV_Cross_DummySampler, ivec3(_1492), int(0u)).w & 7u) >= (_223 >> 3u))
+            {
+                uvec4 _1501 = texelFetch(SPIRV_Cross_Combinedg_spriteAttrsInSPIRV_Cross_DummySampler, ivec3(_1492), int(0u));
+                uint _1502 = _1501.x;
+                bool _1515;
+                if (((type_PushConstant_CommonRenderParams[1].x >> 20u) & 1u) == 0u)
+                {
+                    _1515 = ((_1502 >> 6u) & 1u) != 0u;
                 }
                 else
                 {
-                    _1741 = _180;
-                    _1742 = _427;
-                    _1743 = _1652;
+                    _1515 = false;
                 }
-                _181 = _1741;
-                _184 = _1742;
-                _186 = _1573;
-                _188 = _673;
-                _1744 = _1743;
-                break;
-            } while(false);
-            uvec3 _1745 = min(_1744, uvec3(255u));
-            g_compositeOut._m0[(_200.y * (_140.x * _143)) + _200.x] = ((_1745.x | (_1745.y << 8u)) | (_1745.z << 16u)) | 4278190080u;
-        }
+                uvec3 _1537;
+                if ((((_1502 >> 7u) & 3u) != 1u) ? _1515 : true)
+                {
+                    bool _1532;
+                    if (_357 == 0u)
+                    {
+                        _1532 = ((_1502 >> 6u) & 1u) != 0u;
+                    }
+                    else
+                    {
+                        _1532 = ((g_composeParams._m0[0u].shadowEnable >> _485) & 1u) != 0u;
+                    }
+                    uvec3 _1536;
+                    if (_1532)
+                    {
+                        _1536 = _1487 >> uvec3(1u);
+                    }
+                    else
+                    {
+                        _1536 = _1487;
+                    }
+                    _1537 = _1536;
+                }
+                else
+                {
+                    _1537 = _1487;
+                }
+                _1538 = _1537;
+            }
+            else
+            {
+                _1538 = _1487;
+            }
+            uvec3 _1563;
+            if (((g_composeParams._m0[0u].colorOffsetEnable >> _485) & 1u) != 0u)
+            {
+                ivec3 _1558;
+                if (((g_composeParams._m0[0u].colorOffsetSelect >> _485) & 1u) != 0u)
+                {
+                    _1558 = g_composeParams._m0[0u].colorOffsetB;
+                }
+                else
+                {
+                    _1558 = g_composeParams._m0[0u].colorOffsetA;
+                }
+                _1563 = uvec3(clamp(ivec3(_1538) + _1558, ivec3(0), ivec3(255)));
+            }
+            else
+            {
+                _1563 = _1538;
+            }
+            _1564 = _1563;
+            break;
+        } while(false);
+        uvec3 _1565 = min(_1564, uvec3(255u));
+        g_compositeOut._m0[(_183.y * (_132.x * _135)) + _183.x] = ((_1565.x | (_1565.y << 8u)) | (_1565.z << 16u)) | 4278190080u;
         break;
     } while(false);
 }
@@ -2350,12 +2104,12 @@ inline constexpr GlBinding kVdp2ComposeGlBindings[] = {
 inline constexpr GlProgramSource kVdp2ComposeGl{
     .name = "vdp2_compose",
     .chunks = kVdp2ComposeGlslChunks,
-    .chunkCount = 7,
+    .chunkCount = 6,
     .bindings = kVdp2ComposeGlBindings,
     .bindingCount = 8,
     .pushName = "type_PushConstant_CommonRenderParams",
     .pushVec4Count = 4,
-    .localSize = {32, 1, 1},
+    .localSize = {64, 2, 1},
 };
 
 } // namespace brimir::gpu::shaders
