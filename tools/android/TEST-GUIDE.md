@@ -405,17 +405,20 @@ Open the log and find the new `Device report:` line. Expect one of two results:
   frames), never a black screen. A black screen with a fallback is a bug: report it. **[not tested]** on hardware
   (the fallback path was tested with a fake old Vulkan version on a PC, not on a phone).
 
-**Internal resolution above 1x is not available on Android yet.** On the Android build the option **Internal
-Resolution** lists only "1x (Native)", and RetroArch itself resets an older setting of 2x or more to 1x (it
-is not in the option list on Android). The core's own cap, with one log line
-(`Internal resolution 2x is not available on Android (it can freeze some phone GPUs); using 1x`), only applies to
-frontends that still pass such a value and to hand-edited options. Why: on the A56,
-2x froze the phone **[A56]**: RetroArch stopped answering, the phone's display composer aborted on its watchdog
-and Android restarted. The same freeze happened with Brimir's test tool alone, without RetroArch, at 2x from the
-start of a game (Sega Rally's attract demo): a GPU job of the VDP1 upscaling never finished on the Xclipse 540. It is
-not that the work is too heavy (heavier frames finished), and it also happens without switching the option while
-playing.
-Whether the fault is in Brimir's shader or in the phone's GPU driver is still open; it is being investigated.
+**Internal resolution goes up to 2x on Android, and 1x is the default.** 2x was tested on one device only, a Retroid
+Pocket 6 (Snapdragon 8 Gen 2, Adreno 740): try it after everything above works at 1x, and **save your game first**. On the
+A56 an older version froze the phone at 2x **[A56]**: RetroArch stopped answering and Android restarted, because a GPU job
+of the VDP1 upscaling never finished on the Xclipse 540. The shaders have changed a lot since, but 2x has not been tried on
+that phone again and the cause is not known.
+
+1. While a game runs, open Quick Menu > **Core Options** > **Internal Resolution** and choose **2x**. It applies at once:
+   the edges of 3D models get smoother.
+2. Play for 10 minutes or so. Look for missing dots, flickering and gaps, and note the frame rate and how warm the device
+   gets.
+3. If the device freezes, restart it and set the option back to **1x** before you play that game. If it freezes as soon as
+   the game loads, set Settings > Drivers > Video to `gl` first (the core then uses the software renderer), and back to
+   `vulkan` afterwards. Report the game, and whether **VDP1 Upscaling** = Disabled at 2x avoids it.
+
 **VDP1 Upscaling** does nothing at 1x.
 
 Read the frame rate for each game again (step 14) and write it down.

@@ -323,12 +323,12 @@ TEST_CASE("VDP1 front half: batches split at swaps and capacities, not at mode c
 
         Fixture g;
         g.front->SetBatchLimitsForTesting({.fragments = 100});
-        g.Execute(g.Polygon(10, 10, 20)); // 21 lines x 42 slots
+        g.Execute(g.Polygon(10, 10, 20)); // 21 lines x 21 slots
         const Vdp1OpList gops = g.front->TakeOps();
         for (const Vdp1DrawBatch &b : gops.batches) {
             CHECK(b.fragmentCount <= 100);
         }
-        CHECK(gops.batches.size() == 11);
+        CHECK(gops.batches.size() == 6);
 
         Fixture h;
         h.front->SetBatchLimitsForTesting({.commands = 2});
@@ -340,7 +340,7 @@ TEST_CASE("VDP1 front half: batches split at swaps and capacities, not at mode c
         CHECK(hops.batches[0].cmdCount == 2);
         CHECK(hops.batches[2].cmdCount == 1);
     }
-    SECTION("fragment bases are each batch's prefix sums of 2 x Length()") {
+    SECTION("fragment bases are each batch's prefix sums of the lines' slots") {
         Fixture f;
         f.Execute(f.Polygon(-5, -5, 20)); // clipped at the left and top
         const Vdp1OpList ops = f.front->TakeOps();
@@ -351,7 +351,7 @@ TEST_CASE("VDP1 front half: batches split at swaps and capacities, not at mode c
             vdp::LineStepper<> line{{static_cast<int32_t>(s.x0), static_cast<int32_t>(s.y0)},
                                     {static_cast<int32_t>(s.x1), static_cast<int32_t>(s.y1)}, true};
             line.SystemClip(319, 223);
-            base += 2 * line.Length();
+            base += line.Length(); // horizontal lines: no antialias pixels
         }
         CHECK(ops.batches[0].fragmentCount == base);
     }
@@ -501,6 +501,59 @@ TEST_CASE("VDP1 front half: the erase push constants are software's region", "[v
     CHECK(ops.erases[2].writeLimit == 2);
     CHECK(ops.erases[2].flags == Vdp1MakeEraseFlags(0, false, true));
     CHECK(Kinds(ops, ops.segments[0]) == std::vector<K>{K::Erase, K::Erase, K::Erase});
+}
+
+TEST_CASE("VDP1 front half: the area that can hold transparent mesh pixels", "[vdp1][front]") {
+    constexpr uint16_t kMesh = 0x01C0;
+    Fixture f({.deinterlace = false, .transparentMeshes = true});
+    auto &regs1 = f.state->regs1;
+    regs1.WriteTVMR(0);
+    regs1.eraseX1Latch = 0;
+    regs1.eraseX3Latch = 320;
+    regs1.eraseY1Latch = 0;
+    regs1.eraseY3Latch = 223;
+    f.front->BeginFrame();
+    f.Execute(f.Polygon(10, 20, 30));
+    CHECK(f.front->MeshArea(0, 0).Empty()); // no mesh
+    f.Execute(f.Polygon(10, 20, 30, kMesh));
+    const Vdp1MeshArea area = f.front->MeshArea(0, 0);
+    CHECK(area.pitch == 512);
+    CHECK(area.x0 == 8);
+    CHECK(area.x1 == 42);
+    CHECK(area.y0 == 18);
+    CHECK(area.y1 == 52);
+    CHECK(f.front->MeshArea(0, 1).Empty());
+    CHECK(f.front->MeshArea(1, 0).Empty());
+    f.Execute(f.Polygon(300, 200, 100, kMesh)); // as far as the system clip
+    CHECK(f.front->MeshArea(0, 0).x0 == 8);
+    CHECK(f.front->MeshArea(0, 0).x1 == 319);
+    CHECK(f.front->MeshArea(0, 0).y1 == 223);
+
+    f.front->Erase(0, 224); // the other framebuffer
+    CHECK_FALSE(f.front->MeshArea(0, 0).Empty());
+    f.state->fbIndex.Flip();
+    f.front->Erase(100, 224); // not all of the region
+    CHECK_FALSE(f.front->MeshArea(0, 0).Empty());
+    regs1.eraseX3Latch = 312;
+    f.front->Erase(0, 224);
+    CHECK_FALSE(f.front->MeshArea(0, 0).Empty());
+    regs1.eraseX3Latch = 320;
+    f.front->Erase(0, 224);
+    CHECK(f.front->MeshArea(0, 0).Empty());
+
+    // A framebuffer from a save state: where its pixels are
+    const auto fb = std::make_unique<vdp::SpriteFB>();
+    fb->fill(0);
+    (*fb)[(100 * 512 + 7) * 2 + 1] = 1;
+    (*fb)[(90 * 512 + 9) * 2] = 1;
+    f.front->SetMeshFB(1, 1, *fb);
+    CHECK(f.front->MeshArea(1, 1).x0 == 7);
+    CHECK(f.front->MeshArea(1, 1).x1 == 9);
+    CHECK(f.front->MeshArea(1, 1).y0 == 90);
+    CHECK(f.front->MeshArea(1, 1).y1 == 100);
+    fb->fill(0);
+    f.front->SetMeshFB(1, 1, *fb);
+    CHECK(f.front->MeshArea(1, 1).Empty());
 }
 
 namespace {

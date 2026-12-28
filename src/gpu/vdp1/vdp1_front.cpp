@@ -106,8 +106,83 @@ void Vdp1FrontEnd::Erase(uint64_t cycles, uint32_t vres) {
     m_ops.ops.push_back({Vdp1OpKind::Erase, static_cast<uint32_t>(m_ops.erases.size())});
     m_ops.erases.push_back(e);
     ++m_stats.erases;
+
+    if (Vdp1EraseClearMesh(e.flags) && e.x3 > e.x1 && e.y3 >= e.y1 &&
+        e.writeLimit >= (e.x3 - e.x1) * (e.y3 - e.y1 + 1)) {
+        for (uint32_t alt = 0; alt < (Vdp1EraseMirrorAlt(e.flags) ? 2u : 1u); ++alt) {
+            Vdp1MeshArea &area = m_meshAreas[alt][Vdp1EraseFb(e.flags)];
+            if (area.pitch == 1u << e.offsetShift && e.x1 <= area.x0 && e.x3 > area.x1 && e.y1 <= area.y0 &&
+                e.y3 >= area.y1) {
+                area = {};
+            }
+        }
+    }
 }
 
+void Vdp1MeshArea::Add(const Vdp1MeshArea &other) {
+    if (other.Empty()) {
+        return;
+    }
+    if (Empty()) {
+        *this = other;
+        return;
+    }
+    // Rows of another length: whole rows of the new one
+    Vdp1MeshArea old = *this;
+    if (old.pitch != other.pitch) {
+        old = {other.pitch, 0, other.pitch - 1, FirstWord() / other.pitch, LastWord() / other.pitch};
+    }
+    *this = {other.pitch, std::min(old.x0, other.x0), std::max(old.x1, other.x1), std::min(old.y0, other.y0),
+             std::max(old.y1, other.y1)};
+}
+
+void Vdp1FrontEnd::SetMeshFB(uint32_t alt, uint32_t fb, const SpriteFB &data) {
+    const uint32_t pitch = m_state.regs1.tvmr.fbSizeH >> (m_state.regs1.tvmr.pixel8Bits ? 1 : 0);
+    Vdp1MeshArea area;
+    for (uint32_t word = 0; word < data.size() / 2; ++word) {
+        if (data[word * 2] != 0 || data[word * 2 + 1] != 0) {
+            const uint32_t x = word % pitch, y = word / pitch;
+            area.Add({pitch, x, x, y, y});
+        }
+    }
+    m_meshAreas[alt & 1][fb & 1] = area;
+}
+
+// The corners' rectangle inside the system clip. A line of 2048 pixels or more can leave its corners' rectangle (its
+// 13-bit stepper wraps): the whole clip then, as for a clip that runs over the framebuffer's sides: all of it.
+void Vdp1FrontEnd::AddMeshCommand() {
+    if (!Vdp1CmdMesh(m_cmd.drawFlags) || !Vdp1RasTransparentMeshes(m_cmd.rasterFlags) || m_clipH < 0 || m_clipV < 0) {
+        return;
+    }
+    const uint32_t flags = m_cmd.rasterFlags;
+    const bool fields = Vdp1RasDeinterlace(flags) && Vdp1RasDoubleDensity(flags);
+    const uint32_t wordShift = Vdp1RasPixel8(flags) ? 1 : 0, rowShift = fields || Vdp1RasDblInterlace(flags) ? 1 : 0;
+    const uint32_t pitch = Vdp1RasFbSizeH(flags) >> wordShift, rows = kFbramSliceSize / 2 / pitch;
+
+    std::array<sint32, 2> low{INT32_MAX, INT32_MAX}, high{INT32_MIN, INT32_MIN};
+    const uint32_t coordinates = Vdp1CmdType(m_cmd.drawFlags) == 6 ? 4 : 8; // a line has two corners
+    for (uint32_t i = 0; i < coordinates; ++i) {
+        const sint32 v = static_cast<sint32>(m_cmd.vertex[i]);
+        low[i & 1] = std::min(low[i & 1], v);
+        high[i & 1] = std::max(high[i & 1], v);
+    }
+    const std::array<sint32, 2> clip{m_clipH, m_clipV};
+    const bool wraps = int64_t{high[0]} - low[0] >= 2048 || int64_t{high[1]} - low[1] >= 2048;
+    for (uint32_t i = 0; i < 2; ++i) {
+        // The N x lines (corners with fractions) can touch the next pixel
+        constexpr sint32 kMargin = 2;
+        low[i] = wraps ? 0 : std::clamp(low[i] - kMargin, 0, clip[i]);
+        high[i] = wraps ? clip[i] : std::clamp(high[i] + kMargin, 0, clip[i]);
+    }
+    Vdp1MeshArea area{pitch, AsU(low[0]) >> wordShift, AsU(high[0]) >> wordShift, AsU(low[1]) >> rowShift,
+                      AsU(high[1]) >> rowShift};
+    if (area.x1 >= pitch || area.y1 >= rows) {
+        area = {pitch, 0, pitch - 1, 0, rows - 1};
+    }
+    for (uint32_t alt = 0; alt < (fields ? 2u : 1u); ++alt) {
+        m_meshAreas[alt][m_batch.drawFB].Add(area);
+    }
+}
 // sw:364-374: VDPState wrote mem1.FBRAM[draw]; software mirrors to the alternate field and leaves the meshes alone
 void Vdp1FrontEnd::WriteFB(uint32_t address, uint16_t value, uint16_t byteMask) {
     if (m_batchOpen) {
@@ -359,6 +434,22 @@ void Vdp1FrontEnd::BeginDrawCommand(uint32_t cmdAddress, VDP1Command::Control co
     }
 }
 
+namespace {
+
+// The slots of a line of `length` pixels after SystemClip: one per pixel and, antialiased, one per minor step (each draws
+// at most one antialias pixel, and the clipped part takes no more of them than the whole line). From 2048 pixels on the
+// 13-bit stepper wraps and may take more: one per pixel.
+uint32_t LineSlots(CoordS32 a, CoordS32 b, bool antiAlias, uint32_t length) {
+    if (!antiAlias) {
+        return length;
+    }
+    const uint32_t dx = static_cast<uint32_t>(std::abs(b.x() - a.x()));
+    const uint32_t dy = static_cast<uint32_t>(std::abs(b.y() - a.y()));
+    return length + (std::max(dx, dy) < 2048 ? std::min(length, std::min(dx, dy)) : length);
+}
+
+} // namespace
+
 // VDP1PlotLine / VDP1PlotTexturedLine up to the line loop (sw:1233-1240, 1281-1299): the line's slots after SystemClip
 void Vdp1FrontEnd::AddSpan(CoordS32 a, CoordS32 b, uint32_t quadStep, uint32_t texV, uint16_t gouraudL,
                            uint16_t gouraudR) {
@@ -367,7 +458,7 @@ void Vdp1FrontEnd::AddSpan(CoordS32 a, CoordS32 b, uint32_t quadStep, uint32_t t
     }
     LineStepper<> line{a, b, Vdp1CmdAntiAlias(m_cmd.drawFlags)};
     line.SystemClip(m_clipH, m_clipV);
-    const uint32_t slots = 2u * line.Length();
+    const uint32_t slots = LineSlots(a, b, Vdp1CmdAntiAlias(m_cmd.drawFlags), line.Length());
     if (slots == 0) {
         return;
     }
@@ -394,6 +485,7 @@ void Vdp1FrontEnd::AddSpan(CoordS32 a, CoordS32 b, uint32_t quadStep, uint32_t t
         }
         m_ops.commands.push_back(m_cmd);
         m_fillState[m_batch.drawFB].Add(m_cmd.rasterFlags, m_clipH, m_clipV);
+        AddMeshCommand();
         ++m_batch.cmdCount;
         m_cmdInBatch = true;
         for (uint32_t i = 0; i < m_cmdReadCount; ++i) {

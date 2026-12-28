@@ -1116,7 +1116,7 @@ TEST_CASE("GL renderer: a creation that runs out of memory leaves nothing behind
         // layers): what was created is gone.
         CHECK(g_faults.buffers.size() == 9);
         CHECK(g_faults.textures.size() == 4);
-        CHECK(g_faults.programs.size() == 7);
+        CHECK(g_faults.programs.size() == 15);
         for (const GLuint buffer : g_faults.buffers) {
             CHECK_FALSE(isBuffer(buffer));
         }
@@ -1166,7 +1166,7 @@ TEST_CASE("GL renderer: a creation whose scaled resources fit at no scale leaves
         // The native 9 buffers and 4 textures, then a composite and a layer texture per candidate: none is left
         CHECK(g_faults.buffers.size() == 9 + 2);
         CHECK(g_faults.textures.size() == 4 + 2);
-        CHECK(g_faults.programs.size() == 7);
+        CHECK(g_faults.programs.size() == 15);
         for (const GLuint buffer : g_faults.buffers) {
             CHECK_FALSE(isBuffer(buffer));
         }
@@ -2271,7 +2271,7 @@ TEST_CASE("GL renderer: VDP1 upscaling at 2x-4x: the surface and the N x sprite 
             CHECK(r.renderer->LastNxRecordStats().spritePasses == 1);
         }
         CHECK(std::count_if(info.begin(), info.end(), [](const std::string &line) {
-                  return line.rfind("OpenGL VDP1: the 11 VDP1 upscaling programs compiled in ", 0) == 0;
+                  return line.rfind("OpenGL VDP1: the 12 VDP1 upscaling programs compiled in ", 0) == 0;
               }) == 1);
         CHECK(r.LinesWith("VDP1 upscaling programs compiled") == 0);
 

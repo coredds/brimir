@@ -141,6 +141,7 @@ static_assert(sizeof(VDP2RotParamBase) == sizeof(uint32_t) * 4);
 /// @brief Common VDP2 rendering parameters shared by all shaders.
 struct VDP2CommonRenderParams {
     // Top Y coordinate of target rendering area.
+    // Brimir: per dispatch, MakeDispatchRows(first row, rows); 0 in the front half's batches.
     HLSLuint startY;
 
     struct DisplayParams {                 //  bits  use
@@ -335,14 +336,17 @@ struct VDP2CommonRenderParams {
     // half sets it per dispatch like startY; the front half leaves it 0, which the shaders read as 1.
     HLSLuint renderScale;
     // Brimir: VDP1 upscaling (GPU stage 3): N in the N x sprite pass (renderScale N too: it decodes the N x VDP1
-    // surface into the N x sprite layers, N x N threads per native pixel) and in the compose dispatches that read those
+    // surface into the N x sprite layers, N x N dots per native pixel) and in the compose dispatches that read those
     // layers and attributes at the N x pixel; 0 everywhere else (the native sprite layers, read at the native pixel).
     // Set per dispatch by the back half; the front half leaves it 0.
     HLSLuint spriteScale;
     // Brimir: the layer each dispatch z of a backgrounds pass draws, 3 bits each from bit 0 (vdp2_bgs_passes.hpp
     // BgsPass::layers). Set per dispatch by the back half; 0 for the other passes and in the front half.
     HLSLuint bgLayers;
-    HLSLuint pad; // std430 tail (the block aligns to 8)
+    // Brimir: at internal resolution N > 1, the NBGs (bit n: NBGn) without detail between the native pixels in this
+    // frame (vdp2_bgs_passes.hpp NativeDetailNBGs): the backgrounds passes draw them, and compose reads them, at the
+    // native size in their layer of the N x background image. Set per dispatch by the back half; 0 at N = 1.
+    HLSLuint nativeNBGs;
 };
 static_assert(sizeof(VDP2CommonRenderParams) == 64);
 static_assert(sizeof(VDP2CommonRenderParams) <= 128, "must fit the minimum maxPushConstantsSize");
@@ -352,6 +356,12 @@ static_assert(sizeof(VDP2CommonRenderParams) <= 128, "must fit the minimum maxPu
 inline HLSLuint MakeOutputSize(uint32_t hres, uint32_t vres) {
     assert(hres <= kMaxResH && vres <= kMaxResV);
     return hres | (vres << 16u);
+}
+
+/// @brief Brimir: packs VDP2CommonRenderParams::startY: the dispatch rows [start, start + lines).
+inline HLSLuint MakeDispatchRows(uint32_t start, uint32_t lines) {
+    assert(start + lines <= kMaxResV);
+    return start | ((start + lines) << 16u);
 }
 
 /// @brief Global VDP2 window parameters.

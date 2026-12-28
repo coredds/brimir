@@ -263,8 +263,9 @@ TEST_CASE("VDP1 reference steppers step exactly like vdp1_steppers.hpp", "[vdp1]
     CHECK(gouraudMismatches == 0);
 }
 
-TEST_CASE("VDP1 reference span slots equal LineStepper's step count", "[vdp1][reference]") {
-    // fragBase is a prefix sum of 2 x Length() after SystemClip; a span's keys stay inside its slots
+TEST_CASE("VDP1 reference span slots hold every pixel LineStepper draws", "[vdp1][reference]") {
+    // A line's pixels after SystemClip, antialias pixels included, never outnumber its slots; without antialiasing the
+    // slots are the pixels
     TestRng rng{103};
     for (int i = 0; i < 50'000; ++i) {
         const sint32 range = i % 10 == 0 ? 3000 : 1000;
@@ -285,7 +286,21 @@ TEST_CASE("VDP1 reference span slots equal LineStepper's step count", "[vdp1][re
                                  (a.x() > cmd.clip.sysClipH && b.x() > cmd.clip.sysClipH) ||
                                  (a.y() > clipV && b.y() > clipV);
         CAPTURE(a.x(), a.y(), b.x(), b.y());
-        REQUIRE(slots == (lineClipped ? 0 : 2 * real.Length()));
+        if (lineClipped) {
+            REQUIRE(slots == 0);
+            continue;
+        }
+        const uint32 length = real.Length();
+        uint32 drawn = 0;
+        bool aa = false;
+        for (real.Step(); real.CanStep(); aa = real.Step()) {
+            drawn += aa ? 2 : 1;
+        }
+        REQUIRE(drawn <= slots);
+        REQUIRE(slots <= 2 * length);
+        if (!cmd.antiAlias) {
+            REQUIRE(slots == length);
+        }
     }
 }
 

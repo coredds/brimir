@@ -15,6 +15,7 @@
 #include <gpu/vdp2/vdp2_bgs_passes.hpp>
 #include <gpu/vdp2/vdp2_bindings.hpp>
 #include <gpu/vdp2/vdp2_front.hpp>
+#include <gpu/vdp2/vdp2_mesh_rows.hpp>
 
 #include <ymir/hw/vdp/renderer/vdp_renderer_null.hpp>
 #include <ymir/hw/vdp/renderer/vdp_renderer_sw.hpp>
@@ -1719,6 +1720,40 @@ TEST_CASE("Vdp2FrontEnd flags the batches that need the NBG fetch pass", "[vdp2]
     CHECK(needs[200]);
 }
 
+TEST_CASE("Vdp2FrontEnd flags the batches with a layer cut by the sprite window", "[vdp2][front]") {
+    // At N x sprites the native sprite pass runs for these batches only. Each layer's sprite window enable in turn:
+    // WCTLA (NBG0 bit 5, NBG1 bit 13), WCTLB (NBG2, NBG3), WCTLC (RBG0), WCTLD (colour calculation window, bit 13).
+    static constexpr struct {
+        uint32_t y, reg;
+        uint16_t value;
+        bool expected;
+    } kSteps[] = {{0, 0x0D0, 0x0202, false}, {20, 0x0D0, 0x0020, true},   {40, 0x0D0, 0x2000, true},
+                  {60, 0x0D0, 0x0000, false}, {80, 0x0D2, 0x0020, true},   {100, 0x0D2, 0x2000, true},
+                  {120, 0x0D2, 0x0000, false}, {140, 0x0D4, 0x0020, true}, {160, 0x0D4, 0x0000, false},
+                  {180, 0x0D6, 0x2000, true}, {200, 0x0D6, 0x0000, false}};
+    FrontRig rig;
+    DisplayOn(rig.writer);
+    rig.writer.Reg(BGON, 0x001F);
+    const auto &rec = rig.Run([](Vdp2SceneWriter &w, uint32_t y) {
+        for (const auto &step : kSteps) {
+            if (step.y == y) {
+                w.Reg(step.reg, step.value);
+            }
+        }
+    });
+    std::array<bool, 224> uses{};
+    for (const Vdp2Batch &b : rec.batches) {
+        for (uint32_t y = b.layerStartY; y < b.layerStartY + b.layerLines && y < uses.size(); ++y) {
+            uses[y] = b.usesSpriteWindow;
+        }
+    }
+    for (const auto &step : kSteps) {
+        CAPTURE(step.y);
+        CHECK(uses[step.y + 1] == step.expected);
+        CHECK(uses[step.y + 18] == step.expected);
+    }
+}
+
 TEST_CASE("NBGNeedsEffects selects mosaic, vertical cell scroll and the character table", "[vdp2][front]") {
     NBGParams p{};
     CHECK_FALSE(NBGNeedsEffects(p, 0));
@@ -1800,11 +1835,114 @@ TEST_CASE("SelectBgsPasses draws the layers compose reads, each with one shader"
         const BgsPasses p = SelectBgsPasses(BgsBatch(0b000101, 0b001101));
         CHECK(Layers(p.nbgs) == L{0, 6});
     }
+    SECTION("NBGs with N x N dots per native pixel have their own shaders, unless they have effects") {
+        Vdp2Batch batch = BgsBatch(0b111101, 0b001111, 0b0100);
+        batch.bitmapLayers = 0b0011;
+        const BgsPasses p = SelectBgsPasses(batch, 0b0001);
+        CHECK(Layers(p.nbgs) == L{6});
+        CHECK(Layers(p.nbgBitmaps) == L{0});
+        CHECK(Layers(p.nbgsNx) == L{3});
+        CHECK(Layers(p.nbgBitmapsNx) == L{1});
+        CHECK(Layers(p.nbgsFx) == L{2});
+    }
+    SECTION("bitmaps go to their own shaders, unless they have effects") {
+        Vdp2Batch batch = BgsBatch(0b011111, 0b011111, 0b0100);
+        batch.bitmapLayers = 0b010101;
+        const BgsPasses p = SelectBgsPasses(batch);
+        CHECK(Layers(p.nbgs) == L{1, 6});
+        CHECK(Layers(p.nbgBitmaps) == L{0});
+        CHECK(Layers(p.nbgsFx) == L{2});
+        CHECK(Layers(p.rbgs) == L{});
+        CHECK(Layers(p.rbgBitmaps) == L{4});
+        batch = BgsBatch(0b000111, 0b111111);
+        batch.bitmapLayers = 0b100000;
+        CHECK(Layers(SelectBgsPasses(batch).rbgs) == L{4});
+        CHECK(Layers(SelectBgsPasses(batch).rbgBitmaps) == L{5});
+    }
     SECTION("NBGs with effects go to their own shader") {
         const BgsPasses p = SelectBgsPasses(BgsBatch(0b111101, 0b001111, 0b0101));
         CHECK(Layers(p.nbgs) == L{1, 3, 6});
         CHECK(Layers(p.nbgsFx) == L{0, 2});
         CHECK(Layers(p.rbgs) == L{});
+    }
+}
+
+TEST_CASE("NativeDetailNBGs: the NBGs whose N x N dots are all alike in the whole frame", "[vdp2][front]") {
+    // Two batches of 100 rows with NBG0-3 shown, none zoomed, at whole dots
+    Vdp2FrameRecord frame{};
+    std::array<VDP2LayerRenderParams, 2> params{};
+    for (VDP2LayerRenderParams &p : params) {
+        for (NBGParams &nbg : p.nbg) {
+            nbg.base.enabled = true;
+            nbg.scrollAmount = {5u << 8, 7u << 8};
+            nbg.scrollInc = {0x100, 0x100};
+        }
+    }
+    for (VDP2NBGLine &line : frame.nbgLines) {
+        line.scrollIncH = 0x100;
+    }
+    for (uint32_t b = 0; b < 2; ++b) {
+        Vdp2Batch batch = BgsBatch(0b111100, 0b001111);
+        batch.layerStartY = b * 100;
+        batch.layerLines = 100;
+        batch.layerParamsOffset = b * static_cast<uint32_t>(sizeof(VDP2LayerRenderParams));
+        frame.batches.push_back(batch);
+    }
+    const auto native = [&](uint32_t scale) {
+        frame.arena.resize(sizeof(params));
+        std::memcpy(frame.arena.data(), params.data(), sizeof(params));
+        return NativeDetailNBGs(frame, scale);
+    };
+    CHECK(native(1) == 0);
+    CHECK(native(2) == 0b1111);
+    CHECK(native(4) == 0b1111);
+
+    SECTION("a fraction of a dot shows once the last sub-pixel crosses into the next dot") {
+        params[1].nbg[1].scrollAmount.x += 0x7F;
+        params[1].nbg[2].scrollAmount.y += 0x7F;
+        CHECK(native(2) == 0b1111);
+        CHECK(native(3) == 0b1001);
+        params[1].nbg[1].scrollAmount.x += 1;
+        CHECK(native(2) == 0b1101);
+    }
+    SECTION("a line's own scroll") {
+        frame.nbgLines[2 * kMaxResV + 150].fracScrollX = 0x80;
+        frame.nbgLines[3 * kMaxResV + 199].fracScrollY = 0x80;
+        frame.nbgLines[0 * kMaxResV + 200].fracScrollY = 0x80; // not a row of the frame
+        CHECK(native(2) == 0b0011);
+    }
+    SECTION("zoom") {
+        frame.nbgLines[0].scrollIncH = 0x101;
+        frame.nbgLines[kMaxResV].scrollIncH = 0x200;
+        params[0].nbg[2].scrollInc.y = 0x200;
+        CHECK(native(2) == 0b1000);
+    }
+    SECTION("single-density interlace: the second row of a pair is half a dot on") {
+        for (Vdp2Batch &batch : frame.batches) {
+            batch.common.displayParams.interlaceMode = 2;
+        }
+        CHECK(native(2) == 0b1111);
+        params[0].nbg[0].scrollAmount.y += 0x40;
+        CHECK(native(2) == 0b1110);
+        for (Vdp2Batch &batch : frame.batches) {
+            batch.common.displayParams.exclusiveMonitor = 1;
+        }
+        CHECK(native(2) == 0b1111);
+    }
+    SECTION("effects") {
+        frame.batches[1].nbgEffects = 0b0100;
+        CHECK(native(2) == 0b1011);
+    }
+    SECTION("a layer that is not drawn or disabled does not matter") {
+        params[0].nbg[0].scrollAmount.x = 0x80;
+        params[0].nbg[3].scrollAmount.x = 0x80;
+        params[0].nbg[0].base.enabled = false;
+        frame.batches[0].common.layerParams.layerEnabled = 0b011100;
+        CHECK(native(2) == 0b1111);
+    }
+    SECTION("parameters outside the arena") {
+        frame.batches[1].layerParamsOffset += 4;
+        CHECK(native(2) == 0);
     }
 }
 TEST_CASE("Vdp2FrontEnd flags the NBGs that need the effects shader", "[vdp2][front]") {
@@ -1833,4 +1971,85 @@ TEST_CASE("Vdp2FrontEnd flags the NBGs that need the effects shader", "[vdp2][fr
     CHECK(effects[119] == 0b10);
     CHECK(effects[120] == 0b01);
     CHECK(effects[223] == 0b01);
+}
+
+TEST_CASE("FindMeshRows: the rows that can show transparent meshes", "[vdp2][front]") {
+    using ymir::vdp::InterlaceMode;
+    using R = std::array<uint32_t, 2>;
+    auto frame = std::make_unique<Vdp2FrameRecord>();
+    frame->meshWords.fill({1, 0});
+    Vdp2Batch batch{};
+    batch.hres = 320;
+    batch.vres = 224;
+    batch.common.enhancements.transparentMeshes = 1;
+    batch.common.spriteParams.displayFB = 1;
+    auto &display = batch.common.displayParams;
+    auto &sprite = batch.common.spriteParams;
+    const auto rows = [&] {
+        const MeshRows r = FindMeshRows(*frame, batch);
+        return R{r.first, r.end};
+    };
+    const auto empty = [&] {
+        const R r = rows();
+        return r[0] == r[1];
+    };
+    CHECK(empty());
+    frame->meshWords[0] = {0, 1000}; // the framebuffer not shown
+    CHECK(empty());
+    frame->meshWords[1] = {100 * 512 + 20, 120 * 512 + 40};
+    CHECK(rows() == R{100, 121});
+    frame->meshWords[1] = {100 * 512 + 330, 120 * 512 + 40}; // to the right of row 100's dots
+    CHECK(rows() == R{101, 121});
+    SECTION("no transparent meshes") {
+        batch.common.enhancements.transparentMeshes = 0;
+        CHECK(empty());
+    }
+    SECTION("one framebuffer row for both fields, or a field each") {
+        batch.vres = 448;
+        display.interlaceMode = static_cast<uint32_t>(InterlaceMode::SingleDensity);
+        CHECK(rows() == R{101, 121}); // one field's rows
+        batch.common.enhancements.deinterlace = 1;
+        CHECK(rows() == R{202, 242});
+        frame->meshWords[3] = {130 * 512, 131 * 512};
+        CHECK(rows() == R{202, 242});
+        display.interlaceMode = static_cast<uint32_t>(InterlaceMode::DoubleDensity);
+        CHECK(rows() == R{202, 264});
+    }
+    SECTION("8-bit framebuffers: half as many words a row") {
+        sprite.pixel8Bits = 1;
+        CHECK(rows() == R{201, 241});
+        sprite.fbSizeH = 1;
+        CHECK(rows() == R{101, 121});
+        sprite.mixedFormat = 1; // reads words at twice the offset
+        CHECK(rows() == R{0, 512});
+    }
+    SECTION("rotation: anywhere") {
+        sprite.rotate = 1;
+        CHECK(rows() == R{0, 512});
+        frame->meshWords[1] = {1, 0};
+        CHECK(empty());
+    }
+    SECTION("rows past the end of the framebuffer: anywhere") {
+        batch.vres = 480;
+        display.exclusiveMonitor = 1;
+        CHECK(rows() == R{0, 512});
+    }
+}
+
+TEST_CASE("ForMeshRows splits a batch's rows at the mesh rows", "[vdp2][front]") {
+    using Parts = std::vector<std::array<uint32_t, 3>>;
+    const auto split = [](MeshRows rows, uint32_t start, uint32_t lines) {
+        Parts parts;
+        ForMeshRows(rows, start, lines, [&](uint32_t first, uint32_t count, bool mesh) {
+            parts.push_back({first, count, mesh ? 1u : 0u});
+        });
+        return parts;
+    };
+    CHECK(split({}, 10, 100) == Parts{{10, 100, 0}});
+    CHECK(split({0, 512}, 10, 100) == Parts{{10, 100, 1}});
+    CHECK(split({20, 30}, 10, 100) == Parts{{10, 10, 0}, {20, 10, 1}, {30, 80, 0}});
+    CHECK(split({5, 30}, 10, 100) == Parts{{10, 20, 1}, {30, 80, 0}});
+    CHECK(split({100, 200}, 10, 100) == Parts{{10, 90, 0}, {100, 10, 1}});
+    CHECK(split({200, 210}, 10, 100) == Parts{{10, 100, 0}});
+    CHECK(split({1, 5}, 10, 100) == Parts{{10, 100, 0}});
 }

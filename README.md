@@ -1,6 +1,6 @@
 # Brimir
 
-A Sega Saturn and Sega ST-V emulation core for libretro, built on the [Ymir](https://github.com/StrikerX3/ymir) emulator by StrikerX3. It builds for Windows, Linux and Android; there is no macOS core at present.
+A Sega Saturn and Sega ST-V emulation core for libretro, built on the [Ymir](https://github.com/StrikerX3/ymir) emulator by StrikerX3. It builds for Windows, Linux, macOS (Apple Silicon) and Android; 0.18.0 has no macOS core (the last one is 0.15.0's).
 
 ## Overview
 
@@ -51,8 +51,8 @@ The history of every release is in [CHANGELOG.md](CHANGELOG.md).
   - Threaded VDP1 and VDP2 rendering for optimal performance
   - Full resolution output (no overscan cropping by VDP)
 - **Vulkan Renderer** (optional, 64-bit desktop and Android builds): VDP1 and VDP2 on the GPU, identical to the
-  software renderer at native resolution, with an internal resolution of 2x-4x for sharper 3D on desktop (1x only on
-  Android for now) (see [Vulkan renderer](#vulkan-renderer))
+  software renderer at native resolution, with an internal resolution of 2x-4x for sharper 3D (up to 2x on
+  Android) (see [Vulkan renderer](#vulkan-renderer))
 - **OpenGL Renderer** (optional, Windows x64 and Linux builds): VDP1 and VDP2 on the GPU, identical to the software
   renderer at native resolution, with an internal resolution of 2x-4x (VDP1 too, with VDP1 Upscaling), for
   RetroArch's `glcore` video driver (see [OpenGL renderer](#opengl-renderer))
@@ -423,8 +423,8 @@ sample points; rotated or distorted sprites (for example in Astal) may differ at
 1. Settings > Drivers > Video: `vulkan`. Restart RetroArch.
 2. Quick Menu > Core Options > Video Settings > Renderer: `Vulkan`. It applies when content is loaded, so close the content
    (Quick Menu > Close Content) and load it again.
-3. Quick Menu > Core Options > Video Settings > Internal Resolution: `2x`, `3x` or `4x`. It applies at once. (Not on Android,
-   which offers 1x only for now.)
+3. Quick Menu > Core Options > Video Settings > Internal Resolution: `2x`, `3x` or `4x`. It applies at once. (Android
+   offers up to 2x.)
 
 With any other video driver the core uses the software renderer; it never asks RetroArch to switch drivers.
 
@@ -433,7 +433,7 @@ With any other video driver the core uses the software renderer; it never asks R
 | Option | Values | Notes |
 |---|---|---|
 | Renderer (restart required) | Software (default), Vulkan, OpenGL (Windows x64 and Linux builds) | Applies on content load |
-| Internal Resolution | 1x (Native, default), 2x, 3x, 4x | Live. Vulkan and OpenGL renderers. 3x and 4x of the high-resolution modes are above 1080p. Android: 1x only (see [Android](#android)) |
+| Internal Resolution | 1x (Native, default), 2x, 3x, 4x | Live. Vulkan and OpenGL renderers. 3x and 4x of the high-resolution modes are above 1080p. Android: up to 2x (see [Android](#android-vulkan)) |
 | VDP1 Upscaling | Enabled (default), Disabled | Live. Vulkan and OpenGL renderers. Disabled keeps polygons and sprites at native resolution (backgrounds still upscale); use it if a game shows gaps, seams or misplaced lines at 2x-4x |
 | VDP1 Crack Fill (Experimental) | Disabled (default), Enabled | Live. Vulkan and OpenGL renderers at 2x-4x with VDP1 Upscaling. Closes the thin see-through gaps between polygons that the higher resolution uncovers (Sega Rally's distant road, for example). The game's own transparency is kept. Gaps a whole Saturn pixel wide or more stay. Adds 16, 36 or 64 MiB of GPU memory at 2x, 3x or 4x, and at 4x about 0.3-0.9 ms of GPU time per frame on the test GPU (a Radeon RX 9060 XT; most in high-resolution games such as Virtua Fighter 2) |
 | VDP1 Exact Corners (Experimental, Heavy) | Disabled (default), Enabled | Live. Vulkan and OpenGL renderers at 2x-4x with VDP1 Upscaling. Games round each polygon corner to a whole Saturn pixel; the core follows their calculations and draws with the part that was rounded away, so 3D shakes less and distant objects are clearer. Works best with VDP1 Crack Fill (exact corners alone leave more of the thin gaps). Needs a fast CPU: a frame took 7-22 % more CPU time in the three games measured (0.3-1.6 ms on a Ryzen 7 5700G). Has no effect with SH-2 JIT, and corners a game calculates on the SCU DSP stay as they are. Adds 12 MiB of memory |
@@ -465,8 +465,16 @@ A live change of the internal resolution needs about 20-40 MiB more for a moment
 
 ### Android (Vulkan)
 
-The Vulkan renderer is part of the Android core and was tried at 1x on two devices, a Galaxy A56 and a Retroid Pocket 6
-(see [Android](#android)). Internal resolution above 1x is not available there yet.
+The Vulkan renderer is part of the Android core and was tried on two devices, a Galaxy A56 (at 1x) and a Retroid Pocket 6
+(at 1x and 2x; see [Android](#android)).
+
+Internal Resolution goes up to 2x there, and 1x is the default. **2x is new on Android and was only tested on the Retroid
+Pocket 6** (Adreno 740), where eight games and the BIOS menu draw the same frames as on a PC at 2x and need 4 to 12 ms per
+frame on its fast cores. It may not work on every GPU: an older version froze a Galaxy A56 at 2x until Android restarted.
+Save your game first and try it. If the device freezes, restart it and set Internal Resolution back to 1x before you play
+that game; if it freezes as soon as the game loads, set Settings > Drivers > Video to `gl` first (the core then uses the
+software renderer) and back to `vulkan` afterwards. Please report how it went, with your device's name and the
+`Device report:` line of the log.
 
 ### Known exceptions and issues
 
@@ -480,9 +488,9 @@ The Vulkan renderer is part of the Android core and was tried at 1x on two devic
   is not affected.
 - Burning Rangers at 4x: its slowest 1% of frames take 10-11 ms of VDP1 GPU time on the test GPU (a Radeon RX 9060
   XT), close to the 12 ms target, and up to 18 ms at worst; a slower GPU may drop frames there. Use 2x or 3x then.
-- Android: no internal resolution above 1x. 2x froze a Samsung Galaxy A56 (a GPU job of the VDP1 upscaling on its
-  Xclipse 540 never finished, and Android restarted); the option lists only 1x on Android, RetroArch itself resets
-  an older 2x-4x setting to 1x, and the core's own cap only applies to other frontends and hand-edited options. Why it hangs, and whether a fix or a per-GPU limit is right, is being investigated.
+- Android: 2x may freeze some devices. An older version froze a Samsung Galaxy A56 (a GPU job of the VDP1 upscaling on
+  its Xclipse 540 never finished, and Android restarted). The shaders have changed a lot since, and 2x was not tried
+  there again; the cause is not known (see [Android (Vulkan)](#android-vulkan)). 3x and 4x are not offered on Android.
 - Run-ahead renders every hidden frame at the internal resolution too, so it multiplies the GPU cost.
 - Run-ahead's "Use Second Instance" is not available while this renderer is in use (a second copy of the core cannot
   get the Vulkan context): RetroArch shows "Failed to create second instance. Run-Ahead will now use only one
@@ -633,19 +641,20 @@ need RetroArch, a Saturn BIOS and your own games.
 Vulkan renderer ran at full speed at 1x in the games tried (the developer's observation; no frame times recorded); the
 **software renderer had poor performance on this phone**, so use Vulkan on phones with a Vulkan 1.2 GPU. Also tested on
 a Retroid Pocket 6 (Snapdragon 8 Gen 2, Adreno 740 GPU, Android 13): with Vulkan at 1x, eight games and the BIOS menu
-draw the same frames as the software renderer (600 frames each), with the SH-2 JIT off and on. Also tested on the x86_64
+draw the same frames as the software renderer (600 frames each), with the SH-2 JIT off and on, and at 2x the same
+frames as a PC. Also tested on the x86_64
 Android emulator (Android 14 and 15). **Not tested: Android 8-12, Mali GPUs, other Adreno GPUs, phones with 16 KB memory
 pages, and app kill or swipe-away** (the saves advice below comes from RetroArch's source and Brimir's tests); the
 A56's Vulkan `Device report:` log line was not read. Reports are welcome, with that line from the log.
 
-**Limits.** No internal resolution above 1x on Android yet (see [Vulkan renderer](#vulkan-renderer)). Close Content or
+**Limits.** Internal resolution up to 2x, which may not work on every GPU (see [Android (Vulkan)](#android-vulkan)). Close Content or
 Quit before leaving RetroArch: swiping it away saves only what RetroArch's periodic autosave already wrote (an in-game
 save is on disk within about 10-15 s of play). Few ST-V games were tried on Android: Radiant Silvergun, Cotton 2 and Final
 Fight Revenge on the Retroid Pocket 6 (each played for a few minutes), and Baku Baku Animal on the emulator.
 
 ## Build Requirements
 
-- Release targets: Windows x64, Linux x64/ARM64 and Android arm64 (built with the Android NDK; see `tools/android/README.md`). No macOS core is built at present.
+- Release targets: Windows x64, Linux x64/ARM64, macOS ARM64 (14 or later) and Android arm64 (built with the Android NDK; see `tools/android/README.md`). 0.16.0 to 0.18.0 have no macOS core.
 - C++20 compiler: release CI uses MSVC 2022+ (C and C++ runtimes linked in: no Visual C++ Redistributable needed), GCC 14 against an old glibc (Linux x64 on Ubuntu 18.04, glibc 2.27; arm64 in manylinux_2_28, glibc 2.28; the C++ runtime linked in)
 - CMake 3.25+
 
@@ -678,7 +687,7 @@ On Windows, run the commands from a *Developer PowerShell for VS 2022* (or any s
 
 ### Vulkan renderer
 
-`-DBRIMIR_VULKAN=ON` (the default on 64-bit Windows x64, Linux x64/arm64 and Android arm64, and on macOS arm64, which is not built or released at present) builds the Vulkan renderer, its core options and the `brimir_vkhost` tool ([tools/README.md](tools/README.md)). `-DBRIMIR_VULKAN=OFF -DBRIMIR_OPENGL=OFF` builds the core without a GPU renderer (no option, no GPU code). The core never links the Vulkan loader (volk loads it at runtime) and a normal build needs neither the Vulkan SDK nor a shader compiler: the SPIR-V and the reflected buffer layouts (`*.layout.h`) are committed in `src/gpu/shaders/generated/`. After editing a shader in `src/gpu/shaders/`, regenerate them with DXC, `spirv-val` and `spirv-cross` on the path (Vulkan SDK):
+`-DBRIMIR_VULKAN=ON` (the default on 64-bit Windows x64, Linux x64/arm64 and Android arm64, and on macOS arm64) builds the Vulkan renderer, its core options and the `brimir_vkhost` tool ([tools/README.md](tools/README.md)). `-DBRIMIR_VULKAN=OFF -DBRIMIR_OPENGL=OFF` builds the core without a GPU renderer (no option, no GPU code). The core never links the Vulkan loader (volk loads it at runtime) and a normal build needs neither the Vulkan SDK nor a shader compiler: the SPIR-V and the reflected buffer layouts (`*.layout.h`) are committed in `src/gpu/shaders/generated/`. After editing a shader in `src/gpu/shaders/`, regenerate them with DXC, `spirv-val` and `spirv-cross` on the path (Vulkan SDK):
 
 ```bash
 cmake -P tools/shaders/build_shaders.cmake
@@ -707,7 +716,7 @@ A few integration tests boot a real Saturn BIOS. They run only when a BIOS image
 
 The ST-V tests (`[stv]`) need no ROMs and run with the suite. The cases that boot real games are hidden (`[.stv-rom]`, like `[.cheat-db]`): they read the folders named by `BRIMIR_STV_BIOS_DIR` (the ST-V BIOS files) and `BRIMIR_STV_ROM_DIR` (the MAME zips) and skip when those are unset. `"[.stv-rom-quick]"` boots every game to its attract mode and takes one coin; `"[.stv-rom][rsgun]"` runs one game (the tag is the MAME set name); `"[.stv-rom]"` runs everything. See `src/bridge/stv/STATUS.md`.
 
-Continuous integration (`.github/workflows/ci.yml`) builds the core and runs the test suite on Windows x64 and Linux x64, with the GPU renderers' tests on Mesa's lavapipe and llvmpipe and the Android core built and tested on an emulator, for every push to any branch and every pull request (its macOS job is off at present), and runs the JIT tests under ThreadSanitizer on Linux x64. Tagged releases are built by `.github/workflows/release.yml`.
+Continuous integration (`.github/workflows/ci.yml`) builds the core and runs the test suite on Windows x64 and Linux x64, with the GPU renderers' tests on Mesa's lavapipe and llvmpipe and the Android core built and tested on an emulator, for every push to any branch and every pull request and the core and tests on macOS arm64, and runs the JIT tests under ThreadSanitizer on Linux x64. Tagged releases are built by `.github/workflows/release.yml`.
 
 ## Installation
 
@@ -752,7 +761,7 @@ The deployment helper uses its own `build` directory, not `build-release`. For t
 | System | SH-2 JIT Compile Thread (Experimental) | Auto/Off (default Auto; only used while the JIT is on, on x86-64 with at least 4 CPU threads) |
 | System | Performance Profiling | On/Off |
 | Video | Renderer (restart required) | Software, Vulkan (64-bit desktop and Android builds; see [Vulkan renderer](#vulkan-renderer)), OpenGL (Windows x64 and Linux builds; see [OpenGL renderer](#opengl-renderer)) |
-| Video | Internal Resolution | 1x (Native), 2x, 3x, 4x (Android: 1x only); Vulkan and OpenGL renderers |
+| Video | Internal Resolution | 1x (Native), 2x, 3x, 4x (Android: up to 2x); Vulkan and OpenGL renderers |
 | Video | VDP1 Upscaling | Enabled/Disabled; Vulkan and OpenGL renderers |
 | Video | Deinterlacing | On/Off |
 | Video | Deinterlacing Mode | Bob, Weave, Blend, Current, None |

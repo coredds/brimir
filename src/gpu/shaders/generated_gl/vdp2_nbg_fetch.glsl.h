@@ -37,7 +37,7 @@ struct CommonRenderParams
     uint renderScale;
     uint spriteScale;
     uint bgLayers;
-    uint pad;
+    uint nativeNBGs;
 };
 
 struct LayerWindowParams

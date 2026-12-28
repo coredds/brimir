@@ -159,6 +159,10 @@ ReferenceRun RunReference(const Scenario &s, ref::RasterOptions options, uint64 
             onOps(ops);
         }
         reference.Replay(ops);
+        run.meshAreas = {{{front.MeshArea(0, 0), front.MeshArea(0, 1)}, {front.MeshArea(1, 0), front.MeshArea(1, 1)}}};
+        CheckMeshAreas(run.meshAreas, [&](uint32 alt, uint32 fb, uint32 word) {
+            return (run.fb->mesh[alt][fb][word * 2] | run.fb->mesh[alt][fb][word * 2 + 1]) != 0;
+        });
     };
 
     for (const Op &op : s.ops) {

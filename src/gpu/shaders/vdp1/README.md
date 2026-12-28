@@ -9,10 +9,11 @@ reads it at the display framebuffer); its slice layout (main fb0/fb1, alt fb0/fb
 | Shader | Does | Dispatch |
 |---|---|---|
 | `cs_vdp1_raster.hlsl` | one thread per span: the software line loop (`VDP1PlotLine` / `VDP1PlotTexturedLine` body and the read half of `VDP1PlotPixel`: clipping, mesh skip, double interlace, address); writes every slot of its span (fragment or 0) and counts fragments per FBRAM word | ceil(spans / 64) |
-| `cs_vdp1_batch_range.hlsl` | turns the raster pass's min/max accumulator into the batch's unit range `[unitLo, unitHi)` and the indirect arguments of bucket and resolve (Ruling 10: work proportional to the words touched, not to all 262,144) | 1 group |
+| `cs_vdp1_batch_range.hlsl` | turns the raster pass's min/max accumulator into the batch's unit range `[unitLo, unitHi)` and the indirect arguments of bucket and resolve, and clears those of the large resolve (Ruling 10: work proportional to the words touched, not to all 262,144) | 1 group |
 | `cs_vdp1_bucket.hlsl`, `cs_vdp1_bucket_sums.hlsl` | two-level exclusive scan of the per-word counts over the range (shared memory, no subgroup operations) | indirect / 1 group |
 | `cs_vdp1_scatter.hlsl` | every live slot appends its index to its word's bucket (order arbitrary) | ceil(fragments / 256) |
-| `cs_vdp1_resolve.hlsl` | one thread per word: the bucket's slots sorted by slot index (= software emission order: span order, then step, then main before antialias) and folded with the write half of `VDP1PlotPixel` into the (main, mesh) words; k ≤ 32 in registers, larger stacks by the whole group (histogram windows + bitonic sort), exact for any k | indirect, ≤ 4096 groups |
+| `cs_vdp1_resolve.hlsl` | one thread per word: the bucket's slots sorted by slot index (= software emission order: span order, then step, then main before antialias) and folded with the write half of `VDP1PlotPixel` into the (main, mesh) words; k ≤ 32 in registers, words with more listed for `cs_vdp1_resolve_large.hlsl` | indirect, ≤ 4096 groups |
+| `cs_vdp1_resolve_large.hlsl` | the listed words, each by a whole group (histogram windows + bitonic sort), exact for any k; a shader of its own, since its code and shared memory slowed the others on mobile GPUs | indirect, mostly none |
 | `cs_vdp1_erase.hlsl` | `VDP1DoEraseFramebuffer` (the front half computes the clamped, shifted region; the cycle budget becomes a linear-index limit), alt mirror and mesh clear by flags | 8×8 over the region |
 | `cs_vdp1_fb_write_mark.hlsl`, `cs_vdp1_fb_write.hlsl`, `cs_vdp1_fb_write_clear.hlsl` | a run of CPU framebuffer writes (`VDP1WriteFB`) in order: mark the last writer of each byte, write the winners, clear the marks | ceil(records / 64) each |
 | `cs_vdp1_layout_probe.hlsl` | not dispatched: declares every struct so the build reflects the std430 layouts for `tests/unit/test_gpu_vdp1_params.cpp` | — |
@@ -27,6 +28,7 @@ N×N block of words w·N² + j·N + i), with `batch_range`, `bucket` and `scatte
 | `cs_vdp1_raster_nx.hlsl` | one thread per N x span: rect (native row, N sub-rows, clamp-and-phase sub-steps, reversed mapping backwards), quad (32-bit steppers over N x end points) or replicate (the native line loop, each fragment as its N×N block); N x targets (unit in bits 21-0, flags 28-22) | ceil(spans / 64) |
 | `cs_vdp1_bucket_sums_nx.hlsl`, `cs_vdp1_bucket_sums_nx_add.hlsl` | the second scan level for up to N²·4096 block totals: chunks of 4096 scanned in place with their totals stored after the blocks, then each chunk adds the totals before it | N² groups each |
 | `cs_vdp1_resolve_nx.hlsl` | the native ordered resolve (`include/vdp1_resolve.hlsli`) with the N x unit decode, in rounds of 64·G units per group | indirect, ≤ 4096 groups |
+| `cs_vdp1_resolve_large_nx.hlsl` | the units it listed, as `cs_vdp1_resolve_large.hlsl` | indirect, mostly none |
 | `cs_vdp1_erase_nx.hlsl` | the native erase's region and write limit, each erased word's N×N blocks (main, alt, mesh) | 8×8 over the region |
 | `cs_vdp1_fb_write_nx.hlsl` | after the native run: each record's blocks take its mask's bits of the final native word (main, alt mirror) | ceil(records / 64) |
 | `cs_vdp1_rebuild_nx.hlsl` | the slices of a mask replicated from native FBRAM (attach, reset, load, scale change) | N²·1024 × 8 |

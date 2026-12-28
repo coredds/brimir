@@ -16,6 +16,7 @@
 
 #include "catch_amalgamated.hpp"
 
+#include "nx_test_scale.hpp"
 #include "vdp1_nx_reference.hpp"
 #include "vdp1_raster_reference.hpp"
 #include "vdp1_scenario.hpp"
@@ -42,11 +43,12 @@ using namespace brimir::test::vdp1scene;
 namespace nx = brimir::test::vdp1nx;
 
 enum class Pass : uint32 {
-    Raster, BatchRange, Bucket, BucketSums, BucketSumsAdd, Scatter, Resolve, Erase, FbWrite, Rebuild, Count
+    Raster, BatchRange, Bucket, BucketSums, BucketSumsAdd, Scatter, Resolve, ResolveLarge, Erase, FbWrite, Rebuild, Count
 };
 inline constexpr uint32 kPassCount = static_cast<uint32>(Pass::Count);
 inline constexpr const char *kPassNames[kPassCount] = {"raster_nx",  "batch_range", "bucket",   "bucket_sums_nx",
-                                                       "bucket_sums_nx_add", "scatter", "resolve_nx", "erase_nx",
+                                                       "bucket_sums_nx_add", "scatter", "resolve_nx",
+                                                       "resolve_large_nx", "erase_nx",
                                                        "fb_write_nx", "rebuild_nx"};
 
 struct Timings {
@@ -131,8 +133,7 @@ std::string CompareBuckets(const std::map<uint32, std::vector<uint32>> &units, u
         return "the range accumulator was not reset";
     }
     const uint32 blocks = ((hi + 63) >> 6) - (lo >> 6);
-    if (state[gpu::kBatchStateBucketArgs] != std::min(blocks, gpu::kScanBlockCount) ||
-        state[gpu::kBatchStateBucketArgs + 1] != (blocks + gpu::kScanBlockCount - 1) / gpu::kScanBlockCount ||
+    if (state[gpu::kBatchStateBucketArgs] != (blocks + 63) / 64 || state[gpu::kBatchStateBucketArgs + 1] != 1 ||
         state[gpu::kBatchStateResolveArgs] != std::min(hi - lo, gpu::kResolveGroupCount)) {
         return "indirect dispatch arguments do not match the range";
     }
@@ -413,7 +414,7 @@ template <class G, class Make>
 void CheckNxHandScenes(Make make, bool cpu) {
     NxSceneStats total;
     // N = 3 only on a GPU (a CPU device such as lavapipe runs 2 and 4; the random tables cover 3 there)
-    for (uint32 n = 2; n <= gpu::kMaxNxScale; n += cpu ? 2 : 1) {
+    for (uint32 n = 2; n <= MaxNxTestScale(); n += cpu ? 2 : 1) {
         const std::unique_ptr<G> runner = make(n);
         G &g = *runner;
         REQUIRE(g.Ok());
@@ -447,7 +448,7 @@ void CheckNxHandScenes(Make make, bool cpu) {
 template <class G, class Make>
 void CheckNxResolveSets(Make make, bool cpu, bool light = false) {
     TestRng rng{4242};
-    for (uint32 n = 2; n <= gpu::kMaxNxScale; n += light ? 2 : 1) {
+    for (uint32 n = 2; n <= MaxNxTestScale(); n += light ? 2 : 1) {
         CAPTURE(n);
         const std::unique_ptr<G> runner = make(n);
         G &g = *runner;
@@ -561,7 +562,7 @@ void CheckNxResolveSets(Make make, bool cpu, bool light = false) {
 template <class G, class Make>
 void CheckNxConsistencyPasses(Make make) {
     TestRng rng{2718};
-    for (uint32 n = 2; n <= gpu::kMaxNxScale; ++n) {
+    for (uint32 n = 2; n <= MaxNxTestScale(); ++n) {
         CAPTURE(n);
         const std::unique_ptr<G> runner = make(n);
         G &g = *runner;

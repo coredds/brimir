@@ -1,10 +1,14 @@
 // VDP2 backgrounds: renders NBG0-3 and RBG0-1 into the layer image, the RBG line colours, and the colour calculation
-// window. The body of three shaders, each compiled with only the code and resources of its layers (Brimir: one shader
+// window. The body of eight shaders, each compiled with only the code and resources of its layers (Brimir: one shader
 // for all of them was several times slower on mobile GPUs, whatever the layers in use). VDP2_BGS_PASS selects:
-//   VDP2_BGS_NBGS    cs_vdp2_render_nbgs.hlsl     NBGs without effects, and the colour calculation window
+//   VDP2_BGS_NBGS    cs_vdp2_render_nbgs.hlsl     NBGs without effects, and the colour calculation window. With one
+//                                                 dot per native pixel; with VDP2_BGS_NX, cs_vdp2_render_nbgs_nx.hlsl,
+//                                                 N x N at internal resolution N
 //   VDP2_BGS_NBGS_FX cs_vdp2_render_nbgs_fx.hlsl  NBGs with effects: mosaic, vertical cell scroll or the character
 //                                                 table (NBGNeedsEffects in src/gpu/vdp2/vdp2_bindings.hpp)
 //   VDP2_BGS_RBGS    cs_vdp2_render_rbgs.hlsl     RBGs and their line colours
+// With VDP2_BGS_BITMAPS, cs_vdp2_render_nbgs_bitmap.hlsl, cs_vdp2_render_nbgs_nx_bitmap.hlsl and
+// cs_vdp2_render_rbgs_bitmap.hlsl draw the bitmaps; without it the first and the last draw the scroll screens.
 // SelectBgsPasses (src/gpu/vdp2/vdp2_bgs_passes.hpp) picks each batch's layers and their shader.
 //
 // Derived from Ymir libs/ymir-core/res/shaders/src/vdp/cs_vdp2_render_bgs.hlsl at 8cdf0a53. Only what Vulkan 1.2
@@ -14,24 +18,26 @@
 // - the layer and RBG line colour images are declared rgba8ui and the colour calculation window r32ui (no extended
 //   storage formats);
 // - the 64-bit rotation arithmetic uses the 32-bit helpers of int64_emu.hlsli (no Int64 capability);
-// - [numthreads(32, 1, 1)] dispatched with one z per layer drawn instead of [numthreads(32, 1, 7)] (at most 128
-//   invocations); CommonRenderParams::bgLayers holds the layer of each z;
+// - [numthreads(VDP2_GROUP_X, VDP2_GROUP_Y, 1)] dispatched with one z per layer drawn instead of [numthreads(32, 1, 7)]
+//   (at most 128 invocations); CommonRenderParams::bgLayers holds the layer of each z;
 // - NBG and RBG page base addresses are read straight from the parameters instead of a pbaResized[16] copy;
 // - rotation bases use a 512-line stride per parameter (Vdp2FrameRecord::rotBases), so the RBG line colour image and
 //   the rotation bases cover 512 lines;
 // - NBG scroll state comes per row from g_nbgLines (computed on the CPU as software does), see "NBG drawing";
 // - bounds guards replace D3D12's robust out-of-range accesses (no robustness features): pixels outside HRes x VRes
 //   write nothing and RBG line colours outside their image are dropped;
-// - internal resolution N (CommonRenderParams::renderScale): the dispatch covers N x N threads per native pixel, each
-//   writing its own texel of the N x background layer image (the sprite and mesh layers are in a native image of
-//   their own). Each thread evaluates its sample as "native value + (sub-position * step) / span" (NBGSubPosition,
-//   RBGSubPosition; stage1c-upscaling-research.md sections 1.2-1.4), which is the native value at sub-position 0:
+// - internal resolution N (CommonRenderParams::renderScale): one thread per native pixel draws its N x N dots, each a
+//   texel of the N x background layer image (the sprite and mesh layers are in a native image of their own): the
+//   parameters, the line's state, windows and coefficients are the same for all of them, and dots at the same place of
+//   the background are fetched once (an NBG of CommonRenderParams::nativeNBGs, without zoom or a scroll fraction that
+//   shows, has one dot per native pixel, at the native size in its layer). A dot's sample is "native value +
+//   (sub-position * step) / span" (NBGSubPosition, RBGSubPosition; stage1c-upscaling-research.md sections 1.2-1.4),
+//   which is the native value at sub-position 0:
 //   NBG scroll, zoom, line zoom, vertical scroll and vertical cell scroll; RBG screen coordinates along the line and
 //   between lines with the line's own increments; RBG scale coefficients between a line's entry and the entry one
 //   dKAst on (guarded, stage3-research.md section 4). Windows, mosaic (NBGs per axis), coefficient addresses,
 //   transparency, line colour data and viewpoint X, rotation parameter selection, and NBGs using the character table
-//   stay native. The colour calculation window and the RBG line colours are native and written by the first thread
-//   of the pixel only.
+//   stay native. The colour calculation window and the RBG line colours are native.
 // Where Ymir differs from Brimir's software renderer (the reference), the software semantics are ported, each marked
 // "// Brimir: matches software (sw:<lines>)": RBG line colours read the RGB555 table of CRAM word (address & 0x7FF);
 // NBG scroll, mosaic, vertical cell scroll and character pattern delay; RBG mosaic.
@@ -48,7 +54,7 @@
 //  16  u0  g_layerOut            RWTexture2DArray<uint4> rgba8ui      STORAGE_IMAGE   (read back by NBGS_FX only)
 //  18  u2  g_rbgLineColorOut     RWTexture2DArray<uint4> rgba8ui      STORAGE_IMAGE   RBGS
 //  19  u3  g_colorCalcWindowOut  RWTexture2D<uint> r32ui              STORAGE_IMAGE   NBGS
-// Push constants: CommonRenderParams (64 bytes). Dispatch: (N * HRes / 32, N * lines, layers).
+// Push constants: CommonRenderParams (64 bytes). Dispatch: HRes x lines x layers threads.
 
 #ifndef VDP2_BGS_PASS
 #error VDP2_BGS_PASS is not defined
@@ -56,6 +62,29 @@
 #define VDP2_BGS_NBGS 1
 #define VDP2_BGS_NBGS_FX 2
 #define VDP2_BGS_RBGS 3
+
+// Brimir: whether the layer is a bitmap, known when the shader is compiled except for NBGs with effects
+#if VDP2_BGS_PASS == VDP2_BGS_NBGS_FX
+#define LAYER_IS_BITMAP(base) (base.bitmap)
+#elif defined(VDP2_BGS_BITMAPS)
+#define LAYER_IS_BITMAP(base) true
+#else
+#define LAYER_IS_BITMAP(base) false
+#endif
+
+// Brimir: whether every layer the shader draws has one dot per native pixel (SelectBgsPasses)
+#if VDP2_BGS_PASS == VDP2_BGS_NBGS && !defined(VDP2_BGS_NX)
+#define ONE_DOT 1
+#else
+#define ONE_DOT 0
+#endif
+
+// Brimir: whether the shader also draws the colour calculation window: cs_vdp2_render_nbgs.hlsl only
+#if ONE_DOT && !defined(VDP2_BGS_BITMAPS)
+#define COLOR_CALC_WINDOW 1
+#else
+#define COLOR_CALC_WINDOW 0
+#endif
 
 #include "vdp2_common_params.hlsli"
 #include "vdp2_nbg_line.hlsli"
@@ -94,7 +123,7 @@ StructuredBuffer<uint> g_nbgChars : register(t13);
 [[vk::image_format("rgba8ui")]] RWTexture2DArray<uint4> g_layerOut : register(u0);
 #if VDP2_BGS_PASS == VDP2_BGS_RBGS
 [[vk::image_format("rgba8ui")]] RWTexture2DArray<uint4> g_rbgLineColorOut : register(u2);
-#elif VDP2_BGS_PASS == VDP2_BGS_NBGS
+#elif COLOR_CALC_WINDOW
 [[vk::image_format("r32ui")]] RWTexture2D<uint> g_colorCalcWindowOut : register(u3);
 #endif
 
@@ -128,6 +157,22 @@ static const uint renderScale = UnpackRenderScale(g_commonParams.renderScale);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Utilities
+
+// Brimir: the dots per native pixel, each way, of the layers
+static const uint layerScale = ONE_DOT ? 1 : renderScale;
+
+// Brimir: every dot of the native pixel whose first dot is `at`
+void StoreDots(uint3 at, uint4 color) {
+#if ONE_DOT
+    g_layerOut[at] = color;
+#else
+    for (uint j = 0; j < layerScale; ++j) {
+        for (uint i = 0; i < layerScale; ++i) {
+            g_layerOut[uint3(at.x + i, at.y + j, at.z)] = color;
+        }
+    }
+#endif
+}
 
 uint GetY(uint y, bool doubleDensityOnly) {
     const bool interlaced = doubleDensityOnly
@@ -398,40 +443,48 @@ struct RotCoefficient {
 RotTable ReadRotTable(const uint address) {
     RotTable table;
 
-    table.Xst = SignExtend(ReadVRAM32(address + 0x00) >> 6, 23);
-    table.Yst = SignExtend(ReadVRAM32(address + 0x04) >> 6, 23);
-    table.Zst = SignExtend(ReadVRAM32(address + 0x08) >> 6, 23);
+    // Brimir: read four words at a time (a table is aligned to 128 bytes, so it does not wrap)
+    const uint first = address & 0x7FFFC;
+    uint4 words[6];
+    [unroll] for (uint i = 0; i < 6; ++i) {
+        const uint4 w = g_vram.Load4(first + i * 16);
+        words[i] = uint4(ByteSwap32(w.x), ByteSwap32(w.y), ByteSwap32(w.z), ByteSwap32(w.w));
+    }
 
-    table.deltaXst = SignExtend(ReadVRAM32(address + 0x0C) >> 6, 13);
-    table.deltaYst = SignExtend(ReadVRAM32(address + 0x10) >> 6, 13);
+    table.Xst = SignExtend(words[0].x >> 6, 23);
+    table.Yst = SignExtend(words[0].y >> 6, 23);
+    table.Zst = SignExtend(words[0].z >> 6, 23);
 
-    table.deltaX = SignExtend(ReadVRAM32(address + 0x14) >> 6, 13);
-    table.deltaY = SignExtend(ReadVRAM32(address + 0x18) >> 6, 13);
+    table.deltaXst = SignExtend(words[0].w >> 6, 13);
+    table.deltaYst = SignExtend(words[1].x >> 6, 13);
 
-    table.A = SignExtend(ReadVRAM32(address + 0x1C) >> 6, 14);
-    table.B = SignExtend(ReadVRAM32(address + 0x20) >> 6, 14);
-    table.C = SignExtend(ReadVRAM32(address + 0x24) >> 6, 14);
-    table.D = SignExtend(ReadVRAM32(address + 0x28) >> 6, 14);
-    table.E = SignExtend(ReadVRAM32(address + 0x2C) >> 6, 14);
-    table.F = SignExtend(ReadVRAM32(address + 0x30) >> 6, 14);
+    table.deltaX = SignExtend(words[1].y >> 6, 13);
+    table.deltaY = SignExtend(words[1].z >> 6, 13);
 
-    table.Px = SignExtend(ReadVRAM16(address + 0x34), 14);
-    table.Py = SignExtend(ReadVRAM16(address + 0x36), 14);
-    table.Pz = SignExtend(ReadVRAM16(address + 0x38), 14);
+    table.A = SignExtend(words[1].w >> 6, 14);
+    table.B = SignExtend(words[2].x >> 6, 14);
+    table.C = SignExtend(words[2].y >> 6, 14);
+    table.D = SignExtend(words[2].z >> 6, 14);
+    table.E = SignExtend(words[2].w >> 6, 14);
+    table.F = SignExtend(words[3].x >> 6, 14);
 
-    table.Cx = SignExtend(ReadVRAM16(address + 0x3C), 14);
-    table.Cy = SignExtend(ReadVRAM16(address + 0x3E), 14);
-    table.Cz = SignExtend(ReadVRAM16(address + 0x40), 14);
+    table.Px = SignExtend(words[3].y >> 16, 14);
+    table.Py = SignExtend(words[3].y & 0xFFFF, 14);
+    table.Pz = SignExtend(words[3].z >> 16, 14);
 
-    table.Mx = SignExtend(ReadVRAM32(address + 0x44) >> 6, 24);
-    table.My = SignExtend(ReadVRAM32(address + 0x48) >> 6, 24);
+    table.Cx = SignExtend(words[3].w >> 16, 14);
+    table.Cy = SignExtend(words[3].w & 0xFFFF, 14);
+    table.Cz = SignExtend(words[4].x >> 16, 14);
 
-    table.kx = SignExtend(ReadVRAM32(address + 0x4C), 24);
-    table.ky = SignExtend(ReadVRAM32(address + 0x50), 24);
+    table.Mx = SignExtend(words[4].y >> 6, 24);
+    table.My = SignExtend(words[4].z >> 6, 24);
 
-    table.KAst = ReadVRAM32(address + 0x54) >> 6;
-    table.dKAst = SignExtend(ReadVRAM32(address + 0x58) >> 6, 20);
-    table.dKAx = SignExtend(ReadVRAM32(address + 0x5C) >> 6, 20);
+    table.kx = SignExtend(words[4].w, 24);
+    table.ky = SignExtend(words[5].x, 24);
+
+    table.KAst = words[5].y >> 6;
+    table.dKAst = SignExtend(words[5].z >> 6, 20);
+    table.dKAx = SignExtend(words[5].w >> 6, 20);
 
     return table;
 }
@@ -504,9 +557,20 @@ bool CoefficientsInterpolable(const int c0, const int c1) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Rotation parameter calculation
 
-// Brimir: sub is the sample's sub-position (s, t) within the RBG dot and line, which span (S * N, R * N) samples
-// (RBGSubPosition); (0, 0) is the native position.
-uint2 CalcRotationScreenCoords(uint2 pos, int2 sub, int2 span, uint index) {
+// Brimir: what the dots of the native pixel pos share (Ymir's CalcRotationScreenCoords in two halves)
+struct RotPixel {
+    RotTable table;
+    int baseXst, baseYst;
+    int Xp, Yp;
+    int scrXIncH, scrYIncH;
+    uint coeffMode;
+    bool scaled;       // the coefficient is a scale
+    bool transparent;  // the coefficient says so
+    bool interpolated; // sub-lines take the coefficient between value and next
+    int value, next;
+};
+
+RotPixel CalcRotationPixel(uint2 pos, uint index) {
     const RotParamBase base = g_rotParamBases[index * kRotParamBaseStride + pos.y]; // Brimir: 512-line stride
     const uint coeffParamsOffset = 6 + index * 5;
     const bool coeffTableEnable = BitTest(g_commonParams.rotParams, coeffParamsOffset + 0);
@@ -515,7 +579,70 @@ uint2 CalcRotationScreenCoords(uint2 pos, int2 sub, int2 span, uint index) {
 
     const RotTable t = ReadRotTable(base.tableAddress);
 
-    int Tx, Ty, Tz;
+    RotPixel p;
+    p.table = t;
+    p.baseXst = base.Xst;
+    p.baseYst = base.Yst;
+
+    // Transformed view coordinates (18.10)
+    // 10*(0-0) + 10*(0-0) + 10*(0-0) + 10 + 10 = 10+10+10 + 10+10 = 10 frac bits
+    // 14*(14-14) + 14*(14-14) + 14*(14-14) + 24 + 24 = 28+28+28 + 24+24 = 28 total bits
+    const int Tx = t.Px - t.Cx;
+    const int Ty = t.Py - t.Cy;
+    const int Tz = t.Pz - t.Cz;
+    p.Xp = t.A * Tx + t.B * Ty + t.C * Tz + (t.Cx << 10) + t.Mx;
+    p.Yp = t.D * Tx + t.E * Ty + t.F * Tz + (t.Cy << 10) + t.My;
+
+    // Screen coordinate increments per Hcnt (7.10)
+    // 10*10 + 10*10 = 20 + 20 = 20 frac bits
+    // 14*13 + 14*13 = 27 + 27 = 27 total bits
+    // reduce to 10 frac bits
+    p.scrXIncH = (t.A * t.deltaX + t.B * t.deltaY) >> 10;
+    p.scrYIncH = (t.D * t.deltaX + t.E * t.deltaY) >> 10;
+
+    p.coeffMode = coeffDataMode;
+    p.scaled = false;
+    p.transparent = false;
+    p.interpolated = false;
+    p.value = 0;
+    p.next = 0;
+
+    if (coeffTableEnable) {
+        // Current coefficient address (16.10)
+        const uint KAxofs = coeffDataPerDot ? pos.x * t.dKAx : 0;
+        const uint KA = base.KA + KAxofs;
+
+        // Read and apply rotation coefficient
+        const RotCoefficient coeff = ReadRotCoefficient(coeffDataSize, coeffDataMode, KA);
+        p.value = coeff.value;
+        p.transparent = coeff.transparent;
+        p.scaled = coeffDataMode != kCoeffDataModeViewpointX;
+        if (!p.scaled) {
+            p.Xp = coeff.value << 2;
+        }
+
+        // Brimir: a sub-line in a scale mode takes the coefficient between the line's entry and the entry one dKAst
+        // on (the line's own increment, not the next line's KA, which may be a reload), when that entry is fetchable
+        // and opaque and the pair passes the discontinuity guard (stage3-research.md section 4); the address,
+        // transparency and line colour data stay native, and so does viewpoint X.
+        if (renderScale > 1 && p.scaled && !coeff.transparent) {
+            const RotCoefficient next = ReadRotCoefficient(coeffDataSize, coeffDataMode, KA + uint(t.dKAst));
+            p.interpolated = !next.transparent && CoefficientsInterpolable(coeff.value, next.value);
+            p.next = next.value;
+        }
+    }
+    return p;
+}
+
+// Brimir: what the dots of one sub-line share. subY of spanY is the sub-line's position within the RBG line
+// (RBGSubPosition); 0 is the native position.
+struct RotSubLine {
+    int Xsp, Ysp;
+    int kx, ky;
+};
+
+RotSubLine CalcRotationSubLine(const RotPixel p, int subY, int spanY) {
+    const RotTable t = p.table;
 
     // Common terms for Xsp and Ysp (14.10)
     // 10 - 0 = 10 frac bits
@@ -525,79 +652,41 @@ uint2 CalcRotationScreenCoords(uint2 pos, int2 sub, int2 span, uint index) {
     // 23 - 24 = 24 total bits
     // Brimir: a sub-line continues the line with the line's own increments (no interpolation towards the next line,
     // whose base may be a mid-frame reload).
-    const int Xst = base.Xst + (sub.y * t.deltaXst) / span.y;
-    const int Yst = base.Yst + (sub.y * t.deltaYst) / span.y;
-    const int Zst = t.Zst;
-    Tx = Xst - (t.Px << 10);
-    Ty = Yst - (t.Py << 10);
-    Tz = Zst - (t.Pz << 10);
+    const int Xst = p.baseXst + (subY * t.deltaXst) / spanY;
+    const int Yst = p.baseYst + (subY * t.deltaYst) / spanY;
+    const int Tx = Xst - (t.Px << 10);
+    const int Ty = Yst - (t.Py << 10);
+    const int Tz = t.Zst - (t.Pz << 10);
 
     // Transformed starting screen coordinates (18.10)
     // 10*(10-10) + 10*(10-10) + 10*(10-10) = 20 frac bits
     // 14*(23-24) + 14*(23-24) + 14*(23-24) = 38 total bits
     // reduce to 10 frac bits
     // Brimir: int((int64_t(a0) * b0 + int64_t(a1) * b1 + int64_t(a2) * b2) >> 10) in 32-bit arithmetic (no Int64).
-    const int Xsp = RotDotShr10(t.A, Tx, t.B, Ty, t.C, Tz);
-    const int Ysp = RotDotShr10(t.D, Tx, t.E, Ty, t.F, Tz);
+    RotSubLine l;
+    l.Xsp = RotDotShr10(t.A, Tx, t.B, Ty, t.C, Tz);
+    l.Ysp = RotDotShr10(t.D, Tx, t.E, Ty, t.F, Tz);
 
-    // Transformed view coordinates (18.10)
-    // 10*(0-0) + 10*(0-0) + 10*(0-0) + 10 + 10 = 10+10+10 + 10+10 = 10 frac bits
-    // 14*(14-14) + 14*(14-14) + 14*(14-14) + 24 + 24 = 28+28+28 + 24+24 = 28 total bits
-    Tx = t.Px - t.Cx;
-    Ty = t.Py - t.Cy;
-    Tz = t.Pz - t.Cz;
-    int /***/ Xp = t.A * Tx + t.B * Ty + t.C * Tz + (t.Cx << 10) + t.Mx;
-    const int Yp = t.D * Tx + t.E * Ty + t.F * Tz + (t.Cy << 10) + t.My;
-
-    // Screen coordinate increments per Hcnt (7.10)
-    // 10*10 + 10*10 = 20 + 20 = 20 frac bits
-    // 14*13 + 14*13 = 27 + 27 = 27 total bits
-    // reduce to 10 frac bits
-    const int scrXIncH = (t.A * t.deltaX + t.B * t.deltaY) >> 10;
-    const int scrYIncH = (t.D * t.deltaX + t.E * t.deltaY) >> 10;
-
-    int kx = t.kx;
-    int ky = t.ky;
-
-    if (coeffTableEnable) {
-        // Current coefficient address (16.10)
-        const uint KAxofs = coeffDataPerDot ? pos.x * t.dKAx : 0;
-        const uint KA = base.KA + KAxofs;
-
-        // Read and apply rotation coefficient
-        RotCoefficient coeff = ReadRotCoefficient(coeffDataSize, coeffDataMode, KA);
-
-        // Brimir: a sub-line in a scale mode takes the coefficient between the line's entry and the entry one dKAst
-        // on (the line's own increment, not the next line's KA, which may be a reload), when that entry is fetchable
-        // and opaque and the pair passes the discontinuity guard (stage3-research.md section 4); the address,
-        // transparency and line colour data stay native, and so does viewpoint X.
-        if (sub.y != 0 && coeffDataMode != kCoeffDataModeViewpointX && !coeff.transparent) {
-            const RotCoefficient next = ReadRotCoefficient(coeffDataSize, coeffDataMode, KA + uint(t.dKAst));
-            if (!next.transparent && CoefficientsInterpolable(coeff.value, next.value)) {
-                coeff.value += ((next.value - coeff.value) * sub.y) / span.y;
-            }
+    l.kx = t.kx;
+    l.ky = t.ky;
+    if (p.scaled) {
+        const int value = p.interpolated ? p.value + ((p.next - p.value) * subY) / spanY : p.value;
+        if (p.coeffMode != kCoeffDataModeScaleCoeffY) {
+            l.kx = value;
         }
-
-        switch (coeffDataMode) {
-            case kCoeffDataModeScaleCoeffXY:
-                kx = ky = coeff.value;
-                break;
-            case kCoeffDataModeScaleCoeffX:
-                kx = coeff.value;
-                break;
-            case kCoeffDataModeScaleCoeffY:
-                ky = coeff.value;
-                break;
-            case kCoeffDataModeViewpointX:
-                Xp = coeff.value << 2;
-                break;
+        if (p.coeffMode != kCoeffDataModeScaleCoeffX) {
+            l.ky = value;
         }
     }
+    return l;
+}
 
+// Brimir: the screen coordinates of the dot subX of spanX within the RBG dot at x
+uint2 CalcRotationScreenCoords(const RotPixel p, const RotSubLine l, uint x, int subX, int spanX) {
     // Current screen coordinates (18.10)
     // Brimir: plus the sample's sub-dot offset; the coefficient address above stays native.
-    const int scrX = Xsp + pos.x * scrXIncH + (sub.x * scrXIncH) / span.x;
-    const int scrY = Ysp + pos.x * scrYIncH + (sub.x * scrYIncH) / span.x;
+    const int scrX = l.Xsp + x * p.scrXIncH + (subX * p.scrXIncH) / spanX;
+    const int scrY = l.Ysp + x * p.scrYIncH + (subX * p.scrYIncH) / spanX;
 
     // Resulting screen coordinates (26.0)
     // (16*10) + 10 = 26 + 10 frac bits
@@ -608,8 +697,8 @@ uint2 CalcRotationScreenCoords(uint2 pos, int2 sub, int2 span, uint index) {
     // remove frac bits from result = 26 total bits
     // Brimir: uint((((int64_t(k) * scr) >> 16) + p) >> 10) in 32-bit arithmetic (no Int64).
     return uint2(
-        RotCoordShr(kx, scrX, Xp),
-        RotCoordShr(ky, scrY, Yp)
+        RotCoordShr(l.kx, scrX, p.Xp),
+        RotCoordShr(l.ky, scrY, p.Yp)
     );
 }
 
@@ -1016,10 +1105,6 @@ CharLocation LocateNBGChar(const NBGParams params, uint2 scrollPos, uint index) 
     return LocateScrollBGChar(params.base, scrollPos, params.base.pageShift, false, index, 0);
 }
 
-CharLocation LocateNBGCharAt(const NBGParams params, NBGLine nbgLine, uint index, uint x, uint2 sub, uint2 span) {
-    return LocateNBGChar(params, NBGScrollPos(params, nbgLine, index, x, sub, span), index);
-}
-
 // A ymir::vdp::Character::u32 (the two-word pattern name layout) as a Character.
 Character UnpackCharacter(uint value) {
     Character ch;
@@ -1032,18 +1117,18 @@ Character UnpackCharacter(uint value) {
     return ch;
 }
 
-uint4 DrawNBGScrollPixel(const NBGParams params, NBGLine nbgLine, uint index, uint row, uint x, uint2 sub,
-                         uint2 span) {
+// scrollPos: NBGScrollPos of the dot (native for NBGs using the character table: NBGSubPosition)
+uint4 DrawNBGScrollPixel(const NBGParams params, uint2 scrollPos, uint index, uint row, uint x) {
 #if VDP2_BGS_PASS == VDP2_BGS_NBGS_FX
     if (NBGUsesCharTable(params, index)) {
         // The character the fetcher shows at x, from the fetch pass (cs_vdp2_nbg_fetch.hlsl). The dot and cell are the
-        // pixel's own (sw:5193-5229). Brimir: native (DrawNBG passes no sub-pixel offset).
-        const CharLocation loc = LocateNBGCharAt(params, nbgLine, index, x, uint2(0, 0), span);
+        // pixel's own (sw:5193-5229).
+        const CharLocation loc = LocateNBGChar(params, scrollPos, index);
         const Character ch = UnpackCharacter(g_nbgChars[NBGCharIndex(index, row, x)]);
         return FetchCharacterPixel(params.base, ch, loc.dotPos, loc.cellIndex);
     }
 #endif
-    const CharLocation loc = LocateNBGCharAt(params, nbgLine, index, x, sub, span);
+    const CharLocation loc = LocateNBGChar(params, scrollPos, index);
     // A character is fetched when the index changes, and within a run of one index the scroll position moves by less
     // than a page: the character at x, except when a window hides 512 dots or more (exception W5).
     return FetchCharacterPixel(params.base, FetchCharacter(params.base, loc), loc.dotPos, loc.cellIndex);
@@ -1079,13 +1164,19 @@ uint2 NBGSubPosition(const NBGParams params, uint index, uint row, uint2 sub, ou
     return sub;
 }
 
-uint4 DrawNBG(uint2 pos, // dispatch coordinates (native)
-              uint2 sub, // Brimir: the sub-pixel within the native pixel at internal resolution N (0 to N - 1)
-              uint index // NBG index (0 to 3)
-             ) {
+uint4 DrawNBGPixel(const NBGParams params, uint2 scrollPos, uint index, uint row, uint x) {
+    return LAYER_IS_BITMAP(params.base) ? FetchBitmapPixel(params.base, params.base.bitmapBaseAddress, scrollPos)
+                                        : DrawNBGScrollPixel(params, scrollPos, index, row, x);
+}
+
+void DrawNBG(uint2 pos, // dispatch coordinates (native)
+             uint3 at,  // Brimir: the native pixel's first dot in the N x layer image
+             uint index // NBG index (0 to 3)
+            ) {
     const NBGParams params = g_layerRenderParams[0].nbg[index];
     if (!params.base.enabled) {
-        return kTransparentPixel;
+        StoreDots(at, kTransparentPixel);
+        return;
     }
 
     uint row = pos.y;
@@ -1094,9 +1185,14 @@ uint4 DrawNBG(uint2 pos, // dispatch coordinates (native)
     if (nbgLine.mosaicSrcLine != row) {
         // Vertical mosaic: the row repeats an earlier row's layer output
         row = nbgLine.mosaicSrcLine;
-        if (row < g_commonParams.startY) {
-            // Brimir: the same sub-pixel of the earlier row in the N x layer image.
-            return g_layerOut[uint3(pos.x * renderScale + sub.x, GetY(row, false) * renderScale + sub.y, index)];
+        if (row < FirstRow(g_commonParams)) {
+            // Brimir: the same dots of the earlier row in the N x layer image.
+            const uint fromY = GetY(row, false) * renderScale;
+            for (uint n = 0; n < renderScale * renderScale; ++n) {
+                const uint2 dot = uint2(n % renderScale, n / renderScale);
+                g_layerOut[uint3(at.xy + dot, index)] = g_layerOut[uint3(at.x + dot.x, fromY + dot.y, index)];
+            }
+            return;
         }
         nbgLine = g_nbgLines[index * kMaxResV + row];
     }
@@ -1110,18 +1206,70 @@ uint4 DrawNBG(uint2 pos, // dispatch coordinates (native)
     const uint x = pos.x;
 #endif
     if (InsideWindows(params.base.windowParams, uint2(x, windowY))) {
-        return kTransparentPixel;
+        StoreDots(at, kTransparentPixel);
+        return;
     }
 
-    // Brimir: the sample's sub-pixel position. Native along each mosaic axis wider than one (flat blocks, the block's
-    // first sample) and (0, 0) for NBGs whose characters come from the fetch pass.
-    uint2 span;
-    const uint2 nbgSub = NBGSubPosition(params, index, pos.y, sub, span);
-    if (params.base.bitmap) {
-        return FetchBitmapPixel(params.base, params.base.bitmapBaseAddress,
-                                NBGScrollPos(params, nbgLine, index, x, nbgSub, span));
+    // Brimir: the dots' sub-pixel positions. Native along each mosaic axis wider than one (flat blocks, the block's
+    // first sample) and (0, 0) for NBGs whose characters come from the fetch pass. A dot at the previous one's place of
+    // the background repeats it (without zoom, all of them do unless the scroll has a large fraction).
+#if VDP2_BGS_PASS == VDP2_BGS_NBGS_FX
+    uint2 last = 0;
+    uint4 color = 0;
+    for (uint n = 0; n < layerScale * layerScale; ++n) {
+        const uint2 dot = uint2(n % layerScale, n / layerScale);
+        uint2 span;
+        const uint2 nbgSub = NBGSubPosition(params, index, pos.y, dot, span);
+        const uint2 scrollPos = NBGScrollPos(params, nbgLine, index, x, nbgSub, span);
+        if (n == 0 || any(scrollPos != last)) {
+            color = DrawNBGPixel(params, scrollPos, index, row, x);
+            last = scrollPos;
+        }
+        g_layerOut[uint3(at.xy + dot, at.z)] = color;
     }
-    return DrawNBGScrollPixel(params, nbgLine, index, row, x, nbgSub, span);
+#elif ONE_DOT
+    uint2 span;
+    const uint2 sub = NBGSubPosition(params, index, pos.y, uint2(0, 0), span);
+    const uint2 scrollPos = NBGScrollPos(params, nbgLine, index, x, sub, span);
+    g_layerOut[at] = DrawNBGPixel(params, scrollPos, index, row, x);
+#else
+    // Without effects the dots' columns are the same in every row, so a row at the previous one's place repeats it
+    uint4 dots = 0; // the row's colours, packed
+    uint lastY = 0;
+    for (uint j = 0; j < layerScale; ++j) {
+        uint2 span;
+        const uint2 rowSub = NBGSubPosition(params, index, pos.y, uint2(0, j), span);
+        const uint y = NBGScrollPos(params, nbgLine, index, x, rowSub, span).y;
+        if (j == 0 || y != lastY) {
+            lastY = y;
+            uint lastX = 0;
+            uint dot = 0;
+            for (uint i = 0; i < layerScale; ++i) {
+                const uint2 dotSub = NBGSubPosition(params, index, pos.y, uint2(i, j), span);
+                const uint2 scrollPos = NBGScrollPos(params, nbgLine, index, x, dotSub, span);
+                if (i == 0 || scrollPos.x != lastX) {
+                    const uint4 color = DrawNBGPixel(params, scrollPos, index, row, x);
+                    dot = color.r | (color.g << 8) | (color.b << 16) | (color.a << 24);
+                    lastX = scrollPos.x;
+                }
+                // By member: an index that varies would put the vector in slow memory on Adreno
+                if (i == 0) {
+                    dots.x = dot;
+                } else if (i == 1) {
+                    dots.y = dot;
+                } else if (i == 2) {
+                    dots.z = dot;
+                } else {
+                    dots.w = dot;
+                }
+            }
+        }
+        for (uint k = 0; k < layerScale; ++k) {
+            const uint dot = k == 0 ? dots.x : k == 1 ? dots.y : k == 2 ? dots.z : dots.w;
+            g_layerOut[uint3(at.x + k, at.y + j, at.z)] = UnpackRGBA8(dot);
+        }
+    }
+#endif
 }
 
 #else // VDP2_BGS_RBGS
@@ -1149,8 +1297,7 @@ uint SelectRotationParameter(const RBGParams params, uint2 pos) {
     return kRotParamA; // shouldn't happen
 }
 
-// Brimir: the line colour image is native; at internal resolution N only the first sub-pixel of the native pixel
-// stores it, with the native pixel's screen coordinates (StoreRBGLineColor).
+// Brimir: the line colour image is native, with the native pixel's screen coordinates.
 void StoreRotationLineColorData(uint2 pos, uint2 rotPos, uint index, uint rotSel) {
     const bool lineColorEnabled = BitTest(g_commonParams.layerParams, 12 + index);
     if (!lineColorEnabled) {
@@ -1280,7 +1427,7 @@ uint4 DrawBitmapRBG(uint index, uint rotSel, uint2 scrollPos) {
 int2 RBGSubPosition(const RBGParams params, uint2 pos, uint2 sub, out int2 span) {
     const int n = int(renderScale);
     span = int2(n, n);
-    if (renderScale == 1 || (params.base.mosaicEnable && !params.base.bitmap)) {
+    if (renderScale == 1 || (params.base.mosaicEnable && !LAYER_IS_BITMAP(params.base))) {
         return int2(0, 0);
     }
     int2 st = int2(sub);
@@ -1295,24 +1442,24 @@ int2 RBGSubPosition(const RBGParams params, uint2 pos, uint2 sub, out int2 span)
     return st;
 }
 
-uint4 DrawRBG(uint2 pos, // pixel coordinates (native)
-              uint2 sub, // Brimir: the sub-pixel within the native pixel at internal resolution N (0 to N - 1)
-              uint index // RBG index (0 to 1)
-             ) {
+void DrawRBG(uint2 pos, // pixel coordinates (native)
+             uint3 at,  // Brimir: the native pixel's first dot in the N x layer image
+             uint index // RBG index (0 to 1)
+            ) {
     const RBGParams params = g_layerRenderParams[0].rbg[index];
     if (!params.base.enabled) {
-        return kTransparentPixel;
+        StoreDots(at, kTransparentPixel);
+        return;
     }
 
-    int2 span;
-    const int2 rbgSub = RBGSubPosition(params, pos, sub, span);
+    const uint2 outPos = pos;
 
     // Brimir: matches software (sw:4713-4733): with mosaic, a scroll RBG repeats every mosaicH-th pixel in RBG
     // coordinates, whole (window and coefficient transparency included); in hi-res modes the repeated output pixels
     // copy the odd output pixel of that pixel. (Ymir quantizes only the coefficient position of line colours.) The
     // repeated pixel's line colour is that pixel's; software keeps the line colour it last stored at the repeated x.
     uint2 linePos = pos;
-    if (params.base.mosaicEnable && !params.base.bitmap) {
+    if (params.base.mosaicEnable && !LAYER_IS_BITMAP(params.base)) {
         const uint mosaicH = BitExtract(g_commonParams.layerParams, 14, 4) + 1;
         const uint rbgX = hiResH ? pos.x >> 1 : pos.x;
         const uint baseX = rbgX - rbgX % mosaicH;
@@ -1322,7 +1469,8 @@ uint4 DrawRBG(uint2 pos, // pixel coordinates (native)
     }
 
     if (InsideWindows(params.base.windowParams, uint2(pos.x, GetY(pos.y, false)))) {
-        return kTransparentPixel;
+        StoreDots(at, kTransparentPixel);
+        return;
     }
 
     if (hiResH) {
@@ -1335,36 +1483,47 @@ uint4 DrawRBG(uint2 pos, // pixel coordinates (native)
     }
 
     const uint rotSel = index == 0 ? SelectRotationParameter(params, pos) : kRotParamB;
-    const RotCoefficient rotCoeff = CalcRotationCoefficient(pos, rotSel);
+    const RotPixel rot = CalcRotationPixel(pos, rotSel);
 
     // Handle transparent pixels in coefficient table
-    const uint coeffParamsOffset = 6 + rotSel * 5;
-    const bool coeffTableEnable = BitTest(g_commonParams.rotParams, coeffParamsOffset + 0);
-    if (coeffTableEnable && rotCoeff.transparent) {
-        return kTransparentPixel;
+    if (rot.transparent) {
+        StoreDots(at, kTransparentPixel);
+        return;
     }
 
-    const uint2 screenCoords = CalcRotationScreenCoords(pos, rbgSub, span, rotSel);
-
-    // Brimir: the native line colour, stored by the first sub-pixel of the native pixel with the native pixel's screen
-    // coordinates (in hi-res and deinterlaced modes the first sub-pixel of the second column or row is not at (0, 0)).
-    if (all(sub == 0)) {
-        const uint2 nativeCoords =
-            any(rbgSub != 0) ? CalcRotationScreenCoords(pos, int2(0, 0), span, rotSel) : screenCoords;
+    // Brimir: the native line colour, with the native pixel's screen coordinates (in hi-res and deinterlaced modes the
+    // first dot of the second column or row is not at (0, 0)).
+    if (BitTest(g_commonParams.layerParams, 12 + index)) {
+        const uint2 nativeCoords = CalcRotationScreenCoords(rot, CalcRotationSubLine(rot, 0, 1), pos.x, 0, 1);
         bool overChar;
-        if (RBGScreenOverDrawn(index, rotSel, params.base.bitmap, nativeCoords, overChar)) {
+        if (RBGScreenOverDrawn(index, rotSel, LAYER_IS_BITMAP(params.base), nativeCoords, overChar)) {
             StoreRotationLineColorData(linePos, pos, index, rotSel);
         }
     }
 
-    return params.base.bitmap
-        ? DrawBitmapRBG(index, rotSel, screenCoords)
-        : DrawScrollRBG(index, rotSel, screenCoords);
+    uint2 last = 0;
+    uint4 color = 0;
+    for (uint j = 0; j < renderScale; ++j) {
+        int2 span;
+        const int subY = RBGSubPosition(params, outPos, uint2(0, j), span).y;
+        const RotSubLine subLine = CalcRotationSubLine(rot, subY, span.y);
+        for (uint i = 0; i < renderScale; ++i) {
+            const int subX = RBGSubPosition(params, outPos, uint2(i, j), span).x;
+            const uint2 screenCoords = CalcRotationScreenCoords(rot, subLine, pos.x, subX, span.x);
+            // A dot at the previous one's place of the background repeats it
+            if ((i | j) == 0 || any(screenCoords != last)) {
+                color = LAYER_IS_BITMAP(params.base) ? DrawBitmapRBG(index, rotSel, screenCoords)
+                                                     : DrawScrollRBG(index, rotSel, screenCoords);
+                last = screenCoords;
+            }
+            g_layerOut[uint3(at.x + i, at.y + j, at.z)] = color;
+        }
+    }
 }
 
 #endif
 
-#if VDP2_BGS_PASS == VDP2_BGS_NBGS
+#if COLOR_CALC_WINDOW
 // ---------------------------------------------------------------------------------------------------------------------
 // Color calculation window
 
@@ -1385,30 +1544,28 @@ bool InsideColorCalcWindow(uint2 pos) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Entrypoint
 
-// Brimir: 32x1x1 (at most 128 invocations per workgroup), dispatched with one z per layer (NBG0-3 0-3, RBG0-1 4-5, the
+// Brimir: dispatched with one z per layer (NBG0-3 0-3, RBG0-1 4-5, the
 // colour calculation window 6, as id.z was before).
-// At internal resolution N, id.xy is the N x pixel: the native pixel (x, row) = (id.x / N, startY + id.y / N) and the
-// sub-pixel (i, j) = id.xy % N, written at (id.x, N * GetY(row) + j).
-[numthreads(32, 1, 1)]
+// id.xy is the native pixel (x, startY + id.y); at internal resolution N its N x N dots are written from
+// (N * id.x, N * GetY(row)).
+[numthreads(VDP2_GROUP_X, VDP2_GROUP_Y, 1)]
 void CSMain(uint3 id : SV_DispatchThreadID) {
-    const uint2 sub = id.xy % renderScale;
-    const uint2 drawCoord = uint2(id.x / renderScale, id.y / renderScale + g_commonParams.startY);
+    const uint2 drawCoord = uint2(id.x, id.y + FirstRow(g_commonParams));
     const uint2 nativeOut = uint2(drawCoord.x, GetY(drawCoord.y, false));
-    // Brimir: nothing outside the frame (HRes x VRes) is written (no robust access).
-    if (any(nativeOut >= outputSize)) {
+    // Brimir: nothing outside the dispatch's rows or the frame (HRes x VRes) is written (no robust access).
+    if (drawCoord.y >= EndRow(g_commonParams) || any(nativeOut >= outputSize)) {
         return;
     }
     const uint layer = BitExtract(g_commonParams.bgLayers, id.z * 3, 3);
-    const uint3 outCoord = uint3(id.x, nativeOut.y * renderScale + sub.y, layer);
+    const uint3 at = uint3(nativeOut * layerScale, layer);
 #if VDP2_BGS_PASS == VDP2_BGS_RBGS
-    g_layerOut[outCoord] = DrawRBG(drawCoord, sub, layer - 4);
+    DrawRBG(drawCoord, at, layer - 4);
 #else
     if (layer <= 3) {
-        g_layerOut[outCoord] = DrawNBG(drawCoord, sub, layer);
+        DrawNBG(drawCoord, at, layer);
     }
-#if VDP2_BGS_PASS == VDP2_BGS_NBGS
-    else if (all(sub == 0)) {
-        // Brimir: native, written by the first sub-pixel only.
+#if COLOR_CALC_WINDOW
+    else {
         g_colorCalcWindowOut[nativeOut] = InsideColorCalcWindow(drawCoord) ? 1u : 0u;
     }
 #endif

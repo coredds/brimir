@@ -431,8 +431,8 @@ save or system directory. `GlOutput::AttachRenderer` times `GlVDPRenderer::Attac
 back half is created, and its programs compiled, inside that call, so the line then reads `OpenGL programs compiled
 in T ms (frame output and blit F ms, VDP2 renderer V ms, VDP1 renderer W ms)`, W being
 `GlVDPRenderer::Vdp1CompileSeconds()` and V the rest of the attach. With VDP1 in software the line is the one above.
-VDP1 upscaling's 11 programs (plan 4b, D6) are compiled by each VDP1 back half at its first N x scale only, and logged
-at INFO: `OpenGL VDP1: the 11 VDP1 upscaling programs compiled in N ms`. W includes them when the attach sets up the
+VDP1 upscaling's 12 programs (plan 4b, D6) are compiled by each VDP1 back half at its first N x scale only, and logged
+at INFO: `OpenGL VDP1: the 12 VDP1 upscaling programs compiled in N ms`. W includes them when the attach sets up the
 N x surface (an attach at 2x-4x with upscaling on); a later live change compiles them outside the line. Measured
 (plan 4b, Task 3): 151-165 ms on the AMD RX 9060 XT, 756 ms on llvmpipe without a shader cache and 32 ms with it warm.
 Measured in RetroArch 1.22.2 at the stage 3b check (Windows, AMD RX 9060 XT, driver 26.12.1; the line in the core's
@@ -561,9 +561,9 @@ shared layer logs `VDP1 on the GPU unavailable; VDP1 stays in software` and the 
 unavailable; VDP1 in software`, and VDP2 stays on the GPU. A back half that cannot be created (out of memory) leaves
 VDP1 in software the same way.
 
-The back half's resources: the ten native programs (raster, batch_range, bucket, bucket_sums, scatter, resolve,
-erase, fb_write_mark, fb_write, fb_write_clear) and eleven storage buffers of the sizes `Vdp1VulkanBackend` allocates
-(67.8 MiB in all, `GL_DYNAMIC_COPY`, zeroed at creation). FBRAM is not one of them: it is the VDP2 back half's sprite
+The back half's resources: the eleven native programs (raster, batch_range, bucket, bucket_sums, scatter, resolve,
+resolve_large, erase, fb_write_mark, fb_write, fb_write_clear) and eleven storage buffers of the sizes `Vdp1VulkanBackend` allocates
+(68.3 MiB in all, `GL_DYNAMIC_COPY`, zeroed at creation). FBRAM is not one of them: it is the VDP2 back half's sprite
 framebuffer (`SpriteFBBuffer`), made external at the attach (`SetSpriteFBExternal`) so that VDP2's zero fill does not
 wipe the first record's FBRAM upload; leaving Gpu mode re-arms the fill.
 
@@ -665,10 +665,10 @@ failure deletes every N x buffer, leaves `NxScale()` 0 and `NxFailure()` `GL_OUT
 limit) or a program's error, and the shared layer logs `VDP1 upscaling: the Nx sprite surface could not be allocated
 (<failure>); VDP1 upscaling off at this internal resolution`. `NxMemoryBytes()` is the four sizes.
 
-**The programs** (D6, decision 4): the 11 N x programs (raster_nx, its overwrite and hybrid variants, bucket_sums_nx,
-bucket_sums_nx_add, resolve_nx, resolve_fast_nx, filter_nx, erase_nx, fb_write_nx, rebuild_nx) are compiled by each
+**The programs** (D6, decision 4): the 12 N x programs (raster_nx, its overwrite and hybrid variants, bucket_sums_nx,
+bucket_sums_nx_add, resolve_nx, resolve_large_nx, resolve_fast_nx, filter_nx, erase_nx, fb_write_nx, rebuild_nx) are compiled by each
 VDP1 back half at its first N above 1, after the test limit and before the buffers, and logged once through its info
-log: `OpenGL VDP1: the 11 VDP1 upscaling programs compiled in N ms` (INFO; "Compile time", above). A compile or link
+log: `OpenGL VDP1: the 12 VDP1 upscaling programs compiled in N ms` (INFO; "Compile time", above). A compile or link
 that fails deletes the ones made so far and is the failure; the next N above 1 tries again. Once made they stay until
 the back half goes, as Vulkan's pipelines.
 
@@ -707,8 +707,9 @@ above 1, two immutable 2D array textures of 704N x 512N texels and 2 layers each
 and attributes (`R32UI`), the native ones' formats (`SpriteNxImageBytes`: 22, 49 and 88 MiB at 2x, 3x and 4x); a
 failure logs `VDP1 upscaling: the Nx sprite layers (M MiB) could not be allocated (<error>)`, keeps nothing, and the
 shared layer then logs `VDP1 upscaling off at this internal resolution` and frees the surface. `SetScale` frees them
-first. With a surface, `Record` runs a second sprite pass right after the native one (which still feeds the sprite
-windows), over N x the rows, storing only the N x images (no barrier between the two), before the existing
+first. With a surface, `Record` runs the N x sprite pass (`cs_vdp2_render_sprite_nx.hlsl`), after the native one where a
+sprite window needs that (`Vdp2Batch::usesSpriteWindow`), storing only the N x images (no barrier between the two),
+before the existing
 `GL_TEXTURE_FETCH_BARRIER_BIT`; compose then reads the N x layers at the N x pixel (`spriteScale` N). `BindPass` picks
 the objects by Vulkan binding, as everywhere: with `nx`, binding 23 (`kBindingSpriteFBNx`) is the VDP1 back half's
 N x surface and the sprite layer and attribute images and textures are the N x ones; the GL units come from the

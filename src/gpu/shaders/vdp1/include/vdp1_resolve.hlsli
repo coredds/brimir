@@ -3,17 +3,21 @@
 // (tests/unit/vdp1_raster_reference.cpp; vdp1_nx_reference.cpp per N x word). Brimir only.
 //
 // Dispatched indirectly (g_batchState kBatchStateResolveArgs) over the batch's unit range [unitLo, unitHi): with G =
-// min(unitHi - unitLo, 4096) groups, thread t of group g owns units u = unitLo + G (t + 64 r) + g, in rounds r = 0, 1, ..
-// while u < unitHi (one round for a native range of at most 64 G units; up to N^2 for an N x range). The words of a group
-// lie G apart, so the deep stacks around one apex, on neighbouring words, are resolved by different groups in parallel
-// instead of one after another by one group. Units outside the range have no fragment. A unit's fragments are the slots
+// min(unitHi - unitLo, 4096) groups, thread t of group g owns units u = unitLo + 16 (G (t / 16 + 4 r) + g) + t % 16, in
+// rounds r = 0, 1, .. while u < unitHi (one round for a native range of at most 64 G units; up to N^2 for an N x range):
+// a group has four runs of 16 neighbours (kResolveRun) that lie 16 G apart. The runs keep the reads of the counts,
+// offsets and framebuffer in few cache lines (with units G apart the pass took twice the time on an Adreno 740), and
+// the distance between them spreads the deep stacks around one apex, on neighbouring words, over several groups
+// instead of one after another in one group. Units outside the range have no fragment. A unit's fragments are the slots
 // in its bucket, g_bucket[begin, begin + n) with n = g_unitCounts[u] and begin + n = g_scanSums[u / 64] +
 // g_unitOffsets[u] (after the scatter pass). The slots are the order keys, distinct, in arbitrary order; applied in
 // ascending order with the write half of VDP1PlotPixel (ApplyFragment) to the unit's (main, mesh) word pair they give
 // software's result. The pass then clears g_unitCounts[u] for the next batch.
 // - n <= kResolveSmallMax (32): the owning thread loads the slots into registers, insertion-sorts and applies them.
-// - Larger units (apex stacks reach thousands) are queued in groupshared memory and resolved by the whole group, one
-//   unit at a time, in windows of at most kResolveSortCapacity (2048) keys, in key order. The next window [lo, hi) is:
+// - Larger units (apex stacks reach thousands) are listed in g_batchState (kBatchStateLargeUnits) and resolved by the
+//   next pass, the same shaders with VDP1_RESOLVE_LARGE 1, dispatched indirectly over the list (kBatchStateLargeArgs;
+//   mostly no group at all): group g takes the list's units g, g + 4096, .. and resolves each with all its threads, in
+//   windows of at most kResolveSortCapacity (2048) keys, in key order. The next window [lo, hi) is:
 //   all remaining keys when they fit; otherwise the longest run of bins, from lo, of a kResolveHistogramBins-bin
 //   histogram of the remaining keys whose total fits. A histogram serves windows until its bins are used up; when its
 //   next bin alone holds too many keys, a histogram of just that bin replaces it (a bin of width 1 holds at most one
@@ -21,6 +25,8 @@
 //   thread 0, kResolveFoldChunk fragments at a time (the group loads each chunk). Exact for any n. Each window costs
 //   one coalesced pass over the bucket (the gather) plus the histograms; every pass loads four keys per thread at a
 //   time.
+// They are two shaders because an Adreno 740 ran the small path three to five times slower with the large one's code in
+// the same shader, also when no unit was large.
 //
 // The including shader defines VDP1_RESOLVE_NATIVE (1: the native resolve, whose range is one round of 64 G units and
 // is compiled without the round loop; 0: N x) and declares g_batch, g_fragments, g_unitCounts, g_bucket, g_scanSums,
@@ -36,22 +42,27 @@
 #include "vdp1_defs.hlsli"
 #include "vdp1_params.hlsli"
 
+#ifndef VDP1_RESOLVE_LARGE
+#define VDP1_RESOLVE_LARGE 0
+#endif
+
 static const uint kSmallMax = 32;       // vdp1_bindings.hpp kResolveSmallMax
 static const uint kSortCapacity = 2048; // kResolveSortCapacity
 static const uint kBins = 256;          // kResolveHistogramBins
 static const uint kFoldChunk = 256;     // kResolveFoldChunk
 static const uint kNoKey = 0xFFFFFFFFu;
+static const uint kLargeGroups = 4096; // kResolveGroupCount
 
-// 11,536 bytes (vdp1_bindings.hpp kResolveSharedMemorySize)
+#if VDP1_RESOLVE_LARGE
+// 11,276 bytes (vdp1_bindings.hpp kResolveSharedMemorySize)
 groupshared uint gs_keys[kSortCapacity];
 groupshared uint gs_hist[kBins];
-groupshared uint gs_large[64];
 groupshared uint gs_fragTarget[kFoldChunk];
 groupshared uint gs_fragColor[kFoldChunk];
-groupshared uint gs_largeCount;
 groupshared uint gs_count;
 groupshared uint gs_found;
 groupshared uint gs_maxKey;
+#endif
 
 struct UnitInfo {
     uint mainAddress, meshAddress;
@@ -59,38 +70,31 @@ struct UnitInfo {
 };
 
 UnitInfo GetUnit(uint unit, uint fb) {
-    uint offsets, sums, stride;
-    g_unitOffsets.GetDimensions(offsets, stride);
-    g_scanSums.GetDimensions(sums, stride);
     UnitInfo info;
     ResolveUnitWords(unit, fb, info.mainAddress, info.meshAddress);
     info.count = g_unitCounts[unit];
-    const uint end = (unit < offsets && (unit >> 6) < sums) ? g_scanSums[unit >> 6] + g_unitOffsets[unit] : 0;
+    const uint end = g_scanSums[unit >> 6] + g_unitOffsets[unit];
     info.count = min(info.count, end);
     info.begin = end - info.count;
     return info;
 }
 
-// Bucket entry i of the unit, or kNoKey outside the unit or the buffer
+// Bucket entry i of the unit, or kNoKey outside it
 uint BucketKey(UnitInfo info, uint i) {
-    uint capacity, stride;
-    g_bucket.GetDimensions(capacity, stride);
-    const uint index = info.begin + i;
-    return i < info.count && index < capacity ? g_bucket[index] : kNoKey;
+    return i < info.count ? g_bucket[info.begin + i] : kNoKey;
 }
 
 void LoadFragment(uint key, out uint target, out uint color) {
-    uint capacity, stride;
-    g_fragments.GetDimensions(capacity, stride);
     target = 0;
     color = 0;
-    if (key < capacity) {
+    if (key != kNoKey) {
         const Fragment f = g_fragments[key];
         target = f.target;
         color = f.color;
     }
 }
 
+#if !VDP1_RESOLVE_LARGE
 void ResolveSmall(UnitInfo info) {
     uint keys[kSmallMax];
     const uint n = min(info.count, kSmallMax);
@@ -118,6 +122,54 @@ void ResolveSmall(UnitInfo info) {
     ResolveReplaceWord(info.meshAddress, s0, s);
 }
 
+// The next pass resolves the unit
+void ListLargeUnit(uint unit, uint words) {
+    uint index;
+    InterlockedAdd(g_batchState[kBatchStateLargeCount], 1, index);
+    if (index < words - kBatchStateLargeUnits) {
+        g_batchState[kBatchStateLargeUnits + index] = unit;
+        InterlockedMax(g_batchState[kBatchStateLargeArgs], min(index + 1, kLargeGroups));
+    }
+}
+
+[numthreads(64, 1, 1)]
+void CSMain(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
+    uint words, wordStride;
+    g_batchState.GetDimensions(words, wordStride);
+    if (words <= kBatchStateLargeUnits) {
+        return;
+    }
+    const uint unitLo = g_batchState[kBatchStateUnitLo];
+    const uint unitHi = g_batchState[kBatchStateUnitHi];
+    const uint groups = g_batchState[kBatchStateResolveArgs];
+    const uint fb = g_batch.drawFB & 1;
+    const uint limit = ResolveUnitLimit();
+    uint counts, stride;
+    g_unitCounts.GetDimensions(counts, stride);
+#if VDP1_RESOLVE_NATIVE
+    // A native range (at most 64 G units) is one round: no loop, as before the N x passes
+    const uint rounds = 1;
+    [unroll] for (uint r = 0; r < 1; ++r) {
+#else
+    // Rounds of 64 G units
+    const uint range = unitHi > unitLo ? unitHi - unitLo : 0;
+    const uint perRound = groups * 64;
+    const uint rounds = perRound != 0 ? (range + perRound - 1) / perRound : 0;
+    for (uint r = 0; r < rounds; ++r) {
+#endif
+        const uint unit = unitLo + ResolveUnitOffset(gid.x, tid.x, r, groups);
+        if (unit < unitHi && unit < limit && unit < counts && g_unitCounts[unit] != 0) {
+            const UnitInfo info = GetUnit(unit, fb);
+            if (info.count <= kSmallMax) {
+                ResolveSmall(info);
+                g_unitCounts[unit] = 0;
+            } else {
+                ListLargeUnit(unit, words);
+            }
+        }
+    }
+}
+#else
 // The histogram of the unit's keys in [hLo, hHi), bins of width w (the whole group; ends with a barrier)
 void BuildHistogram(UnitInfo info, uint t, uint hLo, uint hHi, uint w) {
     for (uint b = t; b < kBins; b += 64) {
@@ -308,58 +360,15 @@ void ResolveLarge(uint unit, uint fb, uint t) {
 
 [numthreads(64, 1, 1)]
 void CSMain(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
-    const uint t = tid.x;
     uint words, wordStride;
     g_batchState.GetDimensions(words, wordStride);
-    const uint unitLo = words > kBatchStateUnitHi ? g_batchState[kBatchStateUnitLo] : 0;
-    const uint unitHi = words > kBatchStateUnitHi ? g_batchState[kBatchStateUnitHi] : 0;
-    const uint groups = words > kBatchStateResolveArgs ? g_batchState[kBatchStateResolveArgs] : 0;
-    const uint fb = g_batch.drawFB & 1;
-    const uint limit = ResolveUnitLimit();
-    uint counts, stride;
-    g_unitCounts.GetDimensions(counts, stride);
-#if VDP1_RESOLVE_NATIVE
-    // A native range (at most 64 G units) is one round: no loop, as before the N x passes
-    const uint rounds = 1;
-    [unroll] for (uint r = 0; r < 1; ++r) {
-#else
-    // Rounds of 64 G units (uniform over the group)
-    const uint range = unitHi > unitLo ? unitHi - unitLo : 0;
-    const uint perRound = groups * 64;
-    const uint rounds = perRound != 0 ? (range + perRound - 1) / perRound : 0;
-
-    for (uint r = 0; r < rounds; ++r) {
-#endif
-        if (t == 0) {
-            gs_largeCount = 0;
-        }
-        GroupMemoryBarrierWithGroupSync();
-
-        const uint unit = unitLo + (t + 64 * r) * groups + gid.x;
-        if (unit < unitHi && unit < limit && unit < counts && g_unitCounts[unit] != 0) {
-            const UnitInfo info = GetUnit(unit, fb);
-            if (info.count <= kSmallMax) {
-                ResolveSmall(info);
-                g_unitCounts[unit] = 0;
-            } else {
-                // cleared by ResolveLarge once every thread has read the count
-                uint index;
-                InterlockedAdd(gs_largeCount, 1, index);
-                gs_large[index] = unit;
-            }
-        }
-        GroupMemoryBarrierWithGroupSync();
-
-        const uint large = gs_largeCount;
-        for (uint li = 0; li < large; ++li) {
-            ResolveLarge(gs_large[li], fb, t);
-        }
-        // Before the next round resets gs_largeCount (uniform: rounds is the group's); a native range has one round and
-        // pays no extra barrier
-        if (r + 1 < rounds) {
-            GroupMemoryBarrierWithGroupSync();
-        }
+    const uint capacity = words > kBatchStateLargeUnits ? words - kBatchStateLargeUnits : 0;
+    // Uniform over the group: nothing writes them in this pass
+    const uint count = capacity != 0 ? min(g_batchState[kBatchStateLargeCount], capacity) : 0;
+    for (uint i = gid.x; i < count; i += kLargeGroups) {
+        ResolveLarge(g_batchState[kBatchStateLargeUnits + i], g_batch.drawFB & 1, tid.x);
     }
 }
+#endif
 
 #endif

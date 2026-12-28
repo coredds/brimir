@@ -17,8 +17,9 @@ namespace brimir::gpu::gl {
 static_assert(kRequiredGlStorageBuffers == kRendererGlUsage.storageBuffers && kRequiredGlStorageBuffers == 7);
 static_assert(kRequiredGlImages == kRendererGlUsage.images && kRequiredGlImages == 2);
 static_assert(kRequiredGlTextures == kRendererGlUsage.textures && kRequiredGlTextures == 5);
-static_assert(kRequiredGlOutputResources == kRendererGlUsage.outputResources && kRequiredGlOutputResources == 8);
-static_assert(kRequiredGlWorkgroupInvocations == kRendererGlUsage.invocations && kRequiredGlWorkgroupInvocations == 64);
+static_assert(kRequiredGlOutputResources == kRendererGlUsage.outputResources && kRequiredGlOutputResources == 7);
+static_assert(kRequiredGlWorkgroupInvocations == kRendererGlUsage.invocations &&
+              kRequiredGlWorkgroupInvocations == 128);
 // Shared memory is not in the generated tables: the shaders' own constants (test_gl_programs.cpp sums the GLSL's).
 static_assert(kRequiredGlSharedMemorySize ==
                   std::max(vdp2::kMaxComputeSharedMemorySize, vdp1::kMaxComputeSharedMemorySize) &&

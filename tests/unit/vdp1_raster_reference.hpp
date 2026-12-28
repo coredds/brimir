@@ -14,8 +14,8 @@
 //      steps the line iteratively with a 32-bit port of LineStepper/TextureStepper/GouraudStepper (no SetStep jumps)
 //      and runs the loop body of VDP1PlotLine / VDP1PlotTexturedLine and the read half of VDP1PlotPixel (clipping,
 //      mesh skip, double-interlace skip, address). Every pixel VDP1PlotPixel would write becomes a fragment with
-//      key = fragBase + 2 * step + isAA, fragBase being the prefix sum of the batch's span slot counts (2 * Length()
-//      after LineStepper::SystemClip). Key order is software's emission order.
+//      key = fragBase + its place in the span, fragBase being the prefix sum of the batch's span slot counts
+//      (SpanSlots). Key order is software's emission order.
 //   3. Resolve(fragments in any order) -> FBRAM: per FBRAM word (16 bits of the draw framebuffer or of its alternate
 //      field), the word's fragments sorted by key are applied with the write half of VDP1PlotPixel to the word's
 //      (main, mesh) pair: colour calculation in 16 bpp, bytes in 8 bpp, MSB-on ORing bit 15 of the word. Each fragment
@@ -534,7 +534,7 @@ inline constexpr uint32 kTargetTransparentMeshesBit = 1u << 24; // ... with tran
 inline constexpr uint32 kTargetUnitMask = kTargetWordMask | kTargetAltBit; // the resolve unit
 
 struct Fragment {
-    uint32 key = 0;    // fragBase + 2 * step + isAA
+    uint32 key = 0;    // fragBase + its place in the span
     uint32 target = 0; // see kTarget*
     uint32 color = 0;  // 16 bpp: source colour after Gouraud; 8 bpp: the byte
 };
@@ -568,7 +568,8 @@ Span DecodeSpan(const brimir::gpu::vdp1::Vdp1Span &span);
 // -----------------------------------------------------------------------------
 // Part 2: span rasterization
 
-// 2 * Length() after LineStepper::SystemClip; 0 when VDP1IsLineSystemClipped rejects the line
+// Length() after LineStepper::SystemClip, plus the most antialias pixels the line can have; 0 when
+// VDP1IsLineSystemClipped rejects the line
 uint32 SpanSlots(const RasterState &state, const CommandParams &cmd, const Span &span);
 
 // What a span did, for the tests' drawn-coverage counters

@@ -46,6 +46,11 @@ NxRun RunNx(const Scenario &s, const nx::Options &o) {
     for (const auto &l : lists) {
         reference.Replay(l);
     }
+    CheckMeshAreas(run.native.meshAreas, [&](uint32 alt, uint32 fb, uint32 word) {
+        const auto &slice = run.surface->slices[gpu::Vdp1MeshSlice(alt, fb)];
+        const auto first = slice.begin() + static_cast<ptrdiff_t>(size_t{word} * run.surface->Sub());
+        return std::any_of(first, first + run.surface->Sub(), [](uint16 v) { return v != 0; });
+    });
     run.stats = reference.GetStats();
     return run;
 }

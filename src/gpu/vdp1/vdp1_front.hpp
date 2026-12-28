@@ -181,6 +181,23 @@ struct Vdp1FrontStats {
     uint64_t vramUploadBytes = 0;
 };
 
+/// @brief The words of a mesh framebuffer that can be other than 0: x0 to x1 of the rows y0 to y1, `pitch` words apart.
+struct Vdp1MeshArea {
+    uint32_t pitch = 0; // 0: none
+    uint32_t x0 = 0, x1 = 0, y0 = 0, y1 = 0;
+
+    bool Empty() const {
+        return pitch == 0;
+    }
+    uint32_t FirstWord() const {
+        return y0 * pitch + x0;
+    }
+    uint32_t LastWord() const {
+        return y1 * pitch + x1;
+    }
+    void Add(const Vdp1MeshArea &other);
+};
+
 class Vdp1FrontEnd {
 public:
     /// @brief Reads VDPState live (VRAM, registers, fbIndex, state1 and state2.layerEnabled) and writes state1 (clip
@@ -248,6 +265,13 @@ public:
         return m_stats;
     }
 
+    /// @brief Where field `alt` of framebuffer `fb` can hold transparent mesh pixels after the ops so far.
+    const Vdp1MeshArea &MeshArea(uint32_t alt, uint32_t fb) const {
+        return m_meshAreas[alt & 1][fb & 1];
+    }
+    /// @brief After the ops so far, that mesh framebuffer is replaced with `data`.
+    void SetMeshFB(uint32_t alt, uint32_t fb, const ymir::vdp::SpriteFB &data);
+
     void SetBatchLimitsForTesting(const Vdp1BatchLimits &limits);
     /// @brief Off: VRAM writes never close a batch (to show the tests notice).
     void SetHazardTrackingForTesting(bool enabled) {
@@ -272,6 +296,8 @@ private:
         void Add(uint32_t flags, sint32 clipH, sint32 clipV);
     };
     std::array<FillState, 2> m_fillState{}; // by framebuffer
+    std::array<std::array<Vdp1MeshArea, 2>, 2> m_meshAreas{}; // [alternate field][framebuffer]
+    void AddMeshCommand();
     Vdp1FrontStats m_stats;
 
     // Open batch (commands and spans are appended to m_ops directly)

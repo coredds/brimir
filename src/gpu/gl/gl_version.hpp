@@ -30,8 +30,8 @@ struct RequiredGlLimit {
 inline constexpr GLint64 kRequiredGlStorageBuffers = 7;   // vdp1_resolve*
 inline constexpr GLint64 kRequiredGlImages = 2;           // vdp2_render_sprite, _nbgs, _rbgs
 inline constexpr GLint64 kRequiredGlTextures = 5;         // vdp2_compose
-inline constexpr GLint64 kRequiredGlOutputResources = 8;  // vdp2_render_sprite's 6 storage buffers and 2 images
-inline constexpr GLint64 kRequiredGlWorkgroupInvocations = 64;
+inline constexpr GLint64 kRequiredGlOutputResources = 7;  // vdp1_resolve*; vdp2_render_sprite's 5 storage buffers and 2 images
+inline constexpr GLint64 kRequiredGlWorkgroupInvocations = 128; // vdp2_render_*, vdp2_compose*; GL ES 3.1's least
 // Not in the tables: the NBG fetch pass's shared arrays (vdp2::kNBGFetchSharedMemorySize; the VDP1 resolve passes need
 // 11,536 bytes).
 inline constexpr GLint64 kRequiredGlSharedMemorySize = 14208;

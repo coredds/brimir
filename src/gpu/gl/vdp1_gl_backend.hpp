@@ -11,7 +11,7 @@
 // Resources: storage buffers specified once with glBufferData(size, nullptr, GL_DYNAMIC_COPY), the sizes
 // Vdp1VulkanBackend allocates: the commands, spans, VDP1 VRAM and CPU write records (copied in per op), the fragments,
 // unit counts, bucket, scan sums, unit offsets, batch state (also the bucket and resolve passes' indirect dispatch
-// arguments) and the CPU write winners, 67.8 MiB in all. Each is zeroed at creation (glClearBufferSubData), as the
+// arguments) and the CPU write winners, 68.3 MiB in all. Each is zeroed at creation (glClearBufferSubData), as the
 // bindings contract wants. FBRAM is not owned: it is the VDP2 back half's sprite framebuffer
 // (Vdp2GlBackend::SpriteFBBuffer, set external there), which the VDP2 sprite pass reads at the display framebuffer.
 // The fragment buffer needs a storage block size of 32 MiB, above GL 4.3's guaranteed 16 MiB: CheckLimits says
@@ -41,7 +41,7 @@
 //
 // N x sprite surface (stage 4b; Vdp1VulkanBackend's, vdp1_vulkan_backend.hpp): with SetNxScale (N > 1) the back half
 // also owns the N x surface (Vdp1NxFbramBufferSize) and its N x unit counts, offsets and scan sums (GL_DYNAMIC_COPY,
-// the counts, offsets and sums zeroed at the allocation), and the 11 N x programs, compiled at the first N > 1 (D6).
+// the counts, offsets and sums zeroed at the allocation), and the 12 N x programs, compiled at the first N > 1 (D6).
 // Every op is then issued at N x too, in the same Record and right after its native passes: a draw batch's generator
 // sub-batches (vdp1_nx_front.hpp; the N x spans copied into the span buffer), an erase's erase_nx, a CPU write run's
 // fb_write_nx. RecordFbramUpload rebuilds the uploaded slices (rebuild_nx); a new surface is rebuilt whole from the GPU
@@ -111,7 +111,7 @@ public:
 
     // The N x sprite surface (the top of this file; Vdp1VulkanBackend::SetNxScale's semantics). N > 1 (up to
     // kMaxNxScale): frees the N x resources first, then makes them for N: the test limit (SetNxAllocationLimitForTest),
-    // the N x programs at the first N > 1 (logged once: "OpenGL VDP1: the 11 VDP1 upscaling programs compiled in N
+    // the N x programs at the first N > 1 (logged once: "OpenGL VDP1: the 12 VDP1 upscaling programs compiled in N
     // ms"), the four buffers (checked for GL_OUT_OF_MEMORY) and the zero fill; the surface's rebuild is then pending
     // work. 0 or 1: frees them (records are native only). The same N again keeps the surface. False for a back half
     // that is not Ok(), N above kMaxNxScale, or resources or programs that cannot be made: the N x path is then off
@@ -236,6 +236,7 @@ private:
         kFbWriteMark,
         kFbWrite,
         kFbWriteClear,
+        kResolveLarge,
         kProgramCount
     };
     enum Buffer : uint32_t {
@@ -266,6 +267,7 @@ private:
         kNxFilter,
         kNxRasterOverwrite,
         kNxRasterHybrid,
+        kNxResolveLarge,
         kNxProgramCount
     };
     enum NxBuffer : uint32_t { kNxUnitCounts, kNxUnitOffsets, kNxScanSums, kNxSurface, kNxBufferCount };

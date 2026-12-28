@@ -51,1614 +51,346 @@ layout(binding = 6, std430) buffer type_RWByteAddressBuffer
 } g_fbramNx;
 
 uniform uvec4 type_PushConstant_BatchParams[2];
-shared uint gs_keys[2048];
-shared uint gs_hist[256];
-shared uint gs_large[64];
-shared uint gs_fragTarget[256];
-shared uint gs_fragColor[256];
-shared uint gs_largeCount;
-shared uint gs_count;
-shared uint gs_found;
-shared uint gs_maxKey;
-
 void main()
 {
-    bool _110 = uint(g_batchState_1._m0.length()) > 7u;
-    uint _116;
-    if (_110)
+    do
     {
-        _116 = g_batchState_1._m0[6u];
-    }
-    else
-    {
-        _116 = 0u;
-    }
-    uint _122;
-    if (_110)
-    {
-        _122 = g_batchState_1._m0[7u];
-    }
-    else
-    {
-        _122 = 0u;
-    }
-    uint _129;
-    if (uint(g_batchState_1._m0.length()) > 3u)
-    {
-        _129 = g_batchState_1._m0[3u];
-    }
-    else
-    {
-        _129 = 0u;
-    }
-    bool _134 = type_PushConstant_BatchParams[1].y >= 2u;
-    bool _138;
-    if (_134)
-    {
-        _138 = type_PushConstant_BatchParams[1].y <= 4u;
-    }
-    else
-    {
-        _138 = false;
-    }
-    uint _139 = _138 ? type_PushConstant_BatchParams[1].y : 0u;
-    uint _141 = (_139 * _139) * 262144u;
-    uint _148;
-    if (_122 > _116)
-    {
-        _148 = _122 - _116;
-    }
-    else
-    {
-        _148 = 0u;
-    }
-    uint _149 = _129 * 64u;
-    uint _157;
-    if (_149 != 0u)
-    {
-        _157 = ((_148 + _149) - 1u) / _149;
-    }
-    else
-    {
-        _157 = 0u;
-    }
-    uint _160;
-    uint _106[32];
-    for (uint _159 = 0u; _159 < _157; _159 = _160)
-    {
-        bool _165 = gl_LocalInvocationID.x == 0u;
-        if (_165)
+        if (uint(g_batchState_1._m0.length()) <= 16u)
         {
-            gs_largeCount = 0u;
+            break;
         }
-        barrier();
-        uint _174 = (_116 + ((gl_LocalInvocationID.x + (64u * _159)) * _129)) + gl_WorkGroupID.x;
-        bool _179;
-        if (_174 < _122)
+        uint _85 = g_batchState_1._m0[6u];
+        uint _89 = g_batchState_1._m0[3u];
+        bool _94 = type_PushConstant_BatchParams[1].y >= 2u;
+        bool _98;
+        if (_94)
         {
-            _179 = _174 < _141;
+            _98 = type_PushConstant_BatchParams[1].y <= 4u;
         }
         else
         {
-            _179 = false;
+            _98 = false;
         }
-        bool _183;
-        if (_179)
+        uint _99 = _98 ? type_PushConstant_BatchParams[1].y : 0u;
+        uint _101 = (_99 * _99) * 262144u;
+        uint _108;
+        if (g_batchState_1._m0[7u] > _85)
         {
-            _183 = _174 < uint(g_unitCounts._m0.length());
-        }
-        else
-        {
-            _183 = false;
-        }
-        bool _189;
-        if (_183)
-        {
-            _189 = g_unitCounts._m0[_174] != 0u;
+            _108 = g_batchState_1._m0[7u] - _85;
         }
         else
         {
-            _189 = false;
+            _108 = 0u;
         }
-        if (_189)
+        uint _109 = _89 * 64u;
+        uint _117;
+        if (_109 != 0u)
         {
-            bool _197;
-            if (_134)
+            _117 = ((_108 + _109) - 1u) / _109;
+        }
+        else
+        {
+            _117 = 0u;
+        }
+        uint _77[32];
+        for (uint _119 = 0u; _119 < _117; _119++)
+        {
+            uint _137 = _85 + ((((((gl_LocalInvocationID.x / 16u) + (4u * _119)) * _89) + gl_WorkGroupID.x) * 16u) + (gl_LocalInvocationID.x % 16u));
+            bool _142;
+            if (_137 < g_batchState_1._m0[7u])
             {
-                _197 = type_PushConstant_BatchParams[1].y <= 4u;
+                _142 = _137 < _101;
             }
             else
             {
-                _197 = false;
+                _142 = false;
             }
-            uint _199 = max((_197 ? type_PushConstant_BatchParams[1].y : 0u), 1u);
-            uint _200 = _199 * _199;
-            uint _201 = _174 / _200;
-            uint _208 = (_201 >> 17u) & 1u;
-            uint _216;
-            if (_208 != 0u)
+            bool _146;
+            if (_142)
             {
-                _216 = 2u + (type_PushConstant_BatchParams[1].x & 1u);
+                _146 = _137 < uint(g_unitCounts._m0.length());
             }
             else
             {
-                _216 = type_PushConstant_BatchParams[1].x & 1u;
+                _146 = false;
             }
-            uint _219 = (262144u * _199) * _199;
-            uint _221 = (((_201 & 131071u) * _200) + (_174 - (_201 * _200))) * 2u;
-            uint _222 = ((_216 & 7u) * _219) + _221;
-            uint _229 = ((((4u + (2u * _208)) + (type_PushConstant_BatchParams[1].x & 1u)) & 7u) * _219) + _221;
-            uint _231 = g_unitCounts._m0[_174];
-            bool _237;
-            if (_174 < uint(g_unitOffsets_1._m0.length()))
+            bool _152;
+            if (_146)
             {
-                _237 = (_174 >> 6u) < uint(g_scanSums_1._m0.length());
+                _152 = g_unitCounts._m0[_137] != 0u;
             }
             else
             {
-                _237 = false;
+                _152 = false;
             }
-            uint _247;
-            if (_237)
+            if (_152)
             {
-                _247 = g_scanSums_1._m0[_174 >> 6u] + g_unitOffsets_1._m0[_174];
-            }
-            else
-            {
-                _247 = 0u;
-            }
-            uint _248 = min(_231, _247);
-            uint _249 = _247 - _248;
-            if (_248 <= 32u)
-            {
-                uint _256 = min(_248, 32u);
-                for (uint _258 = 0u; _258 < _256; _258++)
+                bool _158;
+                if (_94)
                 {
-                    uint _265 = _249 + _258;
-                    bool _270;
-                    if (_258 < _248)
+                    _158 = type_PushConstant_BatchParams[1].y <= 4u;
+                }
+                else
+                {
+                    _158 = false;
+                }
+                uint _160 = max((_158 ? type_PushConstant_BatchParams[1].y : 0u), 1u);
+                uint _161 = _160 * _160;
+                uint _162 = _137 / _161;
+                uint _169 = (_162 >> 17u) & 1u;
+                uint _177;
+                if (_169 != 0u)
+                {
+                    _177 = 2u + (type_PushConstant_BatchParams[1].x & 1u);
+                }
+                else
+                {
+                    _177 = type_PushConstant_BatchParams[1].x & 1u;
+                }
+                uint _180 = (262144u * _160) * _160;
+                uint _182 = (((_162 & 131071u) * _161) + (_137 - (_162 * _161))) * 2u;
+                uint _183 = ((_177 & 7u) * _180) + _182;
+                uint _190 = ((((4u + (2u * _169)) + (type_PushConstant_BatchParams[1].x & 1u)) & 7u) * _180) + _182;
+                uint _192 = g_unitCounts._m0[_137];
+                uint _195 = g_scanSums_1._m0[_137 >> 6u];
+                uint _197 = g_unitOffsets_1._m0[_137];
+                uint _198 = _195 + _197;
+                uint _199 = min(_192, _198);
+                uint _200 = _198 - _199;
+                if (_199 <= 32u)
+                {
+                    uint _205 = min(_199, 32u);
+                    for (uint _207 = 0u; _207 < _205; _207++)
                     {
-                        _270 = _265 < uint(g_bucket_1._m0.length());
-                    }
-                    else
-                    {
-                        _270 = false;
-                    }
-                    uint _276;
-                    if (_270)
-                    {
-                        _276 = g_bucket_1._m0[_265];
-                    }
-                    else
-                    {
-                        _276 = 4294967295u;
-                    }
-                    uint _278;
-                    _278 = _258;
-                    for (;;)
-                    {
-                        bool _290;
-                        if (_278 > 0u)
+                        uint _220;
+                        if (_207 < _199)
                         {
-                            _290 = _106[_278 - 1u] > _276;
+                            _220 = g_bucket_1._m0[_200 + _207];
                         }
                         else
                         {
-                            _290 = false;
+                            _220 = 4294967295u;
                         }
-                        if (_290)
-                        {
-                            uint _279 = _278 - 1u;
-                            _106[_278] = _106[_279];
-                            _278 = _279;
-                            continue;
-                        }
-                        else
-                        {
-                            break;
-                        }
-                    }
-                    _106[_278] = _276;
-                }
-                uint _297 = uint(g_fbramNx._m0.length()) * 4u;
-                bool _298 = (_222 + 2u) <= _297;
-                uint _315;
-                if (_298)
-                {
-                    uint _305 = atomicOr(g_fbramNx._m0[(_222 & 4294967292u) >> 2u], 0u);
-                    uint _309 = _305 >> (((_222 & 2u) * 8u) & 31u);
-                    _315 = ((_309 >> 8u) & 255u) | ((_309 << 8u) & 65280u);
-                }
-                else
-                {
-                    _315 = 0u;
-                }
-                bool _317 = (_229 + 2u) <= _297;
-                uint _334;
-                if (_317)
-                {
-                    uint _324 = atomicOr(g_fbramNx._m0[(_229 & 4294967292u) >> 2u], 0u);
-                    uint _328 = _324 >> (((_229 & 2u) * 8u) & 31u);
-                    _334 = ((_328 >> 8u) & 255u) | ((_328 << 8u) & 65280u);
-                }
-                else
-                {
-                    _334 = 0u;
-                }
-                uint _336;
-                uint _339;
-                _336 = _334;
-                _339 = _315;
-                uint _337;
-                uint _340;
-                for (uint _341 = 0u; _341 < _256; _336 = _337, _339 = _340, _341++)
-                {
-                    uint _356;
-                    uint _357;
-                    if (_106[_341] < uint(g_fragments._m0.length()))
-                    {
-                        _356 = g_fragments._m0[_106[_341]].color;
-                        _357 = g_fragments._m0[_106[_341]].target;
-                    }
-                    else
-                    {
-                        _356 = 0u;
-                        _357 = 0u;
-                    }
-                    if (((_357 >> 31u) & 1u) != 0u)
-                    {
-                        uint _366 = ((_357 >> 4u) & 33292288u) | (_357 & 2147483648u);
-                        uint _472;
-                        uint _473;
-                        do
-                        {
-                            if (((_366 >> 22u) & 1u) != 0u)
-                            {
-                                _472 = _336;
-                                _473 = _339 | 32768u;
-                                break;
-                            }
-                            bool _377 = ((_366 >> 21u) & 1u) != 0u;
-                            bool _380 = ((_366 >> 24u) & 1u) != 0u;
-                            if (((_366 >> 23u) & 1u) != 0u)
-                            {
-                                uint _391 = uint((((_366 >> 18u) & 1u) != 0u) ? 0 : 8) & 31u;
-                                uint _394 = (~(255u << _391)) & 65535u;
-                                uint _396 = (_356 & 255u) << _391;
-                                uint _408;
-                                uint _409;
-                                if (_377)
-                                {
-                                    _408 = (_336 & _394) | _396;
-                                    _409 = _339;
-                                }
-                                else
-                                {
-                                    uint _405;
-                                    if (_380)
-                                    {
-                                        _405 = _336 & _394;
-                                    }
-                                    else
-                                    {
-                                        _405 = _336;
-                                    }
-                                    _408 = _405;
-                                    _409 = (_339 & _394) | _396;
-                                }
-                                _472 = _408;
-                                _473 = _409;
-                                break;
-                            }
-                            uint _410 = _356 & 65535u;
-                            uint _411 = _356 & 31u;
-                            uint _413 = (_410 >> 5u) & 31u;
-                            uint _415 = (_410 >> 10u) & 31u;
-                            uint _416 = _339 & 31u;
-                            uint _418 = (_339 >> 5u) & 31u;
-                            uint _420 = (_339 >> 10u) & 31u;
-                            bool _422 = (_339 & 32768u) != 0u;
-                            uint _465;
-                            switch ((_366 >> 19u) & 3u)
-                            {
-                                case 0u:
-                                {
-                                    _465 = _410;
-                                    break;
-                                }
-                                case 1u:
-                                {
-                                    uint _449;
-                                    if (_422)
-                                    {
-                                        _449 = (((_416 >> 1u) | ((_418 >> 1u) << 5u)) | ((_420 >> 1u) << 10u)) | 32768u;
-                                    }
-                                    else
-                                    {
-                                        _449 = _339;
-                                    }
-                                    _465 = _449;
-                                    break;
-                                }
-                                case 2u:
-                                {
-                                    _465 = (((_411 >> 1u) | ((_413 >> 1u) << 5u)) | ((_415 >> 1u) << 10u)) | (_356 & 32768u);
-                                    break;
-                                }
-                                default:
-                                {
-                                    uint _464;
-                                    if (_422)
-                                    {
-                                        _464 = ((((_411 + _416) >> 1u) | (((_413 + _418) >> 1u) << 5u)) | (((_415 + _420) >> 1u) << 10u)) | 32768u;
-                                    }
-                                    else
-                                    {
-                                        _464 = _410;
-                                    }
-                                    _465 = _464;
-                                    break;
-                                }
-                            }
-                            uint _470;
-                            if (_377)
-                            {
-                                _470 = _465;
-                            }
-                            else
-                            {
-                                _470 = _380 ? 0u : _336;
-                            }
-                            _472 = _470;
-                            _473 = _377 ? _339 : _465;
-                            break;
-                        } while(false);
-                        _337 = _472;
-                        _340 = _473;
-                    }
-                    else
-                    {
-                        _337 = _336;
-                        _340 = _339;
-                    }
-                }
-                if (_298)
-                {
-                    uint _477 = (_315 ^ _339) & 65535u;
-                    if (_477 != 0u)
-                    {
-                        uint _493 = atomicXor(g_fbramNx._m0[(_222 & 4294967292u) >> 2u], (((_477 >> 8u) & 255u) | ((_477 << 8u) & 65280u)) << (((_222 & 2u) * 8u) & 31u));
-                    }
-                }
-                if (_317)
-                {
-                    uint _497 = (_334 ^ _336) & 65535u;
-                    if (_497 != 0u)
-                    {
-                        uint _513 = atomicXor(g_fbramNx._m0[(_229 & 4294967292u) >> 2u], (((_497 >> 8u) & 255u) | ((_497 << 8u) & 65280u)) << (((_229 & 2u) * 8u) & 31u));
-                    }
-                }
-                g_unitCounts._m0[_174] = 0u;
-            }
-            else
-            {
-                uint _254 = atomicAdd(gs_largeCount, 1u);
-                gs_large[_254] = _174;
-            }
-        }
-        barrier();
-        for (uint _516 = 0u; _516 < gs_largeCount; _516++)
-        {
-            uint _523 = gs_large[_516];
-            bool _529;
-            if (_134)
-            {
-                _529 = type_PushConstant_BatchParams[1].y <= 4u;
-            }
-            else
-            {
-                _529 = false;
-            }
-            uint _530 = _529 ? type_PushConstant_BatchParams[1].y : 0u;
-            uint _531 = max(_530, 1u);
-            uint _532 = _531 * _531;
-            uint _533 = _523 / _532;
-            uint _540 = (_533 >> 17u) & 1u;
-            uint _548;
-            if (_540 != 0u)
-            {
-                _548 = 2u + (type_PushConstant_BatchParams[1].x & 1u);
-            }
-            else
-            {
-                _548 = type_PushConstant_BatchParams[1].x & 1u;
-            }
-            uint _549 = _548 & 7u;
-            uint _551 = (262144u * _531) * _531;
-            uint _553 = (((_533 & 131071u) * _532) + (_523 - (_533 * _532))) * 2u;
-            uint _554 = (_549 * _551) + _553;
-            uint _561 = ((((4u + (2u * _540)) + (type_PushConstant_BatchParams[1].x & 1u)) & 7u) * _551) + _553;
-            uint _563 = g_unitCounts._m0[_523];
-            bool _569;
-            if (_523 < uint(g_unitOffsets_1._m0.length()))
-            {
-                _569 = (_523 >> 6u) < uint(g_scanSums_1._m0.length());
-            }
-            else
-            {
-                _569 = false;
-            }
-            uint _579;
-            if (_569)
-            {
-                _579 = g_scanSums_1._m0[_523 >> 6u] + g_unitOffsets_1._m0[_523];
-            }
-            else
-            {
-                _579 = 0u;
-            }
-            uint _580 = min(_563, _579);
-            uint _581 = _579 - _580;
-            if (_165)
-            {
-                gs_maxKey = 0u;
-            }
-            barrier();
-)glsl",
-    R"glsl(            uint _585;
-            uint _588;
-            _585 = 0u;
-            _588 = gl_LocalInvocationID.x;
-            uint _586;
-            bool _590;
-            for (;;)
-            {
-                _590 = _588 < _580;
-                if (_590)
-                {
-                    uint _594 = _581 + _588;
-                    bool _598;
-                    if (_590)
-                    {
-                        _598 = _594 < uint(g_bucket_1._m0.length());
-                    }
-                    else
-                    {
-                        _598 = false;
-                    }
-                    uint _604;
-                    if (_598)
-                    {
-                        _604 = g_bucket_1._m0[_594];
-                    }
-                    else
-                    {
-                        _604 = 4294967295u;
-                    }
-                    uint _609;
-                    if (_604 != 4294967295u)
-                    {
-                        _609 = max(_585, _604);
-                    }
-                    else
-                    {
-                        _609 = _585;
-                    }
-                    uint _610 = _588 + 64u;
-                    uint _611 = _581 + _610;
-                    bool _616;
-                    if (_610 < _580)
-                    {
-                        _616 = _611 < uint(g_bucket_1._m0.length());
-                    }
-                    else
-                    {
-                        _616 = false;
-                    }
-                    uint _622;
-                    if (_616)
-                    {
-                        _622 = g_bucket_1._m0[_611];
-                    }
-                    else
-                    {
-                        _622 = 4294967295u;
-                    }
-                    uint _627;
-                    if (_622 != 4294967295u)
-                    {
-                        _627 = max(_609, _622);
-                    }
-                    else
-                    {
-                        _627 = _609;
-                    }
-                    uint _628 = _588 + 128u;
-                    uint _629 = _581 + _628;
-                    bool _634;
-                    if (_628 < _580)
-                    {
-                        _634 = _629 < uint(g_bucket_1._m0.length());
-                    }
-                    else
-                    {
-                        _634 = false;
-                    }
-                    uint _640;
-                    if (_634)
-                    {
-                        _640 = g_bucket_1._m0[_629];
-                    }
-                    else
-                    {
-                        _640 = 4294967295u;
-                    }
-                    uint _645;
-                    if (_640 != 4294967295u)
-                    {
-                        _645 = max(_627, _640);
-                    }
-                    else
-                    {
-                        _645 = _627;
-                    }
-                    uint _646 = _588 + 192u;
-                    uint _647 = _581 + _646;
-                    bool _652;
-                    if (_646 < _580)
-                    {
-                        _652 = _647 < uint(g_bucket_1._m0.length());
-                    }
-                    else
-                    {
-                        _652 = false;
-                    }
-                    uint _658;
-                    if (_652)
-                    {
-                        _658 = g_bucket_1._m0[_647];
-                    }
-                    else
-                    {
-                        _658 = 4294967295u;
-                    }
-                    if (_658 != 4294967295u)
-                    {
-                        _586 = max(_645, _658);
-                    }
-                    else
-                    {
-                        _586 = _645;
-                    }
-                    _585 = _586;
-                    _588 += 256u;
-                    continue;
-                }
-                else
-                {
-                    break;
-                }
-            }
-            uint _663 = atomicMax(gs_maxKey, _585);
-            barrier();
-            uint _664 = gs_maxKey;
-            uint _707;
-            uint _708;
-            if (_165)
-            {
-                uint _669 = uint(g_fbramNx._m0.length()) * 4u;
-                uint _687;
-                if ((_554 + 2u) <= _669)
-                {
-                    uint _677 = atomicOr(g_fbramNx._m0[(_554 & 4294967292u) >> 2u], 0u);
-                    uint _681 = _677 >> (((_554 & 2u) * 8u) & 31u);
-                    _687 = ((_681 >> 8u) & 255u) | ((_681 << 8u) & 65280u);
-                }
-                else
-                {
-                    _687 = 0u;
-                }
-                uint _706;
-                if ((_561 + 2u) <= _669)
-                {
-                    uint _696 = atomicOr(g_fbramNx._m0[(_561 & 4294967292u) >> 2u], 0u);
-                    uint _700 = _696 >> (((_561 & 2u) * 8u) & 31u);
-                    _706 = ((_700 >> 8u) & 255u) | ((_700 << 8u) & 65280u);
-                }
-                else
-                {
-                    _706 = 0u;
-                }
-                _707 = _706;
-                _708 = _687;
-            }
-            else
-            {
-                _707 = 0u;
-                _708 = 0u;
-            }
-            uint _722;
-            uint _711;
-            uint _714;
-            uint _716;
-            uint _718;
-            uint _720;
-            uint _724;
-            uint _726;
-            uint _1615;
-            uint _1616;
-            uint _710 = 1u;
-            uint _713 = 0u;
-            uint _715 = 0u;
-            uint _717 = 256u;
-            uint _719 = 0u;
-            uint _721 = 0u;
-            uint _723 = _707;
-            uint _725 = _708;
-            for (;;)
-            {
-                bool _733;
-                if (_721 < _580)
-                {
-                    _733 = _719 <= _664;
-                }
-                else
-                {
-                    _733 = false;
-                }
-                if (_733)
-                {
-                    uint _735 = _664 + 1u;
-                    if ((_580 - _721) > 2048u)
-                    {
-                        uint _745;
-                        uint _747;
-                        uint _749;
-                        uint _900;
-                        uint _742;
-                        uint _741 = _710;
-                        uint _744 = _713;
-                        uint _746 = _735;
-                        uint _748 = _715;
-                        uint _750 = _717;
+                        uint _222;
+                        _222 = _207;
                         for (;;)
                         {
-                            bool _757;
-                            if (_750 < 256u)
+                            bool _234;
+                            if (_222 > 0u)
                             {
-                                _757 = _719 >= _748;
+                                _234 = _77[_222 - 1u] > _220;
                             }
                             else
                             {
-                                _757 = true;
+                                _234 = false;
                             }
-                            if (_757)
+                            if (_234)
                             {
-                                uint _760 = _746 - _719;
-                                uint _763 = max(((_760 + 255u) / 256u), 1u);
-                                for (uint _765 = gl_LocalInvocationID.x; _765 < 256u; )
-                                {
-                                    gs_hist[_765] = 0u;
-                                    _765 += 64u;
-                                    continue;
-                                }
-                                barrier();
-                                uint _772;
-                                _772 = gl_LocalInvocationID.x;
-                                bool _775;
-                                for (;;)
-                                {
-                                    _775 = _772 < _580;
-                                    if (_775)
-                                    {
-                                        uint _779 = _581 + _772;
-                                        bool _783;
-                                        if (_775)
-                                        {
-                                            _783 = _779 < uint(g_bucket_1._m0.length());
-                                        }
-                                        else
-                                        {
-                                            _783 = false;
-                                        }
-                                        uint _789;
-                                        if (_783)
-                                        {
-                                            _789 = g_bucket_1._m0[_779];
-                                        }
-                                        else
-                                        {
-                                            _789 = 4294967295u;
-                                        }
-                                        uint _790 = _772 + 64u;
-                                        uint _791 = _581 + _790;
-                                        bool _796;
-                                        if (_790 < _580)
-                                        {
-                                            _796 = _791 < uint(g_bucket_1._m0.length());
-                                        }
-                                        else
-                                        {
-                                            _796 = false;
-                                        }
-                                        uint _802;
-                                        if (_796)
-                                        {
-                                            _802 = g_bucket_1._m0[_791];
-                                        }
-                                        else
-                                        {
-                                            _802 = 4294967295u;
-                                        }
-                                        uint _803 = _772 + 128u;
-                                        uint _804 = _581 + _803;
-                                        bool _809;
-                                        if (_803 < _580)
-                                        {
-                                            _809 = _804 < uint(g_bucket_1._m0.length());
-                                        }
-                                        else
-                                        {
-                                            _809 = false;
-                                        }
-                                        uint _815;
-                                        if (_809)
-                                        {
-                                            _815 = g_bucket_1._m0[_804];
-                                        }
-                                        else
-                                        {
-                                            _815 = 4294967295u;
-                                        }
-                                        uint _816 = _772 + 192u;
-                                        uint _817 = _581 + _816;
-                                        bool _822;
-                                        if (_816 < _580)
-                                        {
-                                            _822 = _817 < uint(g_bucket_1._m0.length());
-                                        }
-                                        else
-                                        {
-                                            _822 = false;
-                                        }
-                                        uint _828;
-                                        if (_822)
-                                        {
-                                            _828 = g_bucket_1._m0[_817];
-                                        }
-                                        else
-                                        {
-                                            _828 = 4294967295u;
-                                        }
-                                        bool _833;
-                                        if (_789 >= _719)
-                                        {
-                                            _833 = _789 < _746;
-                                        }
-                                        else
-                                        {
-                                            _833 = false;
-                                        }
-                                        if (_833)
-                                        {
-                                            uint _839 = atomicAdd(gs_hist[(_789 - _719) / _763], 1u);
-                                        }
-                                        bool _844;
-                                        if (_802 >= _719)
-                                        {
-                                            _844 = _802 < _746;
-                                        }
-                                        else
-                                        {
-                                            _844 = false;
-                                        }
-                                        if (_844)
-                                        {
-                                            uint _850 = atomicAdd(gs_hist[(_802 - _719) / _763], 1u);
-                                        }
-                                        bool _855;
-                                        if (_815 >= _719)
-                                        {
-                                            _855 = _815 < _746;
-                                        }
-                                        else
-                                        {
-                                            _855 = false;
-                                        }
-                                        if (_855)
-                                        {
-                                            uint _861 = atomicAdd(gs_hist[(_815 - _719) / _763], 1u);
-                                        }
-                                        bool _866;
-                                        if (_828 >= _719)
-                                        {
-                                            _866 = _828 < _746;
-                                        }
-                                        else
-                                        {
-                                            _866 = false;
-                                        }
-                                        if (_866)
-                                        {
-                                            uint _872 = atomicAdd(gs_hist[(_828 - _719) / _763], 1u);
-                                        }
-                                        _772 += 256u;
-                                        continue;
-                                    }
-                                    else
-                                    {
-                                        break;
-                                    }
-                                }
-                                barrier();
-                                _742 = _763;
+                                uint _223 = _222 - 1u;
+                                _77[_222] = _77[_223];
+                                _222 = _223;
+                                continue;
                             }
                             else
-                            {
-                                _742 = _741;
-                            }
-                            _749 = _757 ? _746 : _748;
-                            _745 = _757 ? _719 : _744;
-                            uint _873 = _757 ? 0u : _750;
-                            if (_165)
-                            {
-                                uint _880;
-                                _880 = _873;
-                                uint _877 = 0u;
-                                for (;;)
-                                {
-                                    bool _890;
-                                    if (_880 < 256u)
-                                    {
-)glsl",
-    R"glsl(                                        _890 = (_745 + (_880 * _742)) < _749;
-                                    }
-                                    else
-                                    {
-                                        _890 = false;
-                                    }
-                                    bool _897;
-                                    if (_890)
-                                    {
-                                        _897 = (_877 + gs_hist[_880]) <= 2048u;
-                                    }
-                                    else
-                                    {
-                                        _897 = false;
-                                    }
-                                    if (_897)
-                                    {
-                                        _877 += gs_hist[_880];
-                                        _880++;
-                                        continue;
-                                    }
-                                    else
-                                    {
-                                        break;
-                                    }
-                                }
-                                gs_found = _880;
-                            }
-                            barrier();
-                            _900 = gs_found;
-                            if (_900 > _873)
                             {
                                 break;
                             }
-                            _747 = min((_719 + _742), _749);
-                            _741 = _742;
-                            _744 = _745;
-                            _746 = _747;
-                            _748 = _749;
-                            _750 = 256u;
-                            continue;
                         }
-                        _711 = _742;
-                        _714 = _745;
-                        _716 = _749;
-                        _718 = _900;
-                        _720 = min((_745 + (_900 * _742)), _749);
+                        _77[_222] = _220;
+                    }
+                    uint _241 = uint(g_fbramNx._m0.length()) * 4u;
+                    bool _242 = (_183 + 2u) <= _241;
+                    uint _259;
+                    if (_242)
+                    {
+                        uint _249 = atomicOr(g_fbramNx._m0[(_183 & 4294967292u) >> 2u], 0u);
+                        uint _253 = _249 >> (((_183 & 2u) * 8u) & 31u);
+                        _259 = ((_253 >> 8u) & 255u) | ((_253 << 8u) & 65280u);
                     }
                     else
                     {
-                        _711 = _710;
-                        _714 = _713;
-                        _716 = _715;
-                        _718 = _717;
-                        _720 = _735;
+                        _259 = 0u;
                     }
-                    if (_165)
+                    bool _261 = (_190 + 2u) <= _241;
+                    uint _278;
+                    if (_261)
                     {
-                        gs_count = 0u;
+                        uint _268 = atomicOr(g_fbramNx._m0[(_190 & 4294967292u) >> 2u], 0u);
+                        uint _272 = _268 >> (((_190 & 2u) * 8u) & 31u);
+                        _278 = ((_272 >> 8u) & 255u) | ((_272 << 8u) & 65280u);
                     }
-                    barrier();
-                    uint _910;
-                    _910 = gl_LocalInvocationID.x;
-                    bool _913;
-                    for (;;)
+                    else
                     {
-                        _913 = _910 < _580;
-                        if (_913)
+                        _278 = 0u;
+                    }
+                    uint _280;
+                    uint _283;
+                    _280 = _278;
+                    _283 = _259;
+                    uint _281;
+                    uint _284;
+                    for (uint _285 = 0u; _285 < _205; _280 = _281, _283 = _284, _285++)
+                    {
+                        uint _299;
+                        uint _300;
+                        if (_77[_285] != 4294967295u)
                         {
-                            uint _917 = _581 + _910;
-                            bool _921;
-                            if (_913)
-                            {
-                                _921 = _917 < uint(g_bucket_1._m0.length());
-                            }
-                            else
-                            {
-                                _921 = false;
-                            }
-                            uint _927;
-                            if (_921)
-                            {
-                                _927 = g_bucket_1._m0[_917];
-                            }
-                            else
-                            {
-                                _927 = 4294967295u;
-                            }
-                            uint _928 = _910 + 64u;
-                            uint _929 = _581 + _928;
-                            bool _934;
-                            if (_928 < _580)
-                            {
-                                _934 = _929 < uint(g_bucket_1._m0.length());
-                            }
-                            else
-                            {
-                                _934 = false;
-                            }
-                            uint _940;
-                            if (_934)
-                            {
-                                _940 = g_bucket_1._m0[_929];
-                            }
-                            else
-                            {
-                                _940 = 4294967295u;
-                            }
-                            uint _941 = _910 + 128u;
-                            uint _942 = _581 + _941;
-                            bool _947;
-                            if (_941 < _580)
-                            {
-                                _947 = _942 < uint(g_bucket_1._m0.length());
-                            }
-                            else
-                            {
-                                _947 = false;
-                            }
-                            uint _953;
-                            if (_947)
-                            {
-                                _953 = g_bucket_1._m0[_942];
-                            }
-                            else
-                            {
-                                _953 = 4294967295u;
-                            }
-                            uint _954 = _910 + 192u;
-                            uint _955 = _581 + _954;
-                            bool _960;
-                            if (_954 < _580)
-                            {
-                                _960 = _955 < uint(g_bucket_1._m0.length());
-                            }
-                            else
-                            {
-                                _960 = false;
-                            }
-                            uint _966;
-                            if (_960)
-                            {
-                                _966 = g_bucket_1._m0[_955];
-                            }
-                            else
-                            {
-                                _966 = 4294967295u;
-                            }
-                            bool _971;
-                            if (_927 >= _719)
-                            {
-                                _971 = _927 < _720;
-                            }
-                            else
-                            {
-                                _971 = false;
-                            }
-                            if (_971)
-                            {
-                                uint _974 = atomicAdd(gs_count, 1u);
-                                if (_974 < 2048u)
-                                {
-                                    gs_keys[_974] = _927;
-                                }
-                            }
-                            bool _983;
-                            if (_940 >= _719)
-                            {
-                                _983 = _940 < _720;
-                            }
-                            else
-                            {
-                                _983 = false;
-                            }
-                            if (_983)
-                            {
-                                uint _986 = atomicAdd(gs_count, 1u);
-                                if (_986 < 2048u)
-                                {
-                                    gs_keys[_986] = _940;
-                                }
-                            }
-                            bool _995;
-                            if (_953 >= _719)
-                            {
-                                _995 = _953 < _720;
-                            }
-                            else
-                            {
-                                _995 = false;
-                            }
-                            if (_995)
-                            {
-                                uint _998 = atomicAdd(gs_count, 1u);
-                                if (_998 < 2048u)
-                                {
-                                    gs_keys[_998] = _953;
-                                }
-                            }
-                            bool _1007;
-                            if (_966 >= _719)
-                            {
-                                _1007 = _966 < _720;
-                            }
-                            else
-                            {
-                                _1007 = false;
-                            }
-                            if (_1007)
-                            {
-                                uint _1010 = atomicAdd(gs_count, 1u);
-                                if (_1010 < 2048u)
-                                {
-                                    gs_keys[_1010] = _966;
-                                }
-                            }
-                            _910 += 256u;
-                            continue;
+                            _299 = g_fragments._m0[_77[_285]].color;
+                            _300 = g_fragments._m0[_77[_285]].target;
                         }
                         else
                         {
-                            break;
+                            _299 = 0u;
+                            _300 = 0u;
                         }
-                    }
-                    barrier();
-                    uint _1015 = gs_count;
-                    uint _1016 = min(_1015, 2048u);
-                    uint _1018;
-                    _1018 = 1u;
-                    for (; _1018 < _1016; )
-                    {
-                        _1018 = _1018 << 1u;
-                        continue;
-                    }
-                    uint _1023 = _1016 + gl_LocalInvocationID.x;
-                    for (uint _1025 = _1023; _1025 < _1018; )
-                    {
-                        gs_keys[_1025] = 4294967295u;
-                        _1025 += 64u;
-                        continue;
-                    }
-                    barrier();
-                    uint _1031 = _1018 >> 1u;
-                    for (uint _1033 = 2u; _1033 <= _1018; _1033 = _1033 << 1u)
-                    {
-                        uint _1039 = _1033 >> 1u;
-                        for (uint _1041 = _1039; _1041 > 0u; _1041 = _1041 >> 1u)
+                        if (((_300 >> 31u) & 1u) != 0u)
                         {
-                            if (gl_LocalInvocationID.x < _1031)
+                            uint _309 = ((_300 >> 4u) & 33292288u) | (_300 & 2147483648u);
+                            uint _415;
+                            uint _416;
+                            do
                             {
-                                uint _1050 = _1041 - 1u;
-                                uint _1055 = ((gl_LocalInvocationID.x & (~_1050)) << 1u) | (gl_LocalInvocationID.x & _1050);
-                                uint _1056 = _1055 | _1041;
-                                uint _1058 = gs_keys[_1055];
-                                if ((_1058 > gs_keys[_1056]) == ((_1055 & _1033) == 0u))
+                                if (((_309 >> 22u) & 1u) != 0u)
                                 {
-                                    gs_keys[_1055] = gs_keys[_1056];
-                                    gs_keys[_1056] = _1058;
+                                    _415 = _280;
+                                    _416 = _283 | 32768u;
+                                    break;
                                 }
-                            }
-                            uint _1067 = gl_LocalInvocationID.x + 64u;
-                            if (_1067 < _1031)
-                            {
-                                uint _1071 = _1041 - 1u;
-                                uint _1076 = ((_1067 & (~_1071)) << 1u) | (_1067 & _1071);
-                                uint _1077 = _1076 | _1041;
-                                uint _1079 = gs_keys[_1076];
-                                if ((_1079 > gs_keys[_1077]) == ((_1076 & _1033) == 0u))
+                                bool _320 = ((_309 >> 21u) & 1u) != 0u;
+                                bool _323 = ((_309 >> 24u) & 1u) != 0u;
+                                if (((_309 >> 23u) & 1u) != 0u)
                                 {
-                                    gs_keys[_1076] = gs_keys[_1077];
-                                    gs_keys[_1077] = _1079;
-                                }
-                            }
-                            uint _1088 = gl_LocalInvocationID.x + 128u;
-                            if (_1088 < _1031)
-                            {
-                                uint _1092 = _1041 - 1u;
-                                uint _1097 = ((_1088 & (~_1092)) << 1u) | (_1088 & _1092);
-                                uint _1098 = _1097 | _1041;
-                                uint _1100 = gs_keys[_1097];
-                                if ((_1100 > gs_keys[_1098]) == ((_1097 & _1033) == 0u))
-                                {
-                                    gs_keys[_1097] = gs_keys[_1098];
-                                    gs_keys[_1098] = _1100;
-                                }
-                            }
-                            uint _1109 = gl_LocalInvocationID.x + 192u;
-                            if (_1109 < _1031)
-                            {
-                                uint _1113 = _1041 - 1u;
-                                uint _1118 = ((_1109 & (~_1113)) << 1u) | (_1109 & _1113);
-                                uint _1119 = _1118 | _1041;
-                                uint _1121 = gs_keys[_1118];
-                                if ((_1121 > gs_keys[_1119]) == ((_1118 & _1033) == 0u))
-                                {
-                                    gs_keys[_1118] = gs_keys[_1119];
-                                    gs_keys[_1119] = _1121;
-                                }
-                            }
-                            uint _1130 = gl_LocalInvocationID.x + 256u;
-                            if (_1130 < _1031)
-                            {
-                                uint _1134 = _1041 - 1u;
-                                uint _1139 = ((_1130 & (~_1134)) << 1u) | (_1130 & _1134);
-                                uint _1140 = _1139 | _1041;
-                                uint _1142 = gs_keys[_1139];
-                                if ((_1142 > gs_keys[_1140]) == ((_1139 & _1033) == 0u))
-                                {
-                                    gs_keys[_1139] = gs_keys[_1140];
-                                    gs_keys[_1140] = _1142;
-                                }
-                            }
-                            uint _1151 = gl_LocalInvocationID.x + 320u;
-                            if (_1151 < _1031)
-                            {
-                                uint _1155 = _1041 - 1u;
-                                uint _1160 = ((_1151 & (~_1155)) << 1u) | (_1151 & _1155);
-                                uint _1161 = _1160 | _1041;
-                                uint _1163 = gs_keys[_1160];
-                                if ((_1163 > gs_keys[_1161]) == ((_1160 & _1033) == 0u))
-                                {
-                                    gs_keys[_1160] = gs_keys[_1161];
-                                    gs_keys[_1161] = _1163;
-                                }
-                            }
-                            uint _1172 = gl_LocalInvocationID.x + 384u;
-                            if (_1172 < _1031)
-                            {
-                                uint _1176 = _1041 - 1u;
-                                uint _1181 = ((_1172 & (~_1176)) << 1u) | (_1172 & _1176);
-                                uint _1182 = _1181 | _1041;
-                                uint _1184 = gs_keys[_1181];
-                                if ((_1184 > gs_keys[_1182]) == ((_1181 & _1033) == 0u))
-                                {
-                                    gs_keys[_1181] = gs_keys[_1182];
-                                    gs_keys[_1182] = _1184;
-                                }
-                            }
-                            uint _1193 = gl_LocalInvocationID.x + 448u;
-                            if (_1193 < _1031)
-                            {
-                                uint _1197 = _1041 - 1u;
-                                uint _1202 = ((_1193 & (~_1197)) << 1u) | (_1193 & _1197);
-                                uint _1203 = _1202 | _1041;
-                                uint _1205 = gs_keys[_1202];
-                                if ((_1205 > gs_keys[_1203]) == ((_1202 & _1033) == 0u))
-                                {
-                                    gs_keys[_1202] = gs_keys[_1203];
-                                    gs_keys[_1203] = _1205;
-                                }
-                            }
-                            uint _1214 = gl_LocalInvocationID.x + 512u;
-                            if (_1214 < _1031)
-                            {
-                                uint _1218 = _1041 - 1u;
-)glsl",
-    R"glsl(                                uint _1223 = ((_1214 & (~_1218)) << 1u) | (_1214 & _1218);
-                                uint _1224 = _1223 | _1041;
-                                uint _1226 = gs_keys[_1223];
-                                if ((_1226 > gs_keys[_1224]) == ((_1223 & _1033) == 0u))
-                                {
-                                    gs_keys[_1223] = gs_keys[_1224];
-                                    gs_keys[_1224] = _1226;
-                                }
-                            }
-                            uint _1235 = gl_LocalInvocationID.x + 576u;
-                            if (_1235 < _1031)
-                            {
-                                uint _1239 = _1041 - 1u;
-                                uint _1244 = ((_1235 & (~_1239)) << 1u) | (_1235 & _1239);
-                                uint _1245 = _1244 | _1041;
-                                uint _1247 = gs_keys[_1244];
-                                if ((_1247 > gs_keys[_1245]) == ((_1244 & _1033) == 0u))
-                                {
-                                    gs_keys[_1244] = gs_keys[_1245];
-                                    gs_keys[_1245] = _1247;
-                                }
-                            }
-                            uint _1256 = gl_LocalInvocationID.x + 640u;
-                            if (_1256 < _1031)
-                            {
-                                uint _1260 = _1041 - 1u;
-                                uint _1265 = ((_1256 & (~_1260)) << 1u) | (_1256 & _1260);
-                                uint _1266 = _1265 | _1041;
-                                uint _1268 = gs_keys[_1265];
-                                if ((_1268 > gs_keys[_1266]) == ((_1265 & _1033) == 0u))
-                                {
-                                    gs_keys[_1265] = gs_keys[_1266];
-                                    gs_keys[_1266] = _1268;
-                                }
-                            }
-                            uint _1277 = gl_LocalInvocationID.x + 704u;
-                            if (_1277 < _1031)
-                            {
-                                uint _1281 = _1041 - 1u;
-                                uint _1286 = ((_1277 & (~_1281)) << 1u) | (_1277 & _1281);
-                                uint _1287 = _1286 | _1041;
-                                uint _1289 = gs_keys[_1286];
-                                if ((_1289 > gs_keys[_1287]) == ((_1286 & _1033) == 0u))
-                                {
-                                    gs_keys[_1286] = gs_keys[_1287];
-                                    gs_keys[_1287] = _1289;
-                                }
-                            }
-                            uint _1298 = gl_LocalInvocationID.x + 768u;
-                            if (_1298 < _1031)
-                            {
-                                uint _1302 = _1041 - 1u;
-                                uint _1307 = ((_1298 & (~_1302)) << 1u) | (_1298 & _1302);
-                                uint _1308 = _1307 | _1041;
-                                uint _1310 = gs_keys[_1307];
-                                if ((_1310 > gs_keys[_1308]) == ((_1307 & _1033) == 0u))
-                                {
-                                    gs_keys[_1307] = gs_keys[_1308];
-                                    gs_keys[_1308] = _1310;
-                                }
-                            }
-                            uint _1319 = gl_LocalInvocationID.x + 832u;
-                            if (_1319 < _1031)
-                            {
-                                uint _1323 = _1041 - 1u;
-                                uint _1328 = ((_1319 & (~_1323)) << 1u) | (_1319 & _1323);
-                                uint _1329 = _1328 | _1041;
-                                uint _1331 = gs_keys[_1328];
-                                if ((_1331 > gs_keys[_1329]) == ((_1328 & _1033) == 0u))
-                                {
-                                    gs_keys[_1328] = gs_keys[_1329];
-                                    gs_keys[_1329] = _1331;
-                                }
-                            }
-                            uint _1340 = gl_LocalInvocationID.x + 896u;
-                            if (_1340 < _1031)
-                            {
-                                uint _1344 = _1041 - 1u;
-                                uint _1349 = ((_1340 & (~_1344)) << 1u) | (_1340 & _1344);
-                                uint _1350 = _1349 | _1041;
-                                uint _1352 = gs_keys[_1349];
-                                if ((_1352 > gs_keys[_1350]) == ((_1349 & _1033) == 0u))
-                                {
-                                    gs_keys[_1349] = gs_keys[_1350];
-                                    gs_keys[_1350] = _1352;
-                                }
-                            }
-                            uint _1361 = gl_LocalInvocationID.x + 960u;
-                            if (_1361 < _1031)
-                            {
-                                uint _1365 = _1041 - 1u;
-                                uint _1370 = ((_1361 & (~_1365)) << 1u) | (_1361 & _1365);
-                                uint _1371 = _1370 | _1041;
-                                uint _1373 = gs_keys[_1370];
-                                if ((_1373 > gs_keys[_1371]) == ((_1370 & _1033) == 0u))
-                                {
-                                    gs_keys[_1370] = gs_keys[_1371];
-                                    gs_keys[_1371] = _1373;
-                                }
-                            }
-                            barrier();
-                        }
-                    }
-                    _724 = _723;
-                    _726 = _725;
-                    uint _1383;
-                    uint _1385;
-                    for (uint _1386 = 0u; _1386 < _1016; _724 = _1383, _726 = _1385, _1386 += 256u)
-                    {
-                        uint _1391 = _1386 + gl_LocalInvocationID.x;
-                        if (_1391 < _1016)
-                        {
-                            uint _1405;
-                            uint _1406;
-                            if (gs_keys[_1391] < uint(g_fragments._m0.length()))
-                            {
-                                _1405 = g_fragments._m0[gs_keys[_1391]].color;
-                                _1406 = g_fragments._m0[gs_keys[_1391]].target;
-                            }
-                            else
-                            {
-                                _1405 = 0u;
-                                _1406 = 0u;
-                            }
-                            gs_fragTarget[gl_LocalInvocationID.x] = _1406;
-                            gs_fragColor[gl_LocalInvocationID.x] = _1405;
-                        }
-                        uint _1409 = gl_LocalInvocationID.x + 64u;
-                        uint _1410 = _1386 + _1409;
-                        if (_1410 < _1016)
-                        {
-                            uint _1424;
-                            uint _1425;
-                            if (gs_keys[_1410] < uint(g_fragments._m0.length()))
-                            {
-                                _1424 = g_fragments._m0[gs_keys[_1410]].color;
-                                _1425 = g_fragments._m0[gs_keys[_1410]].target;
-                            }
-                            else
-                            {
-                                _1424 = 0u;
-                                _1425 = 0u;
-                            }
-                            gs_fragTarget[_1409] = _1425;
-                            gs_fragColor[_1409] = _1424;
-                        }
-                        uint _1428 = gl_LocalInvocationID.x + 128u;
-                        uint _1429 = _1386 + _1428;
-                        if (_1429 < _1016)
-                        {
-                            uint _1443;
-                            uint _1444;
-                            if (gs_keys[_1429] < uint(g_fragments._m0.length()))
-                            {
-                                _1443 = g_fragments._m0[gs_keys[_1429]].color;
-                                _1444 = g_fragments._m0[gs_keys[_1429]].target;
-                            }
-                            else
-                            {
-                                _1443 = 0u;
-                                _1444 = 0u;
-                            }
-                            gs_fragTarget[_1428] = _1444;
-                            gs_fragColor[_1428] = _1443;
-                        }
-                        uint _1447 = gl_LocalInvocationID.x + 192u;
-                        uint _1448 = _1386 + _1447;
-                        if (_1448 < _1016)
-                        {
-                            uint _1462;
-                            uint _1463;
-                            if (gs_keys[_1448] < uint(g_fragments._m0.length()))
-                            {
-                                _1462 = g_fragments._m0[gs_keys[_1448]].color;
-                                _1463 = g_fragments._m0[gs_keys[_1448]].target;
-                            }
-                            else
-                            {
-                                _1462 = 0u;
-                                _1463 = 0u;
-                            }
-                            gs_fragTarget[_1447] = _1463;
-                            gs_fragColor[_1447] = _1462;
-                        }
-                        barrier();
-                        if (_165)
-                        {
-                            uint _1469 = min(256u, (_1016 - _1386));
-                            uint _1475;
-                            uint _1478;
-                            _1475 = _724;
-                            _1478 = _726;
-                            uint _1481;
-                            uint _1483;
-                            uint _1485;
-                            uint _1476;
-                            uint _1479;
-                            for (uint _1480 = gs_fragColor[0], _1482 = gs_fragTarget[0], _1484 = 0u; _1484 < _1469; _1475 = _1476, _1478 = _1479, _1480 = _1481, _1482 = _1483, _1484 = _1485)
-                            {
-                                _1485 = _1484 + 1u;
-                                _1483 = gs_fragTarget[min(_1485, 255u)];
-                                _1481 = gs_fragColor[min(_1485, 255u)];
-                                if (((_1482 >> 31u) & 1u) != 0u)
-                                {
-                                    uint _1500 = ((_1482 >> 4u) & 33292288u) | (_1482 & 2147483648u);
-                                    uint _1606;
-                                    uint _1607;
-                                    do
+                                    uint _334 = uint((((_309 >> 18u) & 1u) != 0u) ? 0 : 8) & 31u;
+                                    uint _337 = (~(255u << _334)) & 65535u;
+                                    uint _339 = (_299 & 255u) << _334;
+                                    uint _351;
+                                    uint _352;
+                                    if (_320)
                                     {
-                                        if (((_1500 >> 22u) & 1u) != 0u)
+                                        _351 = (_280 & _337) | _339;
+                                        _352 = _283;
+                                    }
+                                    else
+                                    {
+                                        uint _350;
+                                        if (_323)
                                         {
-                                            _1606 = _1475;
-                                            _1607 = _1478 | 32768u;
-                                            break;
-                                        }
-                                        bool _1511 = ((_1500 >> 21u) & 1u) != 0u;
-                                        bool _1514 = ((_1500 >> 24u) & 1u) != 0u;
-                                        if (((_1500 >> 23u) & 1u) != 0u)
-                                        {
-                                            uint _1525 = uint((((_1500 >> 18u) & 1u) != 0u) ? 0 : 8) & 31u;
-                                            uint _1528 = (~(255u << _1525)) & 65535u;
-                                            uint _1530 = (_1480 & 255u) << _1525;
-                                            uint _1542;
-                                            uint _1543;
-                                            if (_1511)
-                                            {
-                                                _1542 = (_1475 & _1528) | _1530;
-                                                _1543 = _1478;
-                                            }
-                                            else
-                                            {
-                                                uint _1539;
-                                                if (_1514)
-                                                {
-                                                    _1539 = _1475 & _1528;
-                                                }
-                                                else
-                                                {
-                                                    _1539 = _1475;
-                                                }
-                                                _1542 = _1539;
-                                                _1543 = (_1478 & _1528) | _1530;
-                                            }
-                                            _1606 = _1542;
-                                            _1607 = _1543;
-                                            break;
-                                        }
-                                        uint _1544 = _1480 & 65535u;
-                                        uint _1545 = _1480 & 31u;
-                                        uint _1547 = (_1544 >> 5u) & 31u;
-                                        uint _1549 = (_1544 >> 10u) & 31u;
-                                        uint _1550 = _1478 & 31u;
-                                        uint _1552 = (_1478 >> 5u) & 31u;
-                                        uint _1554 = (_1478 >> 10u) & 31u;
-                                        bool _1556 = (_1478 & 32768u) != 0u;
-                                        uint _1599;
-                                        switch ((_1500 >> 19u) & 3u)
-                                        {
-                                            case 0u:
-                                            {
-                                                _1599 = _1544;
-                                                break;
-                                            }
-                                            case 1u:
-                                            {
-                                                uint _1583;
-                                                if (_1556)
-                                                {
-                                                    _1583 = (((_1550 >> 1u) | ((_1552 >> 1u) << 5u)) | ((_1554 >> 1u) << 10u)) | 32768u;
-                                                }
-                                                else
-                                                {
-                                                    _1583 = _1478;
-                                                }
-                                                _1599 = _1583;
-                                                break;
-                                            }
-                                            case 2u:
-                                            {
-                                                _1599 = (((_1545 >> 1u) | ((_1547 >> 1u) << 5u)) | ((_1549 >> 1u) << 10u)) | (_1480 & 32768u);
-                                                break;
-                                            }
-                                            default:
-                                            {
-                                                uint _1598;
-                                                if (_1556)
-                                                {
-                                                    _1598 = ((((_1545 + _1550) >> 1u) | (((_1547 + _1552) >> 1u) << 5u)) | (((_1549 + _1554) >> 1u) << 10u)) | 32768u;
-                                                }
-                                                else
-                                                {
-)glsl",
-    R"glsl(                                                    _1598 = _1544;
-                                                }
-                                                _1599 = _1598;
-                                                break;
-                                            }
-                                        }
-                                        uint _1604;
-                                        if (_1511)
-                                        {
-                                            _1604 = _1599;
+                                            _350 = _280 & _337;
                                         }
                                         else
                                         {
-                                            _1604 = _1514 ? 0u : _1475;
+                                            _350 = _280;
                                         }
-                                        _1606 = _1604;
-                                        _1607 = _1511 ? _1478 : _1599;
+                                        _351 = _350;
+                                        _352 = (_283 & _337) | _339;
+                                    }
+                                    _415 = _351;
+                                    _416 = _352;
+                                    break;
+                                }
+                                uint _353 = _299 & 65535u;
+                                uint _354 = _299 & 31u;
+                                uint _356 = (_353 >> 5u) & 31u;
+                                uint _358 = (_353 >> 10u) & 31u;
+                                uint _359 = _283 & 31u;
+                                uint _361 = (_283 >> 5u) & 31u;
+                                uint _363 = (_283 >> 10u) & 31u;
+                                bool _365 = (_283 & 32768u) != 0u;
+                                uint _408;
+                                switch ((_309 >> 19u) & 3u)
+                                {
+                                    case 0u:
+                                    {
+                                        _408 = _353;
                                         break;
-                                    } while(false);
-                                    _1476 = _1606;
-                                    _1479 = _1607;
+                                    }
+                                    case 1u:
+                                    {
+                                        uint _383;
+                                        if (_365)
+                                        {
+                                            _383 = (((_359 >> 1u) | ((_361 >> 1u) << 5u)) | ((_363 >> 1u) << 10u)) | 32768u;
+                                        }
+                                        else
+                                        {
+                                            _383 = _283;
+                                        }
+                                        _408 = _383;
+                                        break;
+                                    }
+                                    case 2u:
+                                    {
+                                        _408 = (((_354 >> 1u) | ((_356 >> 1u) << 5u)) | ((_358 >> 1u) << 10u)) | (_299 & 32768u);
+                                        break;
+                                    }
+                                    default:
+                                    {
+                                        uint _407;
+                                        if (_365)
+                                        {
+                                            _407 = ((((_354 + _359) >> 1u) | (((_356 + _361) >> 1u) << 5u)) | (((_358 + _363) >> 1u) << 10u)) | 32768u;
+                                        }
+                                        else
+                                        {
+                                            _407 = _353;
+                                        }
+                                        _408 = _407;
+                                        break;
+                                    }
+                                }
+                                uint _413;
+                                if (_320)
+                                {
+                                    _413 = _408;
                                 }
                                 else
                                 {
-                                    _1476 = _1475;
-                                    _1479 = _1478;
+                                    _413 = _323 ? 0u : _280;
                                 }
-                            }
-                            _1383 = _1475;
-                            _1385 = _1478;
+                                _415 = _413;
+                                _416 = _320 ? _283 : _408;
+                                break;
+                            } while(false);
+                            _281 = _415;
+                            _284 = _416;
                         }
                         else
                         {
-                            _1383 = _724;
-                            _1385 = _726;
+                            _281 = _280;
+                            _284 = _283;
                         }
-                        barrier();
                     }
-                    _722 = _721 + _1016;
-                    bool _1612;
-                    if (_1016 == 0u)
+                    if (_242)
                     {
-                        _1612 = _720 > _664;
+                        uint _420 = (_259 ^ _283) & 65535u;
+                        if (_420 != 0u)
+                        {
+                            uint _436 = atomicXor(g_fbramNx._m0[(_183 & 4294967292u) >> 2u], (((_420 >> 8u) & 255u) | ((_420 << 8u) & 65280u)) << (((_183 & 2u) * 8u) & 31u));
+                        }
                     }
-                    else
+                    if (_261)
                     {
-                        _1612 = false;
+                        uint _440 = (_278 ^ _280) & 65535u;
+                        if (_440 != 0u)
+                        {
+                            uint _456 = atomicXor(g_fbramNx._m0[(_190 & 4294967292u) >> 2u], (((_440 >> 8u) & 255u) | ((_440 << 8u) & 65280u)) << (((_190 & 2u) * 8u) & 31u));
+                        }
                     }
-                    if (_1612)
-                    {
-                        _1615 = _724;
-                        _1616 = _726;
-                        break;
-                    }
-                    _710 = _711;
-                    _713 = _714;
-                    _715 = _716;
-                    _717 = _718;
-                    _719 = _720;
-                    _721 = _722;
-                    _723 = _724;
-                    _725 = _726;
-                    continue;
+                    g_unitCounts._m0[_137] = 0u;
                 }
                 else
                 {
-                    _1615 = _723;
-                    _1616 = _725;
-                    break;
-                }
-            }
-            if (_165)
-            {
-                uint _1621 = uint(g_fbramNx._m0.length()) * 4u;
-                if ((_554 + 2u) <= _1621)
-                {
-                    uint _1626 = (_708 ^ _1616) & 65535u;
-                    if (_1626 != 0u)
+                    uint _458 = atomicAdd(g_batchState_1._m0[11u], 1u);
+                    if (_458 < (uint(g_batchState_1._m0.length()) - 16u))
                     {
-                        uint _1642 = atomicXor(g_fbramNx._m0[(_554 & 4294967292u) >> 2u], (((_1626 >> 8u) & 255u) | ((_1626 << 8u) & 65280u)) << (((_554 & 2u) * 8u) & 31u));
+                        g_batchState_1._m0[16u + _458] = _137;
+                        uint _468 = atomicMax(g_batchState_1._m0[12u], min((_458 + 1u), 4096u));
                     }
                 }
-                if ((_561 + 2u) <= _1621)
-                {
-                    uint _1648 = (_707 ^ _1615) & 65535u;
-                    if (_1648 != 0u)
-                    {
-                        uint _1664 = atomicXor(g_fbramNx._m0[(_561 & 4294967292u) >> 2u], (((_1648 >> 8u) & 255u) | ((_1648 << 8u) & 65280u)) << (((_561 & 2u) * 8u) & 31u));
-                    }
-                }
-                g_unitCounts._m0[_523] = 0u;
             }
-            barrier();
         }
-        _160 = _159 + 1u;
-        if (_160 < _157)
-        {
-            barrier();
-        }
-    }
+        break;
+    } while(false);
 }
 
 )glsl",
@@ -1677,7 +409,7 @@ inline constexpr GlBinding kVdp1ResolveNxGlBindings[] = {
 inline constexpr GlProgramSource kVdp1ResolveNxGl{
     .name = "vdp1_resolve_nx",
     .chunks = kVdp1ResolveNxGlslChunks,
-    .chunkCount = 5,
+    .chunkCount = 1,
     .bindings = kVdp1ResolveNxGlBindings,
     .bindingCount = 7,
     .pushName = "type_PushConstant_BatchParams",

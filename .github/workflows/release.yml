@@ -105,10 +105,8 @@ jobs:
     # macos-14 is retired on 2026-11-02 (deprecated since 2026-07-06, with brownouts that
     # leave jobs queued or failing). The core keeps targeting macOS 14, as releases did when
     # they were built on macos-14, so users on macOS 14 can still load it.
-    # Off until the maintainer turns it back on (2026-12-23): no macOS builds. To turn it back on, remove the `if`,
-    # put build-macos-arm64 back in `release`'s needs, uncomment the macOS download step there and restore its
-    # macos-arm64 tar line and release file (removed in the commit that added this comment).
-    if: false
+    # GitHub is short of macOS machines: the job can sit queued or be cancelled before it starts. Re-run it then; the
+    # release job waits for it.
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -214,8 +212,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    # build-macos-arm64 is off (see that job): not needed, nothing downloaded, packaged or uploaded for macOS
-    needs: [build-windows, build-linux, build-android-arm64]
+    needs: [build-windows, build-linux, build-macos-arm64, build-android-arm64]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
@@ -244,12 +241,11 @@ jobs:
           name: brimir-linux-arm64
           path: linux-arm64
 
-      # macOS is off (see build-macos-arm64)
-      # - name: Download macOS ARM64 artifact
-      #   uses: actions/download-artifact@v4
-      #   with:
-      #     name: brimir-macos-arm64
-      #     path: macos-arm64
+      - name: Download macOS ARM64 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: brimir-macos-arm64
+          path: macos-arm64
 
       - name: Download Android ARM64 artifact
         uses: actions/download-artifact@v4
@@ -270,6 +266,7 @@ jobs:
           cd windows-x64 && zip -r ../brimir-${{ github.ref_name }}-windows-x64.zip . && cd ..
           cd linux-x64 && tar czf ../brimir-${{ github.ref_name }}-linux-x64.tar.gz . && cd ..
           cd linux-arm64 && tar czf ../brimir-${{ github.ref_name }}-linux-arm64.tar.gz . && cd ..
+          cd macos-arm64 && tar czf ../brimir-${{ github.ref_name }}-macos-arm64.tar.gz . && cd ..
           cp android-arm64/brimir-android-arm64.zip brimir-${{ github.ref_name }}-android-arm64.zip
           unzip -l brimir-${{ github.ref_name }}-android-arm64.zip
           echo "This is the unstripped brimir_libretro_android.so, with the same build-id as the core in the release zip. It is for symbolicating crash reports, not for installing." > android-arm64-symbols/README.txt
@@ -283,6 +280,7 @@ jobs:
             brimir-${{ github.ref_name }}-windows-x64.zip
             brimir-${{ github.ref_name }}-linux-x64.tar.gz
             brimir-${{ github.ref_name }}-linux-arm64.tar.gz
+            brimir-${{ github.ref_name }}-macos-arm64.tar.gz
             brimir-${{ github.ref_name }}-android-arm64.zip
             brimir-${{ github.ref_name }}-android-arm64-symbols.zip
           body: |
@@ -301,7 +299,6 @@ jobs:
             If your phone or handheld draws something wrong or runs slowly, please open an issue with the device's name, the game and a screenshot.
 
             **Coming from 0.17.0 or older?** 0.17.1 brought back sprites that the Vulkan renderer lost on Adreno GPUs (Snapdragon chips) and made backgrounds much lighter for the GPU. If you update by hand from 0.16.0 or older, copy the new `brimir_libretro.info` into RetroArch's `info` folder too, then create an empty `core_info.refresh` there (or delete `core_info.cache`) with RetroArch closed. Otherwise the file browser won't show `.7z` files for Brimir.
-            **No macOS core in this release** - macOS builds are paused.
 
             **Saves and save states** - unchanged (format 14, as since 0.14.0), so your states keep working. Netplay peers should use the same Brimir version.
 
@@ -311,7 +308,7 @@ jobs:
 
             **Known Limitations**
             - ST-V: 23 games are tested (listed in the README); the other MAME sets are untested and many stop at a black screen. Known differences from MAME in the tested games (attract-mode timing off by some frames, games booting slightly earlier because the Saturn's CD block stays mapped, two graphics details in Steep Slope Sliders and Final Fight Revenge, where Brimir's picture is the correct one, two credits without a coin at the start of three games) are in `src/bridge/stv/STATUS.md`; rewind and netplay were not tested with ST-V games.
-            - Android (arm64): install the core with Load Core > Install or Restore a Core. RetroArch only offers Brimir for games when it has the core's `.info` file: point Settings > Directory > Core Info at a folder holding `brimir_libretro.info` (that folder then replaces RetroArch's own info files) and turn off the file browser's extension filter. No internal resolution above 1x yet. Use the Vulkan renderer on phones (the software renderer was slow on the Galaxy A56); Close Content or Quit before leaving RetroArch.
+            - Android (arm64): install the core with Load Core > Install or Restore a Core. RetroArch only offers Brimir for games when it has the core's `.info` file: point Settings > Directory > Core Info at a folder holding `brimir_libretro.info` (that folder then replaces RetroArch's own info files) and turn off the file browser's extension filter. Internal resolution goes up to 2x, which may not work on every GPU: save first, and go back to 1x if the device freezes. Use the Vulkan renderer on phones (the software renderer was slow on the Galaxy A56); Close Content or Quit before leaving RetroArch.
             - Vulkan and OpenGL at 4x: rotated or distorted sprites (e.g. Astal) may differ from 1x at their edges; magnified textures stay blocky. Vulkan at 4x: Daytona USA CE's SEGA logo and attract-mode restart stutter (not measured on OpenGL). CD Block low-level emulation is tested on six contents only.
             - Vulkan and OpenGL at 2x-4x: with VDP1 Upscaling on, small gaps can show between polygons (for example thin slits in *Sega Rally*'s distant road); VDP1 Crack Fill (experimental) closes nearly all of them, and VDP1 Upscaling = Disabled avoids them.
             - OpenGL: tested on AMD and Mesa only; shader presets can be much slower on `glcore`.

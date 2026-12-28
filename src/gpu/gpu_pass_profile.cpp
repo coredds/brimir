@@ -11,7 +11,8 @@ const char *GpuPassProfile::Name(Label label) {
         "vdp1_other",     "nx_copy",         "nx_raster",          "nx_batch_range",   "nx_bucket",
         "nx_bucket_sums", "nx_scatter",      "nx_resolve",         "nx_erase",         "nx_fb_write",
         "nx_rebuild",     "nx_resolve_fast", "nx_filter",          "nx_crack_fill",    "vdp2_sprite",
-        "vdp2_sprite_nx", "vdp2_other"};
+        "vdp2_sprite_nx", "vdp2_nbgs",        "vdp2_nbgs_fx",       "vdp2_rbgs",        "vdp2_compose",
+        "vdp2_other"};
     static_assert(std::size(kNames) == kLabelCount, "a name for every label");
     return label < kLabelCount ? kNames[label] : "?";
 }

@@ -428,8 +428,8 @@ static const void* frame_with_crosshairs(const void* fb, unsigned width, unsigne
 }
 
 #ifdef BRIMIR_GPU_RENDERER
-// The internal resolution that applies: the option's value, at most 1x on Android (an old option file, a core-option
-// override or a netplay host's value above 1x is capped, said once per content).
+// The internal resolution that applies: the option's value, at most 2x on Android (an old option file, a core-option
+// override or a netplay host's value above 2x is capped, said once per content).
 static unsigned requested_internal_resolution(void) {
     unsigned asked = 1;
     const unsigned n = brimir_internal_resolution_scale(g_options.internal_resolution.c_str(), kBrimirAndroid, &asked);

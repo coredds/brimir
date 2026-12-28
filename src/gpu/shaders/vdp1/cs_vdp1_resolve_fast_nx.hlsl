@@ -9,8 +9,8 @@
 // applies it with the write half of VDP1PlotPixel (ApplyFragment) and clears the entries, so the counts (and the odd-byte
 // winners) are zero again for the next sub-batch. No bucket, scatter or sort.
 //
-// Dispatched like resolve_nx (g_batchState kBatchStateResolveArgs over the range [unitLo, unitHi), units in rounds of
-// 64 G per group), one thread per unit. The unit's words are resolve_nx's (main or alternate slice of the draw
+// Dispatched like resolve_nx (g_batchState kBatchStateResolveArgs over the range [unitLo, unitHi), units as there,
+// in rounds of 64 G), one thread per unit. The unit's words are resolve_nx's (main or alternate slice of the draw
 // framebuffer and the field's mesh slice), written with a compare-exchange per uint (a uint holds two N x words).
 // Bindings (vdp1_bindings.hpp kResolveFastNxBindings): fragments (16), unit counts (17), unit offsets (21), batch state
 // (22), N x surface (24). Push constants: BatchParams (drawFB, scale = N, 2 to 4).
@@ -32,9 +32,7 @@ RWByteAddressBuffer g_fbramNx : register(u8);
 
 // Applies the fragment at slot `winner` - 1 (0: none)
 void ApplyWinner(inout uint m, inout uint s, uint winner) {
-    uint capacity, stride;
-    g_fragments.GetDimensions(capacity, stride);
-    if (winner == 0 || winner - 1 >= capacity) {
+    if (winner == 0) {
         return;
     }
     const Fragment f = g_fragments[winner - 1];
@@ -46,10 +44,8 @@ void ApplyWinner(inout uint m, inout uint s, uint winner) {
 [numthreads(64, 1, 1)]
 void CSMain(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
     const uint scale = g_batch.scale >= 2 && g_batch.scale <= kMaxNxScale ? g_batch.scale : 0;
-    uint words, stride, counts, offsets;
+    uint words, stride;
     g_batchState.GetDimensions(words, stride);
-    g_unitCounts.GetDimensions(counts, stride);
-    g_unitOffsets.GetDimensions(offsets, stride);
     if (scale == 0 || words <= kBatchStateUnitHi) {
         return;
     }
@@ -60,10 +56,11 @@ void CSMain(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
     const bool oddBytes = (g_batch.drawFB & kBatchOverwriteOddBytes) != 0;
     const uint sub = scale * scale;
     const uint size = NxFbramSize();
-    for (uint unit = unitLo + tid.x * groups + gid.x; unit < unitHi && groups != 0; unit += 64 * groups) {
+    for (uint unit = unitLo + ResolveUnitOffset(gid.x, tid.x, 0, groups); unit < unitHi && groups != 0;
+         unit += 64 * groups) {
         const uint oddIndex = Vdp1NxUnitCount(scale) + unit;
-        const uint even = unit < counts ? g_unitCounts[unit] : 0;
-        const uint odd = oddBytes && oddIndex < offsets ? g_unitOffsets[oddIndex] : 0;
+        const uint even = g_unitCounts[unit];
+        const uint odd = oddBytes ? g_unitOffsets[oddIndex] : 0;
         if (even == 0 && odd == 0) {
             continue;
         }

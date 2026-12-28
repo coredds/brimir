@@ -110,6 +110,11 @@ static const uint kBatchStateAccLoInv = 8;
 static const uint kBatchStateAccHi = 9;
 // raster_nx's diagnostic counter: rect spans whose native line was not horizontal (skipped; never reset by the shaders)
 static const uint kBatchStateBadRectSpans = 10;
+// The units with more than 32 fragments, which the resolve pass lists for the large resolve pass: how many, that pass's
+// indirect arguments, the list
+static const uint kBatchStateLargeCount = 11;
+static const uint kBatchStateLargeArgs = 12;
+static const uint kBatchStateLargeUnits = 16;
 
 // g_fbWinners index (vdp1_bindings.hpp Vdp1FbWinnerIndex)
 uint Vdp1FbWinnerIndex(bool alt, uint fb, uint word, bool lowByte) {
@@ -157,5 +162,13 @@ uint Vdp1MakeEraseFlags(uint fb, bool mirrorAlt, bool clearMesh) {
 uint Vdp1EraseFb(uint f) { return f & 1; }
 bool Vdp1EraseMirrorAlt(uint f) { return BitTest(f, 1); }
 bool Vdp1EraseClearMesh(uint f) { return BitTest(f, 2); }
+
+// The resolve passes' dispatch: the unit, from the range's first one, of thread `thread` of group `group` of `groups` in
+// round `round`: a group has four runs of kResolveRun neighbours, 16 `groups` apart (vdp1_resolve.hlsli says why)
+static const uint kResolveRun = 16;
+
+uint ResolveUnitOffset(uint group, uint thread, uint round, uint groups) {
+    return ((thread / kResolveRun + 64 / kResolveRun * round) * groups + group) * kResolveRun + thread % kResolveRun;
+}
 
 #endif

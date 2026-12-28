@@ -6,11 +6,12 @@
 // The including shader defines VDP1_RASTER_NX (0 or 1) and declares g_batch (BatchParams), g_commands, g_vram,
 // g_fragments, g_unitCounts and g_batchState, then defines RasterSpan(uint3 id) after including this file. Here:
 // - VRAM reads, the clip rectangles (VDP1IsPixelClipped);
-// - the slot writer: a span writes each of its slots once, in increasing order (a fragment, or 0 for the slots it
-//   skips), counts every fragment for its unit and keeps the thread's unit range;
+// - the slot writer: a span writes its fragments to its slots one after the other in drawing order, then 0 to the slots
+//   left (an empty slot between two fragments cost mobile GPUs more than the fragment), counts every fragment for its
+//   unit and keeps the thread's unit range;
 // - RasterNativeLine: software's line loop over one native span; its fragments go through WriteFragment, which at
-//   native resolution writes the fragment at slot 2 * step + isAA, and at N x (replicate spans) writes its N x N block
-//   at slots N^2 * (2 * step + isAA) + j * N + i with N x targets (vdp1_nx_reference.hpp, Replicate);
+//   native resolution writes the fragment, and at N x (replicate spans) its N x N block, row by row, with N x targets
+//   (vdp1_nx_reference.hpp, Replicate);
 // - RasterMain: the group's unit range into the batch's accumulator (g_batchState; one atomic pair per group).
 #ifndef BRIMIR_VDP1_RASTER_LINE_HLSLI
 #define BRIMIR_VDP1_RASTER_LINE_HLSLI
@@ -28,7 +29,8 @@ uint ReadVRAM8(uint address) {
 
 uint ReadVRAM16(uint address) {
     address &= kVRAMMask & ~1u;
-    return (ReadVRAM8(address) << 8) | ReadVRAM8(address + 1);
+    const uint bytes = g_vram.Load(address & ~3u) >> ((address & 2) * 8);
+    return ((bytes & 0xFF) << 8) | ((bytes >> 8) & 0xFF);
 }
 
 // The clip rectangles with doubleV applied (VDP1IsPixelSystemClipped / VDP1IsPixelUserClipped)
@@ -71,10 +73,10 @@ struct SlotWriter {
     uint end;  // the span's slots, clamped to the batch and the buffer
 };
 
-void ZeroSlotsUpTo(inout SlotWriter w, uint slot) {
-    const uint stop = min(slot, w.end);
+// Empties the slots after the last fragment
+void ZeroSlotsLeft(inout SlotWriter w) {
     // By member: Adreno 740's driver (0676.53) rejects the pipeline when a constant struct is stored whole.
-    for (; w.next < stop; ++w.next) {
+    for (; w.next < w.end; ++w.next) {
         g_fragments[w.fragBase + w.next].target = 0;
         g_fragments[w.fragBase + w.next].color = 0;
     }
@@ -84,24 +86,19 @@ void ZeroSlotsUpTo(inout SlotWriter w, uint slot) {
 static uint s_unitLo = 0xFFFFFFFFu;
 static uint s_unitHi = 0;
 
-// Writes the fragment (target, color) of unit `unit` at `slot` (relative to the span's first slot)
-void WriteSlot(inout SlotWriter w, uint slot, uint unit, uint target, uint color) {
-    if (slot < w.next || slot >= w.end) {
+// Writes the fragment (target, color) of unit `unit` to the span's next slot
+void WriteSlot(inout SlotWriter w, uint unit, uint target, uint color) {
+    if (w.next >= w.end) {
         return; // outside the span's slots (a span list that does not match its commands)
     }
-    uint counts, stride;
-    g_unitCounts.GetDimensions(counts, stride);
-    if (unit >= counts) {
-        return; // a counts buffer smaller than the unit range: the slot stays empty
-    }
-    ZeroSlotsUpTo(w, slot);
+    const uint slot = w.fragBase + w.next;
     Fragment f;
     f.target = target;
     f.color = color;
-    g_fragments[w.fragBase + slot] = f;
-    w.next = slot + 1;
+    g_fragments[slot] = f;
+    ++w.next;
 #if VDP1_RASTER_NX && VDP1_NX_RASTER_MODE != 0
-    NxCountFragment(unit, w.fragBase + slot, target); // cs_vdp1_raster_nx.hlsl (the overwrite-class fast path)
+    NxCountFragment(unit, slot, target); // cs_vdp1_raster_nx.hlsl (the overwrite-class fast path)
 #else
     InterlockedAdd(g_unitCounts[unit], 1);
 #endif
@@ -121,16 +118,16 @@ void NxLeaveOutNative(CommandParams cmd, int x, int y);
 static uint s_scale = 1; // N (the N x raster sets it)
 #endif
 
-// A fragment of the native line loop: native slot `slot`, native target
-void WriteFragment(inout SlotWriter w, uint slot, uint target, uint color) {
+// A fragment of the native line loop, native target
+void WriteFragment(inout SlotWriter w, uint target, uint color) {
 #if VDP1_RASTER_NX
     const uint sub = s_scale * s_scale;
     for (uint s = 0; s < sub; ++s) {
         const uint unit = Vdp1NxUnit(Vdp1FragUnit(target), s, s_scale);
-        WriteSlot(w, slot * sub + s, unit, Vdp1MakeNxFragmentTarget(unit, target), color);
+        WriteSlot(w, unit, Vdp1MakeNxFragmentTarget(unit, target), color);
     }
 #else
-    WriteSlot(w, slot, Vdp1FragUnit(target), target, color);
+    WriteSlot(w, Vdp1FragUnit(target), target, color);
 #endif
 }
 
@@ -199,12 +196,11 @@ void ReadTexel(CommandParams cmd, uint colorMode, bool endCodeDisable, uint u, u
 }
 
 // Software's line loop over the native span (ax, ay) - (bx, by) of command `cmd`: every pixel VDP1PlotPixel would write
-// becomes a fragment through WriteFragment at native slot 2 * step + isAA. The line is rejected as
-// VDP1IsLineSystemClipped does (nothing written), else stepped after SystemClip. With `endFromLine` the writer's end is
-// set here to min(2 * Length(), room) (native spans; a replicate span's end comes from its slot range). The caller
-// writes the slots after the last fragment (ZeroSlotsUpTo(w, w.end)).
-void RasterNativeLine(CommandParams cmd, int ax, int ay, int bx, int by, uint gouraudLR, uint v, inout SlotWriter writer,
-                      bool endFromLine, uint room) {
+// becomes a fragment through WriteFragment. The line is rejected as
+// VDP1IsLineSystemClipped does (nothing written), else stepped after SystemClip. The caller writes the slots after the
+// last fragment (ZeroSlotsLeft).
+void RasterNativeLine(CommandParams cmd, int ax, int ay, int bx, int by, uint gouraudLR, uint v,
+                      inout SlotWriter writer) {
     const uint df = cmd.drawFlags;
     const uint rf = cmd.rasterFlags;
     const ClipRect clip = EffectiveClip(cmd, Vdp1RasDoubleV(rf));
@@ -215,9 +211,6 @@ void RasterNativeLine(CommandParams cmd, int ax, int ay, int bx, int by, uint go
 
     LineStepper ln = MakeLineStepper(ax, ay, bx, by, Vdp1CmdAntiAlias(df));
     const uint skipSteps = LineSystemClip(ln, clip.sysH, clip.sysV);
-    if (endFromLine) {
-        writer.end = min(2 * ln.length, room);
-    }
 
     // Draw mode and registers
     const bool gouraudEnable = Vdp1CmdGouraud(df);
@@ -276,7 +269,7 @@ void RasterNativeLine(CommandParams cmd, int ax, int ay, int bx, int by, uint go
 #endif
 
     // VDP1PlotPixel up to the write: false only when clipped
-#define PLOT(px, py, isAA, plotColor, outPlotted)                                                                      \
+#define PLOT(px, py, plotColor, outPlotted)                                                                            \
     {                                                                                                                  \
         const int plotX = (px);                                                                                        \
         int plotY = (py);                                                                                              \
@@ -310,7 +303,7 @@ void RasterNativeLine(CommandParams cmd, int ax, int ay, int bx, int by, uint go
                 }                                                                                                      \
                 const uint target = Vdp1MakeFragmentTarget(fbOffset >> 1, altFB, (fbOffset & 1) != 0, calc,            \
                                                            meshToMeshFB, msbOn, pixel8, transparentMeshes);            \
-                WriteFragment(writer, 2 * (ln.step - 1) + (isAA), target, fragColor);                                \
+                WriteFragment(writer, target, fragColor);                                                              \
             }                                                                                                          \
         }                                                                                                              \
     }
@@ -322,10 +315,10 @@ void RasterNativeLine(CommandParams cmd, int ax, int ay, int bx, int by, uint go
         LineStep(ln);
         for (; LineCanStep(ln); aa = LineStep(ln)) {
             bool plottedPixel;
-            PLOT(ln.x, ln.y, 0, texel.color, plottedPixel);
+            PLOT(ln.x, ln.y, texel.color, plottedPixel);
             if (aa) {
                 bool plottedAA;
-                PLOT(ln.x + ln.aaXInc, ln.y + ln.aaYInc, 1, texel.color, plottedAA);
+                PLOT(ln.x + ln.aaXInc, ln.y + ln.aaYInc, texel.color, plottedAA);
                 plottedPixel = plottedPixel || plottedAA;
             }
             if (plottedPixel) {
@@ -378,10 +371,10 @@ void RasterNativeLine(CommandParams cmd, int ax, int ay, int bx, int by, uint go
             }
 
             bool plottedPixel;
-            PLOT(ln.x, ln.y, 0, texel.color, plottedPixel);
+            PLOT(ln.x, ln.y, texel.color, plottedPixel);
             if (aa) {
                 bool plottedAA;
-                PLOT(ln.x + ln.aaXInc, ln.y + ln.aaYInc, 1, texel.color, plottedAA);
+                PLOT(ln.x + ln.aaXInc, ln.y + ln.aaYInc, texel.color, plottedAA);
                 plottedPixel = plottedPixel || plottedAA;
             }
             if (plottedPixel) {

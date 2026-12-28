@@ -24,6 +24,7 @@
 #include <gpu/shaders/generated_gl/vdp1_fb_write_nx.glsl.h>
 #include <gpu/shaders/generated_gl/vdp1_raster_nx.glsl.h>
 #include <gpu/shaders/generated_gl/vdp1_rebuild_nx.glsl.h>
+#include <gpu/shaders/generated_gl/vdp1_resolve_large_nx.glsl.h>
 #include <gpu/shaders/generated_gl/vdp1_resolve_nx.glsl.h>
 #include <gpu/shaders/generated_gl/vdp1_scatter.glsl.h>
 
@@ -51,7 +52,7 @@ bool IsCpuRenderer(const GlFunctions &gl) {
     return renderer != nullptr && std::strstr(renderer, "llvmpipe") != nullptr;
 }
 
-// The ten programs, in Pass order, compiled once per case and shared by its runners
+// The programs, in Pass order, compiled once per case and shared by its runners
 class GlNxPrograms {
 public:
     explicit GlNxPrograms(const GlFunctions &gl) {
@@ -76,7 +77,7 @@ private:
     static inline const std::array<const shaders::GlProgramSource *, kPassCount> kSources{
         &shaders::kVdp1RasterNxGl,   &shaders::kVdp1BatchRangeGl,     &shaders::kVdp1BucketGl,
         &shaders::kVdp1BucketSumsNxGl, &shaders::kVdp1BucketSumsNxAddGl, &shaders::kVdp1ScatterGl,
-        &shaders::kVdp1ResolveNxGl,  &shaders::kVdp1EraseNxGl,        &shaders::kVdp1FbWriteNxGl,
+        &shaders::kVdp1ResolveNxGl,  &shaders::kVdp1ResolveLargeNxGl, &shaders::kVdp1EraseNxGl, &shaders::kVdp1FbWriteNxGl,
         &shaders::kVdp1RebuildNxGl};
 
     std::array<std::unique_ptr<GlProgram>, kPassCount> m_programs{};
@@ -264,6 +265,7 @@ public:
             afterScatter();
         }
         DispatchIndirect(Pass::Resolve, &pc, gpu::kBatchStateResolveArgs);
+        DispatchIndirect(Pass::ResolveLarge, &pc, gpu::kBatchStateLargeArgs);
         return NoError();
     }
 
@@ -288,6 +290,7 @@ public:
         const gpu::Vdp1BatchPushConstants pc{0, 0, 0, static_cast<uint32>(slots.size()), drawFB, m_scale};
         BucketChain(pc);
         DispatchIndirect(Pass::Resolve, &pc, gpu::kBatchStateResolveArgs);
+        DispatchIndirect(Pass::ResolveLarge, &pc, gpu::kBatchStateLargeArgs);
         m_gl.glFinish(); // the case's wall-time bound covers the passes
         return NoError();
     }
@@ -328,7 +331,8 @@ private:
     static constexpr std::array<uint32, kPassCount> kPushSizes{
         sizeof(gpu::Vdp1BatchPushConstants),      0, 0, sizeof(gpu::Vdp1BatchPushConstants),
         sizeof(gpu::Vdp1BatchPushConstants),      sizeof(gpu::Vdp1BatchPushConstants),
-        sizeof(gpu::Vdp1BatchPushConstants),      sizeof(gpu::Vdp1EraseNxPushConstants),
+        sizeof(gpu::Vdp1BatchPushConstants),      sizeof(gpu::Vdp1BatchPushConstants),
+        sizeof(gpu::Vdp1EraseNxPushConstants),
         sizeof(gpu::Vdp1FbWriteNxPushConstants), sizeof(gpu::Vdp1RebuildNxPushConstants)};
 
     std::string Init() {

@@ -1,13 +1,22 @@
 #include "vdp2_vulkan_backend.hpp"
 
 #include "gpu/shaders/generated/vdp2_compose.spv.h"
+#include "gpu/shaders/generated/vdp2_compose_mesh.spv.h"
 #include "gpu/shaders/generated/vdp2_nbg_fetch.spv.h"
 #include "gpu/shaders/generated/vdp2_render_nbgs.spv.h"
+#include "gpu/shaders/generated/vdp2_render_nbgs_bitmap.spv.h"
+#include "gpu/shaders/generated/vdp2_render_nbgs_nx.spv.h"
+#include "gpu/shaders/generated/vdp2_render_nbgs_nx_bitmap.spv.h"
 #include "gpu/shaders/generated/vdp2_render_nbgs_fx.spv.h"
 #include "gpu/shaders/generated/vdp2_render_rbgs.spv.h"
+#include "gpu/shaders/generated/vdp2_render_rbgs_bitmap.spv.h"
 #include "gpu/shaders/generated/vdp2_render_sprite.spv.h"
+#include "gpu/shaders/generated/vdp2_render_sprite_mixed.spv.h"
+#include "gpu/shaders/generated/vdp2_render_sprite_nx.spv.h"
+#include "gpu/shaders/generated/vdp2_render_sprite_nx_mixed.spv.h"
 #include "gpu/shaders/generated/vdp2_rescale.spv.h"
 #include "gpu/vdp2/vdp2_bgs_passes.hpp"
+#include "gpu/vdp2/vdp2_mesh_rows.hpp"
 #include "gpu/vdp2/vdp2_bindings.hpp"
 
 #include <algorithm>
@@ -54,6 +63,14 @@ std::span<const Binding> BindingTable(uint32_t pipeline) {
     case 2: return kRenderNbgsFxBindings;
     case 3: return kRenderRbgsBindings;
     case 4: return kComposeBindings;
+    case 6: return kRenderSpriteNxBindings;
+    case 7: return kComposeBindings;
+    case 8: return kRenderNbgLayersBindings;
+    case 9: return kRenderRbgsBindings;
+    case 10: return kRenderSpriteBindings;
+    case 11: return kRenderSpriteNxBindings;
+    case 12: return kRenderNbgLayersBindings;
+    case 13: return kRenderNbgLayersBindings;
     default: return kNBGFetchBindings;
     }
 }
@@ -213,7 +230,11 @@ VkResult Vdp2VulkanBackend::Init(uint32_t frameContexts, uint32_t scale, uint32_
     // Pipelines: one set (vdp2_bindings.hpp) and the push-constant block each
     const std::array<std::span<const uint32_t>, kPipelineCount> spirv{
         shaders::kVdp2RenderSpriteSpv, shaders::kVdp2RenderNbgsSpv, shaders::kVdp2RenderNbgsFxSpv,
-        shaders::kVdp2RenderRbgsSpv,   shaders::kVdp2ComposeSpv,    shaders::kVdp2NbgFetchSpv};
+        shaders::kVdp2RenderRbgsSpv,   shaders::kVdp2ComposeSpv,    shaders::kVdp2NbgFetchSpv,
+        shaders::kVdp2RenderSpriteNxSpv,     shaders::kVdp2ComposeMeshSpv,
+        shaders::kVdp2RenderNbgsBitmapSpv,   shaders::kVdp2RenderRbgsBitmapSpv,
+        shaders::kVdp2RenderSpriteMixedSpv,  shaders::kVdp2RenderSpriteNxMixedSpv,
+        shaders::kVdp2RenderNbgsNxSpv,       shaders::kVdp2RenderNbgsNxBitmapSpv};
     for (uint32_t p = 0; p < kPipelineCount; ++p) {
         const VkPushConstantRange pushRange{VK_SHADER_STAGE_COMPUTE_BIT, 0,
                                             p == kNBGFetch ? kNBGFetchPushConstantSize : kPushConstantSize};
@@ -586,22 +607,19 @@ VkResult Vdp2VulkanBackend::CreateBlockSets(UploadBlock &block) {
         {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 0},
         {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 0},
     }};
-    // One set per pipeline, and the N x sprite pass's and compose's N x sets
+    // One set per pipeline, and the compose shaders' N x set
     for (uint32_t p = 0; p < kPipelineCount; ++p) {
         for (const Binding &b : BindingTable(p)) {
-            sizes[static_cast<size_t>(b.kind)].descriptorCount += (p == kSprite || p == kCompose) ? 2 : 1;
+            sizes[static_cast<size_t>(b.kind)].descriptorCount += p == kCompose ? 2 : 1;
         }
     }
     static_assert(static_cast<size_t>(DescriptorKind::StorageBuffer) == 0 &&
                   static_cast<size_t>(DescriptorKind::StorageBufferDynamic) == 1 &&
                   static_cast<size_t>(DescriptorKind::SampledImage) == 2 &&
                   static_cast<size_t>(DescriptorKind::StorageImage) == 3);
-    VkResult result = vk_util::CreateDescriptorPool(m_device, sizes, kPipelineCount + 2, block.pool);
+    VkResult result = vk_util::CreateDescriptorPool(m_device, sizes, kPipelineCount + 1, block.pool);
     for (uint32_t p = 0; p < kPipelineCount && result == VK_SUCCESS; ++p) {
         result = vk_util::AllocateDescriptorSet(m_device, block.pool, m_setLayouts[p], block.sets[p]);
-    }
-    if (result == VK_SUCCESS) {
-        result = vk_util::AllocateDescriptorSet(m_device, block.pool, m_setLayouts[kSprite], block.nxSpriteSet);
     }
     if (result == VK_SUCCESS) {
         result = vk_util::AllocateDescriptorSet(m_device, block.pool, m_setLayouts[kCompose], block.nxComposeSet);
@@ -610,7 +628,7 @@ VkResult Vdp2VulkanBackend::CreateBlockSets(UploadBlock &block) {
         vk.vkDestroyDescriptorPool(dev, block.pool, nullptr);
         block.pool = VK_NULL_HANDLE;
         block.sets = {};
-        block.nxSpriteSet = block.nxComposeSet = VK_NULL_HANDLE;
+        block.nxComposeSet = VK_NULL_HANDLE;
         return result;
     }
     WriteBlockSets(block);
@@ -620,16 +638,13 @@ VkResult Vdp2VulkanBackend::CreateBlockSets(UploadBlock &block) {
 void Vdp2VulkanBackend::WriteBlockSets(UploadBlock &block) {
     const auto &vk = m_device.Table();
     const VkDevice dev = m_device.Device();
-    // Sets 0 to kPipelineCount - 1: the pipelines'; then the N x sprite pass's and compose's N x sets, on the N x
+    // Sets 0 to kPipelineCount - 1: the pipelines'; then compose's N x set. It and the N x sprite shaders' are on the N x
     // sprite images and the N x surface (the native images and framebuffer while there are none).
     const bool haveNx = m_spriteSurfaceNx != VK_NULL_HANDLE;
-    for (uint32_t s = 0; s < kPipelineCount + 2; ++s) {
-        const bool nxSet = s >= kPipelineCount;
-        const uint32_t p = s == kPipelineCount ? kSprite : s == kPipelineCount + 1 ? kCompose : s;
-        const VkDescriptorSet set = s == kPipelineCount ? block.nxSpriteSet
-                                    : nxSet             ? block.nxComposeSet
-                                                        : block.sets[s];
-        const bool nx = nxSet && haveNx;
+    for (uint32_t s = 0; s < kPipelineCount + 1; ++s) {
+        const uint32_t p = s == kPipelineCount ? kCompose : s;
+        const VkDescriptorSet set = s == kPipelineCount ? block.nxComposeSet : block.sets[s];
+        const bool nx = haveNx && (s == kPipelineCount || s == kSpriteNx || s == kSpriteNxMixed);
         for (const Binding &b : BindingTable(p)) {
             VkDescriptorBufferInfo bufferInfo{VK_NULL_HANDLE, 0, VK_WHOLE_SIZE};
             VkDescriptorImageInfo imageInfo{VK_NULL_HANDLE, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL};
@@ -681,11 +696,11 @@ void Vdp2VulkanBackend::Barrier(VkCommandBuffer cmd, VkPipelineStageFlags srcSta
 
 void Vdp2VulkanBackend::Dispatch(VkCommandBuffer cmd, Pipeline pipeline, const UploadBlock &block,
                                  uint32_t paramsOffset, const VDP2CommonRenderParams &common, uint32_t startY,
-                                 uint32_t lines, uint32_t groupsX, uint32_t groupsZ, uint32_t outputSize,
+                                 uint32_t lines, uint32_t dots, uint32_t groupsZ, uint32_t outputSize,
                                  uint32_t scale, uint32_t spriteScale, VkDescriptorSet set) const {
     const auto &vk = m_device.Table();
     VDP2CommonRenderParams push = common;
-    push.startY = startY;
+    push.startY = MakeDispatchRows(startY, lines);
     push.outputSize = outputSize;
     push.renderScale = scale;
     push.spriteScale = spriteScale;
@@ -696,7 +711,8 @@ void Vdp2VulkanBackend::Dispatch(VkCommandBuffer cmd, Pipeline pipeline, const U
     vk.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipelineLayouts[pipeline], 0, 1, &set, 1,
                                &paramsOffset);
     vk.vkCmdPushConstants(cmd, m_pipelineLayouts[pipeline], VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
-    vk.vkCmdDispatch(cmd, groupsX, lines, groupsZ);
+    vk.vkCmdDispatch(cmd, PixelGroups((outputSize & 0xFFFF) * dots, kPixelGroupWidth),
+                     PixelGroups(lines * dots, kPixelGroupHeight), groupsZ);
 }
 
 void Vdp2VulkanBackend::DispatchNBGFetch(VkCommandBuffer cmd, const UploadBlock &block, uint32_t paramsOffset,
@@ -886,6 +902,7 @@ bool Vdp2VulkanBackend::Record(const Vdp2FrameRecord &frame, uint32_t contextInd
         }
     };
 
+    const uint32_t nativeNBGs = NativeDetailNBGs(frame, scale);
     // Batches in record order: clears, copies, then sprite and backgrounds over the layer rows, then compose, each
     // with the resolution its lines were rendered at.
     std::vector<VkBufferCopy> regions[3];
@@ -894,10 +911,10 @@ bool Vdp2VulkanBackend::Record(const Vdp2FrameRecord &frame, uint32_t contextInd
         clearsBefore(batchIndex);
         const uint32_t hres = std::min(batch.hres, kMaxResH);
         const uint32_t vres = std::min(batch.vres, kMaxResV);
-        // outputSize is native at every internal resolution; bgs and compose cover N x N threads per native pixel.
+        // outputSize is native at every internal resolution; a thread of bgs, compose and the N x sprite pass draws
+        // the N x N dots of its native pixel.
         const uint32_t outputSize = MakeOutputSize(hres, vres);
-        const uint32_t groupsX = (hres + kWorkgroupWidth - 1) / kWorkgroupWidth;
-        const uint32_t scaledGroupsX = (hres * scale + kWorkgroupWidth - 1) / kWorkgroupWidth;
+        const MeshRows meshRows = FindMeshRows(frame, batch);
         if (batch.copyCount > 0) {
             // Earlier dispatches' reads of these buffers (WAR) and earlier copies (WAW) come first.
             Barrier(cmd, kCompute | kTransfer, VK_ACCESS_TRANSFER_WRITE_BIT, kTransfer, VK_ACCESS_TRANSFER_WRITE_BIT);
@@ -944,22 +961,31 @@ bool Vdp2VulkanBackend::Record(const Vdp2FrameRecord &frame, uint32_t contextInd
         }
         if (batch.layerLines > 0) {
             const uint32_t layerOffset = static_cast<uint32_t>(arenaBase) + batch.layerParamsOffset;
-            const uint32_t spriteLayers = batch.common.enhancements.transparentMeshes ? 2 : 1;
+            const bool mixed = batch.common.spriteParams.mixedFormat != 0;
             if (m_profile != nullptr) {
                 m_profile->Stamp(cmd, GpuPassProfile::kVdp2Other);
             }
-            Dispatch(cmd, kSprite, arenaBlock, layerOffset, batch.common, batch.layerStartY, batch.layerLines,
-                     groupsX, spriteLayers, outputSize, 1);
+            // With N x sprites, compose reads theirs, and only the sprite windows need the native pass
+            if (!nxSprites || batch.usesSpriteWindow) {
+                ForMeshRows(meshRows, batch.layerStartY, batch.layerLines,
+                            [&](uint32_t start, uint32_t lines, bool mesh) {
+                                Dispatch(cmd, mixed ? kSpriteMixed : kSprite, arenaBlock, layerOffset, batch.common,
+                                         start, lines, 1, mesh && !nxSprites ? 2 : 1, outputSize, 1);
+                            });
+                ++stats.nativeSpritePasses;
+            }
             if (nxSprites) {
                 if (m_profile != nullptr) {
                     // Diagnostics only: the two sprite passes one after the other, each timed
                     Barrier(cmd, kCompute, VK_ACCESS_SHADER_WRITE_BIT, kCompute, kShaderRW);
                     m_profile->Stamp(cmd, GpuPassProfile::kVdp2Sprite);
                 }
-                // VDP1 upscaling: the N x sprite pass (the native one above still feeds the sprite windows)
-                Dispatch(cmd, kSprite, arenaBlock, layerOffset, batch.common, batch.layerStartY,
-                         batch.layerLines * scale, scaledGroupsX, spriteLayers, outputSize, scale, scale,
-                         arenaBlock.nxSpriteSet);
+                // VDP1 upscaling: the N x sprite pass
+                ForMeshRows(meshRows, batch.layerStartY, batch.layerLines,
+                            [&](uint32_t start, uint32_t lines, bool mesh) {
+                                Dispatch(cmd, mixed ? kSpriteNxMixed : kSpriteNx, arenaBlock, layerOffset, batch.common,
+                                         start, lines, scale, mesh ? 2 : 1, outputSize, scale, scale);
+                            });
                 ++stats.nxSpritePasses;
             }
             Barrier(cmd, kCompute, VK_ACCESS_SHADER_WRITE_BIT, kCompute, kShaderRW);
@@ -974,30 +1000,54 @@ bool Vdp2VulkanBackend::Record(const Vdp2FrameRecord &frame, uint32_t contextInd
                 ++stats.fetchPasses;
                 stats.fetchOutputSize = outputSize;
             }
-            // The dispatch rows: the y of every row is below 65536 (512 lines x 4).
             // The passes write different layers: no barrier between them.
-            const BgsPasses bgs = SelectBgsPasses(batch);
+            const BgsPasses bgs = SelectBgsPasses(batch, scale > 1 ? nativeNBGs : 0b1111);
             const auto drawLayers = [&](Pipeline pipeline, const BgsPass &pass, uint32_t &passes) {
                 if (pass.count > 0) {
                     VDP2CommonRenderParams common = batch.common;
                     common.bgLayers = pass.layers;
-                    Dispatch(cmd, pipeline, arenaBlock, layerOffset, common, batch.layerStartY,
-                             batch.layerLines * scale, scaledGroupsX, pass.count, outputSize, scale);
+                    common.nativeNBGs = nativeNBGs;
+                    Dispatch(cmd, pipeline, arenaBlock, layerOffset, common, batch.layerStartY, batch.layerLines,
+                             1, pass.count, outputSize, scale);
+                    if (m_profile != nullptr) {
+                        // Diagnostics only: one pass after the other, each timed
+                        Barrier(cmd, kCompute, VK_ACCESS_SHADER_WRITE_BIT, kCompute, kShaderRW);
+                        m_profile->Stamp(cmd, pipeline == kNbgsFx ? GpuPassProfile::kVdp2NbgsFx
+                                              : pipeline == kRbgs || pipeline == kRbgBitmaps
+                                                  ? GpuPassProfile::kVdp2Rbgs
+                                                  : GpuPassProfile::kVdp2Nbgs);
+                    }
                     ++passes;
                 }
             };
             drawLayers(kNbgs, bgs.nbgs, stats.nbgPasses);
+            drawLayers(kNbgBitmaps, bgs.nbgBitmaps, stats.nbgPasses);
+            drawLayers(kNbgsNx, bgs.nbgsNx, stats.nbgPasses);
+            drawLayers(kNbgBitmapsNx, bgs.nbgBitmapsNx, stats.nbgPasses);
             drawLayers(kNbgsFx, bgs.nbgsFx, stats.nbgFxPasses);
             drawLayers(kRbgs, bgs.rbgs, stats.rbgPasses);
+            drawLayers(kRbgBitmaps, bgs.rbgBitmaps, stats.rbgPasses);
             Barrier(cmd, kCompute, VK_ACCESS_SHADER_WRITE_BIT, kCompute, kShaderRW);
         }
         if (batch.composeLines > 0) {
+            if (m_profile != nullptr) {
+                m_profile->Stamp(cmd, GpuPassProfile::kVdp2Other);
+            }
             const uint32_t composeOffset = static_cast<uint32_t>(arenaBase) + batch.composeParamsOffset;
-            Dispatch(cmd, kCompose, arenaBlock, composeOffset, batch.common, batch.composeStartY,
-                     batch.composeLines * scale, scaledGroupsX, 1, outputSize, scale, nxSprites ? scale : 0,
-                     nxSprites ? arenaBlock.nxComposeSet : VK_NULL_HANDLE);
+            VDP2CommonRenderParams common = batch.common;
+            common.nativeNBGs = nativeNBGs;
+            // Different rows, different pixels: no barrier between them
+            ForMeshRows(meshRows, batch.composeStartY, batch.composeLines,
+                        [&](uint32_t start, uint32_t lines, bool mesh) {
+                            Dispatch(cmd, mesh ? kComposeMesh : kCompose, arenaBlock, composeOffset, common, start,
+                                     lines, scale, 1, outputSize, scale, nxSprites ? scale : 0,
+                                     nxSprites ? arenaBlock.nxComposeSet : VK_NULL_HANDLE);
+                        });
             stats.nxComposes += nxSprites ? 1 : 0;
             Barrier(cmd, kCompute, VK_ACCESS_SHADER_WRITE_BIT, kCompute, kShaderRW);
+            if (m_profile != nullptr) {
+                m_profile->Stamp(cmd, GpuPassProfile::kVdp2Compose);
+            }
             stats.composeOutputSize = outputSize;
         }
     }

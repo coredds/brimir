@@ -634,12 +634,14 @@ TEST_CASE("Core options include the internal resolution option (GPU renderer bui
     REQUIRE(found->default_value != nullptr);
     CHECK(std::strcmp(found->default_value, "1") == 0);
 #if defined(__ANDROID__)
-    // Android: 1x only (higher values hang the GPU of some phones), said in the text
-    const char* const values[] = {"1"};
-    const char* const labels[] = {"1x (Native)"};
-    constexpr int count = 1;
-    CHECK(std::strstr(found->info, "above 1x are not available on Android yet") != nullptr);
-    CHECK(std::strstr(found->info, "freeze some phone GPUs") != nullptr);
+    // Android: up to 2x, and the text says that it froze a phone and what to do then
+    const char* const values[] = {"1", "2"};
+    const char* const labels[] = {"1x (Native)", "2x"};
+    constexpr int count = 2;
+    CHECK(std::strstr(found->info, "3x") == nullptr);
+    CHECK(std::strstr(found->info, "2x is new on Android") != nullptr);
+    CHECK(std::strstr(found->info, "Galaxy A56") != nullptr);
+    CHECK(std::strstr(found->info, "go back to 1x") != nullptr);
 #else
     const char* const values[] = {"1", "2", "3", "4"};
     const char* const labels[] = {"1x (Native)", "2x", "3x", "4x"};
@@ -658,18 +660,18 @@ TEST_CASE("Core options include the internal resolution option (GPU renderer bui
 
 #endif
 
-TEST_CASE("The internal resolution that applies is capped at 1x on Android", "[options][libretro]") {
+TEST_CASE("The internal resolution that applies is capped at 2x on Android", "[options][libretro]") {
     unsigned requested = 0;
-    // Android: any value above 1x (an old option file, an override, a netplay host's value) applies as 1x
+    // Android: any value above 2x (an old option file, an override, a netplay host's value) applies as 2x
     CHECK(brimir_internal_resolution_scale("1", true, &requested) == 1);
     CHECK(requested == 1);
-    CHECK(brimir_internal_resolution_scale("2", true, &requested) == 1);
+    CHECK(brimir_internal_resolution_scale("2", true, &requested) == 2);
     CHECK(requested == 2);
-    CHECK(brimir_internal_resolution_scale("3", true, &requested) == 1);
+    CHECK(brimir_internal_resolution_scale("3", true, &requested) == 2);
     CHECK(requested == 3);
-    CHECK(brimir_internal_resolution_scale("4", true, &requested) == 1);
+    CHECK(brimir_internal_resolution_scale("4", true, &requested) == 2);
     CHECK(requested == 4);
-    CHECK(brimir_internal_resolution_scale("9", true, &requested) == 1);
+    CHECK(brimir_internal_resolution_scale("9", true, &requested) == 2);
     CHECK(requested == 4);
     CHECK(brimir_internal_resolution_scale("junk", true, &requested) == 1);
     CHECK(requested == 1);
@@ -685,15 +687,14 @@ TEST_CASE("The internal resolution that applies is capped at 1x on Android", "[o
     CHECK(brimir_internal_resolution_scale("junk", false) == 1);
     CHECK(brimir_internal_resolution_scale(nullptr, false) == 1);
     // This build: what the core passes
-    CHECK(brimir_internal_resolution_scale("2", kBrimirAndroid) == (kBrimirAndroid ? 1u : 2u));
+    CHECK(brimir_internal_resolution_scale("3", kBrimirAndroid) == (kBrimirAndroid ? 2u : 3u));
 }
 
 TEST_CASE("The internal resolution cap log line says what was capped and why", "[options][libretro]") {
-    const std::string note = brimir_internal_resolution_cap_note(2);
-    CHECK(note.find("2x") != std::string::npos);
+    const std::string note = brimir_internal_resolution_cap_note(3);
+    CHECK(note.find("3x") != std::string::npos);
     CHECK(note.find("not available on Android") != std::string::npos);
-    CHECK(note.find("freeze some phone GPUs") != std::string::npos);
-    CHECK(note.find("using 1x") != std::string::npos);
+    CHECK(note.find("using 2x") != std::string::npos);
     CHECK(brimir_internal_resolution_cap_note(4).find("4x") != std::string::npos);
 }
 

@@ -6,6 +6,7 @@
 // See C++ code for documentation on the fields
 
 struct CommonRenderParams {
+    // Brimir: the dispatch's rows: the first in bits 0-15, the one after the last in bits 16-31 (FirstRow, EndRow).
     uint startY;
     uint displayParams;
     uint layerParams;
@@ -30,9 +31,25 @@ struct CommonRenderParams {
     // sprite layers).
     uint spriteScale;
     // Brimir: the layer each dispatch z of a backgrounds pass draws, 3 bits each from bit 0 (vdp2_bgs.hlsli). Set per
-    // dispatch; 0 elsewhere. The block is 64 bytes (it aligns to 8).
+    // dispatch; 0 elsewhere.
     uint bgLayers;
-    uint pad;
+    // Brimir: bit n: NBGn is drawn and read at the native size in its layer of the N x background image, as its dots
+    // have no detail between the native pixels (N > 1). The block is 64 bytes.
+    uint nativeNBGs;
 };
+
+// Brimir: the workgroup of the sprite, backgrounds and compose passes (kPixelGroupWidth and kPixelGroupHeight in
+// vdp2_bindings.hpp). 128 threads: Adreno 7xx runs that many at once, and groups of 32 left most of it idle. The last
+// row of groups can reach past the dispatch's rows: the shaders stop at EndRow.
+#define VDP2_GROUP_X 64
+#define VDP2_GROUP_Y 2
+
+uint FirstRow(const CommonRenderParams params) {
+    return params.startY & 0xFFFF;
+}
+
+uint EndRow(const CommonRenderParams params) {
+    return params.startY >> 16;
+}
 
 #endif

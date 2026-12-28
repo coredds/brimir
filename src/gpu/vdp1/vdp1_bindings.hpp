@@ -20,7 +20,8 @@
 //                advanced atomically: arbitrary order within a bucket)
 //   resolve      (indirect) one thread per unit of the range: sorts its bucket's slot indices (the order keys), applies the fragments in key
 //                order with software's write formulas to the unit's (main, mesh) FBRAM words and clears its count;
-//                units with more than kResolveSmallMax fragments are resolved by the whole workgroup
+//                lists the units with more than kResolveSmallMax fragments in g_batchState
+//   resolve_large   (indirect, mostly no group) resolves the listed units, one at a time by a whole workgroup
 //   erase        the erase region, one thread per word
 //   fb_write_mark   one thread per CPU framebuffer write record of a run: InterlockedMax(record + 1) into the winner
 //                   slot of each byte it writes (main field, and the alternate field when it mirrors)
@@ -40,9 +41,9 @@
 //       20  u4        g_scanSums      STORAGE_BUFFER   uint[kScanBlockCount]                    bucket, bucket_sums,
 //                                                                                              scatter, resolve
 //       21  u5        g_unitOffsets   STORAGE_BUFFER   uint[kUnitCount]                         bucket, scatter, resolve
-//       22  u6        g_batchState    STORAGE_BUFFER   uint[kBatchStateWords], also the         raster, batch_range,
-//                                                      INDIRECT_BUFFER of the bucket and        bucket, bucket_sums,
-//                                                      resolve dispatches                       resolve
+//       22  u6        g_batchState    STORAGE_BUFFER   uint[kBatchStateWords + kMaxLargeUnits], raster, batch_range,
+//                                                      also the INDIRECT_BUFFER of the bucket   bucket, bucket_sums,
+//                                                      and resolve dispatches                   resolve
 //       23  u7        g_fbWinners     STORAGE_BUFFER   uint[kFbWinnerCount] (4 MiB)             fb_write_mark, fb_write,
 //                                                                                              fb_write_clear
 //       24  u8        g_fbramNx       STORAGE_BUFFER   the N x surface, Vdp1NxFbramBufferSize   resolve_nx, erase_nx,
@@ -65,7 +66,7 @@
 //   bucket_sums_nx_add   N^2 groups: group c adds the totals of the chunks before it to its chunk's sums (the two levels
 //                        give the range's exclusive prefix, as bucket_sums does for kScanBlockCount blocks)
 //   resolve_nx           the native resolve (the same ordered core, units in rounds of 64 G per group) with the N x unit
-//                        decode, on the N x surface
+//                        decode, on the N x surface; then resolve_large_nx, as resolve_large
 // An overwrite-class sub-batch (vdp1_hw_params.hpp kBatchOverwrite; research section 1.6) runs raster_nx (keeping each
 // unit's last slot + 1 instead of counting), batch_range and resolve_fast_nx (one thread per unit applies that one
 // fragment) instead; a hybrid one (kBatchHybrid) runs raster_nx (each unit's last overwrite-class slot + 1 in the unit
@@ -91,7 +92,7 @@
 // - g_unitCounts is zero at creation and between batches: the raster pass counts into it and the resolve clears every
 //   count it consumed, so a batch leaves it zero.
 // - The fragment buffer needs no clearing: the raster pass writes all fragmentCount slots of its batch (every span
-//   writes each of its 2 * Length() slots, a fragment or 0), and the spans' slots partition [0, fragmentCount). Zero
+//   writes each of its slots, a fragment or 0), and the spans' slots partition [0, fragmentCount). Zero
 //   it at creation anyway, so no pass ever reads uninitialised memory.
 // - g_unitOffsets, g_scanSums and g_bucket are written before they are read within a batch: no clearing.
 // - g_batchState is zero at creation (the accumulator stores the range's low end inverted, so zero is "empty"); the
@@ -153,8 +154,13 @@ inline constexpr uint32_t kBatchStateAccHi = 9;
 /// reference throws on them: the generator never emits one). Only raster_nx adds to it and nothing resets it; the
 /// back half reads and clears it when it wants the signal (tests check it stays 0).
 inline constexpr uint32_t kBatchStateBadRectSpans = 10;
+/// @brief The large units: how many the resolve pass listed for the large resolve pass, that pass's
+/// VkDispatchIndirectCommand (min(count, kResolveGroupCount), 1, 1; batch_range resets both) and, after the
+/// kBatchStateWords words, their list (kMaxLargeUnits).
+inline constexpr uint32_t kBatchStateLargeCount = 11;
+inline constexpr uint32_t kBatchStateLargeArgs = 12;
 inline constexpr uint32_t kBatchStateWords = 16;
-inline constexpr uint32_t kBatchStateBufferSize = kBatchStateWords * sizeof(uint32_t);
+inline constexpr uint32_t kBatchStateLargeUnits = kBatchStateWords;
 
 /// @brief The GPU's copy of VDP1 VRAM: 512 KiB (ymir::vdp::kVDP1VRAMSize; the raster pass masks its addresses to it).
 inline constexpr uint32_t kVRAMBufferSize = 512u * 1024;
@@ -164,6 +170,11 @@ static_assert(kFbramBufferSize == vdp2::kSpriteFBBufferSize);
 /// next span's slots would not fit. 4 Mi x 8 B = 32 MiB, the largest storage buffer range any binding needs
 /// (gpu_version.hpp requires it of maxStorageBufferRange; Vulkan guarantees 2^27).
 inline constexpr uint32_t kMaxFragmentsPerBatch = 4u * 1024 * 1024;
+/// @brief A unit with at most kResolveSmallMax fragments is resolved by one thread of the resolve pass; at most
+/// kMaxLargeUnits of a batch's units have more.
+inline constexpr uint32_t kResolveSmallMax = 32;
+inline constexpr uint32_t kMaxLargeUnits = kMaxFragmentsPerBatch / (kResolveSmallMax + 1);
+inline constexpr uint32_t kBatchStateBufferSize = (kBatchStateWords + kMaxLargeUnits) * sizeof(uint32_t);
 inline constexpr uint32_t kFragmentBufferSize = kMaxFragmentsPerBatch * sizeof(Vdp1Fragment);
 inline constexpr uint32_t kBucketBufferSize = kMaxFragmentsPerBatch * sizeof(uint32_t);
 inline constexpr uint32_t kUnitCountsBufferSize = kUnitCount * sizeof(uint32_t);
@@ -236,14 +247,15 @@ static_assert(kMaxPushConstantSize == 36);
 /// @brief Dispatch shapes (all 64 x 1 x 1 workgroups except the erase pass):
 /// - raster: one thread per span, ceil(spanCount / 64) groups (at most 4096);
 /// - batch_range: one group;
-/// - bucket: vkCmdDispatchIndirect at kBatchStateBucketArgs: one group per 64-unit block of the batch's unit range,
-///   (x, y) = (min(blocks, kScanBlockCount), ceil(blocks / kScanBlockCount)) groups (y is 1 for a native range, up to 16
-///   for an N x range); none for a batch without fragments; bucket_sums: one group;
+/// - bucket: vkCmdDispatchIndirect at kBatchStateBucketArgs: one thread per 64-unit block of the batch's unit range (up
+///   to 1024 groups for an N x range); none for a batch without fragments; bucket_sums: one group;
 /// - scatter: kScatterSlotsPerThread slots per thread, ceil(fragmentCount / kScatterSlotsPerGroup) groups (at most
 ///   16384; one slot per thread would need 65536 groups for a full batch, beyond the guaranteed 65535);
 /// - resolve: vkCmdDispatchIndirect at kBatchStateResolveArgs: G = min(unitHi - unitLo, kResolveGroupCount = 4096)
-///   groups (batch_range writes it); thread t of group g owns units unitLo + G (t + 64 r) + g, round r = 0 for the
-///   native range (at most 64 G units) and up to N^2 - 1 for an N x range (resolve_nx);
+///   groups (batch_range writes it); thread t of group g owns units unitLo + 16 (G (t / 16 + 4 r) + g) + t % 16, round
+///   r = 0 for the native range (at most 64 G units) and up to N^2 - 1 for an N x range (resolve_nx);
+/// - resolve_large: vkCmdDispatchIndirect at kBatchStateLargeArgs: min(large units, kResolveGroupCount) groups, group g
+///   for the listed units g, g + kResolveGroupCount, ..;
 /// - erase: kEraseGroupSize x kEraseGroupSize groups over the region (x3 - x1 by y3 - y1 + 1 words);
 /// - fb_write_mark, fb_write, fb_write_clear: one thread per record of the run, ceil(count / 64) groups each (at most
 ///   4096), in that order.
@@ -294,13 +306,12 @@ constexpr uint32_t Vdp1RebuildNxGroups(uint32_t scale) {
 }
 static_assert(Vdp1RebuildNxGroups(kMaxNxScale) <= 65535);
 
-/// @brief The resolve pass. A unit with at most kResolveSmallMax fragments is sorted by its thread in registers; a
-/// larger one by the whole workgroup, in windows of at most kResolveSortCapacity keys: each window is the next key
-/// range holding at most that many of the unit's keys (found with a kResolveHistogramBins-bin histogram of the
-/// remaining keys, narrowed to one bin when that bin alone does not fit), gathered into groupshared memory,
-/// bitonic-sorted and applied in order by one thread, kResolveFoldChunk fragments at a time. Exact for any number of
+/// @brief The resolve passes. A unit with at most kResolveSmallMax fragments is sorted by its thread in registers; a
+/// larger one, in the large resolve pass, by the whole workgroup, in windows of at most kResolveSortCapacity keys: each
+/// window is the next key range holding at most that many of the unit's keys (found with a kResolveHistogramBins-bin
+/// histogram of the remaining keys, narrowed to one bin when that bin alone does not fit), gathered into groupshared
+/// memory, bitonic-sorted and applied in order by one thread, kResolveFoldChunk fragments at a time. Exact for any number of
 /// fragments on a word.
-inline constexpr uint32_t kResolveSmallMax = 32;
 inline constexpr uint32_t kResolveSortCapacity = 2048;
 inline constexpr uint32_t kResolveHistogramBins = 256;
 inline constexpr uint32_t kResolveFoldChunk = 256;
@@ -308,20 +319,21 @@ static_assert((kResolveSortCapacity & (kResolveSortCapacity - 1)) == 0 && kResol
 
 /// @brief Workgroup (groupshared) memory of each VDP1 pass, in bytes (the test reads them from the SPIR-V):
 /// - raster: the group's unit range (two uints);
-/// - bucket, bucket_sums: one uint per thread;
-/// - resolve: the window's keys, the histogram, the workgroup's large units, one fold chunk of fragments (target,
-///   colour) and four scalars;
+/// - bucket_sums: one uint per thread;
+/// - resolve_large: the window's keys, the histogram, one fold chunk of fragments (target, colour) and three scalars;
 /// - the others: none.
-/// The N x passes: raster_nx as raster, bucket_sums_nx as bucket_sums, resolve_nx as resolve, the others none.
+/// The N x passes: raster_nx as raster, bucket_sums_nx as bucket_sums, resolve_large_nx as resolve_large, the others
+/// none.
 inline constexpr uint32_t kRasterSharedMemorySize = 2 * 4;
 inline constexpr uint32_t kScanSharedMemorySize = kWorkgroupSize * 4;
 inline constexpr uint32_t kResolveSharedMemorySize =
-    (kResolveSortCapacity + kResolveHistogramBins + kWorkgroupSize + 2 * kResolveFoldChunk + 4) * 4;
+    (kResolveSortCapacity + kResolveHistogramBins + 2 * kResolveFoldChunk + 3) * 4;
 /// @brief The largest of them (the device limit maxComputeSharedMemorySize must cover it; gpu_version.hpp takes the
-/// maximum with VDP2, whose NBG fetch pass needs more): the resolve pass's 11,536 bytes, within the guaranteed 16384.
+/// maximum with VDP2, whose NBG fetch pass needs more): the large resolve pass's 11,276 bytes, within the guaranteed
+/// 16384.
 inline constexpr uint32_t kMaxComputeSharedMemorySize =
     std::max({kRasterSharedMemorySize, kScanSharedMemorySize, kResolveSharedMemorySize});
-static_assert(kMaxComputeSharedMemorySize == 11536 && kMaxComputeSharedMemorySize <= 16384);
+static_assert(kMaxComputeSharedMemorySize == 11276 && kMaxComputeSharedMemorySize <= 16384);
 
 inline constexpr std::array<Binding, 6> kRasterBindings{{
     {kBindingCommands, DescriptorKind::StorageBuffer},
@@ -402,19 +414,20 @@ inline constexpr std::array<Binding, 12> kLayoutProbeBindings{{
 }};
 
 /// @brief The binding tables of the VDP1 pipelines, in the back half's pass order (Vdp1VulkanBackend::Pass: raster,
-/// batch range, bucket, bucket sums, scatter, resolve, erase, fb write mark, fb write, fb write clear). The backend
-/// builds its passes from this table and static_asserts its pass count against the size, so a pass added to one and not
-/// the other fails to compile; MaxStageUsage and the params test iterate it.
-inline constexpr std::array<std::span<const Binding>, 10> kPipelineBindings{
+/// batch range, bucket, bucket sums, scatter, resolve, erase, fb write mark, fb write, fb write clear, resolve large).
+/// The backend builds its passes from this table and static_asserts its pass count against the size, so a pass added to
+/// one and not the other fails to compile; MaxStageUsage and the params test iterate it.
+inline constexpr std::array<std::span<const Binding>, 11> kPipelineBindings{
     std::span<const Binding>(kRasterBindings),     std::span<const Binding>(kBatchRangeBindings),
     std::span<const Binding>(kBucketBindings),     std::span<const Binding>(kBucketSumsBindings),
     std::span<const Binding>(kScatterBindings),    std::span<const Binding>(kResolveBindings),
     std::span<const Binding>(kEraseBindings),      std::span<const Binding>(kFbWriteMarkBindings),
-    std::span<const Binding>(kFbWriteBindings),    std::span<const Binding>(kFbWriteClearBindings)};
+    std::span<const Binding>(kFbWriteBindings),    std::span<const Binding>(kFbWriteClearBindings),
+    std::span<const Binding>(kResolveBindings)};
 
 // N x pipelines (GPU stage 3). raster_nx has the native raster's bindings; its overwrite-class and hybrid variants
-// (raster_nx_overwrite, raster_nx_hybrid) also the unit offsets (their winners); batch_range, bucket and scatter are
-// the native pipelines.
+// also the unit offsets (their winners), and the hybrid one no unit counts (filter_nx counts); batch_range, bucket and
+// scatter are the native pipelines.
 inline constexpr std::array<Binding, 6> kRasterNxBindings = kRasterBindings;
 inline constexpr std::array<Binding, 7> kRasterNxWinnersBindings{{
     {kBindingCommands, DescriptorKind::StorageBuffer},
@@ -422,6 +435,15 @@ inline constexpr std::array<Binding, 7> kRasterNxWinnersBindings{{
     {kBindingVRAM, DescriptorKind::StorageBuffer},
     {kBindingFragments, DescriptorKind::StorageBuffer},
     {kBindingUnitCounts, DescriptorKind::StorageBuffer},
+    {kBindingUnitOffsets, DescriptorKind::StorageBuffer},
+    {kBindingBatchState, DescriptorKind::StorageBuffer},
+}};
+
+inline constexpr std::array<Binding, 6> kRasterNxHybridBindings{{
+    {kBindingCommands, DescriptorKind::StorageBuffer},
+    {kBindingSpans, DescriptorKind::StorageBuffer},
+    {kBindingVRAM, DescriptorKind::StorageBuffer},
+    {kBindingFragments, DescriptorKind::StorageBuffer},
     {kBindingUnitOffsets, DescriptorKind::StorageBuffer},
     {kBindingBatchState, DescriptorKind::StorageBuffer},
 }};
@@ -484,23 +506,24 @@ inline constexpr std::array<Binding, 4> kNxLayoutProbeBindings{{
 }};
 
 /// @brief The binding tables of the N x pipelines (raster_nx, bucket_sums_nx, bucket_sums_nx_add, resolve_nx, erase_nx,
-/// fb_write_nx, rebuild_nx, resolve_fast_nx, filter_nx, raster_nx_overwrite, raster_nx_hybrid), in
+/// fb_write_nx, rebuild_nx, resolve_fast_nx, filter_nx, raster_nx_overwrite, raster_nx_hybrid,
+/// resolve_large_nx), in
 /// Vdp1VulkanBackend::NxPass order: the back half builds them at its first SetNxScale(N > 1). The N x unit counts,
 /// offsets and scan sums are the back half's own N-sized buffers (bound at kBindingUnitCounts, kBindingUnitOffsets and
 /// kBindingScanSums of the raster_nx variants, bucket_sums_nx(_add), resolve_nx, resolve_fast_nx, filter_nx and of
 /// N x sets of the native bucket and scatter pipelines); the counts are zero at creation and between sub-batches, as
 /// the native ones between batches.
-inline constexpr std::array<std::span<const Binding>, 11> kNxPipelineBindings{
+inline constexpr std::array<std::span<const Binding>, 12> kNxPipelineBindings{
     std::span<const Binding>(kRasterNxBindings),   std::span<const Binding>(kBucketSumsNxBindings),
     std::span<const Binding>(kBucketSumsNxBindings), std::span<const Binding>(kResolveNxBindings),
     std::span<const Binding>(kEraseNxBindings),    std::span<const Binding>(kFbWriteNxBindings),
     std::span<const Binding>(kRebuildNxBindings),  std::span<const Binding>(kResolveFastNxBindings),
     std::span<const Binding>(kFilterNxBindings),     std::span<const Binding>(kRasterNxWinnersBindings),
-    std::span<const Binding>(kRasterNxWinnersBindings)};
+    std::span<const Binding>(kRasterNxHybridBindings), std::span<const Binding>(kResolveNxBindings)};
 
 // VDP1 crack fill (vdp1_hw_params.hpp "N x cover map"): the raster_nx variants that also mark the cover map, the erase
 // and the CPU writes on the map, and the fill. Made only when the option is on. Not in kMaxStageUsage: the raster
-// variants with winners use kCoverStageStorageBuffers storage buffers, checked when the option is turned on.
+// overwrite variant uses kCoverStageStorageBuffers storage buffers, checked when the option is turned on.
 inline constexpr std::array<Binding, 7> kRasterNxCoverBindings{{
     {kBindingCommands, DescriptorKind::StorageBuffer},
     {kBindingSpans, DescriptorKind::StorageBuffer},
@@ -517,6 +540,15 @@ inline constexpr std::array<Binding, 8> kRasterNxWinnersCoverBindings{{
     {kBindingVRAM, DescriptorKind::StorageBuffer},
     {kBindingFragments, DescriptorKind::StorageBuffer},
     {kBindingUnitCounts, DescriptorKind::StorageBuffer},
+    {kBindingUnitOffsets, DescriptorKind::StorageBuffer},
+    {kBindingBatchState, DescriptorKind::StorageBuffer},
+    {kBindingCoverMap, DescriptorKind::StorageBuffer},
+}};
+inline constexpr std::array<Binding, 7> kRasterNxHybridCoverBindings{{
+    {kBindingCommands, DescriptorKind::StorageBuffer},
+    {kBindingSpans, DescriptorKind::StorageBuffer},
+    {kBindingVRAM, DescriptorKind::StorageBuffer},
+    {kBindingFragments, DescriptorKind::StorageBuffer},
     {kBindingUnitOffsets, DescriptorKind::StorageBuffer},
     {kBindingBatchState, DescriptorKind::StorageBuffer},
     {kBindingCoverMap, DescriptorKind::StorageBuffer},
@@ -541,7 +573,7 @@ inline constexpr std::array<Binding, 2> kCrackFillBindings{{
 /// raster_nx_hybrid_cover, cover_erase, cover_fb_write, crack_fill), in Vdp1VulkanBackend::CoverPass order.
 inline constexpr std::array<std::span<const Binding>, 6> kCoverPipelineBindings{
     std::span<const Binding>(kRasterNxCoverBindings),        std::span<const Binding>(kRasterNxWinnersCoverBindings),
-    std::span<const Binding>(kRasterNxWinnersCoverBindings), std::span<const Binding>(kCoverEraseBindings),
+    std::span<const Binding>(kRasterNxHybridCoverBindings),  std::span<const Binding>(kCoverEraseBindings),
     std::span<const Binding>(kCoverFbWriteBindings),         std::span<const Binding>(kCrackFillBindings)};
 static_assert(sizeof(Vdp1CoverRasterPushConstants) <= kMaxPushConstantSize &&
               sizeof(Vdp1CoverFbWritePushConstants) <= kMaxPushConstantSize &&

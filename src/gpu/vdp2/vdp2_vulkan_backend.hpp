@@ -6,7 +6,7 @@
 // XBGR, pitch N * HRes at internal resolution N), which FramePresenter::PresentDevice reads.
 //
 // Internal resolution N (1-4, SetScale): the background layer image (NBG0-3, RBG0-1) and the composite are N x the
-// native size and the bgs and compose passes run over N x N threads per native pixel; the sprite pass, the NBG fetch
+// native size and the bgs and compose passes draw N x N dots per native pixel; the sprite pass, the NBG fetch
 // pass and every other image (sprite and mesh layers, sprite attributes, colour calculation window, RBG line colours)
 // stay native. Only the resources of the current N are allocated. With VDP1 upscaling (SetSpriteSurfaceNx) an N x
 // sprite pass also decodes the N x VDP1 surface into N x sprite layer and attribute images, which compose reads.
@@ -178,6 +178,7 @@ public:
         uint32_t nbgFxPasses = 0;        // ... NBGs with effects,
         uint32_t rbgPasses = 0;          // ... RBGs
         uint32_t composeOutputSize = 0;  // outputSize the last compose dispatch pushed (always native)
+        uint32_t nativeSpritePasses = 0; // native sprite pass dispatches
         uint32_t nxSpritePasses = 0;     // N x sprite pass dispatches (VDP1 upscaling)
         uint32_t nxComposes = 0;         // compose dispatches that read the N x sprite layers
     };
@@ -192,6 +193,14 @@ private:
         kRbgs,
         kCompose,
         kNBGFetch,
+        kSpriteNx, // VDP1 upscaling
+        kComposeMesh,
+        kNbgBitmaps,
+        kRbgBitmaps,
+        kSpriteMixed,
+        kSpriteNxMixed,
+        kNbgsNx, // at internal resolution N
+        kNbgBitmapsNx,
         kPipelineCount,
         kRescale = kPipelineCount
     };
@@ -201,9 +210,8 @@ private:
         VkDeviceSize used = 0;
         VkDescriptorPool pool = VK_NULL_HANDLE;              // created with the sets, on the first arena placement
         std::array<VkDescriptorSet, kPipelineCount> sets{}; // parameter bindings point into this block
-        // VDP1 upscaling: the N x sprite pass's and compose's sets on the N x sprite images (the native images while
-        // there are none)
-        VkDescriptorSet nxSpriteSet = VK_NULL_HANDLE;
+        // VDP1 upscaling: the compose shaders' set on the N x sprite images, as the N x sprite shaders' own (the native
+        // images while there are none)
         VkDescriptorSet nxComposeSet = VK_NULL_HANDLE;
     };
     struct FrameContext {
@@ -244,9 +252,9 @@ private:
                  VkPipelineStageFlags dstStage, VkAccessFlags dstAccess) const;
     // `scale` is the dispatch's renderScale (1 for the native sprite pass), `spriteScale` its spriteScale (N in the
     // N x sprite pass and the compose dispatches reading the N x sprite layers, with `set` their N x set; 0 otherwise,
-    // with the block's set of the pipeline).
+    // with the block's set of the pipeline). dots: the threads per native pixel along each axis, 1 or N.
     void Dispatch(VkCommandBuffer cmd, Pipeline pipeline, const UploadBlock &block, uint32_t paramsOffset,
-                  const VDP2CommonRenderParams &common, uint32_t startY, uint32_t lines, uint32_t groupsX,
+                  const VDP2CommonRenderParams &common, uint32_t startY, uint32_t lines, uint32_t dots,
                   uint32_t groupsZ, uint32_t outputSize, uint32_t scale, uint32_t spriteScale = 0,
                   VkDescriptorSet set = VK_NULL_HANDLE) const;
     void DestroySpriteNx();

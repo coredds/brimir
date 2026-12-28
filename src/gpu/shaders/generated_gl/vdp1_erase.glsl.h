@@ -19,73 +19,124 @@ void main()
 {
     do
     {
-        bool _58;
+        bool _62;
         if (type_PushConstant_EraseParams[0].y > type_PushConstant_EraseParams[0].x)
         {
-            _58 = type_PushConstant_EraseParams[0].w < type_PushConstant_EraseParams[0].z;
+            _62 = type_PushConstant_EraseParams[0].w < type_PushConstant_EraseParams[0].z;
         }
         else
         {
-            _58 = true;
+            _62 = true;
         }
-        if (_58)
+        if (_62)
         {
             break;
         }
-        uint _61 = type_PushConstant_EraseParams[0].y - type_PushConstant_EraseParams[0].x;
-        bool _74;
-        if (gl_GlobalInvocationID.x < _61)
+        uint _75 = (type_PushConstant_EraseParams[0].x & 4294967294u) + (gl_GlobalInvocationID.x * 2u);
+        bool _81;
+        if (_75 < type_PushConstant_EraseParams[0].y)
         {
-            _74 = gl_GlobalInvocationID.y >= ((type_PushConstant_EraseParams[0].w - type_PushConstant_EraseParams[0].z) + 1u);
+            _81 = gl_GlobalInvocationID.y >= ((type_PushConstant_EraseParams[0].w - type_PushConstant_EraseParams[0].z) + 1u);
         }
         else
         {
-            _74 = true;
+            _81 = true;
         }
-        if (_74)
+        if (_81)
         {
             break;
         }
-        if (((gl_GlobalInvocationID.y * _61) + gl_GlobalInvocationID.x) >= type_PushConstant_EraseParams[1].z)
+        uint _85 = gl_GlobalInvocationID.y * (type_PushConstant_EraseParams[0].y - type_PushConstant_EraseParams[0].x);
+        bool _94;
+        if (_75 >= type_PushConstant_EraseParams[0].x)
         {
-            break;
+            _94 = (_85 + (_75 - type_PushConstant_EraseParams[0].x)) < type_PushConstant_EraseParams[1].z;
         }
-        bool _96 = ((type_PushConstant_EraseParams[1].w >> 1u) & 1u) != 0u;
-        uint _99 = type_PushConstant_EraseParams[1].w & 1u;
-        uint _102 = ((((type_PushConstant_EraseParams[0].z + gl_GlobalInvocationID.y) << (type_PushConstant_EraseParams[1].y & 31u)) + (type_PushConstant_EraseParams[0].x + gl_GlobalInvocationID.x)) & 131071u) * 2u;
-        uint _103 = (_99 * 262144u) + _102;
-        uint _107 = ((_103 & 2u) * 8u) & 31u;
-        uint _108 = 65535u << _107;
-        uint _109 = (_103 & 4294967292u) >> 2u;
-        uint _112 = atomicAnd(g_fbram._m0[_109], ~_108);
-        uint _113 = type_PushConstant_EraseParams[1].x & 65535u;
-        uint _118 = ((_113 >> 8u) & 255u) | ((_113 << 8u) & 65280u);
-        uint _120 = (_118 << _107) & _108;
-        if (_120 != 0u)
+        else
         {
-            uint _124 = atomicOr(g_fbram._m0[_109], _120);
+            _94 = false;
         }
-        if (_96)
+        uint _95 = _75 + 1u;
+        bool _104;
+        if (_95 < type_PushConstant_EraseParams[0].y)
         {
-            uint _130 = (((2u + _99) & 7u) * 262144u) + _102;
-            uint _134 = ((_130 & 2u) * 8u) & 31u;
-            uint _135 = 65535u << _134;
-            uint _136 = (_130 & 4294967292u) >> 2u;
-            uint _139 = atomicAnd(g_fbram._m0[_136], ~_135);
-            uint _141 = (_118 << _134) & _135;
-            if (_141 != 0u)
+            _104 = (_85 + (_95 - type_PushConstant_EraseParams[0].x)) < type_PushConstant_EraseParams[1].z;
+        }
+        else
+        {
+            _104 = false;
+        }
+        uint _107 = (_94 ? 65535u : 0u) | (_104 ? 4294901760u : 0u);
+        bool _118 = ((type_PushConstant_EraseParams[1].w >> 1u) & 1u) != 0u;
+        uint _121 = type_PushConstant_EraseParams[1].x & 65535u;
+        uint _126 = ((_121 >> 8u) & 255u) | ((_121 << 8u) & 65280u);
+        uint _128 = _126 | (_126 << 16u);
+        uint _129 = type_PushConstant_EraseParams[1].w & 1u;
+        uint _132 = ((((type_PushConstant_EraseParams[0].z + gl_GlobalInvocationID.y) << (type_PushConstant_EraseParams[1].y & 31u)) + _75) & 131071u) * 2u;
+        uint _133 = (_129 * 262144u) + _132;
+        bool _134 = _107 == 4294967295u;
+        if (_134)
+        {
+            g_fbram._m0[_133 >> 2u] = _128;
+        }
+        else
+        {
+            if (_107 != 0u)
             {
-                uint _145 = atomicOr(g_fbram._m0[_136], _141);
+                uint _143 = _133 >> 2u;
+                uint _146 = atomicAnd(g_fbram._m0[_143], ~_107);
+                uint _148 = atomicOr(g_fbram._m0[_143], _128 & _107);
+            }
+        }
+        if (_118)
+        {
+            uint _154 = (((2u + _129) & 7u) * 262144u) + _132;
+            if (_134)
+            {
+                g_fbram._m0[_154 >> 2u] = _128;
+            }
+            else
+            {
+                if (_107 != 0u)
+                {
+                    uint _163 = _154 >> 2u;
+                    uint _166 = atomicAnd(g_fbram._m0[_163], ~_107);
+                    uint _168 = atomicOr(g_fbram._m0[_163], _128 & _107);
+                }
             }
         }
         if (((type_PushConstant_EraseParams[1].w >> 2u) & 1u) != 0u)
         {
-            uint _154 = (((4u + _99) & 7u) * 262144u) + _102;
-            uint _163 = atomicAnd(g_fbram._m0[(_154 & 4294967292u) >> 2u], ~(65535u << (((_154 & 2u) * 8u) & 31u)));
-            if (_96)
+            uint _177 = (((4u + _129) & 7u) * 262144u) + _132;
+            if (_134)
             {
-                uint _169 = (((6u + _99) & 7u) * 262144u) + _102;
-                uint _178 = atomicAnd(g_fbram._m0[(_169 & 4294967292u) >> 2u], ~(65535u << (((_169 & 2u) * 8u) & 31u)));
+                g_fbram._m0[_177 >> 2u] = 0u;
+            }
+            else
+            {
+                if (_107 != 0u)
+                {
+                    uint _186 = _177 >> 2u;
+                    uint _189 = atomicAnd(g_fbram._m0[_186], ~_107);
+                    uint _190 = atomicOr(g_fbram._m0[_186], 0u);
+                }
+            }
+            if (_118)
+            {
+                uint _196 = (((6u + _129) & 7u) * 262144u) + _132;
+                if (_134)
+                {
+                    g_fbram._m0[_196 >> 2u] = 0u;
+                }
+                else
+                {
+                    if (_107 != 0u)
+                    {
+                        uint _205 = _196 >> 2u;
+                        uint _208 = atomicAnd(g_fbram._m0[_205], ~_107);
+                        uint _209 = atomicOr(g_fbram._m0[_205], 0u);
+                    }
+                }
             }
         }
         break;

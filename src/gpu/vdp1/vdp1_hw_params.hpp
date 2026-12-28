@@ -236,7 +236,7 @@ constexpr uint32_t Vdp1RasDoubleV(uint32_t f) {
 struct Vdp1Span {
     HLSLuint x0, y0, x1, y1; // the line's end points (int32), before SystemClip
     HLSLuint cmdIndex;       // Vdp1CommandParams index (relative to Vdp1BatchPushConstants::cmdOffset)
-    HLSLuint fragBase;       // first fragment slot of the span (the batch's prefix sum of 2 * Length() after SystemClip)
+    HLSLuint fragBase;       // first fragment slot of the span (the batch's prefix sum of the spans' slots)
     HLSLuint gouraudLR;      // the Gouraud colours at the left and right end: left Color555 | right << 16
     HLSLuint stepTexV;       // quadStep (bits 15-0: the quad step 0-4095 or polyline segment 0-3) | texel row V << 16
                              // (textured; int16, -1 to 255 as Vdp1FrontEnd::AddSpan asserts: rows 0 to CMDSIZE.V - 1,
@@ -262,9 +262,11 @@ constexpr uint32_t Vdp1SpanTexV(uint32_t stepTexV) {
 //   Rect       one N x sub-row of a native rect row: x0..y1 the native span's end points, subRow the sub-row in
 //              stepping order, texV the sub-row's texel row and gouraudLR its edge colours; N * native Length() slots
 //   Quad       an N x line: x0..y1 the N x end points (quads, thin quads and parallel lines), texV the texel row of the
-//              N x quad step; 2 * Length() slots after the N x system clip, key slotBase + 2 * step + isAA
+//              N x quad step; a slot per pixel after the N x system clip, and per antialias pixel it can have
 //   Replicate  a native span whose fragments become N x N blocks: x0..y1, texV and gouraudLR the native span's;
-//              N^2 * native slots, key slotBase + N^2 * nativeKey + j * N + i
+//              N^2 * native slots
+// A span's fragments take its slots one after the other in drawing order (step, antialias pixel after its step's pixel,
+// sub-pixel row by row), the slots left are empty.
 // A sub-batch's spans have contiguous slot ranges in emission order starting at 0: a span's slots end at the next
 // span's slotBase (the last one's at the sub-batch's slot count), so the slot order is the drawing order.
 //
@@ -320,7 +322,7 @@ static_assert(Vdp1NxSpanTexV(Vdp1MakeNxSpanFlags(kNxSpanQuad, true, 3, -1)) == 0
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Fragment (RWStructuredBuffer<Fragment>, 8 bytes): one write VDP1PlotPixel would make. The fragment buffer is indexed
-// by the order key: slot fragBase + 2 * step + isAA of the span, so the buffer holds no key (a bucket stores slot
+// by the order key: a span's fragments follow each other from its fragBase in drawing order, so the buffer holds no key (a bucket stores slot
 // indices and the resolve sorts them). A slot a span does not use reads as 0 (bit 31, `live`, clear); the raster pass
 // writes every slot of its span or the buffer is cleared before it.
 //

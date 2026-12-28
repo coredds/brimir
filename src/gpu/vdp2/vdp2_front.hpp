@@ -79,6 +79,8 @@ struct Vdp2Batch {
     bool needsFetchPass;                  // an NBG of its layer parameters uses the NBG character table
                                           // (NBGUsesCharTable): the NBG fetch pass runs before bgs
     uint32_t nbgEffects;                  // bit n: NBGn needs the effects shader (NBGNeedsEffects)
+    uint32_t bitmapLayers;                // bit n: layer n (NBG0-3 0-3, RBG0-1 4-5) is a bitmap
+    bool usesSpriteWindow;                // a background or the colour calculation window is cut by the sprite window
 };
 
 /// @brief A composite clear inside a frame (a resolution change or reset between two lines), applied between batches.
@@ -96,6 +98,15 @@ struct Vdp2Copy {
     Target target;
 };
 
+/// @brief The first and the last word of a VDP1 mesh framebuffer that can be other than 0. All of it by default.
+struct Vdp2MeshWords {
+    uint32_t first = 0, last = static_cast<uint32_t>(kSpriteSliceSize / 2 - 1);
+
+    bool Empty() const {
+        return first > last;
+    }
+};
+
 /// @brief Everything one VDP2 frame needs on the GPU.
 struct Vdp2FrameRecord {
     std::vector<uint8_t> arena; // param snapshots, VRAM chunks, CRAM snapshots, sprite slices; 4-byte aligned
@@ -111,6 +122,7 @@ struct Vdp2FrameRecord {
     // Display FB sprite slices captured at the frame's first line (UINT32_MAX = not uploaded this frame).
     std::array<uint32_t, 4> spriteSliceOffset;
     uint32_t spriteDisplayFB = 0; // the display framebuffer (0 or 1) the slices were captured from
+    std::array<Vdp2MeshWords, 4> meshWords; // [alternate field * 2 + framebuffer]: where VDP1 drew transparent meshes
 
     uint32_t hres, vres;
     uint32_t fieldLines;          // lines rendered per field (VRes, or VRes / 2 in normal interlaced modes)
@@ -145,6 +157,12 @@ public:
 
     /// @brief Copies a display framebuffer slice into the current frame's arena (call between BeginFrame and EndFrame).
     void AddSpriteSlice(uint32_t index, std::span<const uint8_t, kSpriteSliceSize> data);
+
+    /// @brief Where the current frame's mesh framebuffer of field `alt` and framebuffer `fb` can hold mesh pixels (call
+    /// between BeginFrame and EndFrame; without a call, anywhere).
+    void SetMeshWords(uint32_t alt, uint32_t fb, const Vdp2MeshWords &words) {
+        m_record.meshWords[(alt & 1) * 2 + (fb & 1)] = words;
+    }
 
     bool HasFrame() const {
         return m_frameReady;

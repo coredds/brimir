@@ -17,6 +17,7 @@
 #include <gpu/shaders/generated_gl/vdp1_bucket_sums.glsl.h>
 #include <gpu/shaders/generated_gl/vdp1_raster.glsl.h>
 #include <gpu/shaders/generated_gl/vdp1_resolve.glsl.h>
+#include <gpu/shaders/generated_gl/vdp1_resolve_large.glsl.h>
 #include <gpu/shaders/generated_gl/vdp1_scatter.glsl.h>
 
 #include <algorithm>
@@ -47,7 +48,7 @@ public:
         Commands, Spans, Vram, FbWrites, Fragments, UnitCounts, Bucket, Fbram, ScanSums, UnitOffsets, BatchState, FbWinners,
         kBufCount
     };
-    enum class Pass : uint32 { Raster, BatchRange, Bucket, BucketSums, Scatter, Resolve, Count };
+    enum class Pass : uint32 { Raster, BatchRange, Bucket, BucketSums, Scatter, Resolve, ResolveLarge, Count };
 
     explicit GlVdp1Passes(const GlFunctions &gl)
         : m_gl(gl) {
@@ -136,6 +137,7 @@ public:
     }
     void Resolve(const gpu::Vdp1BatchPushConstants &pc) {
         DispatchIndirect(Pass::Resolve, &pc, gpu::kBatchStateResolveArgs);
+        DispatchIndirect(Pass::ResolveLarge, &pc, gpu::kBatchStateLargeArgs);
     }
 
     // The bucket, scatter and resolve passes over a fragment buffer written here (the counts and the batch's unit
@@ -184,6 +186,7 @@ private:
         {&shaders::kVdp1BucketSumsGl, gpu::kBucketSumsBindings, 0},
         {&shaders::kVdp1ScatterGl, gpu::kScatterBindings, sizeof(gpu::Vdp1BatchPushConstants)},
         {&shaders::kVdp1ResolveGl, gpu::kResolveBindings, sizeof(gpu::Vdp1BatchPushConstants)},
+        {&shaders::kVdp1ResolveLargeGl, gpu::kResolveBindings, sizeof(gpu::Vdp1BatchPushConstants)},
     }};
 
     std::string Init() {

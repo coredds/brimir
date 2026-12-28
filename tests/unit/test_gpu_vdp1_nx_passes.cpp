@@ -34,6 +34,7 @@
 #include <gpu/shaders/generated/vdp1_fb_write_nx.spv.h>
 #include <gpu/shaders/generated/vdp1_raster_nx.spv.h>
 #include <gpu/shaders/generated/vdp1_rebuild_nx.spv.h>
+#include <gpu/shaders/generated/vdp1_resolve_large_nx.spv.h>
 #include <gpu/shaders/generated/vdp1_resolve_nx.spv.h>
 #include <gpu/shaders/generated/vdp1_scatter.spv.h>
 #include <gpu/vdp1/vdp1_bindings.hpp>
@@ -65,6 +66,7 @@ namespace vu = brimir::gpu::vk_util;
 namespace sh = brimir::gpu::shaders;
 using brimir::gpu::VulkanDevice;
 using brimir::test::CloseAndCheckValidation;
+using brimir::test::MaxNxTestScale;
 using brimir::test::OpenDevice;
 
 // The N x passes at one scale with their buffers (host-visible; device-local when asked and available), one descriptor
@@ -217,7 +219,10 @@ public:
             }
         };
         auto bucket = [&](VkCommandBuffer cmd) { BucketChain(cmd, pc); };
-        auto resolve = [&](VkCommandBuffer cmd) { DispatchIndirect(cmd, Pass::Resolve, &pc, gpu::kBatchStateResolveArgs); };
+        auto resolve = [&](VkCommandBuffer cmd) {
+            DispatchIndirect(cmd, Pass::Resolve, &pc, gpu::kBatchStateResolveArgs);
+            DispatchIndirect(cmd, Pass::ResolveLarge, &pc, gpu::kBatchStateLargeArgs);
+        };
         if (!afterRaster && !afterScatter) {
             return Submit([&](VkCommandBuffer cmd) {
                 raster(cmd);
@@ -261,6 +266,7 @@ public:
         return Submit([&](VkCommandBuffer cmd) {
             BucketChain(cmd, pc);
             DispatchIndirect(cmd, Pass::Resolve, &pc, gpu::kBatchStateResolveArgs);
+            DispatchIndirect(cmd, Pass::ResolveLarge, &pc, gpu::kBatchStateLargeArgs);
         });
     }
 
@@ -352,6 +358,7 @@ private:
             {sh::kVdp1BucketSumsNxAddSpv, gpu::kBucketSumsNxBindings, sizeof(gpu::Vdp1BatchPushConstants)},
             {sh::kVdp1ScatterSpv, gpu::kScatterBindings, sizeof(gpu::Vdp1BatchPushConstants)},
             {sh::kVdp1ResolveNxSpv, gpu::kResolveNxBindings, sizeof(gpu::Vdp1BatchPushConstants)},
+            {sh::kVdp1ResolveLargeNxSpv, gpu::kResolveNxBindings, sizeof(gpu::Vdp1BatchPushConstants)},
             {sh::kVdp1EraseNxSpv, gpu::kEraseNxBindings, sizeof(gpu::Vdp1EraseNxPushConstants)},
             {sh::kVdp1FbWriteNxSpv, gpu::kFbWriteNxBindings, sizeof(gpu::Vdp1FbWriteNxPushConstants)},
             {sh::kVdp1RebuildNxSpv, gpu::kRebuildNxBindings, sizeof(gpu::Vdp1RebuildNxPushConstants)},
@@ -542,7 +549,8 @@ TEST_CASE("VDP1 N x passes: random command tables through the generator equal th
     INFO("device: " << device->Properties().deviceName);
     {
         std::array<std::unique_ptr<GpuVdp1Nx>, 3> gpus;
-        for (uint32 n = 2; n <= 4; ++n) {
+        const uint32 maxScale = MaxNxTestScale();
+        for (uint32 n = 2; n <= maxScale; ++n) {
             gpus[n - 2] = std::make_unique<GpuVdp1Nx>(*device, n);
             REQUIRE(gpus[n - 2]->Ok());
         }
@@ -556,7 +564,7 @@ TEST_CASE("VDP1 N x passes: random command tables through the generator equal th
         Coverage cov;
         for (uint64 seed = 1; seed <= seeds; ++seed) {
             const Scenario s = RandomScenario(seed, cov);
-            const uint32 n = 2 + static_cast<uint32>(seed % 3);
+            const uint32 n = 2 + static_cast<uint32>(seed % (maxScale - 1));
             const gpu::Vdp1NxLimits limits =
                 seed % 4 == 0 ? gpu::Vdp1NxLimits{2000 + static_cast<uint32>(seed % 3000), 16 + static_cast<uint32>(seed % 48)}
                               : gpu::Vdp1NxLimits{};
@@ -623,6 +631,9 @@ TEST_CASE("VDP1 N x passes on captured frames (BRIMIR_VDP1_CAPTURES)", "[gpu][vd
     auto device = OpenDevice();
     INFO("device: " << device->Properties().deviceName);
     for (const uint32 n : {2u, 3u, 4u}) {
+        if (n > MaxNxTestScale()) {
+            continue;
+        }
         for (const auto &path : paths) {
             CAPTURE(n, path.string());
             gpu::Vdp1OpDump d;
@@ -686,6 +697,9 @@ TEST_CASE("VDP1 raster_nx skips a rect span whose native line is not horizontal 
     INFO("device: " << device->Properties().deviceName);
     {
         for (const uint32 n : {2u, 3u}) {
+            if (n > MaxNxTestScale()) {
+                continue;
+            }
             CAPTURE(n);
             GpuVdp1Nx g(*device, n);
             REQUIRE(g.Ok());

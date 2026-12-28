@@ -87,7 +87,7 @@ constexpr std::array<ExpectedBuffer, Vdp1GlBackend::kBufferCount> kExpectedBuffe
     {"bucket", 16777216},           // 4 Mi x 4 B
     {"scan sums", 16384},           // 4096 x 4 B
     {"unit offsets", 1048576},      // 256 Ki x 4 B
-    {"batch state", 64},            // 16 x 4 B
+    {"batch state", 508464},        // (16 + 127100) x 4 B
     {"CPU write winners", 4194304}, // 4 MiB
 }};
 
@@ -528,7 +528,7 @@ TEST_CASE("GL VDP1 back half: running out of memory at creation leaves nothing b
 
         // The failure came after every allocation: everything was created, and is gone.
         CHECK(g_faults.buffers.size() == Vdp1GlBackend::kBufferCount);
-        CHECK(g_faults.programs.size() == 10);
+        CHECK(g_faults.programs.size() == 11);
         for (const GLuint buffer : g_faults.buffers) {
             CHECK_FALSE(isBuffer(buffer));
         }
@@ -1120,7 +1120,7 @@ TEST_CASE("GL VDP1 back half: with a mapped readback and an arena, abandon and a
     CloseAndCheckGlErrors(context);
 }
 
-// Decisions 3 and 4 of plan 4b: the 11 N x programs compile once, at the first N above 1 (logged once), and the four
+// Decisions 3 and 4 of plan 4b: the 12 N x programs compile once, at the first N above 1 (logged once), and the four
 // N x buffers follow the scale: the counts, offsets and scan sums zeroed whole at the allocation, the surface's rebuild
 // pending; a new scale frees the old buffers first; 0 frees them; N above kMaxNxScale is refused.
 TEST_CASE("GL VDP1 back half: the N x programs compile once, at the first N above 1, and the N x buffers follow "
@@ -1143,7 +1143,7 @@ TEST_CASE("GL VDP1 back half: the N x programs compile once, at the first N abov
             INFO(vdp1.Error());
             REQUIRE(vdp1.Ok());
             vdp1.SetInfoLog(info.Sink());
-            CHECK(g_faults.programs.size() == 10);
+            CHECK(g_faults.programs.size() == 11);
             const double nativeSeconds = vdp1.CompileSeconds();
             CHECK(vdp1.NxScale() == 0);
             CHECK(vdp1.NxMemoryBytes() == 0);
@@ -1154,18 +1154,18 @@ TEST_CASE("GL VDP1 back half: the N x programs compile once, at the first N abov
             CHECK(vdp1.SetNxScale(1));
             CHECK(vdp1.NxScale() == 0);
             CHECK(vdp1.NxMemoryBytes() == 0);
-            CHECK(g_faults.programs.size() == 10);
+            CHECK(g_faults.programs.size() == 11);
             CHECK(info.lines.empty());
 
             g_clears.clear();
             const size_t mark2 = g_faults.buffers.size();
             CHECK(vdp1.SetNxScale(2));
             CHECK(vdp1.NxScale() == 2);
-            CHECK(g_faults.programs.size() == 21);
+            CHECK(g_faults.programs.size() == 23);
             CHECK(vdp1.NxMemoryBytes() == NxBytes(2));
             CHECK(vdp1.HasPendingWork());
             CHECK(info.LinesWith("VDP1 upscaling programs compiled in") == 1);
-            CHECK(info.LinesWith("OpenGL VDP1: the 11 VDP1 upscaling programs compiled in ") == 1);
+            CHECK(info.LinesWith("OpenGL VDP1: the 12 VDP1 upscaling programs compiled in ") == 1);
             CHECK(vdp1.NxCompileSeconds() > 0.0);
             CHECK(vdp1.CompileSeconds() == Catch::Approx(nativeSeconds + vdp1.NxCompileSeconds()));
             // One name per buffer, in NxBuffer order: the counts, offsets and sums zeroed whole, not the surface
@@ -1199,7 +1199,7 @@ TEST_CASE("GL VDP1 back half: the N x programs compile once, at the first N abov
             const size_t mark4 = g_faults.buffers.size();
             CHECK(vdp1.SetNxScale(4));
             CHECK(vdp1.NxScale() == 4);
-            CHECK(g_faults.programs.size() == 21);
+            CHECK(g_faults.programs.size() == 23);
             CHECK(vdp1.NxMemoryBytes() == NxBytes(4));
             CHECK(info.LinesWith("VDP1 upscaling programs compiled in") == 1);
             CHECK(vdp1.HasPendingWork());
@@ -1229,7 +1229,7 @@ TEST_CASE("GL VDP1 back half: the N x programs compile once, at the first N abov
             CHECK_FALSE(vdp1.SetNxScale(5));
             CHECK(vdp1.NxScale() == 0);
             CHECK(vdp1.NxMemoryBytes() == 0);
-            CHECK(g_faults.programs.size() == 21);
+            CHECK(g_faults.programs.size() == 23);
         }
         gl.glDeleteBuffers(1, &fbram);
         log.Show();
@@ -1570,35 +1570,35 @@ TEST_CASE("GL VDP1 back half: N x resources or programs that cannot be made leav
             INFO(vdp1.Error());
             REQUIRE(vdp1.Ok());
             vdp1.SetInfoLog(info.Sink());
-            REQUIRE(g_faults.programs.size() == 10);
+            REQUIRE(g_faults.programs.size() == 11);
             const size_t buffers = g_faults.buffers.size();
 
             // The test limit comes before the programs (Vulkan's order): a refusal compiles none
             vdp1.SetNxAllocationLimitForTest(20 * 1024 * 1024);
             CHECK_FALSE(vdp1.SetNxScale(2));
             CHECK(vdp1.NxFailure() == "GL_OUT_OF_MEMORY");
-            CHECK(g_faults.programs.size() == 10);
+            CHECK(g_faults.programs.size() == 11);
             CHECK(info.LinesWith("VDP1 upscaling programs compiled in") == 1); // the first back half's
             vdp1.SetNxAllocationLimitForTest(0);
 
-            g_faults.failLinkFrom = 12; // the second N x program
+            g_faults.failLinkFrom = 13; // the second N x program
             CHECK_FALSE(vdp1.SetNxScale(2));
             CAPTURE(vdp1.NxFailure());
             CHECK(vdp1.NxFailure().find("link failed") != std::string::npos);
             CHECK(vdp1.NxScale() == 0);
             CHECK(vdp1.NxCompileSeconds() == 0.0);
             CHECK(g_faults.buffers.size() == buffers); // programs before buffers
-            REQUIRE(g_faults.programs.size() == 12);
+            REQUIRE(g_faults.programs.size() == 13);
             for (size_t p = 0; p < g_faults.programs.size(); ++p) {
                 CAPTURE(p);
-                CHECK(isProgram(g_faults.programs[p]) == (p < 10));
+                CHECK(isProgram(g_faults.programs[p]) == (p < 11));
             }
             CHECK(info.LinesWith("VDP1 upscaling programs compiled in") == 1); // the first back half's
 
             g_faults.failLinkFrom = 0;
             CHECK(vdp1.SetNxScale(2));
             CHECK(vdp1.NxScale() == 2);
-            CHECK(g_faults.programs.size() == 23);
+            CHECK(g_faults.programs.size() == 25);
             CHECK(vdp1.NxCompileSeconds() > 0.0);
             CHECK(info.LinesWith("VDP1 upscaling programs compiled in") == 2);
             REQUIRE(vdp1.BeginContext(0));

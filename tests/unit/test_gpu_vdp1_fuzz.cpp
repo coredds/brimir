@@ -31,6 +31,7 @@
 // offsets' fills).
 #include "catch_amalgamated.hpp"
 
+#include "nx_test_scale.hpp"
 #include "scene_gpu.hpp"
 #include "vdp2_scene.hpp"
 
@@ -1256,6 +1257,9 @@ TEST_CASE("GPU VDP1 fuzz: VDP1 upscaling, the N x surface equal to the N x refer
     auto sceneGpu = OpenSceneGpu();
     const uint64_t seeds = sceneGpu->IsCpuDevice() ? 2 : 8;
     for (const uint32_t n : {2u, 4u}) {
+        if (n > brimir::test::MaxNxTestScale()) {
+            continue;
+        }
         uint64_t compares = 0, detail = 0, fragmentSlots = 0;
         for (uint64_t seed = 1; seed <= seeds; ++seed) {
             const FuzzResult r = RunProgram(*sceneGpu, Generate(seed), true, n);
@@ -1287,6 +1291,9 @@ TEST_CASE("GPU VDP1 fuzz: VDP1 crack fill, surface and cover maps equal to the r
         }
     }
     for (const uint32_t n : {2u, 3u, 4u}) {
+        if (n > brimir::test::MaxNxTestScale()) {
+            continue;
+        }
         uint64_t filled = 0, overwrite = 0, hybrid = 0, ordered = 0;
         for (const uint64_t seed : seedList) {
             const FuzzResult r = RunProgram(*sceneGpu, Generate(seed), true, n, 1, true);
@@ -1315,6 +1322,9 @@ TEST_CASE("GPU VDP1 fuzz: VDP1 exact corners, surface equal to the reference at 
         seedList = {5, 6, 7, 8, 9, 10, 11, 12};
     }
     for (const uint32_t n : {2u, 3u, 4u}) {
+        if (n > brimir::test::MaxNxTestScale()) {
+            continue;
+        }
         uint64_t exact = 0;
         for (const uint64_t seed : seedList) {
             const bool crackFill = seed % 2 == 0;
@@ -1347,6 +1357,9 @@ TEST_CASE("GPU VDP1 fuzz: VDP1 upscaling's overwrite-class fast path equal to th
     }
     const uint64_t seeds = seedList.size();
     for (const uint32_t n : {2u, 3u, 4u}) {
+        if (n > brimir::test::MaxNxTestScale()) {
+            continue;
+        }
         uint64_t compares = 0, overwrite = 0, oddBytes = 0, hybrid = 0, hybridPixel8 = 0, ordered = 0;
         for (const uint64_t seed : seedList) {
             const FuzzResult r = RunProgram(*sceneGpu, Generate(seed), true, n);

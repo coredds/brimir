@@ -662,7 +662,7 @@ public:
                 continue;
             }
             const uint32_t r0 = quadStep * m_n;
-            const uint32_t slots = (NativeSlots(s) / 2) * m_n;
+            const uint32_t slots = NativeSlots(s) * m_n; // (a row has no antialias pixels)
             const Point a{static_cast<int32_t>(span.x0), static_cast<int32_t>(span.y0)};
             const Point b{static_cast<int32_t>(span.x1), static_cast<int32_t>(span.y1)};
             for (uint32_t j = 0; j < m_n; ++j) {
@@ -808,7 +808,9 @@ private:
         if (length == 0) {
             return;
         }
-        Push(kNxSpanQuad, aa, cmdIndex, a, b, 0, texV, gouraudLR, 2 * length);
+        // At most one antialias pixel per minor step
+        const uint32_t minor = static_cast<uint32_t>(std::min(std::abs(b.x - a.x), std::abs(b.y - a.y)));
+        Push(kNxSpanQuad, aa, cmdIndex, a, b, 0, texV, gouraudLR, length + (aa ? std::min(length, minor + 1) : 0));
     }
 
     const Vdp1OpList &m_ops;
