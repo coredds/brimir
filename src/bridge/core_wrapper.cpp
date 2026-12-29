@@ -3094,7 +3094,18 @@ bool CoreWrapper::IsCDBlockROMRecognised() const {
 void CoreWrapper::SetSCSPStepGranularity(uint32_t granularity) {
     m_scspStepGranularity = std::min<uint32_t>(granularity, 5);
     if (m_saturn) {
+        if (m_scspStepGranularity != 0) {
+            m_saturn->configuration.audio.threadedSCSP = false;
+        }
         m_saturn->SCSP.SetStepGranularity(m_scspStepGranularity);
+        SetThreadedSCSP(m_threadedSCSP);
+    }
+}
+
+void CoreWrapper::SetThreadedSCSP(bool enable) {
+    m_threadedSCSP = enable;
+    if (m_saturn) {
+        m_saturn->configuration.audio.threadedSCSP = enable && m_scspStepGranularity == 0;
     }
 }
 

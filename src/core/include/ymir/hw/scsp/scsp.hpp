@@ -1133,11 +1133,9 @@ private:
 
     void UpdateM68KInterrupts();
     void UpdateSCUInterrupts() {
-        if (m_threadedSCSP) {
-            m_scspInterruptLevel.store((m_scuPendingInterrupts & m_scuEnabledInterrupts) != 0,
-                                       std::memory_order_relaxed);
-        } else {
-            m_cbTriggerSoundRequestInterrupt((m_scuPendingInterrupts & m_scuEnabledInterrupts) != 0);
+        if (!m_onThread) { // Brimir: else SyncSCSPThread does it on the emulation thread
+            m_soundRequest = (m_scuPendingInterrupts & m_scuEnabledInterrupts) != 0;
+            m_cbTriggerSoundRequestInterrupt(m_soundRequest);
         }
     }
 
@@ -1364,8 +1362,11 @@ private:
     std::mutex m_cddaMutex;
     std::mutex m_midiQueueMutex;
 
-    std::atomic<bool> m_scspInterruptLevel{false};
-    bool m_lastSCSPInterruptLevel = false;
+    // Brimir: the SCSP runs on its thread right now. With threading on, it still runs on the emulation thread while the
+    // main CPUs' sound interrupts are enabled (MCIEB) or their line is up: it must change at the same cycle in every
+    // run. Written by the emulation thread, only while the SCSP's thread has nothing to do.
+    bool m_onThread = false;
+    bool m_soundRequest = false; // the line's level (a reset with it up leaves it up until the next change)
 
     sys::SH2Bus *m_bus = nullptr;
 
@@ -1375,11 +1376,12 @@ private:
     // Forces the emulator thread to wait until the SCSP catches up.
     void SyncSCSPThread();
 
+    // Brimir: from here to EnterThread the SCSP runs on the emulation thread.
+    void LeaveThread();
+    void EnterThread();
+
     // Stops the SCSP thread if running and waits for it to finish.
     void StopSCSPThread();
-
-    // Periodically checks and triggers sound request interrupts back to the SCU.
-    void PollSCSPInterrupts();
 
     // Queues a write operation to be applied by the SCSP thread.
     template <mem_primitive T>

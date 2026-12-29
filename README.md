@@ -421,7 +421,10 @@ Ymir's accuracy features, off by default:
 | CD Block Low-Level Emulation (Media) | OFF (default), ON | Applies when content is loaded. Runs the CD Block's own SH-1 firmware; slower, and a work in progress in Ymir. Needs the CD Block ROM (64 KiB) in the system folder as `cdb106.bin`, `cdb105.bin` or `cdb104.bin`; without one the CD Block stays high-level, with an on-screen message. A high-level save state switches the session to high-level (shown on screen); a low-level state needs this option and the same ROM. Validated with `cdb106.bin` and `cdb105.bin` (see [Known Limitations](#known-limitations)); save states, run-ahead, rewind and netplay are exact with them in the tested games (BIOS menu, Sega Rally, Virtua Fighter 2, Burning Rangers, Guardian Heroes, Panzer Dragoon II Zwei) |
 | SCSP Step Granularity (Audio) | 0 (default) to 5 | Applies at once. Steps the sound processor in finer slices (0: 32 slots at a time, 5: one slot) |
 
-Threaded SCSP is not offered: Ymir does not implement it.
+**Threaded Sound (SCSP)** (Audio; OFF by default, applies at once) is a speed option: it runs the sound processor on a
+CPU core of its own. The picture, the sound and the save states stay the same (checked on eight games and the BIOS menu,
+six of the games also with run-ahead). Games whose sound program interrupts the main CPUs, such as Virtua Fighter 2, run
+as without it, and it has no effect with an SCSP Step Granularity above 0.
 
 ## Vulkan renderer
 

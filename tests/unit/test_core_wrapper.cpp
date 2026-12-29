@@ -3312,6 +3312,65 @@ TEST_CASE("accuracy: cross-mode state load", "[core][accuracy][savestate]") {
     }
 }
 
+TEST_CASE("sound thread: off by default, kept across Initialize, only with the default SCSP step",
+          "[core][scsp][thread]") {
+    CoreWrapper core;
+    CHECK_FALSE(core.GetThreadedSCSP());
+    core.SetThreadedSCSP(true); // before Initialize
+    REQUIRE(core.Initialize());
+    const auto active = [&] { return core.GetSaturn()->configuration.audio.threadedSCSP.Get(); };
+    CHECK(core.GetThreadedSCSP());
+    CHECK(active());
+    core.SetSCSPStepGranularity(3); // finer than the thread's step
+    CHECK_FALSE(active());
+    CHECK(core.GetThreadedSCSP());
+    core.SetSCSPStepGranularity(0);
+    CHECK(active());
+    core.SetThreadedSCSP(false);
+    CHECK_FALSE(active());
+}
+
+TEST_CASE("sound thread: frames, audio and states are the same as without it", "[core][scsp][thread][savestate]") {
+    const auto makeCore = [] {
+        auto core = std::make_unique<CoreWrapper>();
+        REQUIRE(core->Initialize());
+        return core;
+    };
+    auto plain = makeCore();
+    auto threaded = makeCore();
+    const auto start = SaveStateBytes(*plain); // the same clock for both
+    REQUIRE(threaded->LoadState(start.data(), start.size()));
+    REQUIRE(plain->LoadState(start.data(), start.size()));
+    threaded->SetThreadedSCSP(true);
+    std::vector<uint8_t> earlier = start;
+    for (int frame = 0; frame < 90; ++frame) {
+        CAPTURE(frame);
+        std::array<std::vector<int16_t>, 2> audio;
+        for (int i = 0; i < 2; ++i) {
+            CoreWrapper& core = i == 0 ? *plain : *threaded;
+            core.RunFrame();
+            audio[i].resize(4096);
+            audio[i].resize(core.GetAudioSamples(audio[i].data(), 2048) * 2);
+        }
+        REQUIRE_FALSE(audio[0].empty());
+        REQUIRE(audio[0] == audio[1]);
+        if (frame % 10 == 4) {
+            const auto state = SaveStateBytes(*plain);
+            REQUIRE(state == SaveStateBytes(*threaded));
+            for (CoreWrapper* core : {plain.get(), threaded.get()}) { // as run-ahead and rewind do
+                REQUIRE(core->LoadState(earlier.data(), earlier.size()));
+            }
+            earlier = state;
+        }
+        if (frame % 25 == 24) {
+            threaded->SetThreadedSCSP(frame % 50 == 49); // changed while running
+        }
+        if (frame == 60) {
+            plain->Reset();
+            threaded->Reset();
+        }
+    }
+}
 TEST_CASE("accuracy: states record the session's settings and warn when they differ", "[core][accuracy][savestate]") {
     const auto dir = std::filesystem::temp_directory_path() / "brimir_accuracy_settings";
     std::filesystem::create_directories(dir);

@@ -556,6 +556,11 @@ public:
     void SetSCSPStepGranularity(uint32_t granularity);
     uint32_t GetSCSPStepGranularity() const { return m_scspStepGranularity; }
 
+    /// @brief Run the sound processor (SCSP with its 68000) on its own thread. Off by default. Applies now; remembered
+    /// across Initialize(). Only with SCSP step granularity 0, the thread's step.
+    void SetThreadedSCSP(bool enable);
+    bool GetThreadedSCSP() const { return m_threadedSCSP; }
+
     /// @brief Applies the load-time accuracy options (SH-2 cache, CD Block LLE with its ROM from systemDirectory).
     /// LoadGame calls it; a BIOS-only boot (no content) calls it before the first frame. Switching the CD Block mode
     /// hard-resets the system.
@@ -907,6 +912,7 @@ private:
     std::string m_cdblockMessage;
     std::string m_cdblockDescription = "high-level";
     uint32_t m_scspStepGranularity = 0;
+    bool m_threadedSCSP = false; // SetThreadedSCSP
 
     /// @brief LoadGame for a zip or 7z: the error for one that is not a complete ST-V set, else loads the set
     bool LoadSTVContent(const stv::DetectResult& detected, const std::filesystem::path& gamePath,
