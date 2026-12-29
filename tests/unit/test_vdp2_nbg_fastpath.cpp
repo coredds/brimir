@@ -91,8 +91,12 @@ void Cycles(Vdp2SceneWriter &w, std::mt19937 &rng, uint32_t nbg0Format, bool ran
 
 // Random VRAM with many zero nibbles (transparent dots in every colour format) and random CRAM.
 void FillSceneMemory(Vdp2SceneWriter &w, std::mt19937 &rng) {
+    bool empty = false; // now and then 8 bytes: cell lines without a visible dot
     for (uint32_t a = 0; a < 0x80000; a += 2) {
-        uint16_t v = Rand16(rng);
+        if (a % 8 == 0) {
+            empty = Rand(rng, 8) == 0;
+        }
+        uint16_t v = empty ? 0 : Rand16(rng);
         const uint32_t zeros = rng();
         for (uint32_t n = 0; n < 4; ++n) {
             if (((zeros >> (2 * n)) & 3) == 0) {
@@ -158,8 +162,11 @@ void Setup(Vdp2SceneWriter &w, std::mt19937 &rng, Kind kind, uint32_t combo, uin
     // 32-bit dots need 8 character reads: normal resolution only (HRESO bits 1 and 2 clear)
     w.Reg(TVMD, static_cast<uint16_t>(format == 4 ? tvmd & ~0x0006 : tvmd));
     // The CRAM mode before the CRAM writes (mode 0 mirrors them into both halves)
-    w.Reg(RAMCTL, static_cast<uint16_t>((cramMode << 12) | (Rand16(rng) & 0x0300)));
+    // Half of the scenes write CRAM in mode 1 instead, so that its halves differ in mode 0 too
+    const uint16_t ramctl = static_cast<uint16_t>((cramMode << 12) | (Rand16(rng) & 0x0300));
+    w.Reg(RAMCTL, static_cast<uint16_t>(Rand(rng, 2) == 0 ? ramctl : (ramctl & 0x0300) | 0x1000));
     FillSceneMemory(w, rng);
+    w.Reg(RAMCTL, ramctl);
     Cycles(w, rng, format, kind == Kind::Mixed);
 
     // NBG0 from the combo, NBG1-3 at random (no bitmaps: they have their own path)

@@ -27,6 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   CPUs take turns. On an Anbernic RG35XX SP (with Threaded Sound on) a frame takes about 10 % less time in Sega Rally, 8 %
   in Guardian Heroes, 6 % in Burning Rangers and about 2 % in Virtua Fighter 2, Panzer Dragoon II Zwei and Fighters
   Megamix. Street Fighter Zero 3 is about as fast as before.
+- **Faster background drawing** (software renderer) - scrolling backgrounds in 16 and 256 colours are decoded eight dots
+  at a time. On an Anbernic RG35XX SP (SH-2 JIT and Threaded Sound on) a frame takes about 9 % less time in Virtua Fighter
+  2 and in the BIOS menu, 7 % in Fighters Megamix, 6 % in Street Fighter Zero 3 and 3 % in Burning Rangers and Panzer
+  Dragoon II Zwei. Guardian Heroes is as fast as before; Sega Rally takes 1 to 2 % longer. On a PC, Virtua Fighter 2 takes
+  about 10 % less time and Sega Rally about 2 % longer. The picture is the same.
 
 ## [0.19.0] - 2026-12-28
 
