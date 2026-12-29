@@ -38,75 +38,32 @@ public:
         std::fill_n(m_table, size_t{1} << kHashBits, &m_none);
     }
 
-    const Stats &GetStats() const override { return m_stats; }
+    const Stats &GetStats() const override {
+        m_stats.entries = m_frame.entries;
+        return m_stats;
+    }
 
     bool HasFailed() const override { return m_failed; }
 
     uint64 Run(ymir::sh2::SH2JitContext &ctx, uint64 executed, uint64 target) override {
-        m_frame.target = target;
-        // Where a slice starts is no place that the code jumps to, so it does not count as a run.
-        for (uint8_t run = 0; executed < target; run = 1) {
-            const uint32_t pc = *ctx.PC;
-            const bool interrupt = *ctx.intcPendingLevel > ((*ctx.SR >> 4) & 0xF);
-            if (m_resume.valid) {
-                m_resume.valid = false;
-                if (pc == m_resume.pc && *ctx.fetchedOpcodes == m_resume.fetched && *ctx.wbReg == m_resume.wb &&
-                    *ctx.delaySlot == m_resume.slot && *ctx.delaySlotTarget == m_resume.target && !interrupt)
-                    [[likely]] {
-                    *ctx.delaySlot = false;
-                    m_frame.entry = m_frame.resumeEntry;
-                    if (!Enter(ctx, executed, target)) {
-                        *ctx.delaySlot = m_resume.slot; // its code changed: nothing was done
-                    }
-                    continue;
-                }
+        uint64_t result = kRunNothing;
+        if (m_ready && executed < target) [[likely]] {
+            result = m_stubs.run(&m_frame, executed, target);
+            if ((result & kRunExit) == 0) [[likely]] {
+                return result;
             }
-            uint8_t &heat = m_heat[(pc >> 1) & kHeatMask];
-            if (heat < (m_resting ? kNotCold : m_hot)) {
-                heat += heat < kNotCold - 1 ? run : 0;
-                executed = InterpretCold(ctx, executed, target);
-                continue;
-            }
-            if (*ctx.delaySlot || *ctx.intrPending || interrupt) [[unlikely]] {
-                executed = Interpret(ctx, executed);
-                continue;
-            }
-            Cell *cell = m_table[HashIndex(pc)];
-            if (cell->pc != pc) [[unlikely]] {
-                if (!m_ready && !Setup(ctx)) {
-                    executed = Interpret(ctx, executed);
-                    continue;
-                }
-                cell = CellFor(pc);
-                m_table[HashIndex(pc)] = cell;
-            }
-            if (cell->clean == m_stubs.miss) {
-                bool one = false;
-                if (!Warm(ctx, *cell, one)) {
-                    executed = one ? Interpret(ctx, executed) : InterpretCold(ctx, executed, target);
-                    continue;
-                }
-            }
-            // The buffered instruction runs, whatever memory holds now.
-            if ((pc & 2) != 0 && ReadHost16(cell->host) != static_cast<uint16_t>(*ctx.fetchedOpcodes)) [[unlikely]] {
-                executed = Interpret(ctx, executed);
-                continue;
-            }
-
-            m_frame.entry = *ctx.wbReg == kNoWb ? cell->clean : cell->dirty;
-            Enter(ctx, executed, target);
         }
-        *ctx.cyclesExecuted = executed;
-        return executed;
+        return RunOn(ctx, executed, target, result);
     }
+
     void Flush() override {
-        if (m_inNative) { // from an access: native code returns at once, and the flush follows
+        if (m_frame.inAccess) { // native code returns at once, and the flush follows
             m_frame.flushRequested = true;
             return;
         }
         std::fill_n(m_table, size_t{1} << kHashBits, &m_none);
         std::fill(m_heat.begin(), m_heat.end(), uint8_t{0});
-        m_resume.valid = false;
+        m_frame.resumeValid = false;
         m_cells.clear();
         m_store.clear();
         m_runtime.reset();
@@ -116,62 +73,99 @@ public:
     }
 
 private:
-    // Runs native code from m_frame.entry and brings the SH-2's state up to date. False if the block to go on with had
-    // changed.
-    bool Enter(ymir::sh2::SH2JitContext &ctx, uint64 &executed, uint64 target) {
-        m_frame.budget = static_cast<int64_t>(target - executed);
-        m_frame.wb = *ctx.wbReg;
-        const bool allowBefore = *ctx.intrAllow;
-        *ctx.intrAllow = true;
-        ++m_stats.entries;
-        m_frame.steadyFtcsr = false;
-        if (m_frame.pollsFtcsr) {
-            const int32_t value = ctx.steadyFTCSR(ctx.sh2, target);
-            m_frame.steadyFtcsr = value >= 0;
-            m_frame.ftcsr = static_cast<int8_t>(value);
-            m_frame.pollsFtcsr = false;
+    // Everything but a slice that native code starts and ends by itself. `result`: of Stubs::run, for this slice.
+    uint64 RunOn(ymir::sh2::SH2JitContext &ctx, uint64 executed, uint64 target, uint64_t result) {
+        // Where a slice starts is no place that the code jumps to, so it does not count as a run.
+        for (uint8_t run = 0; executed < target; run = 1) {
+            if (result == kRunNothing) {
+                executed = Step(ctx, executed, target, run);
+            } else {
+                executed = Leave(ctx, static_cast<uint32_t>(result), target);
+            }
+            result = kRunNothing;
+            if (executed < target && m_ready && !*ctx.delaySlot && !*ctx.intrPending) {
+                result = m_stubs.run(&m_frame, executed, target);
+                if ((result & kRunExit) == 0) {
+                    return result;
+                }
+            }
         }
-        m_inNative = true;
-        const uint32_t exit = m_stubs.enter(&m_frame);
-        m_inNative = false;
+        *ctx.cyclesExecuted = executed;
+        return executed;
+    }
+
+    // Where native code cannot start: interprets, or finds or compiles the code at PC.
+    uint64 Step(ymir::sh2::SH2JitContext &ctx, uint64 executed, uint64 target, uint8_t run) {
+        const uint32_t pc = *ctx.PC;
+        m_frame.resumeValid = false;
+        if (*ctx.delaySlot || *ctx.intrPending || *ctx.intcPendingLevel > ((*ctx.SR >> 4) & 0xF)) {
+            *ctx.cyclesExecuted = executed;
+            m_stats.interpreted += ctx.interpretPending(ctx.sh2, target);
+            return *ctx.cyclesExecuted;
+        }
+        uint8_t &heat = m_heat[(pc >> 1) & kHeatMask];
+        if (heat < (m_resting ? kNotCold : m_hot)) {
+            heat += heat < kNotCold - 1 ? run : 0;
+            return InterpretCold(ctx, executed, target);
+        }
+        if (!m_ready && !Setup(ctx)) {
+            return Interpret(ctx, executed);
+        }
+        Cell *&cell = m_table[HashIndex(pc)];
+        if (cell->pc != pc) {
+            cell = CellFor(pc);
+        }
+        if (cell->clean == m_stubs.miss) {
+            bool one = false;
+            if (!Warm(ctx, *cell, one)) {
+                return one ? Interpret(ctx, executed) : InterpretCold(ctx, executed, target);
+            }
+        }
+        // The buffered instruction runs, whatever memory holds now.
+        if ((pc & 2) != 0 && ReadHost16(cell->host) != static_cast<uint16_t>(*ctx.fetchedOpcodes)) {
+            return Interpret(ctx, executed);
+        }
+        return executed;
+    }
+
+    // Brings the SH-2's state up to date after native code left with `exit`. Returns the executed count.
+    uint64 Leave(ymir::sh2::SH2JitContext &ctx, uint32_t exit, uint64 target) {
         SettleFtcsr(&m_frame);
-        if (m_frame.budget < -kInterruptDebt / 2) [[unlikely]] {
+        if (m_frame.budget < -kInterruptDebt / 2) {
             m_frame.budget += kInterruptDebt;
         }
-        executed = target - static_cast<uint64_t>(m_frame.budget);
+        uint64 executed = target - static_cast<uint64_t>(m_frame.budget);
         const uint32_t reason = exit & kExitReason;
-        if (reason == kExitReset) [[unlikely]] {
+        if (reason == kExitReset) {
             // As the other JIT: the access's own cycles are not counted (design/sh2-jit.md, 6.5).
             m_frame.flushRequested = false;
             Flush();
-            return true;
+            return executed;
         }
-        if (reason == kExitResumeStale) [[unlikely]] {
-            *ctx.intrAllow = allowBefore;
-            return false;
+        if (reason == kExitResumeStale) {
+            return executed; // nothing was done, and there is nothing to resume any more
         }
 
         const uint32_t pc = m_frame.pc;
         const bool slot = (exit & kExitSlot) != 0;
-        const auto wb = static_cast<uint8_t>((exit & kExitEntryWb) != 0 ? m_frame.wb : exit >> kExitWbShift);
         *ctx.PC = pc;
-        *ctx.wbReg = wb;
+        *ctx.wbReg = static_cast<uint8_t>((exit & kExitEntryWb) != 0 ? m_frame.wb : exit >> kExitWbShift);
         *ctx.delaySlot = slot;
+        *ctx.intrAllow = (exit & kExitClearsAllow) == 0;
         if ((exit & kExitFetched) != 0) {
             *ctx.fetchedOpcodes = __builtin_bswap32(m_frame.fetched);
         }
         if ((exit & kExitRefill) != 0 || ((exit & kExitRefillOdd) != 0 && (pc & 2) != 0)) {
             ctx.refillPipeline(ctx.sh2, pc);
         }
-        if (*ctx.intcPendingLevel > ((*ctx.SR >> 4) & 0xF)) [[unlikely]] { // raised by an access
+        if (*ctx.intcPendingLevel > ((*ctx.SR >> 4) & 0xF)) { // raised by an access
             *ctx.intrPending = !slot;
         }
-        if ((exit & kExitClearsAllow) != 0) {
-            *ctx.intrAllow = false;
-        }
-        if ((exit & kExitResume) != 0) {
-            m_resume = Resume{true, slot, wb, pc, *ctx.fetchedOpcodes, *ctx.delaySlotTarget};
-        }
+        m_frame.resumeValid = (exit & kExitResume) != 0;
+        m_frame.resumePc = pc;
+        m_frame.resumeKey = *ctx.wbReg | static_cast<uint32_t>(slot) << 8;
+        m_frame.resumeFetched = *ctx.fetchedOpcodes;
+        m_frame.resumeTarget = *ctx.delaySlotTarget;
         switch (reason) {
         case kExitInterpret:
             ++m_stats.sideExits;
@@ -184,9 +178,19 @@ private:
         case kExitMiss: ++m_stats.misses; break;
         default: break;
         }
-        return true;
+        return executed;
     }
 
+    // Before native code starts, when the last slice read FTCSR: whether it can be read from the frame in this one.
+    static void PreparePoll(Frame *frame) {
+        frame->steadyFtcsr = false;
+        if (frame->pollsFtcsr) {
+            const int32_t value = frame->ctx->steadyFTCSR(frame->sh2, frame->target);
+            frame->steadyFtcsr = value >= 0;
+            frame->ftcsr = static_cast<int8_t>(value);
+            frame->pollsFtcsr = false;
+        }
+    }
     // Does the last read of FTCSR that native code did from the frame.
     static void SettleFtcsr(Frame *frame) {
         if (frame->lastPoll != 0) {
@@ -208,6 +212,7 @@ private:
         frame->steadyFtcsr = false; // this access may change it
         frame->pollsFtcsr = frame->pollsFtcsr || address == kFtcsr;
         *ctx.cyclesExecuted = frame->target - static_cast<uint64_t>(budget);
+        frame->inAccess = true; // see Flush
         const bool onChip = address >> 29 == 7;
         int64_t cycles = onChip ? 4 : static_cast<int64_t>(ctx.accessCycles(ctx.sh2, address, size, write));
         const bool wait = (flags & kSlowMayWait) != 0 && ctx.busWait(ctx.sh2, address, size, write);
@@ -220,6 +225,7 @@ private:
                            : size == 2 ? static_cast<uint32_t>(static_cast<int16_t>(value))
                                        : value;
         }
+        frame->inAccess = false;
         if (frame->flushRequested) [[unlikely]] {
             return kSlowReset;
         }
@@ -260,8 +266,13 @@ private:
         m_frame.base = reinterpret_cast<uint8_t *>(ctx.R);
         m_frame.pages = ctx.bus.pages;
         m_frame.table = m_table;
+        m_frame.miss = m_stubs.miss;
         m_frame.ctx = &ctx;
+        m_frame.sh2 = ctx.sh2;
         m_frame.slowAccess = &SlowAccess;
+        m_frame.preparePoll = &PreparePoll;
+        m_frame.settlePoll = &SettleFtcsr;
+        m_frame.refill = ctx.refillPipeline;
         for (uint32_t i = 1; i < kTableStubs; ++i) {
             m_memory[kTableStubs - i] = reinterpret_cast<uintptr_t>(m_stubs.table[i - 1]);
         }
@@ -323,7 +334,7 @@ private:
         cell.clean = block->clean;
         cell.dirty = block->dirty;
         if (cell.blocks.size() >= kMaxVersions) {
-            m_resume.valid = false;
+            m_frame.resumeValid = false;
             cell.blocks.erase(cell.blocks.begin());
         }
         cell.blocks.push_back(std::move(block));
@@ -354,24 +365,13 @@ private:
     uint32_t m_restChecks = 0;
     std::chrono::steady_clock::time_point m_restEnd;
     std::vector<uint8_t> m_heat; // interpreted runs by PC (kHeatMask); PCs may share one
-    Stats m_stats;
+    mutable Stats m_stats; // entries is brought up to date by GetStats
     bool m_ready = false;
-    bool m_inNative = false;
     bool m_failed = false;
     Frame m_frame{};
     StateLayout m_layout{};
     Stubs m_stubs{};
     std::unique_ptr<asmjit::JitRuntime> m_runtime;
-    // The SH-2's state where the last slice ended inside a block, to go on there (m_frame.resumeEntry).
-    struct Resume {
-        bool valid = false;
-        bool slot = false;
-        uint8_t wb = 0;
-        uint32_t pc = 0;
-        uint32_t fetched = 0;
-        uint32_t target = 0;
-    };
-    Resume m_resume;
     Cell m_none;
     std::vector<uintptr_t> m_memory; // stub addresses, then the hash table
     Cell **const m_table;

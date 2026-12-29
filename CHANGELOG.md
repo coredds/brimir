@@ -22,6 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer than with the JIT off in the seven games measured; now it takes at most 14 ms longer, and in Guardian Heroes and
   Street Fighter Zero 3 no frame takes longer. The average speed is about the same.
 
+### Changed
+- **Faster SH-2 JIT on ARM64** (experimental, off by default) - less work around the compiled code each time the two
+  CPUs take turns. On an Anbernic RG35XX SP (with Threaded Sound on) a frame takes about 10 % less time in Sega Rally, 8 %
+  in Guardian Heroes, 6 % in Burning Rangers and about 2 % in Virtua Fighter 2, Panzer Dragoon II Zwei and Fighters
+  Megamix. Street Fighter Zero 3 is about as fast as before.
+
 ## [0.19.0] - 2026-12-28
 
 ### Added

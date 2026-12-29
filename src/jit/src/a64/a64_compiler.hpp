@@ -11,11 +11,11 @@
 //   w27 target of the last delayed branch (m_delaySlotTarget)
 //   w28 write-back register at a block entry (kNoWb: none)
 //   x16, x17, x25, x30 scratch
-// The executor enters native code only with no interrupt pending, allowed or not. One can become pending only in an
-// access that takes a callback (SlowAccess) and when SR is loaded (SetSr); the budget is then lowered by
-// kInterruptDebt, which ends the slice after that instruction, and the executor adds it back. PC, the write-back
-// register, the fetch buffer and the delay slot flag are not kept up to date in native code: every way out says what
-// they are (Frame, Exit), and the executor sets them.
+// Native code is entered only with no interrupt pending, allowed or not. One can become pending only in an access that
+// takes a callback (SlowAccess) and when SR is loaded (SetSr); the budget is then lowered by kInterruptDebt, which ends
+// the slice after that instruction, and the executor adds it back. PC, the write-back register, the fetch buffer and
+// the delay slot flag are not kept up to date in native code: every way out says what they are (Exit). A slice is only
+// 32 cycles long, so the plain end of one is dealt with here (Stubs::run); the executor sees to the rest.
 
 #include <ymir/hw/sh2/sh2_jit_iface.hpp>
 
@@ -54,32 +54,47 @@ struct Cell {
 };
 
 struct Frame {
-    int64_t budget; // cycles left in the slice, in and out
-    const void *entry;
-    // Out: where to go on in the next slice, the entry and x25 there. In: x25 at the entry.
+    // Where to go on in the next slice: the entry, x25 there and the state it belongs to (a save state may be loaded
+    // in between).
     const void *resumeEntry;
     const void *resumeAt;
-    uint32_t wb;      // write-back register, in and out
-    uint32_t pc;      // out
-    uint32_t fetched; // out: the fetch buffer as it is in guest memory (kExitFetched)
+    uint32_t resumeFetched;
+    uint32_t resumeTarget; // m_delaySlotTarget
+    uint32_t resumePc;
+    uint32_t resumeKey; // the write-back register, and the delay slot flag in bit 8
+    bool resumeValid;
+    // Set by an access that reset the CPU (Flush), and whether one is going on.
+    bool flushRequested;
+    bool inAccess;
+
+    // Out, for an exit that the executor sees to (kRunExit).
+    int64_t budget;   // cycles left in the slice
+    uint32_t wb;      // the write-back register at the block's entry
+    uint32_t pc;
+    uint32_t fetched; // the fetch buffer as it is in guest memory (kExitFetched)
     uint32_t value;   // of a slow load
 
-    uint64_t target; // the slice's cycle target
+    uint64_t target;  // the slice's cycle target
+    uint64_t entries; // times native code was entered
 
     // FTCSR, the timer register that an idle slave SH-2 polls: while its value cannot change in the slice, native code
     // reads it here and only the last read is done for real, before anything else can see the difference.
     int64_t lastPoll;     // out: the budget at the last such read, or 0
     int32_t ftcsr;        // sign-extended like any byte
     bool steadyFtcsr;     // whether it can be read here
-    bool pollsFtcsr;      // out: it was read by SlowAccess
+    bool pollsFtcsr;      // it was read by SlowAccess: preparePoll is called at the next entry
 
     // The same in every slice.
     uint8_t *base; // &R[0]
     const uint8_t *pages;
     Cell **table; // the hash table, after the kTableStubs entries below it
+    const void *miss; // Stubs::miss
     const ymir::sh2::SH2JitContext *ctx;
+    void *sh2;
     int64_t (*slowAccess)(Frame *frame, uint32_t address, uint32_t flags, uint32_t value, int64_t budget);
-    bool flushRequested; // set by an access that reset the CPU
+    void (*preparePoll)(Frame *frame);
+    void (*settlePoll)(Frame *frame); // does the last read (lastPoll) for real
+    void (*refill)(void *sh2, uint32_t address);
 };
 constexpr int64_t kInterruptDebt = int64_t{1} << 40;
 
@@ -117,17 +132,22 @@ enum TableStub : uint32_t {
     kStubUncached = 5, // + log2(size), + 3 for a store: see EmitStubs
     kTableStubs = 11,
 };
-using EnterFn = uint32_t (*)(Frame *frame);
+
+// Runs native code from the SH-2's state until the slice is over (executed < target). Returns the new executed count
+// with the state up to date, or one of these.
+using RunFn = uint64_t (*)(Frame *frame, uint64_t executed, uint64_t target);
+constexpr uint64_t kRunExit = uint64_t{1} << 63;    // left for the reason in the low half (Exit); the state is not set
+constexpr uint64_t kRunNothing = uint64_t{3} << 62; // nothing was done: there is no native code to run from here
 
 struct Stubs {
-    EnterFn enter = nullptr;
+    RunFn run = nullptr;
     const void *miss = nullptr;          // x17: Cell; the entries of a cell without a block
     const void *table[kTableStubs] = {}; // by TableStub
 };
 
 // Offsets of the SH-2's fields from &R[0].
 struct StateLayout {
-    int32_t pc, pr, gbr, vbr, sr, mac, delayTarget, pendingLevel;
+    int32_t pc, pr, gbr, vbr, sr, mac, delayTarget, pendingLevel, delaySlot, wbReg, intrPending, intrAllow, fetched;
 };
 
 // Fills `out`; false if a field is out of reach of a plain load or store.
