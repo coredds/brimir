@@ -59,6 +59,9 @@ struct SH2JitContext {
     // code goes on elsewhere than at the next instruction, at a PC whose count in heat[(PC >> 1) & heatMask] has
     // reached the limit; other counts it adds one to, up to 254. Returns the number of instructions.
     uint64 (*interpretRun)(void *sh2, uint64 target, uint8 *heat, uint32 heatMask, uint8 limit) = nullptr;
+    // Brimir: interpretOne at least once, then until neither a delay slot nor an interrupt comes next or cyclesExecuted
+    // (which it keeps current) reaches the target. Returns the number of instructions.
+    uint64 (*interpretPending)(void *sh2, uint64 target) = nullptr;
     // SH2::MemRead / MemWrite with cache emulation off. size is 1, 2 or 4; reads are zero-extended.
     uint32 (*read)(void *sh2, uint32 address, uint32 size, bool instrFetch) = nullptr;
     void (*write)(void *sh2, uint32 address, uint32 size, uint32 value) = nullptr;

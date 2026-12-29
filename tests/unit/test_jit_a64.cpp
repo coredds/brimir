@@ -439,6 +439,85 @@ TEST_CASE("A64 JIT: SR loads and RTE let a raised interrupt through at the same 
     CHECK(taken < 2500);
 }
 
+TEST_CASE("A64 JIT: an interrupt that stays raised is taken again after every RTE", "[jit][a64][sr]") {
+    // Sega Rally's slave SH-2 polls memory like this, with a blanking interrupt that its handler does not end.
+    if (!brimir::jit::IsA64JitAvailable()) {
+        SKIP("no A64 JIT in this build");
+    }
+    constexpr uint32_t kVbr = 0x06008000;
+    constexpr uint32_t kVector = 0x50;
+    constexpr uint32_t kHandler = 0x06009000;
+    A64Pair p;
+    REQUIRE(p.exec != nullptr);
+    std::mt19937 rng{0x4A11};
+    for (int run = 0; run < 40; ++run) {
+        // mov.b @(1,R1),R0 ; tst #$80,R0 ; bt to the first ; the slot of the handler's RTE counts in R4
+        const std::vector<uint16_t> code{0x8411, 0xC880, 0x89FC, kNop, kNop};
+        auto state = p.ref.BaseState(kCode);
+        state.SR = 0;
+        state.R[1] = 0x06040000;
+        state.R[15] = 0x0600F000;
+        state.VBR = kVbr;
+        state.fetchedOpcodes = static_cast<uint32_t>(code[0]) << 16 | code[1];
+        state.divu.DVCR = 2;
+        state.divu.VCRDIV = kVector;
+        state.intc.levels.fill(0);
+        state.intc.levels[static_cast<size_t>(ymir::sh2::InterruptSource::DIVU_OVFI)] = 6;
+        state.intc.vectors[static_cast<size_t>(ymir::sh2::InterruptSource::DIVU_OVFI)] = kVector;
+        p.Start(kCode, code, state);
+        for (Rig *rig : {&p.ref, &p.jit}) {
+            rig->Write32(0x06040000, 0);
+            rig->Write32(kVbr + kVector * 4, kHandler + (run & 1) * 2);
+            rig->WriteCode(kHandler, {0x7301, 0x2F06, 0x7301, 0x60F6, 0x002B, 0x7401, kNop, kNop});
+            auto &ctx = rig->sh2->GetJitContext();
+            ctx.write(ctx.sh2, 0xFFFFFF00, 4, 0);    // DVSR
+            ctx.write(ctx.sh2, 0xFFFFFF04, 4, 1234); // DVDNT: overflows, which raises the interrupt
+        }
+        INFO("run " << run);
+        for (int slice = 0; slice < 400; ++slice) {
+            const std::string diff = p.Slice(run % 4 == 0 ? 32 : 1 + rng() % 40);
+            INFO("slice " << slice << ": " << diff);
+            REQUIRE(diff.empty());
+        }
+        CHECK(p.ref.State().R[4] > 100);
+    }
+}
+
+TEST_CASE("A64 JIT: a state loaded between slices goes on from there, also at the same PC", "[jit][a64][state]") {
+    if (!brimir::jit::IsA64JitAvailable()) {
+        SKIP("no A64 JIT in this build");
+    }
+    // bra to its own slot ; add #1,R1 (in the slot, then again) ; bra to the start ; mov.l @R3,R2
+    const std::vector<uint16_t> code{0xAFFF, 0x7101, 0xAFFC, 0x6232, kNop, kNop};
+    A64Pair p;
+    REQUIRE(p.exec != nullptr);
+    auto start = p.ref.BaseState(kCode);
+    start.R[3] = 0x06040000;
+    start.fetchedOpcodes = static_cast<uint32_t>(code[0]) << 16 | code[1];
+    p.Start(kCode, code, start);
+    std::mt19937 rng{0x10AD};
+    std::vector<ymir::savestate::SH2SaveState> states;
+    int loads = 0;
+    for (int slice = 0; slice < 20000; ++slice) {
+        const std::string diff = p.Slice(1 + rng() % 9);
+        INFO("slice " << slice << ", loads " << loads << ": " << diff);
+        REQUIRE(diff.empty());
+        const auto now = p.ref.State();
+        if (states.size() < 200) {
+            states.push_back(now);
+            continue;
+        }
+        const auto &other = states[rng() % states.size()];
+        if (other.PC == now.PC && (other.delaySlot != now.delaySlot || other.wbReg != now.wbReg || rng() % 8 == 0)) {
+            for (Rig *rig : {&p.ref, &p.jit}) {
+                rig->Load(other);
+            }
+            p.refSpill = p.jitSpill = 0;
+            ++loads;
+        }
+    }
+    CHECK(loads > 500);
+}
 TEST_CASE("A64 JIT: polling the timer status sees every change at the same instruction", "[jit][a64][frt]") {
     if (!brimir::jit::IsA64JitAvailable()) {
         SKIP("no A64 JIT in this build");

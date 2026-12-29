@@ -4829,6 +4829,7 @@ void SH2::InitJitContext() {
     m_jitContext.sh2 = this;
     m_jitContext.interpretOne = &SH2::JitInterpretOne;
     m_jitContext.interpretRun = &SH2::JitInterpretRun;
+    m_jitContext.interpretPending = &SH2::JitInterpretPending;
     m_jitContext.read = &SH2::JitRead;
     m_jitContext.write = &SH2::JitWrite;
     m_jitContext.onChipRead = &SH2::JitOnChipRead; // Brimir: direct on-chip register reads
@@ -4883,6 +4884,17 @@ FLATTEN uint64 SH2::JitInterpretRun(void *ctx, uint64 target, uint8 *heat, uint3
             runs += runs < 254 ? 1 : 0; // 255 is for the caller to set
         }
     }
+    return count;
+}
+
+// Brimir: an exception handler's RTE often ends with its delay slot and the next interrupt still to do.
+FLATTEN uint64 SH2::JitInterpretPending(void *ctx, uint64 target) {
+    auto &sh2 = *static_cast<SH2 *>(ctx);
+    uint64 count = 0;
+    do {
+        sh2.m_cyclesExecuted += sh2.InterpretNext<false, false>();
+        ++count;
+    } while (sh2.m_cyclesExecuted < target && (sh2.m_delaySlot || sh2.m_intrFlags.pending));
     return count;
 }
 

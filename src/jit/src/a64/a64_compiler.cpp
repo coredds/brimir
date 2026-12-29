@@ -1229,6 +1229,11 @@ bool GetStateLayout(const ymir::sh2::SH2JitContext &ctx, StateLayout &out) {
     out.mac = offset(ctx.MACL, 8);
     out.delayTarget = offset(ctx.delaySlotTarget, 4);
     out.pendingLevel = offset(ctx.intcPendingLevel, 1);
+    out.delaySlot = offset(ctx.delaySlot, 1);
+    out.wbReg = offset(ctx.wbReg, 1);
+    out.intrPending = offset(ctx.intrPending, 1);
+    out.intrAllow = offset(ctx.intrAllow, 1);
+    out.fetched = offset(ctx.fetchedOpcodes, 4);
     // MACL and MACH are used as one 64-bit value, and page entries through a shift.
     return ok && ctx.MACH == ctx.MACL + 1 && std::has_single_bit(ctx.bus.pageStride);
 }
@@ -1252,8 +1257,17 @@ bool EmitStubs(asmjit::JitRuntime &runtime, const StateLayout &layout, const ymi
         }
     };
 
-    const Label enter = a.new_label();
-    a.bind(enter);
+    const auto field = [&](size_t offset) { return ptr(kPages, static_cast<int32_t>(offset)); }; // of the frame
+
+    // Stubs::run. The frame is in x23 until native code starts.
+    const Label run = a.new_label();
+    const Label lookUp = a.new_label();
+    const Label start = a.new_label();
+    const Label started = a.new_label();
+    const Label poll = a.new_label();
+    const Label nothing = a.new_label();
+    const Label restore = a.new_label();
+    a.bind(run);
     a.sub(sp, sp, kStackBytes);
     a.stp(x(29), x(30), ptr(sp, 0));
     a.stp(x(19), x(20), ptr(sp, 16));
@@ -1261,24 +1275,100 @@ bool EmitStubs(asmjit::JitRuntime &runtime, const StateLayout &layout, const ymi
     a.stp(x(23), x(24), ptr(sp, 48));
     a.stp(x(25), x(26), ptr(sp, 64));
     a.stp(x(27), x(28), ptr(sp, 80));
+    a.mov(kPages, x(0));
     a.str(x(0), ptr(sp, kFrameSlot));
-    a.ldr(kBudget, ptr(x(0), frame(offsetof(Frame, budget))));
-    a.ldr(x(16), ptr(x(0), frame(offsetof(Frame, entry))));
-    a.ldr(x(25), ptr(x(0), frame(offsetof(Frame, resumeAt))));
-    a.ldr(kWb, ptr(x(0), frame(offsetof(Frame, wb))));
-    a.ldr(kBase, ptr(x(0), frame(offsetof(Frame, base))));
-    a.ldr(kPages, ptr(x(0), frame(offsetof(Frame, pages))));
-    a.ldr(kTable, ptr(x(0), frame(offsetof(Frame, table))));
+    a.ldr(kBase, field(offsetof(Frame, base)));
+    a.sub(kBudget, x(2), x(1));
+    a.str(x(2), field(offsetof(Frame, target)));
     a.ldr(kSr, ptr(kBase, layout.sr));
+    a.ldrb(w(1), ptr(kBase, layout.pendingLevel));
+    a.ldr(w(16), ptr(kBase, layout.pc));
+    a.ubfx(w(2), kSr, 4, 4);
+    a.ldrb(w(3), field(offsetof(Frame, resumeValid)));
+    a.cmp(w(1), w(2));
+    a.b_hi(nothing);
+    a.ldr(kTable, field(offsetof(Frame, table)));
+    a.cbz(w(3), lookUp);
+    a.strb(a64::wzr, field(offsetof(Frame, resumeValid)));
+    a.ldp(w(1), w(2), field(offsetof(Frame, resumePc)));
+    a.ldrb(w(3), ptr(kBase, layout.delaySlot));
+    a.ldrb(w(4), ptr(kBase, layout.wbReg));
+    a.cmp(w(1), w(16));
+    a.ldp(w(6), w(7), field(offsetof(Frame, resumeFetched)));
+    a.orr(w(3), w(4), w(3), a64::lsl(8));
+    a.ldr(w(1), ptr(kBase, layout.fetched));
+    a.ccmp(w(2), w(3), 0, Cond::kEQ);
+    a.ldr(w(4), ptr(kBase, layout.delayTarget));
+    a.ccmp(w(6), w(1), 0, Cond::kEQ);
+    a.ldp(x(5), x(25), field(offsetof(Frame, resumeEntry)));
+    a.ccmp(w(7), w(4), 0, Cond::kEQ);
+    a.b_eq(start);
+
+    a.bind(lookUp);
+    a.ldrb(w(1), ptr(kBase, layout.delaySlot));
+    a.ldrb(w(2), ptr(kBase, layout.intrPending));
+    a.ubfx(w(3), w(16), 1, kHashBits);
+    a.ldr(x(17), ptr(kTable, x(3), a64::lsl(3)));
+    a.orr(w(1), w(1), w(2));
+    a.cbnz(w(1), nothing);
+    a.ldr(w(1), ptr(x(17), frame(offsetof(Cell, pc))));
+    a.ldp(x(5), x(4), ptr(x(17), frame(offsetof(Cell, clean))));
+    a.cmp(w(1), w(16));
+    a.b_ne(nothing);
+    a.ldr(x(2), field(offsetof(Frame, miss)));
+    a.ldrb(w(3), ptr(kBase, layout.wbReg));
+    a.cmp(x(5), x(2));
+    a.b_eq(nothing);
+    a.cmp(w(3), kNoWb);
+    a.csel(x(5), x(5), x(4), Cond::kEQ);
+    a.tbz(w(16), 1, start);
+    // The buffered instruction runs, whatever memory holds now.
+    a.ldr(x(1), ptr(x(17), frame(offsetof(Cell, host))));
+    a.ldrh(w(2), ptr(kBase, layout.fetched));
+    a.ldrh(w(1), ptr(x(1)));
+    a.rev16(w(1), w(1));
+    a.cmp(w(1), w(2));
+    a.b_ne(nothing);
+
+    a.bind(start); // x5: the entry
+    a.ldrb(w(1), field(offsetof(Frame, steadyFtcsr)));
+    a.ldrb(w(2), field(offsetof(Frame, pollsFtcsr)));
+    a.orr(w(1), w(1), w(2));
+    a.cbnz(w(1), poll);
+    a.bind(started);
+    a.ldr(x(1), field(offsetof(Frame, entries)));
+    a.mov(x(16), x(5));
+    a.ldrb(kWb, ptr(kBase, layout.wbReg));
+    a.add(x(1), x(1), 1);
+    a.str(x(1), field(offsetof(Frame, entries)));
+    a.ldr(kPages, field(offsetof(Frame, pages)));
     a.ldr(kTarget, ptr(kBase, layout.delayTarget));
     a.and_(kT, kSr, 1);
     registers(false);
     a.br(x(16));
 
+    a.bind(poll);
+    a.str(x(5), ptr(sp, kSpare));
+    a.mov(x(0), kPages);
+    a.ldr(x(1), field(offsetof(Frame, preparePoll)));
+    a.blr(x(1));
+    a.ldr(x(5), ptr(sp, kSpare));
+    a.b(started);
+
+    a.bind(nothing);
+    a.movn(x(0), 0);
+    a.lsl(x(0), x(0), 62); // kRunNothing
+    a.b(restore);
+
     const Label miss = a.new_label();
     const Label missPc = a.new_label();
     const Label leave = a.new_label();
-    const Label restore = a.new_label();
+    const Label exit = a.new_label();
+    const Label done = a.new_label();
+    const Label fetched = a.new_label();
+    const Label refill = a.new_label();
+    const Label settle = a.new_label();
+    const Label settled = a.new_label();
     a.bind(miss);
     a.ldr(w(16), ptr(x(17), frame(offsetof(Cell, pc))));
     a.bind(missPc);
@@ -1286,18 +1376,47 @@ bool EmitStubs(asmjit::JitRuntime &runtime, const StateLayout &layout, const ymi
     a.movk(w(17), kExitRefillOdd >> 16, a64::lsl(16));
     a.bind(leave);
     a.ldr(kPages, ptr(sp, kFrameSlot));
-    a.str(kBudget, ptr(kPages, frame(offsetof(Frame, budget))));
-    a.str(kHost, ptr(kPages, frame(offsetof(Frame, resumeEntry))));
-    a.str(x(30), ptr(kPages, frame(offsetof(Frame, resumeAt))));
-    a.str(kWb, ptr(kPages, frame(offsetof(Frame, wb))));
-    a.str(w(16), ptr(kPages, frame(offsetof(Frame, pc))));
-    a.str(w(25), ptr(kPages, frame(offsetof(Frame, fetched))));
     a.bfi(kSr, kT, 0, 1);
+    registers(true);
+    a.stp(kHost, x(30), field(offsetof(Frame, resumeEntry)));
     a.str(kTarget, ptr(kBase, layout.delayTarget));
     a.str(kSr, ptr(kBase, layout.sr));
-    registers(true);
+    // The plain end of a slice: over (after a bus wait it may not be) and without an interrupt (kInterruptDebt).
+    a.ldr(x(1), field(offsetof(Frame, lastPoll)));
+    a.sub(x(2), kBudget, 1);
+    a.tst(w(17), kExitReason);
+    a.add(x(2), x(2), 1u << 20);
+    a.b_ne(exit);
+    a.lsr(x(2), x(2), 20); // 0: -2^20 < budget <= 0
+    a.tbnz(w(17), 6, exit);
+    a.cbnz(x(2), exit);
+    a.cbnz(x(1), settle);
+    a.bind(settled);
+    static_assert(kExitSlot == 1 << 4 && kExitClearsAllow == 1 << 5 && kExitEntryWb == 1 << 6 &&
+                  kExitFetched == 1 << 7 && kExitWbShift == 8 && kExitResume == 1 << 18);
+    a.str(w(16), ptr(kBase, layout.pc));
+    a.ubfx(w(1), w(17), 18, 1);
+    a.ubfx(w(2), w(17), 4, 1);
+    a.ubfx(w(3), w(17), 5, 1);
+    a.strb(w(1), field(offsetof(Frame, resumeValid)));
+    a.eor(w(3), w(3), 1);
+    a.strb(w(2), ptr(kBase, layout.delaySlot));
+    a.ubfx(w(4), w(17), kExitWbShift, 8);
+    a.strb(w(3), ptr(kBase, layout.intrAllow));
+    a.strb(w(4), ptr(kBase, layout.wbReg));
+    a.orr(w(4), w(4), w(2), a64::lsl(8));
+    a.stp(w(16), w(4), field(offsetof(Frame, resumePc)));
+    a.tbz(w(17), 7, fetched); // not with kExitResume
+    a.rev(w(25), w(25));
+    a.str(w(25), ptr(kBase, layout.fetched));
+    a.stp(w(25), kTarget, field(offsetof(Frame, resumeFetched)));
+    a.bind(fetched);
+    a.tst(w(17), kExitRefill | kExitRefillOdd);
+    a.b_ne(refill);
+    a.bind(done);
+    a.ldr(x(0), field(offsetof(Frame, target)));
+    a.sub(x(0), x(0), kBudget);
     a.bind(restore);
-    a.mov(w(0), w(17));
     a.ldp(x(29), x(30), ptr(sp, 0));
     a.ldp(x(19), x(20), ptr(sp, 16));
     a.ldp(x(21), x(22), ptr(sp, 32));
@@ -1306,6 +1425,38 @@ bool EmitStubs(asmjit::JitRuntime &runtime, const StateLayout &layout, const ymi
     a.ldp(x(27), x(28), ptr(sp, 80));
     a.add(sp, sp, kStackBytes);
     a.ret(x(30));
+
+    a.bind(settle);
+    a.stp(w(16), w(17), ptr(sp, kLinkSlot));
+    a.str(w(25), ptr(sp, kSpare));
+    a.mov(x(0), kPages);
+    a.ldr(x(1), field(offsetof(Frame, settlePoll)));
+    a.blr(x(1));
+    a.ldp(w(16), w(17), ptr(sp, kLinkSlot));
+    a.ldr(w(25), ptr(sp, kSpare));
+    a.b(settled);
+
+    a.bind(refill);
+    static_assert(kExitRefill == 1 << 16);
+    const Label refillNow = a.new_label();
+    a.tbnz(w(17), 16, refillNow);
+    a.tbz(w(16), 1, done);
+    a.bind(refillNow);
+    a.ldr(x(0), field(offsetof(Frame, sh2)));
+    a.ldr(x(2), field(offsetof(Frame, refill)));
+    a.mov(w(1), w(16));
+    a.blr(x(2));
+    a.b(done);
+
+    a.bind(exit);
+    a.str(kBudget, field(offsetof(Frame, budget)));
+    a.str(kWb, field(offsetof(Frame, wb)));
+    a.str(w(16), field(offsetof(Frame, pc)));
+    a.str(w(25), field(offsetof(Frame, fetched)));
+    const Label exitNow = a.new_label();
+    a.bind(exitNow);
+    a.orr(x(0), x(17), kRunExit);
+    a.b(restore);
 
     const Label stale = a.new_label();
     a.bind(stale);
@@ -1397,13 +1548,13 @@ bool EmitStubs(asmjit::JitRuntime &runtime, const StateLayout &layout, const ymi
         a.ldr(x(16), ptr(sp, kFrameSlot));
         a.str(kBudget, ptr(x(16), frame(offsetof(Frame, budget))));
         a.movz(w(17), kExitReset);
-        a.b(restore);
+        a.b(exitNow);
     }
     uint8_t *base = nullptr;
     if (errors.failed || runtime.add(&base, &code) != asmjit::Error::kOk) {
         return false;
     }
-    out.enter = reinterpret_cast<EnterFn>(base + code.label_offset(enter));
+    out.run = reinterpret_cast<RunFn>(base + code.label_offset(run));
     out.miss = base + code.label_offset(miss);
     out.table[kStubLeave - 1] = base + code.label_offset(leave);
     out.table[kStubStale - 1] = base + code.label_offset(stale);
