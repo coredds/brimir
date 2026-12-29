@@ -5311,6 +5311,80 @@ NO_INLINE void SoftwareVDPRenderer::VDP2DrawNormalScrollCharRuns(const VDP2Regs 
         layerOut.pixels.SetPixel(x, pixel);
     };
 
+    // A cell line (8 dots) of the 16 and 256 colour palettes, decoded at once with one character data fetch. One byte
+    // per dot, the leftmost dot in the lowest.
+    struct CellLine {
+        uint64 dots;
+        uint64 visible; // 1 or 0
+        uint64 priority;
+        uint64 specialColorCalc;
+        uint32 palette;
+    };
+    [[maybe_unused]] auto decodeCellLine = [&] {
+        static constexpr uint64 kOnes = 0x0101010101010101ull;
+        static constexpr uint64 kLow7 = kOnes * 0x7F;
+        CellLine line;
+        if constexpr (colorFormat == ColorFormat::Palette16) {
+            const uint32 address = cd.cellAddress + cd.dotY * 4;
+            fetchCharData(address);
+            uint64 dots = util::ReadBE<uint32>(&vramFetcher.charData[address & 4]);
+            dots = (dots | (dots << 16u)) & 0x0000FFFF0000FFFFull;
+            dots = (dots | (dots << 8u)) & 0x00FF00FF00FF00FFull;
+            line.dots = (dots | (dots << 4u)) & 0x0F0F0F0F0F0F0F0Full;
+            line.palette = cd.palNum;
+        } else {
+            fetchCharData(cd.cellAddress + cd.dotY * 8);
+            line.dots = util::ReadBE<uint64>(vramFetcher.charData.data());
+            line.palette = cd.palNum & 0x700;
+        }
+        if (cd.flipX == 0) {
+            line.dots = bit::byte_swap(line.dots); // big-endian: the leftmost dot was in the highest byte
+        }
+        const uint64 dots = line.dots;
+        line.visible = enableTransparency ? ((((dots & kLow7) + kLow7) | dots) >> 7u) & kOnes : kOnes;
+
+        line.priority = line.visible * cd.priority;
+        if (cd.perDotPriority) {
+            for (uint32 shift = 0; shift < 64; shift += 8) {
+                line.priority |= static_cast<uint64>(specFuncCode.colorMatches[(dots >> (shift + 1)) & 7u]) << shift;
+            }
+            line.priority &= line.visible * 0xFF;
+        }
+
+        const bool msb = specialColorCalcMode == SpecialColorCalcMode::ColorDataMSB;
+        if (msb || specialColorCalcMode == SpecialColorCalcMode::PerDot) {
+            line.specialColorCalc = 0;
+            for (uint32 shift = 0; shift < 64; shift += 8) {
+                const uint32 dot = (dots >> shift) & 0xFF;
+                const bool colorMSB =
+                    msb && VDP2FetchCRAMColor<colorMode>(bgParams.cramOffset, line.palette | dot).msb;
+                line.specialColorCalc |= static_cast<uint64>(specialColorCalcFlag((dot >> 1u) & 7u, colorMSB)) << shift;
+            }
+            line.specialColorCalc &= line.visible;
+        } else {
+            line.specialColorCalc = specialColorCalcFlag(0, false) ? line.visible : 0;
+        }
+        return line;
+    };
+    // The colours of the CRAM modes with 5 bits per component (colorMode 0 and 1; see VDP2FetchCRAMColor)
+    [[maybe_unused]] const Color888 *cramColors =
+        m_threadedVDP2Rendering ? m_vdp2RenderingContext.vdp2.CRAMCache.data() : m_CRAMCache.data();
+    [[maybe_unused]] const uint32 cramOffset = bgParams.cramOffset;
+    [[maybe_unused]] auto cellLineColor = [&](const CellLine &line, uint32 shift) {
+        const uint32 colorIndex = line.palette | ((line.dots >> shift) & 0xFF);
+        Color888 color;
+        if constexpr (colorMode == 2) {
+            color = VDP2FetchCRAMColor<colorMode>(cramOffset, colorIndex);
+        } else {
+            color = cramColors[(cramOffset + colorIndex) & (colorMode == 0 ? 0x3FFu : 0x7FFu)];
+        }
+        return Color888{.u32 = (line.visible >> shift) & 1u ? color.u32 : 0};
+    };
+
+    // Lines without a window dot draw all their runs from decoded cell lines. What their loops need is in local
+    // variables: the compiler has to assume that writing a dot changes anything else, and reads it again.
+    [[maybe_unused]] const uint32 hRes = m_HRes;
+    [[maybe_unused]] const bool noWindow = !AnyBool(windowState.first(hRes));
     uint64 fastDots = 0;
     uint32 x = 0;
     while (x < m_HRes) {
@@ -5358,6 +5432,40 @@ NO_INLINE void SoftwareVDPRenderer::VDP2DrawNormalScrollCharRuns(const VDP2Regs 
             }
         }
         setupChar(vramFetcher.currChar, cellIndex);
+
+        if constexpr (colorFormat == ColorFormat::Palette16 || colorFormat == ColorFormat::Palette256) {
+            // Unless the delayed character changes on the second dot (below)
+            if (noWindow && !(fourCellChar && bgParams.charPatDelay[bank] && vramFetcher.lastCellX != cellX)) {
+                const CellLine line = decodeCellLine();
+                Color888 *color = layerOut.pixels.color.data();
+                uint8 *priority = layerOut.pixels.priority.data();
+                bool *specialColorCalc = layerOut.pixels.specialColorCalc.data();
+                const uint32 firstX = x;
+                if (scrollInc == 0x100 && (baseScrollX & 7u) == 0 && x + 8 <= hRes) {
+                    for (uint32 i = 0; i < 8; ++i) {
+                        color[x + i] = cellLineColor(line, i * 8);
+                    }
+                    util::WriteLE<uint64>(&priority[x], line.priority);
+                    util::WriteLE<uint64>(&specialColorCalc[x], line.specialColorCalc);
+                    fracScrollX += 8 * scrollInc;
+                    x += 8;
+                } else {
+                    // The data access offset is a whole cell: it changes neither the dot nor where the run ends
+                    uint32 scroll = fracScrollX;
+                    do {
+                        const uint32 shift = bit::extract<8, 10>(scroll) * 8;
+                        color[x] = cellLineColor(line, shift);
+                        priority[x] = static_cast<uint8>(line.priority >> shift);
+                        specialColorCalc[x] = ((line.specialColorCalc >> shift) & 1u) != 0;
+                        scroll += scrollInc;
+                        x++;
+                    } while (x < hRes && (scroll >> 11u) == (baseScrollX >> 3u));
+                    fracScrollX = scroll;
+                }
+                fastDots += x - firstX;
+                continue;
+            }
+        }
         drawDot(x, bit::extract<0, 2>(scrollX));
         fastDots++;
         fracScrollX += scrollInc;
