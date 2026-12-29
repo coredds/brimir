@@ -807,6 +807,7 @@ private:
 
     void InitJitContext();
     static uint64 JitInterpretOne(void *ctx);
+    BRIMIR_NOT_HOT static uint64 JitInterpretRun(void *ctx, uint64 target, uint8 *heat, uint32 heatMask, uint8 limit);
     static uint32 JitRead(void *ctx, uint32 address, uint32 size, bool instrFetch);
     static void JitWrite(void *ctx, uint32 address, uint32 size, uint32 value);
     static uint32 JitOnChipRead(void *ctx, uint32 address, uint32 size);

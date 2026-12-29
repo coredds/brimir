@@ -31,8 +31,9 @@ public:
 // Whether this build has the JIT (ARM64 builds with BRIMIR_JIT_A64).
 bool IsA64JitAvailable();
 
-// heatThreshold: runs of a block start on the interpreter before it is compiled (0 is treated as 1). nullptr when the
-// JIT is not built or the code memory cannot be set up.
-std::unique_ptr<A64Executor> MakeA64Executor(uint32_t heatThreshold = 24);
+// heatThreshold: runs of a block start on the interpreter before it is compiled (1 to 254). compileRest: after a
+// compile no other one starts for that many times its duration (0: at once), so that code which gets hot all at once
+// does not hold up a frame. nullptr when the JIT is not built or the code memory cannot be set up.
+std::unique_ptr<A64Executor> MakeA64Executor(uint32_t heatThreshold = 24, uint32_t compileRest = 4);
 
 } // namespace brimir::jit

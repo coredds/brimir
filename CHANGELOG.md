@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Short hitches with the SH-2 JIT on ARM64** (experimental, off by default) - code that the game starts to run is no
+  longer compiled all at once, and until it is compiled it runs at nearly the speed it has with the JIT off. On the slow
+  cores of a Retroid Pocket 6, after loading a state into a fresh session, the frame that suffered most took 13 to 36 ms
+  longer than with the JIT off in the seven games measured; now it takes at most 14 ms longer, and in Guardian Heroes and
+  Street Fighter Zero 3 no frame takes longer. The average speed is about the same.
+
 ## [0.19.0] - 2026-12-28
 
 ### Added

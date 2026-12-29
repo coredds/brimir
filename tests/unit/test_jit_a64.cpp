@@ -32,7 +32,7 @@ struct A64Pair {
     std::unique_ptr<Rig> jitRig = std::make_unique<Rig>();
     Rig &ref = *refRig;
     Rig &jit = *jitRig;
-    std::unique_ptr<brimir::jit::A64Executor> exec = brimir::jit::MakeA64Executor(1);
+    std::unique_ptr<brimir::jit::A64Executor> exec = brimir::jit::MakeA64Executor(1, 0);
     uint64_t refSpill = 0;
     uint64_t jitSpill = 0;
 
@@ -174,6 +174,46 @@ TEST_CASE("A64 JIT: every opcode matches the interpreter, alone and in a delay s
         }
     }
     CHECK(p.exec->GetStats().stale > 0); // the code at kCode changed all the time
+}
+
+TEST_CASE("A64 JIT: code that gets hot all at once is compiled bit by bit", "[jit][a64]") {
+    if (!brimir::jit::IsA64JitAvailable()) {
+        SKIP("no A64 JIT in this build");
+    }
+    // 300 times: add #1,R0 ; bra over the word after the slot ; nop. Then a jump back to the first.
+    constexpr uint32_t kBlocks = 300;
+    std::vector<uint16_t> code;
+    for (uint32_t i = 0; i < kBlocks; ++i) {
+        code.insert(code.end(), {0x7001, 0xA001, kNop, kNop});
+    }
+    code.insert(code.end(), {0x482B, kNop}); // jmp @R8
+    for (const uint32_t rest : {0u, 1000000u, 4u}) {
+        A64Pair p;
+        p.exec = brimir::jit::MakeA64Executor(3, rest);
+        REQUIRE(p.exec != nullptr);
+        p.jit.sh2->SetJitExecutor(p.exec.get());
+        auto state = p.ref.BaseState(kCode);
+        state.R[8] = kCode;
+        p.Start(kCode, code, state);
+        INFO("rest " << rest);
+        // The third time round makes every block hot.
+        const std::string diff = p.Slice(kBlocks * 4 * 4);
+        INFO(diff);
+        REQUIRE(diff.empty());
+        const auto &stats = p.exec->GetStats();
+        if (rest == 0) {
+            CHECK(stats.compiled >= kBlocks);
+        } else if (rest != 4) {
+            CHECK(stats.compiled < 20); // 2 ms of rest after each
+        } else {
+            for (int slice = 0; slice < 20000 && stats.compiled < kBlocks; ++slice) {
+                const std::string later = p.Slice(1000);
+                INFO("slice " << slice << ": " << later);
+                REQUIRE(later.empty());
+            }
+            CHECK(stats.compiled >= kBlocks); // nothing is left out
+        }
+    }
 }
 
 TEST_CASE("A64 JIT: loops stay native from slice to slice", "[jit][a64]") {
