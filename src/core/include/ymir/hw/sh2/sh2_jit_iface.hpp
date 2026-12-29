@@ -55,6 +55,10 @@ struct SH2JitContext {
 
     // Executes exactly one instruction (or interrupt entry) with the interpreter; returns cycles.
     uint64 (*interpretOne)(void *sh2) = nullptr;
+    // Brimir: interpretOne again and again, until cyclesExecuted (which it keeps current) reaches the target or the
+    // code goes on elsewhere than at the next instruction, at a PC whose count in heat[(PC >> 1) & heatMask] has
+    // reached the limit; other counts it adds one to, up to 254. Returns the number of instructions.
+    uint64 (*interpretRun)(void *sh2, uint64 target, uint8 *heat, uint32 heatMask, uint8 limit) = nullptr;
     // SH2::MemRead / MemWrite with cache emulation off. size is 1, 2 or 4; reads are zero-extended.
     uint32 (*read)(void *sh2, uint32 address, uint32 size, bool instrFetch) = nullptr;
     void (*write)(void *sh2, uint32 address, uint32 size, uint32 value) = nullptr;

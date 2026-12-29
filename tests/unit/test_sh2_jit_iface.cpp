@@ -180,6 +180,64 @@ TEST_CASE("JIT context callbacks mirror interpreter memory semantics", "[jit][sh
     REQUIRE(*ctx.PC == kCode + 0x202);
 }
 
+TEST_CASE("interpretRun is interpretOne up to code that has run often enough", "[jit][sh2]") {
+    // add #1,R0 ; mov.l @R8,R1 ; add R1,R2 (write-back stall) ; mov.l R2,@R9 ; bt (not taken) ; add #1,R3 ;
+    // bra kCode ; add #1,R4 (its slot)
+    const std::vector<uint16_t> code = {0x7001, 0x6182, 0x321C, 0x2922, 0x89F8, 0x7301, 0xAFF8, 0x7401};
+    constexpr uint32_t kMask = 0xFF;
+    bool stoppedAtTarget = false;
+    bool stoppedAtHotCode = false;
+    for (const bool interrupt : {false, true}) {
+        for (uint64 target = 0; target <= 60; ++target) {
+            target = target == 60 ? 6000 : target; // long enough for the counts to reach their end
+            auto one = std::make_unique<Rig>();
+            auto run = std::make_unique<Rig>();
+            for (Rig *rig : {one.get(), run.get()}) {
+                rig->WriteCode(kCode, code);
+                auto state = rig->BaseState(kCode);
+                state.SR = 0; // T clear, every interrupt level let through
+                state.R[8] = 0x06040000;
+                state.R[9] = 0x26040010;
+                if (interrupt) {
+                    state.intc.pendingLevel = 5;
+                    state.intrAllow = true;
+                }
+                rig->Load(state);
+            }
+            INFO("target " << target << " interrupt " << interrupt);
+            auto &a = one->sh2->GetJitContext();
+            auto &b = run->sh2->GetJitContext();
+            REQUIRE(b.interpretRun != nullptr);
+            std::vector<uint8_t> heatA(kMask + 1);
+            std::vector<uint8_t> heatB(kMask + 1);
+            for (const uint8_t limit : {2, 2, 0, 4, 255}) {
+                *a.cyclesExecuted = *b.cyclesExecuted = 3;
+                uint64 count = 0;
+                bool hot = false;
+                while (!hot && *a.cyclesExecuted < target) {
+                    const uint32_t pc = *a.PC;
+                    const uint64 cycles = a.interpretOne(a.sh2);
+                    *a.cyclesExecuted += cycles;
+                    ++count;
+                    if (*a.PC != pc + 2) {
+                        uint8_t &heat = heatA[(*a.PC >> 1) & kMask];
+                        hot = heat >= limit;
+                        heat += hot || heat == 254 ? 0 : 1;
+                    }
+                }
+                (hot ? stoppedAtHotCode : stoppedAtTarget) = true;
+                REQUIRE(b.interpretRun(b.sh2, target, heatB.data(), kMask, limit) == count);
+                REQUIRE(*b.cyclesExecuted == *a.cyclesExecuted);
+                REQUIRE(heatA == heatB);
+                const std::string diff = sh2test::DiffRigs(*one, *run, true);
+                INFO(diff);
+                REQUIRE(diff.empty());
+            }
+        }
+    }
+    CHECK(stoppedAtTarget);
+    CHECK(stoppedAtHotCode);
+}
 TEST_CASE("JIT context describes the bus page table", "[jit][sh2]") {
     auto rig = std::make_unique<Rig>();
     auto &ctx = rig->sh2->GetJitContext();

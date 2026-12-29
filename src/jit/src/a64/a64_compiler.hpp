@@ -47,7 +47,6 @@ struct Cell {
     const void *clean = nullptr;
     const void *dirty = nullptr;
     uint32_t pc = 0;
-    uint32_t heat = 0;
     bool interpretOnly = false;                 // the first instruction is not compiled ...
     uint16_t unsupported = 0;                   // ... while it is this one (whatever it is, with host null)
     const uint8_t *host = nullptr;              // the first instruction in host memory

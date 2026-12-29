@@ -17,6 +17,10 @@ using namespace lean;
 
 constexpr uint64_t kMaxCodeBytes = 48u << 20;
 constexpr size_t kMaxVersions = 8; // compiled versions kept per PC (overlaid code comes back)
+constexpr uint32_t kHeatMask = 0xFFFF;
+constexpr uint8_t kNotCold = 0xFF; // the heat of code that Run has to look at: compiled, or not to be compiled
+constexpr std::chrono::steady_clock::duration kLongestRest = std::chrono::milliseconds{2};
+constexpr uint32_t kRestChecks = 16; // the clock is read once in so many slices: they are only 32 cycles long
 
 uint16_t ReadHost16(const uint8_t *p) {
     return static_cast<uint16_t>(p[0] << 8 | p[1]);
@@ -24,8 +28,10 @@ uint16_t ReadHost16(const uint8_t *p) {
 
 class Executor64 final : public A64Executor {
 public:
-    explicit Executor64(uint32_t heatThreshold)
-        : m_heatThreshold(std::max(heatThreshold, 1u))
+    Executor64(uint32_t heatThreshold, uint32_t compileRest)
+        : m_hot(static_cast<uint8_t>(std::clamp<uint32_t>(heatThreshold, 1, kNotCold - 1) - 1))
+        , m_compileRest(compileRest)
+        , m_heat(kHeatMask + 1)
         , m_memory(kTableStubs + (size_t{1} << kHashBits))
         , m_table(reinterpret_cast<Cell **>(m_memory.data() + kTableStubs)) {
         m_none.pc = 1; // never a valid PC
@@ -38,7 +44,8 @@ public:
 
     uint64 Run(ymir::sh2::SH2JitContext &ctx, uint64 executed, uint64 target) override {
         m_frame.target = target;
-        while (executed < target) {
+        // Where a slice starts is no place that the code jumps to, so it does not count as a run.
+        for (uint8_t run = 0; executed < target; run = 1) {
             const uint32_t pc = *ctx.PC;
             const bool interrupt = *ctx.intcPendingLevel > ((*ctx.SR >> 4) & 0xF);
             if (m_resume.valid) {
@@ -53,6 +60,12 @@ public:
                     }
                     continue;
                 }
+            }
+            uint8_t &heat = m_heat[(pc >> 1) & kHeatMask];
+            if (heat < (m_resting ? kNotCold : m_hot)) {
+                heat += heat < kNotCold - 1 ? run : 0;
+                executed = InterpretCold(ctx, executed, target);
+                continue;
             }
             if (*ctx.delaySlot || *ctx.intrPending || interrupt) [[unlikely]] {
                 executed = Interpret(ctx, executed);
@@ -70,7 +83,7 @@ public:
             if (cell->clean == m_stubs.miss) {
                 bool one = false;
                 if (!Warm(ctx, *cell, one)) {
-                    executed = InterpretCold(ctx, executed, target, one);
+                    executed = one ? Interpret(ctx, executed) : InterpretCold(ctx, executed, target);
                     continue;
                 }
             }
@@ -92,6 +105,7 @@ public:
             return;
         }
         std::fill_n(m_table, size_t{1} << kHashBits, &m_none);
+        std::fill(m_heat.begin(), m_heat.end(), uint8_t{0});
         m_resume.valid = false;
         m_cells.clear();
         m_store.clear();
@@ -220,14 +234,15 @@ private:
         return executed + ctx.interpretOne(ctx.sh2);
     }
 
-    // Interprets up to the next change of control flow, or one instruction.
-    uint64 InterpretCold(ymir::sh2::SH2JitContext &ctx, uint64 executed, uint64 target, bool one) {
-        uint32_t pc;
-        do {
-            pc = *ctx.PC;
-            executed = Interpret(ctx, executed);
-        } while (!one && executed < target && *ctx.PC == pc + 2);
-        return executed;
+    // Interprets up to code that is compiled or can be now.
+    uint64 InterpretCold(ymir::sh2::SH2JitContext &ctx, uint64 executed, uint64 target) {
+        if (m_resting && ++m_restChecks % kRestChecks == 0) {
+            m_resting = std::chrono::steady_clock::now() < m_restEnd;
+        }
+        *ctx.cyclesExecuted = executed;
+        m_stats.interpreted +=
+            ctx.interpretRun(ctx.sh2, target, m_heat.data(), kHeatMask, m_resting ? kNotCold : m_hot);
+        return *ctx.cyclesExecuted;
     }
 
     bool Setup(const ymir::sh2::SH2JitContext &ctx) {
@@ -264,16 +279,17 @@ private:
         return cell;
     }
 
-    // Counts a run of a cell without a block; true once it has one. Otherwise `one` is set when only the instruction
-    // at PC has to be interpreted, and `cell` may be gone (a flush).
+    // Compiles a cell without a block, unless the last compile was just now; true if it has one then. Otherwise `one` is
+    // set when only the instruction at PC has to be interpreted, and `cell` may be gone (a flush).
     bool Warm(ymir::sh2::SH2JitContext &ctx, Cell &cell, bool &one) {
         if (cell.interpretOnly && (cell.host == nullptr || ReadHost16(cell.host) == cell.unsupported)) {
             one = true;
             return false;
         }
-        if (++cell.heat < m_heatThreshold) {
+        if (m_resting) {
             return false;
         }
+        m_heat[(cell.pc >> 1) & kHeatMask] = kNotCold;
         const uint32_t partition = cell.pc >> 29;
         const uint8_t *page =
             partition == 0 || partition == 1 || partition == 5 ? PageArrayAt(ctx.bus, cell.pc) : nullptr;
@@ -287,8 +303,11 @@ private:
         size_t bytes = 0;
         const bool ok =
             CompileBlock(*m_runtime, {ctx, m_layout, cell, [this](uint32_t pc) { return CellFor(pc); }}, *block, bytes);
-        m_stats.compileNs += static_cast<uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count());
+        const auto end = std::chrono::steady_clock::now();
+        m_stats.compileNs +=
+            static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count());
+        m_resting = m_compileRest != 0;
+        m_restEnd = end + std::min<std::chrono::steady_clock::duration>((end - start) * m_compileRest, kLongestRest);
         if (!ok) {
             cell.interpretOnly = one = true;
             cell.unsupported = ReadHost16(cell.host); // judged again once it changes
@@ -326,10 +345,15 @@ private:
             }
         }
         cell.clean = cell.dirty = m_stubs.miss;
-        cell.heat = 0;
+        m_heat[(cell.pc >> 1) & kHeatMask] = 0;
     }
 
-    const uint32_t m_heatThreshold;
+    const uint8_t m_hot; // interpreted runs after which a block is compiled at its next one
+    const uint32_t m_compileRest;
+    bool m_resting = false;
+    uint32_t m_restChecks = 0;
+    std::chrono::steady_clock::time_point m_restEnd;
+    std::vector<uint8_t> m_heat; // interpreted runs by PC (kHeatMask); PCs may share one
     Stats m_stats;
     bool m_ready = false;
     bool m_inNative = false;
@@ -361,8 +385,8 @@ bool IsA64JitAvailable() {
     return true;
 }
 
-std::unique_ptr<A64Executor> MakeA64Executor(uint32_t heatThreshold) {
-    return std::make_unique<Executor64>(heatThreshold);
+std::unique_ptr<A64Executor> MakeA64Executor(uint32_t heatThreshold, uint32_t compileRest) {
+    return std::make_unique<Executor64>(heatThreshold, compileRest);
 }
 
 } // namespace brimir::jit

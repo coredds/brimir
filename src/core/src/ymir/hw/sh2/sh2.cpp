@@ -4828,6 +4828,7 @@ void SH2::InitJitContext() {
     m_jitContext.cyclesExecuted = &m_cyclesExecuted;
     m_jitContext.sh2 = this;
     m_jitContext.interpretOne = &SH2::JitInterpretOne;
+    m_jitContext.interpretRun = &SH2::JitInterpretRun;
     m_jitContext.read = &SH2::JitRead;
     m_jitContext.write = &SH2::JitWrite;
     m_jitContext.onChipRead = &SH2::JitOnChipRead; // Brimir: direct on-chip register reads
@@ -4861,6 +4862,28 @@ void SH2::InitJitContext() {
 
 uint64 SH2::JitInterpretOne(void *ctx) {
     return static_cast<SH2 *>(ctx)->InterpretNext<false, false>();
+}
+
+// Brimir: the loop of Advance for code the ARM64 JIT has not compiled yet. A call per instruction, or per stretch of
+// straight code, made it slower than with the JIT off.
+FLATTEN uint64 SH2::JitInterpretRun(void *ctx, uint64 target, uint8 *heat, uint32 heatMask, uint8 limit) {
+    auto &sh2 = *static_cast<SH2 *>(ctx);
+    uint64 cyclesExecuted = sh2.m_cyclesExecuted;
+    uint64 count = 0;
+    while (cyclesExecuted < target) {
+        const uint32 next = sh2.PC + 2;
+        cyclesExecuted += sh2.InterpretNext<false, false>();
+        sh2.m_cyclesExecuted = cyclesExecuted;
+        ++count;
+        if (sh2.PC != next) {
+            uint8 &runs = heat[(sh2.PC >> 1) & heatMask];
+            if (runs >= limit) {
+                break;
+            }
+            runs += runs < 254 ? 1 : 0; // 255 is for the caller to set
+        }
+    }
+    return count;
 }
 
 uint32 SH2::JitRead(void *ctx, uint32 address, uint32 size, bool instrFetch) {

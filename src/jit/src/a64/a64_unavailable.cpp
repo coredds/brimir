@@ -6,7 +6,7 @@ bool IsA64JitAvailable() {
     return false;
 }
 
-std::unique_ptr<A64Executor> MakeA64Executor(uint32_t) {
+std::unique_ptr<A64Executor> MakeA64Executor(uint32_t, uint32_t) {
     return nullptr;
 }
 
