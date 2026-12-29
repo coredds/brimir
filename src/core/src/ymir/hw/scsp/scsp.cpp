@@ -62,9 +62,7 @@ SCSP::~SCSP() {
 }
 
 void SCSP::Reset(bool hard, bool clearWRAM) {
-    if (m_threadedSCSP) {
-        SyncSCSPThread();
-    }
+    LeaveThread(); // Brimir
 
     if (clearWRAM) { // Brimir: see the header
         m_WRAM.fill(0);
@@ -75,6 +73,7 @@ void SCSP::Reset(bool hard, bool clearWRAM) {
     m_midiInputWritePos = 0;
     m_midiInputOverflow = false;
 
+    m_midiOutputBuffer.fill(0); // Brimir: it is in the save states, whatever the memory held before
     m_midiOutputSize = 0;
     m_expectedOutputPacketSize = 0;
 
@@ -100,6 +99,7 @@ void SCSP::Reset(bool hard, bool clearWRAM) {
 
     if (hard) {
         m_scheduler.ScheduleFromNow(m_sampleTickEvent, kCyclesPerSample);
+        m_soundRequest = false; // Brimir: the SCU is reset too
     }
 
     for (auto &slot : m_slots) {
@@ -139,13 +139,7 @@ void SCSP::Reset(bool hard, bool clearWRAM) {
 
     m_dsp.Reset();
 
-    // Clear write queue
-    ThreadEvent dummy;
-    while (m_threadEventQueue.try_dequeue(m_ctokThreadEventQueue, dummy)) {
-    }
-
-    m_scspInterruptLevel = false;
-    m_lastSCSPInterruptLevel = false;
+    EnterThread(); // Brimir: LeaveThread emptied the write queue
 }
 
 void SCSP::MapMemoryDirect(sys::SH2Bus &bus) {
@@ -244,6 +238,7 @@ void SCSP::SetDebugTracing(bool enable) {
 }
 
 uint32 SCSP::ReceiveCDDA(std::span<uint8, 2352> data) {
+    SyncSCSPThread(); // Brimir: the CD drive is told how full the buffer is
     if (m_threadedSCSP) {
         m_cddaMutex.lock();
     }
@@ -411,6 +406,7 @@ void SCSP::DumpDSPRegs(std::ostream &out) const {
 }
 
 void SCSP::SetCPUEnabled(bool enabled) {
+    SyncSCSPThread(); // Brimir
     if (m_m68kEnabled != enabled) {
         devlog::info<grp::base>("MC68EC00 processor {}", (enabled ? "enabled" : "disabled"));
         if (enabled) {
@@ -543,9 +539,7 @@ void SCSP::SaveBrimirState(savestate::BrimirSaveState &ext) const {
 }
 
 void SCSP::LoadState(const savestate::SCSPSaveState &state, const savestate::BrimirSaveState *ext) {
-    if (m_threadedSCSP) {
-        SyncSCSPThread();
-    }
+    LeaveThread(); // Brimir
     m_WRAM = state.WRAM;
     m_cddaBuffer = state.cddaBuffer;
     m_cddaReadPos = state.cddaReadPos % m_cddaBuffer.size();
@@ -622,13 +616,8 @@ void SCSP::LoadState(const savestate::SCSPSaveState &state, const savestate::Bri
     m_midiOutputSize = state.midiOutputSize;
     m_expectedOutputPacketSize = state.expectedOutputPacketSize;
 
-    // Clear write queue
-    ThreadEvent dummy;
-    while (m_threadEventQueue.try_dequeue(m_ctokThreadEventQueue, dummy)) {
-    }
-
-    m_scspInterruptLevel = (m_scuPendingInterrupts & m_scuEnabledInterrupts) != 0;
-    m_lastSCSPInterruptLevel = m_scspInterruptLevel;
+    m_soundRequest = (m_scuPendingInterrupts & m_scuEnabledInterrupts) != 0; // Brimir: as in the SCU's state
+    EnterThread();                                                           // LeaveThread emptied the write queue
 
     // Realign the tick event if the save state was using a more granular slot step
     if (m_stepGranularity <= 5u && (m_currSlot & ((1u << m_stepGranularity) - 1u)) != 0) {
@@ -678,7 +667,9 @@ void SCSP::OnTransitionalTickEvent(core::EventContext &eventContext, void *userC
         }
     } else {
         // Not yet aligned; continue ticking slots one by one
+        scsp.LeaveThread(); // Brimir
         scsp.TickSlots<0, debug>();
+        scsp.EnterThread(); // Brimir
         eventContext.Reschedule(kCyclesPerSlot);
     }
 }
@@ -748,7 +739,10 @@ void SCSP::SetStepGranularity(uint32 granularity) {
 
 void SCSP::UpdateStepFunction() {
     if (m_threadedSCSP) {
-        m_scheduler.SetEventCallback(m_sampleTickEvent, this, GetSampleTickEvent<true>());
+        // Brimir: a sample begun in finer steps is finished in them, as below
+        m_scheduler.SetEventCallback(m_sampleTickEvent, this,
+                                     m_currSlot != 0 ? GetTransitionalTickEvent<5u, true>()
+                                                     : GetSampleTickEvent<true>());
         return;
     }
     switch (m_stepGranularity) {
@@ -767,6 +761,7 @@ void SCSP::EnableThreading(bool enable) {
         return;
     }
 
+    LeaveThread(); // Brimir
     m_threadedSCSP = enable;
 
     if (enable) {
@@ -778,6 +773,7 @@ void SCSP::EnableThreading(bool enable) {
 
         m_threadRunning = true;
         m_scspThread = std::thread{[this] { SCSPThreadLoop(); }};
+        EnterThread(); // Brimir
     } else {
         devlog::debug<grp::base>("Disabling threaded SCSP");
 
@@ -1461,7 +1457,7 @@ void SCSP::StopSCSPThread() {
 }
 
 void SCSP::SyncSCSPThread() {
-    if (!m_threadedSCSP) {
+    if (!m_onThread) { // Brimir
         return;
     }
 
@@ -1471,19 +1467,21 @@ void SCSP::SyncSCSPThread() {
         target = m_eventsProcessed.load(std::memory_order_acquire);
     }
 
-    PollSCSPInterrupts();
+    // Brimir: only the 68000 can have enabled the main CPUs' interrupts on the thread (WriteRegBus). The syncs come at
+    // the same cycles in every run, so what follows does too.
+    if (m_scuEnabledInterrupts != 0) {
+        m_onThread = false;
+        UpdateSCUInterrupts();
+    }
 }
 
-void SCSP::PollSCSPInterrupts() {
-    if (!m_threadedSCSP) {
-        return;
-    }
-    bool expected = m_lastSCSPInterruptLevel;
-    bool current = m_scspInterruptLevel.load(std::memory_order_relaxed);
-    if (expected != current) {
-        m_lastSCSPInterruptLevel = current;
-        m_cbTriggerSoundRequestInterrupt(current);
-    }
+void SCSP::LeaveThread() {
+    SyncSCSPThread();
+    m_onThread = false;
+}
+
+void SCSP::EnterThread() {
+    m_onThread = m_threadedSCSP && m_scuEnabledInterrupts == 0 && !m_soundRequest;
 }
 
 template <mem_primitive T>
@@ -1510,7 +1508,11 @@ template uint16 SCSP::ReadWRAMThreaded<uint16>(uint32 address);
 
 template <mem_primitive T>
 void SCSP::WriteWRAMThreaded(uint32 address, T value) {
-    EnqueueWrite<T>(address, value);
+    if (m_onThread) { // Brimir
+        EnqueueWrite<T>(address, value);
+    } else {
+        WriteWRAM<T>(address & 0x7FFFF, value);
+    }
 }
 
 template void SCSP::WriteWRAMThreaded<uint8>(uint32 address, uint8 value);
@@ -1529,10 +1531,14 @@ template uint16 SCSP::ReadRegBus<uint16>(uint32 address);
 
 template <mem_primitive T>
 void SCSP::WriteRegBus(uint32 address, T value) {
-    if (m_threadedSCSP) {
+    // Brimir: writes that can enable the main CPUs' interrupts (MCIEB, or the start of a DMA) are done here at once
+    const uint32 reg = address & 0xFFE;
+    if (m_onThread && reg != 0x416 && reg != 0x42A) {
         EnqueueWrite<T>(address, value);
     } else {
-        WriteReg<T, SCSPAccessType::SCU>(address, value);
+        LeaveThread();
+        WriteReg<T, SCSPAccessType::SCU>(address & 0xFFF, value);
+        EnterThread();
     }
 }
 
@@ -1540,8 +1546,12 @@ template void SCSP::WriteRegBus<uint8>(uint32 address, uint8 value);
 template void SCSP::WriteRegBus<uint16>(uint32 address, uint16 value);
 
 void SCSP::TickSampleThreaded() {
-    EnqueueEvent(ThreadEvent::Sample());
-    PollSCSPInterrupts();
+    if (m_onThread) { // Brimir
+        EnqueueEvent(ThreadEvent::Sample());
+    } else {
+        TickSample<false, true>();
+        EnterThread(); // the 68000 may have disabled the main CPUs' interrupts
+    }
 }
 
 template <uint32 stepShift>

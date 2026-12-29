@@ -364,8 +364,9 @@ struct OptionCache {
     std::string cartridge = "auto";
     std::string sh2_cache = "disabled";
     std::string cdblock_lle = "disabled";
-    // Live: SCSP step granularity.
+    // Live: SCSP step granularity, and the SCSP on its own thread.
     std::string scsp_granularity = "0";
+    std::string threaded_scsp = "disabled";
     // Live (the Vulkan or OpenGL VDP2 renderer only): applied at the next shown frame.
     std::string internal_resolution = "1";
     // Live (the Vulkan or OpenGL renderer with VDP1 on the GPU, internal resolution above 1): applied at the next shown
@@ -582,6 +583,7 @@ static void apply_core_options(bool force) {
     apply("brimir_trigger_deadzone",        g_options.trigger_deadzone, apply_input_settings);
     apply("brimir_mouse_sensitivity",       g_options.mouse_sensitivity, apply_input_settings);
     apply("brimir_scsp_granularity",        g_options.scsp_granularity, [](const char* v){ g_core->SetSCSPStepGranularity(static_cast<uint32_t>(atoi(v))); });
+    apply("brimir_threaded_scsp",           g_options.threaded_scsp,    [](const char* v){ g_core->SetThreadedSCSP(strcmp(v, "enabled") == 0); });
 
     if (const std::string warning = g_core->TakeSH2JitWorkerWarning(); !warning.empty()) {
         brimir_log(RETRO_LOG_WARN, "%s", warning.c_str());

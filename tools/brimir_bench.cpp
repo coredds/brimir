@@ -61,6 +61,7 @@ struct Args {
     bool jitSyncCompile = false; // --jit-sync-compile: the JIT core compiles without a worker thread
     bool cdPreload = true;     // the core's default (brimir_cd_preload enabled)
     bool threadedVdp = true;   // the core's default; --no-threaded-vdp renders VDP1/VDP2 on the emulation thread
+    bool threadedScsp = false; // --threaded-scsp: the SCSP on its own thread (brimir_threaded_scsp)
     bool sh2Cache = false;     // --sh2-cache: SH-2 cache emulation (brimir_sh2_cache)
     bool vertexTracking = false; // --vertex-tracking: recover the VDP1 vertices' fractions (ymir::sh2::VertexTracker)
     std::string cornerLog;     // --corner-log <file>
@@ -135,6 +136,8 @@ void PrintUsage(std::FILE* out) {
         "                brimir core's default is threaded). With threaded VDP the emulation thread\n"
         "                waits for the VDP2 thread at the end of the frame, which hides SH-2 gains\n"
         "                from the frame time. --lockstep always runs unthreaded.\n"
+        "  --threaded-scsp\n"
+        "                run the SCSP on its own thread (the brimir_threaded_scsp core option)\n"
         "  --sh2-cache   emulate the SH-2 caches (the brimir_sh2_cache core option; the JIT is not used then)\n"
         "  --vertex-tracking\n"
         "                recover the fractions of the VDP1 vertices that games round away, as the\n"
@@ -247,6 +250,10 @@ ParseResult ParseArgs(int argc, char** argv, Args& args) {
         }
         if (opt == "--no-threaded-vdp") {
             args.threadedVdp = false;
+            continue;
+        }
+        if (opt == "--threaded-scsp") {
+            args.threadedScsp = true;
             continue;
         }
         if (opt == "--sh2-cache") {
@@ -711,9 +718,12 @@ int LoadContent(brimir::CoreWrapper& core, const Args& args, const std::filesyst
     // After loading: LoadGame turns threaded VDP rendering back on.
     if (lockstepCore) {
         brimir::PrepareLockstepCore(core);
-    } else if (!args.threadedVdp) {
-        core.SetThreadedVDP1(false);
-        core.SetThreadedVDP2(false);
+    } else {
+        if (!args.threadedVdp) {
+            core.SetThreadedVDP1(false);
+            core.SetThreadedVDP2(false);
+        }
+        core.SetThreadedSCSP(args.threadedScsp);
     }
     return 0;
 }
@@ -1258,6 +1268,7 @@ int Run(const Args& args, const std::filesystem::path& saveDir, const std::files
         std::printf("cd preload   : %s\n", args.cdPreload ? "on" : "off");
     }
     std::printf("threaded VDP : %s\n", args.threadedVdp ? "on" : "off");
+    std::printf("threaded SCSP: %s\n", args.threadedScsp ? "on" : "off");
     if (core.IsSH2CacheEmulationActive()) {
         std::printf("sh2 cache    : on\n");
     }

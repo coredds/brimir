@@ -296,6 +296,8 @@ TEST_CASE("accuracy: core option values and labels", "[options][libretro][accura
           "Applies when content is loaded" },
         { "brimir_scsp_granularity", "SCSP Step Granularity", "audio", "0", { "0", "1", "2", "3", "4", "5" },
           "Applies immediately" },
+        { "brimir_threaded_scsp", "Threaded Sound (SCSP)", "audio", "disabled", { "disabled", "enabled" },
+          "Applies immediately" },
     };
     for (const auto& e : expected) {
         CAPTURE(e.key);
@@ -359,6 +361,7 @@ TEST_CASE("Core options default values match OptionCache defaults", "[options][l
         { "brimir_sh2_cache",            "disabled" },
         { "brimir_cdblock_lle",          "disabled" },
         { "brimir_scsp_granularity",     "0"        },
+        { "brimir_threaded_scsp",        "disabled" },
 #ifdef BRIMIR_GPU_RENDERER
         { "brimir_renderer",             "software" },
         { "brimir_internal_resolution",  "1"        },

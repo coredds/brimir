@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Threaded Sound (SCSP)** (core option in Audio, off by default) - runs the sound processor on a CPU core of its own.
+  On a slow handheld (Anbernic RG35XX SP, SH-2 JIT on) a frame took 20 to 34 % less time in Sega Rally, Burning Rangers,
+  Panzer Dragoon II Zwei, Guardian Heroes and Street Fighter Zero 3, and about the same in Virtua Fighter 2 and Fighters
+  Megamix. The picture, the sound and the save states are the same with it.
+
 ### Fixed
 - **Short hitches with the SH-2 JIT on ARM64** (experimental, off by default) - code that the game starts to run is no
   longer compiled all at once, and until it is compiled it runs at nearly the speed it has with the JIT off. On the slow

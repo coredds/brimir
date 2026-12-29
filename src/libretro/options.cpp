@@ -376,6 +376,23 @@ static struct retro_core_option_v2_definition option_defs[] = {
         "0"
     },
     {
+        // Live: SCSP::EnableThreading switches while running.
+        "brimir_threaded_scsp",
+        "Threaded Sound (SCSP)",
+        nullptr,
+        "Run the sound processor (SCSP) on a separate worker thread. Makes many games faster on slow devices. Games "
+        "whose sound program interrupts the main CPUs, such as Virtua Fighter 2, run as without it. No effect with an "
+        "SCSP Step Granularity above 0. Applies immediately.",
+        nullptr,
+        "audio",
+        {
+            { "disabled", "OFF" },
+            { "enabled", "ON" },
+            { nullptr, nullptr }
+        },
+        "disabled"
+    },
+    {
         "brimir_audio_interpolation",
         "Audio Interpolation",
         nullptr,
